@@ -24,9 +24,17 @@ async function open(worker = new FakeWorker(), name = 'scene.zip') {
   const entries = (await reader.getFilesArray()).map(entry => entry.file);
   return { worker, reader, entries };
 }
-afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
+afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe('archive worker session', () => {
+  it('gives the worker an absolute codec URL inside the mounted release', async () => {
+    vi.stubEnv('BASE_URL', '/v1.2.3/');
+    const { worker, reader } = await open(new FakeWorker(), 'scene.7z');
+    expect(worker.requests()[0].operation).toMatchObject({
+      kind: 'open', wasmUrl: `${location.origin}/v1.2.3/workers/libarchive.wasm`,
+    });
+    await reader.close();
+  });
   it('encodes publication images in one worker without opening an archive and disposes it once', async () => {
     const worker = new FakeWorker();
     const encoder = createArchiveImageEncoder({ createWorker: () => worker });

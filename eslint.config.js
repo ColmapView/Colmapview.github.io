@@ -4,6 +4,7 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
+import viewer from './scripts/viewerRules.mjs'
 
 export default defineConfig([
   globalIgnores(['.tmp/**', '.playwright-cli/**', 'dist', 'colmap-wasm', 'coverage', 'playwright-report', 'test-results', 'vendor']),
@@ -49,42 +50,22 @@ export default defineConfig([
       reactHooks.configs.flat.recommended,
       reactRefresh.configs.vite,
     ],
+    plugins: { viewer },
+    rules: {
+      'viewer/module-boundaries': 'error',
+    },
   },
   {
-    files: ['src/components/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/test/**', '**/*.{test,spec}.{ts,tsx}'],
     rules: {
-      'no-restricted-imports': ['error', {
-        patterns: [
-          {
-            group: ['**/utils/imageFileUtils', '**/utils/imageFileUtils.js'],
-            message: 'Components must use the dataset boundary for image and mask access.',
-          },
-        ],
-      }],
+      'viewer/storage-keys': 'error',
     },
   },
   {
     files: ['src/components/gallery/useImageGalleryVirtualizers.ts'],
     rules: {
       'react-hooks/incompatible-library': 'off',
-    },
-  },
-  {
-    files: ['src/{archive,dataset,parsers,splat,store,wasm}/**/*.{ts,tsx}'],
-    rules: {
-      'no-restricted-imports': ['error', {
-        patterns: [
-          {
-            group: [
-              '../components/**',
-              '../../components/**',
-              '../../../components/**',
-              '@/components/**',
-            ],
-            message: 'Core modules must not depend on UI components.',
-          },
-        ],
-      }],
     },
   },
   {

@@ -36,8 +36,17 @@ export function createFrustumDecodeQueue(maxActive = 4) {
       pump();
     },
     cancel(key: string) {
-      const index = queued.findIndex(job => job.key === key);
-      if (index !== -1) queued.splice(index, 1)[0].resolve(null);
+      let kept = 0;
+      for (let index = 0; index < queued.length; index++) {
+        const job = queued[index];
+        if (job.key === key) {
+          job.resolve(null);
+        } else {
+          if (kept !== index) queued[kept] = job;
+          kept++;
+        }
+      }
+      if (kept !== queued.length) queued.length = kept;
     },
     pause() { paused = true; },
     resume() { paused = false; pump(); },

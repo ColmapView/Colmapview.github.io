@@ -66,6 +66,8 @@ async function routeArtifact(context: BrowserContext, origin: string, serverOrig
     if (url.origin === origin) {
       assetRequests.push(url.pathname);
       const response = await route.fetch({ url: `${serverOrigin}${url.pathname}${url.search}` });
+      // The fixture serves only the mounted artifact. Even optional assets can silently fall back on a 404.
+      if (!response.ok()) expect.soft(response.status(), `Missing artifact resource: ${url.pathname}`).toBe(200);
       await route.fulfill({ response });
       return;
     }
@@ -112,6 +114,8 @@ const directoryProfiles: Record<string, DeploymentMetadata['profile']> = { versi
 for (const directory of profiles) {
   const profile = directoryProfiles[directory];
   if (!profile) throw new Error(`Unknown deployment smoke directory: ${directory}`);
+  const release = process.env.DEPLOYMENT_RELEASE || '';
+  const base = directory === 'version' ? `/${release || 'dev'}/` : profile === 'github' ? '/latest/' : '/';
   const output = path.resolve(root, directory);
   const metadata: DeploymentMetadata = JSON.parse(readFileSync(path.join(output, 'deployment.json'), 'utf8'));
   baselineSha ??= metadata.sourceSha;
@@ -119,7 +123,7 @@ for (const directory of profiles) {
     : profile === 'github' ? [GITHUB_ORIGIN] : ['https://artifact-check.pages.dev'];
 
   test(`${directory}: video frames and playback use the lazy software decoder without cross-origin isolation`, async ({ page, context }) => {
-    const origin = hosts[0], server = await startArtifactServer(output, metadata.base);
+    const origin = hosts[0], server = await startArtifactServer(output, base);
     const traffic = await routeArtifact(context, origin, server.origin, false);
     const source = 'https://video.example.test/';
     const video = readFileSync('e2e/fixtures/video-frames/colors.mp4');
@@ -141,10 +145,10 @@ for (const directory of profiles) {
     await page.addInitScript(() => { VideoDecoder.isConfigSupported = async config => ({ supported: false, config }); });
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     try {
-      await page.goto(`${origin}${metadata.base}`);
+      await page.goto(`${origin}${base}`);
       await expect(page.getByRole('button', { name: 'Browse for a COLMAP dataset folder', exact: true })).toBeVisible();
       expect(traffic.assetRequests.some(url => /ffmpeg-core/.test(url))).toBe(false);
-      await page.goto(`${origin}${metadata.base}?url=${encodeURIComponent(source + 'scene.manifest.json')}`);
+      await page.goto(`${origin}${base}?url=${encodeURIComponent(source + 'scene.manifest.json')}`);
       await expect(page.getByRole('img', { name: 'a.png', exact: true })).toBeVisible({ timeout: 45000 });
       await expect(page.getByRole('img', { name: 'b.png', exact: true })).toBeVisible({ timeout: 45000 });
       expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
@@ -162,12 +166,12 @@ for (const directory of profiles) {
 
   for (const origin of hosts) {
     if (profile !== 'preview') test(`${directory} at ${origin}: Drive Open with startup`, async ({ page, context }) => {
-      const server = await startArtifactServer(output, metadata.base);
+      const server = await startArtifactServer(output, base);
       const enabled = profile === 'custom' && origin === CUSTOM_ORIGIN;
       const traffic = await routeArtifact(context, origin, server.origin, enabled, undefined, { privateFile: true });
       const state = { action: 'open', ids: ['artifact_fixture_file'], resourceKeys: { artifact_fixture_file: 'fixture-resource' }, userId: '123456789' };
       try {
-        await page.goto(`${origin}${metadata.base}?drive=open&state=${encodeURIComponent(JSON.stringify(state))}&url=https://untrusted.invalid/dataset.zip`);
+        await page.goto(`${origin}${base}?drive=open&state=${encodeURIComponent(JSON.stringify(state))}&url=https://untrusted.invalid/dataset.zip`);
         const dialog = page.getByRole('dialog', { name: 'Google Drive', exact: true });
         await expect(dialog).toBeVisible();
         await expect(page).not.toHaveURL(/state=/);
@@ -201,10 +205,13 @@ for (const directory of profiles) {
       expect(metadata.version).toMatch(/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/);
       // Trusted preview checks may run from a newer default branch than the selected preview source.
       if (profile !== 'preview') expect(metadata.version).toBe(JSON.parse(readFileSync('package.json', 'utf8')).version);
-      expect(metadata.googleDrive.enabled).toBe(profile === 'custom');
-      expect(metadata.base).toMatch(/^\/(?:[A-Za-z0-9.+_-]+\/)*$/);
+      expect(metadata.release).toBe(release);
+      if (release) expect(release).toBe(`v${metadata.version}`);
+      expect(metadata.base).toBe(base);
+      expect(metadata.googleDrive).toEqual({
+        enabled: profile === 'custom', allowedOrigin: profile === 'custom' ? CUSTOM_ORIGIN : null,
+      });
       if (profile !== 'github') {
-        expect(metadata.base).toBe('/');
         const headers = readFileSync(path.join(output, '_headers'), 'utf8');
         expect(headers).toContain('Cross-Origin-Opener-Policy: same-origin-allow-popups');
         expect(headers).not.toContain('Cross-Origin-Embedder-Policy');
@@ -212,19 +219,19 @@ for (const directory of profiles) {
         for (const entry of ['_worker.js', '_routes.json', 'functions']) expect(existsSync(path.join(output, entry)), entry).toBe(false);
       }
       const enabled = profile === 'custom' && origin === CUSTOM_ORIGIN;
-      const server = await startArtifactServer(output, metadata.base);
+      const server = await startArtifactServer(output, base);
       const traffic = await routeArtifact(context, origin, server.origin, enabled);
       const errors: string[] = [];
       page.on('pageerror', error => errors.push(error.message));
       try {
-        const viewer = `${origin}${metadata.base}`;
+        const viewer = `${origin}${base}`;
         for (const filename of ['about.html', 'privacy.html', 'terms.html']) {
           const response = await page.goto(`${viewer}${filename}`);
           expect(response?.status()).toBe(200);
           if (profile !== 'github') expect(response?.headers()['cache-control']).toBe('public, no-cache, no-transform');
           await expect(page.locator('h1')).toBeVisible();
           const links = await page.getByRole('navigation', { name: 'Main navigation', exact: true }).locator('a').evaluateAll(anchors => anchors.map(anchor => (anchor as HTMLAnchorElement).href));
-          for (const link of links) expect(new URL(link).origin).toBe(origin);
+          for (const link of links) expect(link.startsWith(viewer), `${link} must stay under ${viewer}`).toBe(true);
           expect(links.some(link => link === viewer)).toBe(true);
         }
         const response = await page.goto(viewer);

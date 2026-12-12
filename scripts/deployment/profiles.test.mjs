@@ -157,6 +157,13 @@ test('enabled release fails before publication if any required field is missing'
   assert.deepEqual(validateReleaseConfiguration(release, false), { customEnabled: false });
 });
 
+test('the locked viewer package and the version used for release links agree', () => {
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+  const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+  assert.equal(lock.version, version);
+  assert.equal(lock.packages[''].version, version);
+});
+
 test('preflight rejects a release tag that is not v plus the package.json version', () => {
   validateReleaseTag('v0.16.0', '0.16.0');
   validateReleaseTag('v0.16.0-beta.1', '0.16.0-beta.1');
@@ -216,6 +223,18 @@ function assertGatesPrecedePublication(workflow) {
     if (UNCONDITIONAL_GATES.has(name)) assert.equal(gate.if, undefined, `${name} must always run`);
   }
 }
+
+test('main publishes only to /dev/ without replacing the Pages history or assigning a custom domain', () => {
+  const workflow = yaml.load(readFileSync('.github/workflows/deploy.yml', 'utf8'));
+  assert.deepEqual(workflow.on.push.branches, ['main']);
+  const writers = workflow.jobs.deploy.steps.filter(step => step.uses?.startsWith('peaceiris/actions-gh-pages@'));
+  assert.equal(writers.length, 1);
+  const options = writers[0].with;
+  assert.equal(options.destination_dir, 'dev');
+  assert.equal(options.keep_files, true);
+  assert.ok(!options.force_orphan);
+  assert.ok(!options.cname);
+});
 
 test('release workflow gates both real artifacts before first publish and pins Wrangler', () => {
   const workflow = yaml.load(readFileSync('.github/workflows/deploy.yml', 'utf8'));
