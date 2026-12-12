@@ -2,7 +2,8 @@ import { useReconstructionStore, useTransformStore, useCameraStore, useDeletionS
 import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
 import { collectShareConfig } from '../../hooks/useUrlState';
 import { getPublicationViewerBaseUrl } from './publicationLinks';
-import { getActiveSplatSourceId } from '../../utils/splatFileSourcePolicy';
+import { getPublicationSplatSource } from '../../store/reconstructionStore';
+import type { LoadedFiles } from '../../types/colmap';
 import { getZipImageGeneration } from '../../utils/zipImageFiles';
 import { HfError } from '../huggingface/http';
 import type { PublicationInput } from './preparePublication';
@@ -29,7 +30,7 @@ export function capturePublicationInput(): PublicationInput {
       maskUrlBase: state.maskUrlBase, imageNameToUrl: state.imageNameToUrl },
     transform: { ...transform.transform }, splatTransform: { ...transform.splatTransform },
     config: collectShareConfig(), viewState: structuredClone(useCameraStore.getState().currentViewState),
-    activeSplatId: getActiveSplatSourceId(state.loadedFiles), appVersion: __APP_VERSION__,
+    activeSplatId: getPublicationSplatSource(state.loadedFiles)?.id ?? null, appVersion: __APP_VERSION__,
     viewerBaseUrl: getPublicationViewerBaseUrl(window.location),
   };
 }
@@ -43,14 +44,14 @@ export function assertPublicationInputCurrent(input: PublicationInput): void {
 }
 
 /**
- * The splat on screen, as uploads package it: a remote splat by its source id (its URL fixes the bytes),
+ * The splat uploads package: a remote splat by its source id (its URL fixes the bytes),
  * any other splat by its id and file object, so a replacement dropped under the same name differs.
  */
-function activeSplatIdentity(state: ReturnType<typeof useReconstructionStore.getState>): string {
-  const id = getActiveSplatSourceId(state.loadedFiles);
-  const file = state.loadedFiles?.splatFile;
-  if (id === null || !file) return '';
-  if (state.loadedFiles?.splatFileSources?.find(source => source.id === id)?.url) return id;
+function activeSplatIdentity(loadedFiles: LoadedFiles | null): string {
+  const source = getPublicationSplatSource(loadedFiles);
+  if (!source) return '';
+  const { id, file, url } = source;
+  if (url || !file) return id;
   if (!identities.has(file)) identities.set(file, ++nextIdentity);
   return `${id}#${identities.get(file)}`;
 }
@@ -61,7 +62,7 @@ function activeSplatIdentity(state: ReturnType<typeof useReconstructionStore.get
  */
 export function getHubSourceKey(state = useReconstructionStore.getState()): string {
   const key = getPublicationSourceKey(state);
-  return key && `${key}|splat:${activeSplatIdentity(state)}`;
+  return key && `${key}|splat:${activeSplatIdentity(state.loadedFiles)}`;
 }
 
 /** What a Hub link records as its dataset state. */

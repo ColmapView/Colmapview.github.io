@@ -1,9 +1,9 @@
-import { useCallback, useSyncExternalStore } from 'react';
-import { useReconstructionStore } from '../store/reconstructionStore';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useNotificationStore } from '../store/stores/notificationStore';
 import type { ImageId, Reconstruction } from '../types/colmap';
+import { buildMatchedImageIds } from '../utils/imageNavigationPolicy';
 import { appLogger } from '../utils/logger';
-import { isReconstructionSnapshot, type ReconstructionSnapshot } from '../wasm/reconstructionService';
+import type { ReconstructionSnapshot } from '../wasm/reconstructionService';
 
 interface ConnectionResult {
   loading: boolean;
@@ -35,12 +35,11 @@ async function loadRow(source: ReconstructionSnapshot, imageId: ImageId, row: Ac
   for (const notify of row.listeners) notify();
 }
 
-export function usePagedImageConnections(reconstruction: Reconstruction | null, imageId: ImageId | null) {
-  const needsRow = imageId !== null && reconstruction?.imageStats.get(imageId)?.covisibleCount === -1
-    && reconstruction.observationIntegrity?.status === 'valid' && !reconstruction.connectedImagesIndex.has(imageId);
-  const source = useReconstructionStore(({ wasmReconstruction }) =>
-    needsRow && isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged
-      && wasmReconstruction.reconstruction === reconstruction ? wasmReconstruction : null);
+export function usePagedImageConnections(snapshot: ReconstructionSnapshot | null, imageId: ImageId | null) {
+  const reconstruction = snapshot?.reconstruction;
+  const source = imageId !== null && reconstruction?.imageStats.get(imageId)?.covisibleCount === -1
+    && reconstruction.observationIntegrity?.status === 'valid' && !reconstruction.connectedImagesIndex.has(imageId)
+    ? snapshot : null;
 
   const subscribe = useCallback((notify: () => void) => {
     if (!source || imageId === null) return () => {};
@@ -63,4 +62,17 @@ export function usePagedImageConnections(reconstruction: Reconstruction | null, 
   }, [source, imageId]);
   const read = () => source && imageId !== null ? rows.get(source)?.get(imageId)?.result ?? PENDING : null;
   return useSyncExternalStore(subscribe, read, read);
+}
+
+export function useMatchedImageIds(
+  reconstruction: Reconstruction | null,
+  snapshot: ReconstructionSnapshot | null,
+  selectedImageId: ImageId | null,
+  showMatches: boolean,
+) {
+  const paged = usePagedImageConnections(snapshot, showMatches ? selectedImageId : null);
+  return useMemo(() => ({
+    matchedImageIds: buildMatchedImageIds(reconstruction, selectedImageId, showMatches, paged?.connections),
+    loadingConnections: paged?.loading,
+  }), [reconstruction, selectedImageId, showMatches, paged]);
 }

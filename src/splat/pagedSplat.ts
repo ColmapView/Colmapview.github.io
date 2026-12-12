@@ -5,6 +5,7 @@ import { gaussianPlyStride } from './gaussianPlyBatch';
 import { gaussianPlyDecodedBytes } from './readGaussianPlyHeader';
 import { PAGED_COMPRESSED_SPLAT_BYTES, PAGED_SPLAT_BYTES } from './pagedSplatLimits';
 import type { PagedSplatRequest, PagedSplatResponse } from './pagedSplatProtocol';
+import { disposeWorker } from '../utils/disposeWorker';
 
 const classification = new WeakMap<Pick<File, 'name' | 'size'>, boolean | Error>();
 
@@ -120,19 +121,6 @@ export class PagedSplatSource {
     const worker = this.worker;
     if (!worker) return;
     this.worker = undefined;
-    // Give the owner time to unlink temporary files, but don't leave a stuck
-    // OPFS read and its index alive after a scene switch.
-    const stop = () => {
-      clearTimeout(deadline);
-      worker.onmessage = worker.onmessageerror = worker.onerror = null;
-      worker.terminate();
-    };
-    const deadline = setTimeout(stop, 5000);
-    worker.onmessage = ({ data }: MessageEvent<PagedSplatResponse>) => {
-      if (data.type === 'disposed') stop();
-    };
-    worker.onmessageerror = worker.onerror = stop;
-    try { worker.postMessage({ type: 'dispose' } satisfies PagedSplatRequest); }
-    catch { stop(); }
+    disposeWorker<PagedSplatResponse>(worker, { type: 'dispose' } satisfies PagedSplatRequest, data => data.type === 'disposed');
   }
 }

@@ -1,5 +1,5 @@
 import { create, type StoreApi } from 'zustand';
-import type { Reconstruction, LoadedFiles } from '../types/colmap';
+import type { Reconstruction, LoadedFiles, SplatFileSource } from '../types/colmap';
 import type { ReconstructionSource } from '../wasm/reconstructionService';
 import { isReconstructionSnapshot } from '../wasm/reconstructionService';
 import { cancelPendingReconstructionLoad, hasReconstructionSceneCommitted, isReconstructionLoadPending } from '../wasm/reconstructionLoadLifecycle';
@@ -26,6 +26,7 @@ import {
   applyActiveSplatFile,
   clearActiveSplatFile,
   findSplatSourceById,
+  getActiveSplatSource,
   getActiveSplatSourceId,
   getLoadedFilesWithActiveSplatSource,
   loadedFilesHaveSplatData,
@@ -44,13 +45,20 @@ import { clearHubViewerLaunch, readHubViewerUrl } from '../utils/hubViewerLaunch
 const SPLAT_POINT_CLOUD_DEFAULT_SIZE = 1;
 const SPLAT_POINT_CLOUD_DEFAULT_OPACITY = 0.2;
 
-// A lazy tile belongs to the current selection and dataset. Aborting its signal
-// stops the download and also guards any decode work that has already started.
-let activeSplatController: AbortController | null = null;
+// The request owns the exact catalog source, even when several tiles have the same filename.
+let activeSplatDownload: { controller: AbortController; source: SplatFileSource } | null = null;
 
 function cancelPendingSplatLoad(): void {
-  activeSplatController?.abort();
-  activeSplatController = null;
+  activeSplatDownload?.controller.abort();
+  activeSplatDownload = null;
+}
+
+/** Publish the file on screen. Only an empty scene can use the selected tile's URL before its bytes arrive. */
+export function getPublicationSplatSource(loadedFiles: LoadedFiles | null): SplatFileSource | undefined {
+  const active = getActiveSplatSource(loadedFiles);
+  if (active || !activeSplatDownload) return active;
+  const { source } = activeSplatDownload;
+  return loadedFiles?.splatFileSources?.find(tile => tile.id === source.id && tile.url === source.url);
 }
 
 /**
@@ -59,12 +67,12 @@ function cancelPendingSplatLoad(): void {
  * ask before cancelPendingSplatLoad() forgets the download.
  */
 function rendererOwnsSplatProgress({ urlProgress, loadedFiles }: Pick<ReconstructionState, 'urlProgress' | 'loadedFiles'>): boolean {
-  return activeSplatController === null && isSplatLoadingProgressForFile(urlProgress, loadedFiles?.splatFile);
+  return activeSplatDownload === null && isSplatLoadingProgressForFile(urlProgress, loadedFiles?.splatFile);
 }
 
 /** A lazy tile download is in flight: the loading indicator and its Cancel are its own. */
 export function isSplatDownloadPending(): boolean {
-  return activeSplatController !== null;
+  return activeSplatDownload !== null;
 }
 
 /** Scene controls must wait for parsing or a URL request that has not installed its scene yet. */
@@ -565,7 +573,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       return;
     }
     const controller = new AbortController();
-    activeSplatController = controller;
+    activeSplatDownload = { source, controller };
     const { signal } = controller;
     const splatName = source.path.split('/').pop() ?? source.path;
     // A splat is chosen: None no longer is, even if this download fails or is cancelled.
@@ -585,6 +593,8 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
         await classifyPagedSplat(file, signal);
         signal.throwIfAborted();
         const latest = get().loadedFiles ?? loadedFiles;
+        // Subscribers can immediately reject the file. It must no longer count as a pending selection.
+        activeSplatDownload = null;
         showSplat(set, latest, applyActiveSplatFile(latest, source.id, file), source.id);
       } finally {
         await releaseUninstalledSceneFile(file);
@@ -597,6 +607,8 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       const details = err instanceof Error ? err.message : String(err);
       // urlError only gates the landing panels; over a scene, the error toast is what shows the failure.
       splatFailureError = `Failed to load splat ${splatName}: ${details}`;
+      // Notify subscribers with the failed selection already withdrawn.
+      activeSplatDownload = null;
       set({
         urlLoading: false,
         urlProgress: null,
@@ -608,10 +620,6 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
         },
         error: splatFailureError,
       });
-    } finally {
-      if (activeSplatController === controller) {
-        activeSplatController = null;
-      }
     }
   },
 
@@ -620,7 +628,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     // A newer choice on screen supersedes the splat that failed.
     if (!loadedFiles || loadedFiles.splatFile !== file) return;
     // A dataset load, or a tile download replacing this splat, owns the overlay, progress and URL error.
-    const loadingStateOwned = isReconstructionLoadPending() || get().urlLoadActive || activeSplatController !== null;
+    const loadingStateOwned = isReconstructionLoadPending() || get().urlLoadActive || isSplatDownloadPending();
     if (!loadingStateOwned && returnToLandingIfOnlySplat(loadedFiles, get().clear)) return;
     showColmapOnly(set, loadedFiles, {}, { keepLoadingState: loadingStateOwned });
   },
@@ -660,7 +668,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       showColmapOnly(set, loadedFiles, { splatSelectionRevision: splatSelectionRevision + 1, splatNoneChosen: true });
       return;
     }
-    const cancelsSplatDownload = activeSplatController !== null;
+    const cancelsSplatDownload = isSplatDownloadPending();
     cancelPendingSplatLoad();
     urlLoadController?.abort();
     cancelPendingReconstructionLoad();
@@ -748,6 +756,13 @@ export function abandonUrlAutoLoadRequest(
   const store = useReconstructionStore.getState();
   store.setUrlLoading(false);
   store.setUrlProgress(null);
+}
+
+export function selectPagedSnapshot({
+  reconstruction, wasmReconstruction,
+}: Pick<ReconstructionState, 'reconstruction' | 'wasmReconstruction'>) {
+  return isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged
+    && wasmReconstruction.reconstruction === reconstruction ? wasmReconstruction : null;
 }
 
 export const selectImageCount = (state: ReconstructionState) =>

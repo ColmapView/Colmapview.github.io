@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import type { WebGpuSplatDebugCounters } from '../src/splat/webgpu/webGpuSplatDebugCounters';
 import type * as Telemetry from '../src/splat/webgpu/webGpuSplatTelemetry';
 import { dropDatasetFiles } from './fixtures/load-test-data';
-import { closePagedScene, viewerBudget } from './fixtures/paged-scene';
-import { getSplatPreviewRows, openPagedSplat, viewSplatGrid } from './fixtures/paged-splat';
+import { closePagedScene } from './fixtures/paged-scene';
+import { openPagedSplat } from './fixtures/paged-splat';
 import { getImageCount, getSplatBackendState, PLY_FIXTURE, splatEntry } from './fixtures/splat-probe';
 
 type ProbeWindow = typeof window & {
@@ -48,10 +48,8 @@ function gpuState(page: Page) {
   });
 }
 
-async function expectPagedDraw(page: Page, side: 'middle' | 'left' | 'right') {
-  // The shared fixture checks both the worker's visible rows and the compositor's grid color.
-  // Require this same page to reach the WebGPU canvas, not just a preview or an offscreen session.
-  const rows = await viewSplatGrid(page, side);
+async function expectPagedDraw(page: Page, rows: number) {
+  // Require the worker's page to reach the WebGPU canvas, not just a preview or an offscreen session.
   await expect.poll(() => gpuState(page), { timeout: 30_000 }).toMatchObject({
     decoded: rows, uploaded: rows, drawn: rows, metricPass: false,
     psnr: { frameReady: false, computing: false, readyCount: 0 },
@@ -63,19 +61,15 @@ test('WebGPU pages a large PLY by camera and restores exact metrics only after a
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  const sourceBytes = await openPagedSplat(page, 'webgpu');
+  const { sourceBytes, previewRows, splatLimit, viewGrid } = await openPagedSplat(page, 'webgpu', rows => expectPagedDraw(page, rows));
   const imageCount = await getImageCount(page);
   expect(imageCount).toBeGreaterThan(0);
   const canvas = page.getByTestId('webgpu-splat-canvas');
   await expect(canvas).toHaveCSS('opacity', '1');
   // The preview can already have been replaced. Check the first actual canvas submission
   // before moving the camera, then wait for an over-budget view to finish refining.
-  const previewRows = await getSplatPreviewRows(page);
-  const { splatLimit } = await viewerBudget(page);
-  expect(previewRows).toBeGreaterThan(0);
-  expect(previewRows).toBeLessThan(splatLimit);
   await expect.poll(async () => (await gpuState(page)).firstDraw, { timeout: 30_000 }).toBe(previewRows);
-  await expectPagedDraw(page, 'middle');
+  await viewGrid('middle');
   const dense = await gpuState(page);
   expect(dense.drawn).toBe(splatLimit);
   expect(dense.maxRows).toBe(splatLimit);
@@ -93,10 +87,10 @@ test('WebGPU pages a large PLY by camera and restores exact metrics only after a
     metricCapability: { status: 'unavailable', gpuPsnr: false, reason: expect.stringMatching(/paged/i) },
   });
 
-  await expectPagedDraw(page, 'left');
+  await viewGrid('left');
   // Even an explicit request with valid photos must not initialize metrics from the original or a page.
   await page.evaluate(() => (window as ProbeWindow).__COLMAP_WEBVIEW_E2E__.requestSplatPsnrCompute('all'));
-  await expectPagedDraw(page, 'right');
+  await viewGrid('right');
   const right = await gpuState(page);
   expect(right.counters).toEqual(dense.counters);
   expect(right.maxRows).toBeLessThanOrEqual(splatLimit);

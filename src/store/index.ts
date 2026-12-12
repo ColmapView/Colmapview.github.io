@@ -2,6 +2,7 @@
 export {
   useReconstructionStore,
   selectPointCount,
+  selectPagedSnapshot,
   selectImageCount,
   selectCameraCount,
   hasUrlToLoad,

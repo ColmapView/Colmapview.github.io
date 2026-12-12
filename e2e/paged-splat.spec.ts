@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type * as ViewerStore from '../src/store';
-import { closePagedScene, viewerBudget } from './fixtures/paged-scene';
-import { getSplatPreviewRows, openPagedSplat, viewSplatGrid } from './fixtures/paged-splat';
+import { closePagedScene } from './fixtures/paged-scene';
+import { openPagedSplat } from './fixtures/paged-splat';
 
 type SparkWindow = typeof window & { __sparkDraw: { first: number; current: number; max: number } };
 
@@ -16,7 +16,8 @@ test('Spark replaces a large Gaussian PLY by camera view without offering partia
     const { drawElementsInstanced } = WebGL2RenderingContext.prototype;
     WebGL2RenderingContext.prototype.drawElementsInstanced = function (mode, count, type, offset, instances) {
       drawElementsInstanced.call(this, mode, count, type, offset, instances);
-      if (mode !== this.TRIANGLES || count !== 6 || type !== this.UNSIGNED_SHORT || !instances
+      // A repeat draw cannot change any counter. Avoid querying GL on every frame.
+      if (!instances || instances === draw.current || mode !== this.TRIANGLES || count !== 6 || type !== this.UNSIGNED_SHORT
         || !(this.canvas instanceof HTMLCanvasElement) || !this.canvas.closest('[data-testid="scene-3d"]')
         || this.getParameter(this.DRAW_FRAMEBUFFER_BINDING) !== null) return;
       // Ignore unrelated instanced quads (for example, text glyphs). The
@@ -28,16 +29,11 @@ test('Spark replaces a large Gaussian PLY by camera view without offering partia
       draw.max = Math.max(draw.max, instances);
     };
   });
-  const size = await openPagedSplat(page, 'spark');
   const draw = () => page.evaluate(() => (window as SparkWindow).__sparkDraw);
-  const preview = await getSplatPreviewRows(page);
-  const { splatLimit } = await viewerBudget(page);
-  expect(preview).toBeLessThan(splatLimit);
-  await expect.poll(draw, { timeout: 30_000 }).toMatchObject({ first: preview });
-  for (const view of ['middle', 'left', 'right'] as const) {
-    const rows = await viewSplatGrid(page, view);
-    await expect.poll(draw, { timeout: 30_000 }).toMatchObject({ current: rows });
-  }
+  const { sourceBytes, previewRows, splatLimit, viewGrid } = await openPagedSplat(page, 'spark', rows =>
+    expect.poll(draw, { timeout: 30_000 }).toMatchObject({ current: rows }));
+  await expect.poll(draw, { timeout: 30_000 }).toMatchObject({ first: previewRows });
+  for (const view of ['middle', 'left', 'right'] as const) await viewGrid(view);
   expect((await draw()).max).toBe(splatLimit);
 
   const active = await page.evaluate(async () => {
@@ -51,7 +47,7 @@ test('Spark replaces a large Gaussian PLY by camera view without offering partia
     };
   });
   expect(active).toMatchObject({
-    sourceBytes: size, ready: false,
+    sourceBytes, ready: false,
     metrics: { status: 'unavailable', gpuPsnr: false, reason: expect.stringMatching(/paged/i) },
   });
   await page.getByTestId('image-gallery-toolbar-slot').hover();

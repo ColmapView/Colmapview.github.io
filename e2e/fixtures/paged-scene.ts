@@ -13,8 +13,9 @@ export async function openPagedViewer(page: Page, backend?: 'spark' | 'webgpu') 
   await page.addInitScript(keys => {
     // Render untracked points too, and don't cover the scene with the selected photograph.
     localStorage.setItem(keys.pointCloud, JSON.stringify({ version: 0, state: { minTrackLength: 0 } }));
+    // Exercise gallery navigation, but don't decode and draw pages for intermediate poses.
     localStorage.setItem(keys.camera, JSON.stringify({
-      version: 3, state: { showCameras: false, selectionColorMode: 'static', selectionColor: '#ff00ff' },
+      version: 3, state: { showCameras: false, selectionColorMode: 'static', selectionColor: '#ff00ff', flyTransitionDuration: 0 },
     }));
   }, STORAGE_KEYS);
   await page.goto(`/?e2eProbe=1${backend ? `&splatBackend=${backend}` : ''}`);

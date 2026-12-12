@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
 import { GAP } from '../../theme';
 import type { ImageId, Point2D, Reconstruction } from '../../types/colmap';
+import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
 import {
   buildConnectedImages,
   buildImageNavigation,
@@ -19,6 +20,7 @@ import { useImageDetailModalLayout } from './useImageDetailModalLayout';
 
 interface UseImageDetailModalDataOptions {
   reconstruction: Reconstruction | null;
+  pagedSnapshot: ReconstructionSnapshot | null;
   imageDetailId: ImageId | null;
   matchedImageId: ImageId | null;
   showMatchesInModal: boolean;
@@ -28,6 +30,7 @@ interface UseImageDetailModalDataOptions {
 
 export function useImageDetailModalData({
   reconstruction,
+  pagedSnapshot,
   imageDetailId,
   matchedImageId,
   showMatchesInModal,
@@ -52,7 +55,7 @@ export function useImageDetailModalData({
     [image, reconstruction, imageDetailId]
   );
 
-  const paged = usePagedImageConnections(reconstruction, showMatchesInModal ? imageDetailId : null);
+  const paged = usePagedImageConnections(pagedSnapshot, showMatchesInModal ? imageDetailId : null);
   const connectedImages = useMemo(
     () => buildConnectedImages(reconstruction, imageDetailId, pendingDeletions, paged?.connections),
     [reconstruction, imageDetailId, pendingDeletions, paged?.connections]

@@ -15,6 +15,7 @@ import type { PointViewRequest, PointViewResult } from '../paging/pointView';
 import { shouldPageReconstruction } from '../paging/policy';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { adoptExportFiles, discardExportFiles, releaseTemporaryExports, retainExportOriginal } from '../parsers/exportStorage';
+import { disposeWorker } from '../utils/disposeWorker';
 
 interface Authority {
   execute(request: ReconstructionRequest, progress: (phase: ReconstructionPhase) => void, signal?: AbortSignal): Promise<ReconstructionOperationResults[ReconstructionOperation]>;
@@ -238,20 +239,14 @@ export class ReconstructionService {
       worker.terminate();
       return;
     }
-    // Let a paged owner abort its scans and unlink temporary files before the
-    // hard stop. Never leave a stuck worker alive after its scene is replaced.
     const request = { operation: 'dispose', requestId: ++this.requestId, generation: this.generation, payload: null } satisfies ReconstructionRequest;
-    const stop = () => { clearTimeout(deadline); worker.terminate(); };
-    const deadline = setTimeout(stop, 5000);
-    worker.onmessage = ({ data }) => {
-      if (!isReconstructionResponse(data)) return;
+    disposeWorker(worker, request, data => {
+      if (!isReconstructionResponse(data)) return false;
       if (data.operation === 'dispose' && data.requestId === request.requestId
-        && data.generation === request.generation && data.type !== 'progress') stop();
-      else releaseOrphan(data);
-    };
-    worker.onerror = worker.onmessageerror = stop;
-    try { worker.postMessage(request); }
-    catch { stop(); }
+        && data.generation === request.generation && data.type !== 'progress') return true;
+      releaseOrphan(data);
+      return false;
+    });
   }
 
   private async startFallback(reason: unknown): Promise<void> {

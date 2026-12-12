@@ -8,7 +8,7 @@ describe('image-detail feature integrity', () => {
   it('suppresses stale match selections on an untrusted graph while keeping the selected photo available', () => {
     const images = [1, 2].map(imageId => buildImage({ imageId, points2D: [buildPoint2D({ point3DId: 5n })] }));
     const reconstruction = buildReconstruction({ cameras: [buildCamera()], images });
-    const options = { reconstruction, imageDetailId: 1, matchedImageId: 2, showMatchesInModal: true,
+    const options = { reconstruction, pagedSnapshot: null, imageDetailId: 1, matchedImageId: 2, showMatchesInModal: true,
       pendingDeletions: new Set<number>(), lazyPoints2D: new Map() };
     const { result, rerender } = renderHook(({reconstruction}) => useImageDetailModalData({ ...options, reconstruction }), { initialProps: {reconstruction} });
     expect(result.current.isMatchViewMode).toBe(true);

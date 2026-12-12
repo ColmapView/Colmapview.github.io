@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { useFloorPlaneStore, useReconstructionStore, useTransformStore, useUIStore } from '../../store';
-import { ReconstructionSnapshot } from '../../wasm/reconstructionService';
 import type { ReconstructionFloorResult } from '../../wasm/reconstructionProtocol';
-import { buildWasmReconstructionWrapper } from '../../test/builders';
+import { buildReconstruction, buildWasmReconstructionWrapper } from '../../test/builders';
+import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import { FloorDetectionModal } from './FloorDetectionModal';
 
 vi.mock('../ui/FloatingWindowShell', () => ({
@@ -27,19 +27,16 @@ describe('floor detection cancellation', () => {
   afterEach(() => { cleanup(); vi.useRealTimers(); });
 
   it.each(['Clear', 'Close', 'Apply'])('does not restore cleared state after %s during a worker retry', async action => {
-    let complete!: (value: ReconstructionFloorResult) => void;
-    const pending = new Promise<ReconstructionFloorResult>(resolve => { complete = resolve; });
-    const floor = vi.fn().mockReturnValue(pending);
-    const source: ReconstructionSnapshot = Object.create(ReconstructionSnapshot.prototype);
-    Object.defineProperties(source, {
-      pointCount: { value: 3 }, hasPoints: { value: () => true }, floor: { value: floor },
-    });
-    useReconstructionStore.setState({ wasmReconstruction: source });
+    const { promise: pending, resolve: complete } = Promise.withResolvers<ReconstructionFloorResult>();
+    const reconstruction = buildReconstruction({ globalStats: { totalPoints: 300 } });
+    const source = buildPagedSnapshot(reconstruction);
+    const floor = vi.spyOn(source, 'floor').mockReturnValue(pending);
+    useReconstructionStore.setState({ reconstruction, wasmReconstruction: source });
     render(<FloorDetectionModal isOpen onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Re-detect' }));
     expect(useFloorPlaneStore.getState().isDetecting).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: action }));
-    expect(floor.mock.calls[0][1].aborted).toBe(true);
+    expect(floor.mock.calls[0][1]?.aborted).toBe(true);
     await act(async () => { complete(result); await pending; });
     expect(useFloorPlaneStore.getState()).toMatchObject({
       detectedPlane: null, pointDistances: null, floorColorMode: 'off', isDetecting: false,

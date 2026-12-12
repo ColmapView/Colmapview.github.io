@@ -13,8 +13,23 @@ export function canStreamModel({ path, size }: ArchiveMetadata, compressed: bool
   return stream;
 }
 
-/** Advance only when the receiver is ready to write another chunk. */
-export function streamEntry(entry: ArchiveMetadata, chunks: AsyncGenerator<Uint8Array<ArrayBuffer>>): ArchiveStream {
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+export function entryFile({ path, lastModified }: ArchiveMetadata, parts: BlobPart[]): File {
+  return new File(parts, fileName(path), { type: archiveFileType(path), lastModified });
+}
+
+export async function assembleEntry(
+  entry: ArchiveMetadata, shouldStream: boolean, chunks: AsyncGenerator<Uint8Array<ArrayBuffer>>, original?: Blob,
+): Promise<File | ArchiveStream> {
+  if (original || !shouldStream) {
+    // Even when reusing a stored ZIP slice, exhaust the generator for size and CRC checks.
+    const parts: BlobPart[] = original ? [original] : [];
+    for await (const bytes of chunks) if (!original) parts.push(bytes);
+    return entryFile(entry, parts);
+  }
+
+  // Advance only when the receiver is ready to write another chunk.
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       const { done, value } = await chunks.next();
@@ -34,7 +49,7 @@ export class ArchiveEntryFiles {
   async consume(entry: ArchiveStream, signal: AbortSignal): Promise<File> {
     const { stream, path, size, lastModified } = entry;
     const response = new Response(stream, { headers: { 'content-type': archiveFileType(path), 'content-length': String(size) } });
-    const file = await readSceneFile(response, path.split('/').pop() ?? path, { signal, lastModified });
+    const file = await readSceneFile(response, fileName(path), { signal, lastModified });
     if (signal.aborted || file.size !== size) {
       await releaseUninstalledSceneFile(file);
       signal.throwIfAborted();
@@ -58,6 +73,10 @@ export abstract class IndexedArchiveBackend<Entry extends ArchiveMetadata> imple
   constructor(source: ArchiveByteSource) { this.source = source; }
   abstract list(signal: AbortSignal): Promise<ArchiveMetadata[]>;
   abstract readEntry(path: string, signal: AbortSignal): Promise<File | ArchiveStream>;
+
+  protected metadata(): ArchiveMetadata[] {
+    return Array.from(this.entries.values(), ({ path, size, lastModified }) => ({ path, size, lastModified }));
+  }
 
   async extract(path: string, signal: AbortSignal): Promise<File> {
     const result = await this.readEntry(path, signal);

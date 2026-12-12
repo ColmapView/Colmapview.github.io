@@ -166,13 +166,16 @@ export function loadedFilesHaveSplatData(loadedFiles: LoadedFiles | null): boole
     || (loadedFiles.splatFileSources?.length ?? 0) > 0;
 }
 
-export function getActiveSplatSourceId(loadedFiles: LoadedFiles | null): string | null {
-  if (!loadedFiles?.splatFile) {
-    return null;
-  }
+/** A local file outside the catalog does not inherit a same-named remote tile's URL. */
+export function getActiveSplatSource(loadedFiles: LoadedFiles | null): SplatFileSource | undefined {
+  if (!loadedFiles?.splatFile) return undefined;
+  const file = loadedFiles.splatFile;
+  return loadedFiles.splatFileSources?.find(source => source.file === file)
+    ?? { id: file.name, path: file.name, file };
+}
 
-  const source = loadedFiles.splatFileSources?.find((candidate) => candidate.file === loadedFiles.splatFile);
-  return source?.id ?? loadedFiles.splatFile.name;
+export function getActiveSplatSourceId(loadedFiles: LoadedFiles | null): string | null {
+  return getActiveSplatSource(loadedFiles)?.id ?? null;
 }
 
 /**

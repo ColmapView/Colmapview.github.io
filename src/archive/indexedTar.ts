@@ -1,5 +1,5 @@
-import { archiveFileType, validateByteRange } from './byteSource';
-import { canStreamModel, IndexedArchiveBackend, streamEntry } from './indexedEntry';
+import { validateByteRange } from './byteSource';
+import { assembleEntry, canStreamModel, entryFile, IndexedArchiveBackend } from './indexedEntry';
 import { archiveError, ARCHIVE_ENTRY_COUNT_LIMIT, type ArchiveMetadata, type ArchiveStream } from './protocol';
 import { MAX_TAR_PREFIX_METADATA_BYTES } from './geometryLimits';
 
@@ -96,7 +96,7 @@ export class IndexedTarBackend extends IndexedArchiveBackend<TarEntry> {
       if (!Number.isSafeInteger(offset) || offset > this.source.size) throw new Error('TAR archive is truncated.');
     }
     if (this.entries.size === 0) throw new Error('TAR archive contains no regular files.');
-    return [...this.entries.values()].map(({ path, size, lastModified }) => ({ path, size, lastModified }));
+    return this.metadata();
   }
 
   async readEntry(path: string, signal: AbortSignal): Promise<File | ArchiveStream> {
@@ -104,15 +104,8 @@ export class IndexedTarBackend extends IndexedArchiveBackend<TarEntry> {
     if (!entry) throw new Error('Archive entry is unavailable.');
     signal.throwIfAborted();
     const stream = canStreamModel(entry, false);
-    const name = path.split('/').pop() ?? path;
-    const options = { type: archiveFileType(path), lastModified: entry.lastModified };
-    if (this.source.slice) return new File([this.source.slice(entry.offset, entry.size)], name, options);
-
-    const chunks = this.chunks(entry, signal);
-    if (stream) return streamEntry(entry, chunks);
-    const parts: Uint8Array<ArrayBuffer>[] = [];
-    for await (const bytes of chunks) parts.push(bytes);
-    return new File(parts, name, options);
+    if (this.source.slice) return entryFile(entry, [this.source.slice(entry.offset, entry.size)]);
+    return assembleEntry(entry, stream, this.chunks(entry, signal));
   }
 
   private async *chunks(entry: TarEntry, signal: AbortSignal) {

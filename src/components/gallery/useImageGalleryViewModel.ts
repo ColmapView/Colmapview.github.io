@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { prioritizeFrustumTexture } from '../../hooks/useFrustumTexture';
-import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
+import { useMatchedImageIds } from '../../hooks/usePagedImageConnections';
 import { COLUMNS } from '../../theme';
 import { parseSafeIntegerString } from '../../utils/numberParsing';
 import { shouldHideChromeWithButtons } from '../layout/autoHideChromePolicy';
@@ -11,7 +11,6 @@ import { getGalleryMetricBorderColorScale } from './imageGalleryBorderColorViewM
 import {
   buildGalleryCameras,
   buildGalleryImages,
-  buildMatchedImageIds,
   getLastNavigationToImageId,
   type CameraFilter,
   type GalleryBorderColorMode,
@@ -84,6 +83,7 @@ export function useImageGalleryViewModel() {
   const {
     data: {
       reconstruction,
+      pagedSnapshot,
       dataset,
       showMatches,
       matchesDisplayMode,
@@ -175,12 +175,8 @@ export function useImageGalleryViewModel() {
     ));
   }, [setGalleryBorderColorMode, splatMetricVisualizationsAvailable]);
 
-  const pagedMatches = usePagedImageConnections(reconstruction, showMatches ? selectedImageId : null);
-  const connections = pagedMatches?.connections;
-  const loadingConnections = pagedMatches?.loading;
-  const matchedImageIds = useMemo(
-    () => buildMatchedImageIds(reconstruction, selectedImageId, showMatches, connections),
-    [reconstruction, selectedImageId, showMatches, connections]
+  const { matchedImageIds, loadingConnections } = useMatchedImageIds(
+    reconstruction, pagedSnapshot, selectedImageId, showMatches
   );
 
   const handleClick = useCallback((imageId: number) => {

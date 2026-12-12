@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   useCameraStore,
   useNotificationStore,
@@ -14,7 +14,8 @@ import { buildReconstruction } from '../../../test/builders';
 import type { ColmapManifest } from '../../../types/manifest';
 import { useSharePanelStoreFacade } from './useSharePanelStoreFacade';
 import { hubShareLinks } from '../../../features/colmapviewHub/hubShareLinks';
-import { getHubSourceKey, getPublicationSourceKey } from '../../../features/datasetPublishing/publicationSnapshot';
+import { capturePublicationInput, getHubSourceKey, getPublicationSourceKey } from '../../../features/datasetPublishing/publicationSnapshot';
+import { carryOverSplatState } from '../../../utils/splatFileSourcePolicy';
 
 const manifest: ColmapManifest = {
   version: 1,
@@ -96,6 +97,7 @@ const splatFiles = (splatFile: File, splatFileSources: SplatFileSource[]): Loade
 describe('Hub link for the Share panel', () => {
   // The stores and the Hub link registry are module singletons; leave them as the next test expects.
   afterEach(() => {
+    vi.unstubAllGlobals();
     hubShareLinks.set('huggingFace', null);
     hubShareLinks.set('googleDrive', null);
     useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
@@ -133,13 +135,71 @@ describe('Hub link for the Share panel', () => {
     expect(getPublicationSourceKey()).toBe(publicationKey);
   });
 
-  it('keeps a remote splat matched by its source id when its bytes arrive', () => {
-    const placeholder = new File([], 'remote.ply');
-    const remote = { id: 'r', path: 'remote.ply', url: 'https://example.test/a/remote.ply' };
-    useReconstructionStore.setState({ reconstruction: buildReconstruction(), sourceType: 'url', sourceUrl: 'https://example.test/a/', loadedFiles: splatFiles(placeholder, [remote]) });
+  it('keeps a remote Hub link through download and reload, but not unload', async () => {
+    vi.stubGlobal('fetch', async () => new Response('bytes'));
+    const remote = { id: 'r', path: 'tiles/remote.ply', url: 'https://example.test/a/tiles/remote.ply' };
+    const files = { imageFiles: new Map(), hasMasks: false, splatFileSources: [
+      { id: 'other', path: 'other/remote.ply', url: 'https://example.test/a/other/remote.ply' }, remote,
+    ] };
+    useReconstructionStore.setState({ reconstruction: buildReconstruction(), sourceType: 'url', sourceUrl: 'https://example.test/a/', loadedFiles: files });
+    const previousKey = getHubSourceKey();
+    const store = useReconstructionStore.getState();
+    const download = store.selectSplatSource(remote.id);
     const key = getHubSourceKey();
-    const downloaded = new File(['bytes'], 'remote.ply');
-    useReconstructionStore.setState({ loadedFiles: splatFiles(downloaded, [{ ...remote, file: downloaded }]) });
+    expect(key).not.toBe(previousKey);
+    expect(capturePublicationInput().activeSplatId).toBe(remote.id);
+    hubShareLinks.set('googleDrive', { url: 'https://hub.invalid/hub/HappyTree', source: { key, revision: 0 }, readyAt: 1 });
+    const { result } = renderHook(() => useSharePanelStoreFacade());
+
+    await act(async () => { await download; });
+    const loaded = useReconstructionStore.getState().loadedFiles;
+    expect(loaded?.splatFile?.size).toBe(5);
     expect(getHubSourceKey()).toBe(key);
+    expect(result.current.data.hubLink).toBe('https://hub.invalid/hub/HappyTree');
+
+    act(() => store.setLoadedFiles({ ...files, ...carryOverSplatState(loaded, {}) }));
+    expect(result.current.data.hubLink).toBe('https://hub.invalid/hub/HappyTree');
+    await act(() => store.selectSplatSource(''));
+    expect(result.current.data.hubLink).toBeNull();
+  });
+
+  it.each([200, 404])('withdraws the pending Hub match in the rejection notification (HTTP %i)', async status => {
+    vi.stubGlobal('fetch', async () => new Response('', { status }));
+    const remote = { id: 'r', path: 'remote.ply', url: 'https://example.test/a/remote.ply' };
+    useReconstructionStore.setState({ reconstruction: buildReconstruction(), loadedFiles: {
+      imageFiles: new Map(), hasMasks: false, camerasFile: new File(['c'], 'cameras.bin'), splatFileSources: [remote],
+    } });
+    const initialKey = getHubSourceKey();
+    let rejectedKey: string | undefined;
+    const unsubscribe = useReconstructionStore.subscribe((state, previous) => {
+      const file = state.loadedFiles?.splatFile;
+      // A renderer can drop an empty successful response before the download hands back control.
+      if (file?.size === 0) state.dropFailedSplat(file);
+      if (status === 200 ? previous.loadedFiles?.splatFile : state.urlError) rejectedKey = getHubSourceKey(state);
+    });
+    try {
+      const download = useReconstructionStore.getState().selectSplatSource(remote.id);
+      expect(getHubSourceKey()).not.toBe(initialKey);
+      await download;
+      expect(rejectedKey).toBe(initialKey);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps publishing the current file during a same-named tile download and after cancellation', async () => {
+    vi.stubGlobal('fetch', async () => new Response('bytes'));
+    const remote = { id: 'r', path: 'tiles/remote.ply', url: 'https://example.test/a/tiles/remote.ply' };
+    const local = new File(['local'], 'remote.ply');
+    useReconstructionStore.setState({ reconstruction: buildReconstruction(),
+      loadedFiles: splatFiles(local, [{ id: 'local', path: 'remote.ply', file: local }, remote]) });
+    const localKey = getHubSourceKey();
+    const store = useReconstructionStore.getState();
+    const download = store.selectSplatSource(remote.id);
+    expect(getHubSourceKey()).toBe(localKey);
+    expect(capturePublicationInput().activeSplatId).toBe('local');
+    store.cancelLoading();
+    await download;
+    expect(getHubSourceKey()).toBe(localKey);
   });
 });

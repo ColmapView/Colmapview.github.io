@@ -16,7 +16,7 @@ import {
 import { useCameraMatchesStoreFacade } from './useCameraMatchesStoreFacade';
 
 export function CameraMatches() {
-  const { reconstruction } = useCameraMatchesStoreFacade();
+  const { reconstruction, pagedSnapshot } = useCameraMatchesStoreFacade();
 
   const cameras = useCamerasNode();
   const selection = useSelectionNode();
@@ -34,7 +34,7 @@ export function CameraMatches() {
 
   const blinkPhaseRef = useRef(0);
 
-  const pagedConnections = usePagedImageConnections(reconstruction, showMatches ? selectedImageId : null)?.connections;
+  const pagedConnections = usePagedImageConnections(pagedSnapshot, showMatches ? selectedImageId : null)?.connections;
   const linePositions = useMemo(() => buildCameraMatchLinePositions({
     reconstruction,
     selectedImageId,

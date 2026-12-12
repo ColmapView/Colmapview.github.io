@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useDataset, type DatasetManager } from '../../dataset';
 import {
+  selectPagedSnapshot,
   useCameraStore,
   useDeletionStore,
   useImageMetricsStore,
@@ -14,9 +15,11 @@ import {
 import { shouldExposeSplatMetricVisualizations } from '../../utils/splatBackendPolicy';
 import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
 import type { Reconstruction } from '../../types/colmap';
+import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
 
 interface ImageGalleryDataFacade {
   reconstruction: Reconstruction | null;
+  pagedSnapshot: ReconstructionSnapshot | null;
   dataset: DatasetManager;
   showMatches: UIState['showMatches'];
   matchesDisplayMode: UIState['matchesDisplayMode'];
@@ -68,6 +71,7 @@ export interface ImageGalleryStoreFacade {
 
 export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const pagedSnapshot = useReconstructionStore(selectPagedSnapshot);
   const hasMetricCapableCamera = useMemo(
     () => reconstructionHasSplatMetricCapableCamera(reconstruction),
     [reconstruction]
@@ -124,6 +128,7 @@ export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
   return {
     data: {
       reconstruction,
+      pagedSnapshot,
       dataset,
       showMatches,
       matchesDisplayMode,

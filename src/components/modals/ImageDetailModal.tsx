@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useMemo } from 'react';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { selectPagedSnapshot } from '../../store';
 import { createPortal } from 'react-dom';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { HOTKEYS } from '../../config/hotkeys';
@@ -22,11 +22,7 @@ const CameraVideoPlayer = lazy(() => import('./CameraVideoPlayer'));
 
 export function ImageDetailModal() {
   const {
-    data: {
-      dataset,
-      reconstruction,
-      wasmReconstruction,
-    },
+    data,
     ui: {
       imageDetailId,
       closeImageDetail,
@@ -43,6 +39,8 @@ export function ImageDetailModal() {
       showModalControls,
     },
   } = useImageDetailStoreFacade();
+  const { dataset, reconstruction, wasmReconstruction } = data;
+  const pagedSnapshot = selectPagedSnapshot(data);
 
   const {
     cameraAllMarked,
@@ -111,6 +109,7 @@ export function ImageDetailModal() {
     verticalStackedLayout,
   } = useImageDetailModalData({
     reconstruction,
+    pagedSnapshot,
     imageDetailId,
     matchedImageId,
     showMatchesInModal,
@@ -119,9 +118,9 @@ export function ImageDetailModal() {
   });
 
   const observationStream = useMemo(() =>
-    image && isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged && wasmReconstruction.reconstruction === reconstruction
-      ? { source: wasmReconstruction, image, matchedImage, matchCount: currentMatchCount }
-      : undefined, [image, matchedImage, currentMatchCount, wasmReconstruction, reconstruction]);
+    image && pagedSnapshot
+      ? { source: pagedSnapshot, image, matchedImage, matchCount: currentMatchCount }
+      : undefined, [image, matchedImage, currentMatchCount, pagedSnapshot]);
 
   const videoSource = image ? dataset.getVideoSource(image.name) : undefined;
   const [videoRequested, setVideoRequested] = useResetKeyedState(videoSource && !isMatchViewMode ? videoSource.signal : undefined, false);

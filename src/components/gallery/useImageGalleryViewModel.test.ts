@@ -69,7 +69,7 @@ describe('useImageGalleryViewModel', () => {
     useUIStore.setState({ showMatches: true, gallerySortField: 'covisibleCount' });
     const gallery = renderHook(() => useImageGalleryViewModel());
     const modal = renderHook(() => useImageDetailModalData({
-      reconstruction, imageDetailId: 7, showMatchesInModal: true, matchedImageId: 12,
+      reconstruction, pagedSnapshot: source, imageDetailId: 7, showMatchesInModal: true, matchedImageId: 12,
       pendingDeletions: new Set([23]), lazyPoints2D: new Map(),
     }));
     act(() => gallery.result.current.handleRightClick(12));

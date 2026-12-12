@@ -15,6 +15,7 @@ import {
   type SelectionNodeActions,
 } from '../../nodes';
 import {
+  selectPagedSnapshot,
   useDeletionStore,
   useImageMetricsStore,
   useReconstructionStore,
@@ -28,12 +29,14 @@ import { useIsAlignmentMode } from '../../hooks/useAlignmentMode';
 import { shouldExposeSplatMetricVisualizations } from '../../utils/splatBackendPolicy';
 import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
 import type { Reconstruction } from '../../types/colmap';
+import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
 import type { FrustumPsnrMetricSource } from './cameraFrustumViewModel';
 
 const EMPTY_SPLAT_PSNR_BY_IMAGE: FrustumPsnrMetricSource = new Map();
 
 interface CameraFrustumsDataFacade {
   reconstruction: Reconstruction | null;
+  pagedSnapshot: ReconstructionSnapshot | null;
   dataset: DatasetManager;
   cameras: CamerasNode;
   selection: SelectionNode;
@@ -60,6 +63,7 @@ export interface CameraFrustumsStoreFacade {
 
 export function useCameraFrustumsStoreFacade(): CameraFrustumsStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const pagedSnapshot = useReconstructionStore(selectPagedSnapshot);
   const hasMetricCapableCamera = useMemo(
     () => reconstructionHasSplatMetricCapableCamera(reconstruction),
     [reconstruction]
@@ -99,6 +103,7 @@ export function useCameraFrustumsStoreFacade(): CameraFrustumsStoreFacade {
   return {
     data: {
       reconstruction,
+      pagedSnapshot,
       dataset,
       cameras,
       selection,
