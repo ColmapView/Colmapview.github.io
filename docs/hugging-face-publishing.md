@@ -22,15 +22,13 @@ The publication retains the snapshot captured when you selected Publish. Later e
 
 **Images → Source formats** is the default for ZIP uploads; Folder uploads always use it. Source photos keep their bytes. Video-backed views save the fixed matched frame as PNG, or JPEG at 95% quality for JPEG filenames. Playback and seeking leave these frames unchanged. See [video manifests](dataset-manifests.md#video-loading-playback-and-export).
 
-ZIP uploads also offer **Images → JPEG (85% quality)**. This creates lossy image copies at full resolution, removes source image metadata, and flattens transparency on white. The exporter updates image names and mask references without changing camera calibration, poses, or observations. A worker converts one image at a time; masks and splats retain their original bytes. JPEG, PNG, WebP, GIF, BMP, and TIFF sources are supported when the browser can decode them, up to 64 megapixels and 128 MiB per image. Unsupported files stop preparation rather than being silently omitted. Converted bytes, rather than the original image sizes, count toward the ZIP limit. Upload retries retain the same prepared archive and encoding choice.
+ZIP uploads also offer **Images → JPEG (85% quality)**. This creates lossy full-resolution copies without metadata and flattens transparency on white. Image names and mask references change together; calibration, poses, observations, masks and splats are preserved. JPEG, PNG, WebP, GIF, BMP, and TIFF sources are supported when the browser can decode them, up to 64 megapixels and 128 MiB per image. Unsupported files stop preparation. Converted bytes count toward the ZIP limit. Retry keeps the same archive.
 
-The preview is saved as **`colmapview-preview.png`** at the dataset root. Custom inputs may be up to 32 MiB and 64 megapixels. Previews are re-encoded as PNG without source image metadata and resized proportionally to at most 1600 pixels on the longest side. Reopening the form refreshes a screenshot; a custom image stays selected until replaced or another dataset is loaded. Uploads and retries retain the exact preview captured when you selected Publish. The README embeds its repository URL pinned to the data revision; private previews require repository access. WebGPU captures copy a freshly submitted splat frame before presentation clears its canvas, then render and composite the WebGL overlays.
+Custom previews may be up to 32 MiB and 64 megapixels. The preview you publish is saved as **`colmapview-preview.png`** without source metadata, at most 1600 pixels on its longest side. Retries keep that preview. The README embeds it at the published data revision; private repository previews require access.
 
 ### Dataset viewer settings
 
-Publishing writes **`colmapview.yaml` at the dataset root**, alongside the COLMAP files and metadata. It stores the saved camera view, display settings, and separate scene/splat alignment. The Hugging Face controls use the 🤗 emoji.
-
-All dataset loaders recognize `colmapview.yaml`: local folders, supported local or remote archives, and dataset URLs on any HTTP(S) host. Local folders and archives use the settings file closest to the project root, including archives wrapped in a top-level directory. Settings are applied after the dataset loads so camera resets do not overwrite them.
+**`colmapview.yaml` at the dataset root** saves the camera view, display settings and separate scene and splat alignment. Local folders and archives use the settings file closest to the project root, including archives wrapped in a top-level directory.
 
 For URLs, ColmapView checks the dataset directory, or beside a direct splat/archive file. Embedded archive settings take priority over a sidecar beside the archive. Hugging Face repository and revision-tree URLs are normalized automatically; their search also checks ancestors through the repository root on the same revision. Settings found in an ancestor apply only display settings (no camera view, alignment, active splat, or selected image), because they may describe a different project in the same repository; the exception is an ancestor file that saves the opened splat file as its active splat. Absent, unavailable, invalid, or oversized optional settings are skipped without preventing dataset loading. Within a readable settings file, an invalid or outdated display value is dropped on its own; a malformed structure, camera view, or transform rejects the file so splats are never shown misaligned. Settings files are limited to 256 KiB.
 
@@ -59,7 +57,7 @@ The dataset card sets `viewer: false`, so Hugging Face does not convert `images/
 - Local COLMAP files, supported archives, and HTTP(S) source assets readable by the browser. Hugging Face revisions are pinned before copying, and authorized private sources use the existing read session. S3 sources use the connected bucket session. All three destinations share this source preparation.
 - Current applied model edits, COLMAP observations and tracks, and optional rigs and frames. The pending scene transform is baked into the published COLMAP files once.
 - Original image, mask, and splat bytes. Image metadata, including any embedded location information, is retained. Original splat alignment is stored separately in the viewer state.
-- **No ColmapView size cap for PLY/splat files.** Local files are passed directly to the Hub SDK for incremental hashing and native Blob uploads. Remote splats are downloaded into browser-managed Blob storage before upload. Large splats get their own batch. Images, masks and other copied files retain a **128 MiB per-file limit**; the exported COLMAP files have none and get their own batch when large, and batches target **128 MiB**, with at most 49 data files plus a small batch receipt per commit. Remote files with unknown sizes are batched by their downloaded size; a remote splat of unknown size gets its own batch. Remote downloads time out only after 15 minutes without progress.
+- **Folder uploads:** ColmapView imposes no per-file size cap on splats or exported COLMAP files. Images, masks and other copied files have a **128 MiB per-file limit**. Allow enough browser storage to download remote splats before upload.
 - SOG bundles are published and reopened like other splats. ColmapView does not convert splats; to publish a smaller SOG, convert beforehand with `npx @playcanvas/splat-transform scene.ply scene.sog`.
 - Actual capacity still depends on browser memory/disk, the connection, and [Hugging Face storage limits](https://huggingface.co/docs/hub/storage-limits), including the account quota and Hub's 500 GB single-file ceiling. Removing the upload cap does not change the viewer's GPU/memory requirements.
 - Fewer than 100,000 files and fewer than 10,000 direct entries in any output folder. Browser export still requires enough memory for the model and current batch.
@@ -179,32 +177,17 @@ colmapview-upload.json
 README.md
 ```
 
-The final data revision **D** includes COLMAP files, original assets, the preview image, and bounded, validated viewer settings in `colmapview.yaml`. A later metadata revision **M** adds the dataset card, inventory, and manifest. That manifest points to D and uses the same YAML document; the copied viewer link points to the dataset page, which follows the latest revision. The README embeds the preview image pinned to D and links the viewer to the dataset page, avoiding a reference to its own unknown commit ID.
-
-The viewer-state document restores display settings, the camera view, and separate scene/splat transforms. Explicit URL settings override document defaults. Earlier publications referencing `colmapview-state.json` remain readable. Manifests without `viewerStatePath` discover optional YAML settings at their dataset base URL. Tokens and source credentials never enter the package.
-
-Saved splat paths resolve relative to the folder containing `colmapview.yaml`, including a downloaded project inside an enclosing folder or archive. Desktop viewers restore explicitly saved selections regardless of size; touch devices retain the large-file prompt and saved alignment. Ordinary discovery without a saved selection retains its download budget. Starting a local load cancels pending URL settings. Image and mask requests encode literal filename characters, and published manifests map original image names to their uploaded paths.
-
-`src/features/huggingface/` owns public configuration, tab-local access tokens, PKCE sign-in and the lazy `@huggingface/hub` adapter. Provider requests go directly from the browser; no credential service is used. `src/features/datasetPublishing/` owns snapshot preparation, metadata, upload lifecycle, recovery and anonymous verification. The controller outlives its dialog; large blobs stay out of React/Zustand UI state. Unique operation markers, expected parents and atomic batch receipts distinguish a recovered upload from unrelated repository changes.
-
-The initial upload adapter explicitly selects the SDK's LFS/basic and multipart transports (`useXet: false`). Browser tests verify both direct binary uploads and multipart completion with content hashes and part receipts. Native Xet transport remains outside the validated initial path.
+This layout is for **Folder** uploads. Use `colmapview.json` to reopen the exact published revision instead of following the latest folder contents. Keep saved splat paths relative to `colmapview.yaml` when moving a project. Older `colmapview-state.json` publications remain readable. Tokens and source credentials never enter the package.
 
 ## Automated checks
 
-The publication tests cover anonymous reopening through the shared link (which the README also uses) and manual entry of the pinned manifest directory. Dataset-settings checks cover local folders, local archives, remote manifests, and remote archives on a host other than Hugging Face. Unit tests cover camera and splat transforms, URL precedence, legacy JSON compatibility, invalid settings, preview replacement and cancellation, source changes, and conflict recovery.
+After [browser setup](../CONTRIBUTING.md#browser-workflows), run the local publishing checks without credentials or real repositories:
 
-The browser fixture includes an 11 MiB original image to exercise worker hashing, LFS binary upload, and multipart completion. This is functional coverage, not a representative peak-memory benchmark; that measurement remains part of rollout testing.
-
-```powershell
-npm run lint
-npm run test:run
-npm run build
+```sh
 npx playwright test e2e/dataset-viewer-settings.spec.ts e2e/hugging-face-publish.spec.ts --project=chromium --project=firefox --workers=1
 ```
 
-Playwright always starts its own test server on port 5187 (override with `COLMAP_WEBVIEW_E2E_PORT`) and never reuses an existing one, so a developer's `npm run dev` server with different feature settings cannot be picked up by mistake. The mock browser fixture intercepts Hugging Face requests and receives binary uploads on a temporary loopback endpoint; it uses fake OAuth credentials and creates no real repositories. It also verifies that metadata retries preserve committed assets and that declining consent preserves the loaded dataset. Live service validation is recorded separately above.
-
-For the original design and rollout gates, see the historical [implementation plan](hugging-face-dataset-sharing-plan.md). Current implementation and automated coverage are described above; use the dated live record for the narrower production checks already completed. Remaining live validation includes the browser-only GitHub callback/consent matrix, anonymous public and README reopening, representative large-file failure recovery and memory measurements, and browser/device coverage beyond the recorded Chrome checks. A passing custom private-ZIP test does not complete those other host and transport qualifications.
+These checks do not replace [live acceptance](#live-acceptance-before-enabling-publication).
 
 ## Earlier live evidence
 

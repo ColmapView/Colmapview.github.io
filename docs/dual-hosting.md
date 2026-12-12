@@ -131,7 +131,7 @@ npx playwright install chromium
 npm run test:deployment
 ```
 
-This runs configuration/workflow-contract tests, TypeScript checks, three production builds and Chromium smoke tests. It uses synthetic public Google identifiers and mocks only Drive metadata/media; it requires no credentials or provider internet. Browser requests to the real HTTPS GitHub/custom/Pages origins are mapped to a local static HTTP server, preserving `window.location.origin`. Tests cover policy navigation at `/latest/` and `/`, native COLMAP parsing/rendering, public Drive ZIP/TAR/TAR.gz loading without OAuth, the custom-root native libarchive worker/WASM paths, and disabled Drive SDK/API access through pasted URLs and direct shared links on GitHub/Pages. The custom artifact is also tested when served at GitHub and Pages origins. Reports and builds stay under ignored `.tmp/deployment-smoke/`.
+This checks all three production profiles in Chromium using local fixtures. No provider credentials or live Google connection are needed. Reports and builds stay under ignored `.tmp/deployment-smoke/`.
 
 For an individual prepared profile, use `npm run build:deployment -- github --base=/latest/ --out=.tmp/deployment/github`, or `custom --out=.tmp/deployment/custom` with the production-prefixed configuration set. Add `--fixture` to use only synthetic configuration. `DEPLOYMENT_SMOKE_ROOT` and `DEPLOYMENT_SMOKE_PROFILES` select prepared artifacts for `npm run test:deployment:browser`. A local dirty worktree's SHA identifies its base commit; only a clean immutable CI checkout establishes a release commit.
 

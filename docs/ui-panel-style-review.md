@@ -18,19 +18,6 @@ Reviewed September 6, 2026. Refined to use the user-preferred Load Dataset panel
 | Mobile gallery drawer | Use the secondary background and fine edge divider without the old heavy shadow. Keep square viewport edges and full-height layout. |
 | Startup format info | Use the shared surface instead of a separate elevated background and shadow. |
 
-## Maintenance
-
-Use `floatingPanelStyles.surface` for floating cards and `floatingPanelStyles.dialog`
-for dialog shells, including startup. Both use the same secondary background, large
-corner radius, subtle border, and no drop shadow. Titles use semibold weight;
-compact panels retain 14px type and 16px insets so controls stay usable. Use `modalStyles.popupHeader`, `toolHeaderTitle`, and
-`toolHeaderClose` for dialog chrome; draggable windows use `toolHeader`.
-Use `controlPanelStyles` for toolbar popovers. Avoid adding local header backgrounds,
-dividers, arbitrary title sizes, or fixed minimum widths to individual dialogs.
-
-Preserve distinct spacing for dense menus, confirmation strips, and full work surfaces.
-Primary actions keep their existing emphasis; destructive actions retain their warning colors.
-
 ## Coverage follow-up
 
 Checked all families in `src/components/ui/popupLayerInventory.ts`, plus the splat
@@ -61,7 +48,7 @@ combined classes, plus the actual status-bar divider.
 ## Guide-based refinement
 
 Compared startup, URL loading, Settings, Export, and supporting feedback against
-`design-system.md`. Export section labels now use the shared compact section-label
+the design guide in use at the time. Export section labels now use the shared compact section-label
 recipe and spacing ladder. Global loading and export progress share a rounded track
 and semantic accent fill; loading text uses the standard small text hierarchy.
 Export progress exposes its value to assistive technology. Startup action guidance

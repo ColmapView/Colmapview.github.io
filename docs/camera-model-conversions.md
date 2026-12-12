@@ -242,39 +242,6 @@ omega ≈ sqrt(3 × k1)
 ```
 - Only valid when k1 > 0 and k2 ≈ 0
 
-## Usage in Code
+## Choosing a conversion
 
-```typescript
-import {
-  convertCameraModel,
-  canConvertModel,
-  validateConversion
-} from './utils/cameraModelConversions';
-
-// Check if conversion is possible
-const compatibility = canConvertModel(CameraModelId.OPENCV, CameraModelId.RADIAL);
-// Returns: 'exact' | 'approximate' | 'incompatible'
-
-// Perform conversion
-const result = convertCameraModel(camera, CameraModelId.RADIAL);
-if (result.type === 'exact') {
-  // Use result.params directly
-} else if (result.type === 'approximate') {
-  // result.params available, but check result.maxError
-} else {
-  // result.reason explains why conversion failed
-}
-
-// Validate accuracy via reprojection
-const validation = validateConversion(srcCamera, dstCamera);
-console.log(`Max reprojection error: ${validation.maxError} pixels`);
-```
-
-## Best Practices
-
-1. **Prefer exact conversions** when possible
-2. **Avoid cross-family conversions** (perspective ↔ fisheye)
-3. **Validate approximate conversions** using reprojection error
-4. **Never assume OPENCV ↔ FULL_OPENCV** are interchangeable
-5. **Check parameter thresholds** before reduction conversions
-6. **Be aware of index remapping** when converting fisheye models
+Open **Settings → Tools → Convert Camera Model**. Prefer an exact conversion within the same family. Check the parameter thresholds before reducing a model and compare reprojection errors before relying on an approximation.

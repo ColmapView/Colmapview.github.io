@@ -38,23 +38,13 @@ provider-denial login handling still works.
 
 ## Viewer behavior
 
-1. Validate, then read through the existing provider-aware transport. Hints alone
-   never open login popups or block successful anonymous reads.
-2. On a matching 401/403 denial, explain the requirement and offer the existing
-   Hugging Face connection dialog. Preserve the provider's distinction between an
-   expired connection and denied gated access.
-3. Sign in, accept terms or request access at Hugging Face if needed, then choose
-   **Retry loading**. Failed required model reads preserve the current scene.
+A hint alone never opens a login popup or blocks anonymous access. If a matching
+repository refuses a model, geometry, settings or companion archive request
+(401/403), sign in, accept terms or request access at Hugging Face as needed,
+then choose **Retry loading**. Failed model reads leave the current scene open.
 
-Cancellation remains cancellation. Missing files, network errors and unrelated
-repositories are not reclassified using hints. Bare URLs and undeclared gates
-retain provider-based detection. A stale hint cannot block a successful read.
-
-Hints explain manifest-loader reads for models, selected geometry, settings and
-companion archives. Lazy photos and videos retain the existing provider-aware
-transport and denial detection. A successful model read does not establish access
-to every medium. An access declaration does not discover photo directories or
-supply missing media mappings; declare checked image paths separately.
+Opening a model does not establish access to every photo or video. Declare
+checked media paths separately; access hints do not supply missing mappings.
 
 Credentials stay in tab memory and go directly to recognized provider endpoints,
 never to the Hub Worker. Never put credentials in any manifest field or URL.
@@ -82,6 +72,4 @@ See [the manifest standard](dataset-manifests.md) for photo/mask paths and exact
 video-frame bindings. No photo mapping or source-byte check is implied by a hint.
 
 When permissions change, update the source review and generate new immutable
-manifest assets. Retain old assets and stable short-link identities. Regression
-checks cover schema rejection, stale hints, scoped denials, expiry, cancellation,
-and the separate Hub publication boundary.
+manifest assets. Retain old assets and stable short-link identities.

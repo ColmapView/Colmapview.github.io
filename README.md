@@ -63,7 +63,7 @@ The toolbar's **Align** button holds everything that works out *where the scene 
 - **Keyboard Shortcuts** - Full hotkey support for all major actions, listed in the in-app Help panel.
 
 ### Performance
-- **Large point clouds** - For inputs with 100,000 or more points, ColmapView uses a separate rendering worker when available. It first displays a preview of up to 32,768 rows on desktop (fewer on mobile), then replaces it with the exact filtered result in source order. Smaller scenes and strongly filtered results can appear directly without a separate preview. The preview shows the selected displayed points; point thinning still applies. This affects display only, not dataset exports.
+- **Large point clouds** - At 100,000 points or more, you may see a preview of up to 32,768 points on desktop (fewer on mobile) before the full filtered scene appears. Thinning and selection apply to the displayed points. The preview does not limit exports.
 - **WASM Acceleration** - Memory-efficient parsing for large reconstructions (1M+ points).
 - **Lazy Loading** - 2D points loaded on-demand to handle 1.9GB+ images.bin files.
 - **GPU Instancing** - Efficient rendering of thousands of cameras.
@@ -83,7 +83,19 @@ For scenes with separate model, photo, mask or XYZ cloud folders, use an [explic
 
 For gated or private sources, see [manifest access requirements](docs/manifest-access.md) and the [gated-scene template](docs/examples/gated-scene.manifest.json).
 
-Subfolders are scanned automatically (`sparse/0/`, `sparse/`, or any subfolder). A ZIP archive works in place of a folder, and a folder of images alone loads as a gallery with no reconstruction.
+Subfolders are scanned automatically (`sparse/0/`, `sparse/`, or any subfolder). A folder of images alone loads as a gallery. For other formats, including NeRF, OpenMVG and LLFF, see [camera datasets and export options](docs/camera-dataset-imports.md).
+
+### Archives
+
+Drop an archive instead of a folder, or paste its URL. For large scenes, prefer ZIP or uncompressed TAR: the viewer reads photos on demand and can open archives larger than 2 GiB, with a 2 GiB limit per extracted file. Preview images are limited to 64 megapixels; previews do not replace the originals used for export or image comparisons.
+
+For remote ZIP or TAR files of known size (32 MiB or more), enable HTTP byte ranges and expose `Content-Range` through CORS to avoid a full download. Without usable ranges, allow enough temporary browser storage for the download. Gzip TAR also needs space for the decompressed archive. In-memory downloads and compatibility formats such as 7z, xz and bzip2 TAR are limited to 2 GiB. [Google Drive](docs/google-drive-loading.md) accepts ZIP and TAR only, including compressed TAR.
+
+### Gaussian splats and image comparisons
+
+Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. If the GPU cannot handle the cloud, try a smaller file or the Spark compatibility renderer (`?splatBackend=spark`); remove the override to return to automatic selection. PlayCanvas SOG always uses Spark. Phones and tablets limit SOG files to 50 MB and 3 million splats; the count is checked after download.
+
+PSNR and SSIM require WebGPU, a PLY or SPZ splat, and matching undistorted `SIMPLE_PINHOLE` or `PINHOLE` photos. Other cameras are skipped. Check the photo dimensions and alignment if scores are missing or unexpectedly low. PSNR assumes a black render background, which can differ from the training background.
 
 ## Interface Tour
 
@@ -104,7 +116,7 @@ The matches and selection-highlight buttons appear only while cameras are shown.
 
 **Gallery** - the divider between the viewport and the gallery is draggable to resize it, and carries a chevron handle that collapses the gallery and brings it back. The toolbar's gallery button does the same from the far side.
 
-**Background** - a fresh session opens on a dark viewport that matches the interface surface. `B` toggles between white and black; a saved profile keeps whatever background it had.
+**Appearance** - choose Dark (default), Light or System in Settings. The theme stays on this device and does not change the scene or shared links. A fresh viewport starts dark; `B` toggles between white and black. A saved profile keeps its own background.
 
 ## Controls
 
@@ -175,7 +187,9 @@ ColmapView supports all 18 COLMAP camera models (ids 0-17), with real-time undis
 Notes:
 
 - Models 11-16 (RAD_TAN_THIN_PRISM_FISHEYE, SIMPLE_DIVISION, DIVISION, SIMPLE_FISHEYE, FISHEYE, EUCM) render image previews in cropped mode.
-- EQUIRECTANGULAR (id 17) is a spherical (360°) model with no planar undistortion. These cameras render as lat/long grid spheres; selecting one shows its panorama as a photosphere. With `U` on, the view steps inside the sphere at the capture center and shows the photo through a viewport-centered circle, with the live reconstruction around it — hover the circle to fade the photo, scroll inside it to zoom, and scroll outward with the pointer outside it to leave.
+- EQUIRECTANGULAR (id 17) uses a 2:1 panorama, not planar undistortion. Other aspect ratios stretch to fit. Select a grid sphere to see its panorama. Press `U` to step inside at the capture center and compare the photo in the center circle with the reconstruction around it. Hover the circle to fade the photo, scroll inside it to zoom, and scroll outward with the pointer outside it to leave.
+
+See [camera model conversions](docs/camera-model-conversions.md) before changing calibration models.
 
 ## Development
 
@@ -186,7 +200,7 @@ npm ci
 npm run dev
 ```
 
-Use `npm run check:code` for lint and all TypeScript checks while editing, and `npm run check` for the full unit suite and production build. `npm run test:e2e` runs serial Chromium browser checks; `npm run test:deployment` checks hosted build profiles. The [contributor guide](CONTRIBUTING.md) covers focused tests, browser setup and troubleshooting. See [architecture and module ownership](docs/architecture.md), the [design system](docs/design-system.md), and [dual-host deployment](docs/dual-hosting.md). Dated plans and audit notes record their original scope and are not current deployment instructions.
+See the [contributor guide](CONTRIBUTING.md) for tests, browser setup and troubleshooting, and [dual-host deployment](docs/dual-hosting.md) for releases.
 
 ## Links
 

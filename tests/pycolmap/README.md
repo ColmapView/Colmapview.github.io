@@ -49,15 +49,5 @@ also be checked without regenerating them.
 If bicycle input and generated fixtures are absent, only the bicycle cases skip.
 The synthetic camera-dataset checks still run.
 
-## Why vite-node
-
-The generators use the repository's Vite resolution for production TypeScript
-imports. Pure filtering imports its `utils/filterReconstruction` owner directly,
-without loading store actions just to reach a re-export.
-
-The always-running [edit/export integrity tests](../../src/store/actions/editExportIntegrity.test.ts)
-call the actual transform and deletion actions for service snapshots and the
-legacy WASM compatibility path using a small generated binary fixture. The
-[reconstruction-worker browser tests](../../e2e/reconstruction-worker.spec.ts)
-exercise the real worker transport. These cover action wiring separately from
-the optional Python writer fixtures.
+For editor behavior, see the [edit/export integrity tests](../../src/store/actions/editExportIntegrity.test.ts)
+and [reconstruction-worker browser tests](../../e2e/reconstruction-worker.spec.ts).

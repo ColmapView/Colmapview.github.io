@@ -106,29 +106,16 @@ size must match validated HTTP range responses. Hosts need CORS and exposed
 Optional `playbackRate` scales only the playback clock (0.0625–120, default 1).
 Declare it from publisher evidence, never by guessing from the filename or frame
 count. DanceNet3D declares 30 fps capture but encodes each sample at 1 fps, so its
-binding uses 30: source timestamp 240 becomes playback time 8 seconds. The player
-remuxes the cached encoded pictures with scaled timestamps, without decoding or
-re-encoding pixels. Matching stills, geometry and exports keep source time 240.
+binding uses 30: source timestamp 240 becomes playback time 8 seconds.
+Matching stills, geometry and exports keep source time 240.
 
-Frames are requested asynchronously through the existing gallery, camera-plane,
-detail and export image access. Concurrent requests for one registered image
-coalesce. A selected camera takes priority over queued background work. The
-64 MiB frame cache evicts older PNG files; moving away cancels unneeded work.
-Small thumbnails of the matching frames are kept separately for the open dataset.
-Returning to the gallery reuses them after full-resolution frame eviction.
-Scrolling pauses new loads while keeping cached thumbnails visible; loading a
-different dataset clears them.
-Each read releases its demuxer, compressed cache and decoder, and replacing or
-clearing the scene aborts pending reads and clears retained frames.
-
-Native WebCodecs decoding is preferred. An on-demand, same-origin single-thread
-FFmpeg.wasm Worker handles codecs such as H.265 when native decoding is unavailable;
-its core is downloaded only when needed (about 10 MiB compressed, 31 MiB decoded).
-It receives a bounded
-encoded keyframe group rather than a URL and terminates after the frame is read.
-All decoded frames are limited to 16 million pixels. Software frame extraction
-limits each keyframe group to 512 packets and 64 MiB of encoded data. Errors leave
-the model usable and report that frame's failure.
+The selected camera's frame loads first. Gallery thumbnails remain available
+after older full-resolution frames leave the 64 MiB cache. Switching datasets
+clears both. Frames are limited to 16 million pixels. If the browser cannot
+decode a codec such as H.265, the viewer downloads FFmpeg on demand (about
+10 MiB compressed, 31 MiB decoded). Software extraction allows up to 512 packets
+and 64 MiB of encoded data per keyframe group. A failed frame leaves the model
+usable.
 
 Image export includes the fixed matched frame for each registered view, its
 calibration and pose, and the reconstruction's COLMAP points when available.
@@ -145,45 +132,23 @@ bytes; source compression artifacts remain, and optional color LUTs are not appl
 ### Individual camera playback
 
 Open a camera's image details and choose **Video**. The selected recording is
-downloaded once, with progress and exact byte-size validation, before playback
-starts at its matched source frame. Its image placement and footer height stay
-unchanged. A translucent play/pause, seek and return-to-matched-frame bar floats
-over the image's bottom edge, using the viewer's existing icon and slider styles.
-Time appears on hover and through accessible slider text. The matched still
-stays visible during preparation.
+downloaded before playback starts at its matched frame. The still stays visible
+while you wait. Use the bottom bar to play, pause, seek or return to the matched
+frame. Hover over the slider to see the time. Seeking reuses the downloaded file.
 
-The browser plays the cached file directly. Pause, resume and seeking reuse that
-file without new source requests or frame-by-frame software extraction. If the
-browser cannot play the source codec, one on-demand FFmpeg worker converts the
-selected clip to a cached H.264 MP4 with a maximum display edge of 1280 pixels.
-The worker terminates before playback begins. It receives bytes, never source
-URLs or credentials. Cached input and converted output each have a 256 MiB limit;
-decoder and conversion working memory are additional. Required original/metric
-reads can interrupt compatibility conversion and remain independent of ordinary
-cached playback. Retry restarts interrupted preparation.
+Playback is limited to **256 MiB per file**. Larger recordings can still supply
+matched stills through byte ranges without a full download. For unsupported
+codecs, the viewer converts the clip locally to H.264 MP4 at up to 1280 pixels
+on its longest edge. The same size limit applies to that copy. If image or
+metric requests interrupt conversion, choose **Retry**.
 
-A source larger than 256 MiB can still provide matched stills through bounded
-ranges. Its disabled Video control explains the playback limit. No whole-recording
-download starts, and the cache limits stay unchanged.
-
-Video mode stays active when Previous/Next selects another camera with a recording.
-Its cache holds the current recording and, when they fit, the next and previous
-recordings. Full downloads run one at a time; selecting a downloading neighbor
-reuses its request, and a different selection interrupts background work. Neighbor
-prefetch downloads bytes without decoding or transcoding. Successfully prepared
-playback copies are retained too, so returning to a nearby camera avoids repeated
-conversion. Identical recording URLs, sizes, dimensions and rates share one entry
-even when their matched timestamps differ.
-
-The window reserves room for source and prepared copies within 512 MiB total;
-each file still has a 256 MiB limit. Large recordings use temporary browser storage
-when available, otherwise bounded Blobs in memory. Entries outside the window are
-evicted after their player releases them. Returning to the matched still, closing
-the detail or disposing the scene cancels work and clears the window. A hidden tab
-pauses playback without automatically resuming and pauses neighbor downloads while
-retaining completed entries. No videos go to IndexedDB, Cache Storage or the Hub.
-Browser HTTP caching remains browser-managed; decoder/conversion working memory
-is additional to the file cache budget.
+Previous/Next stays in video mode for cameras with a recording. The viewer may
+also download neighboring recordings, keeping source and converted files within
+512 MiB total in temporary browser storage or memory. Decoding and conversion
+need additional memory. Hiding the tab pauses playback and background downloads;
+resume playback manually. Returning to the still, closing details or changing
+scenes clears the playback cache. Videos are not sent to the Hub; normal browser
+HTTP caching may still apply.
 
 Gallery thumbnails, camera planes and 3D geometry stay at the registered
 reconstruction time. Static masks, keypoints and match lines

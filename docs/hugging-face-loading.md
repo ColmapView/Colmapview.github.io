@@ -10,21 +10,15 @@ Ungated public dataset links work without signing in. To open a private or gated
 
 For example: `https://huggingface.co/datasets/you/private-scene`, a `/tree/main/project` folder, or a `/blob/main/scene.zip` archive. Pinned revisions and encoded branch names are preserved. A private manifest can reference files in the same repo at a different pinned revision.
 
-The signed-in session applies to discovery, reconstruction files, ZIP/TAR and other supported archives, saved viewer settings, images, masks, and splat files. Images and masks still load lazily. Tokens stay in the tab's memory and are sent only in request headers to the exact Hugging Face dataset read endpoints. They are absent from viewer links, manifests, logs, and persisted viewer state. Authenticated downloads bypass the browser's HTTP cache; downloaded viewer assets use the existing in-memory caches. Hub storage redirects use their signed download URLs, with the browser removing the OAuth authorization header on a different origin.
+Your connection covers model files, archives, viewer settings, splats and on-demand images and masks. Public reads stay anonymous. A failed access check leaves your current dataset open.
 
-Public reads remain anonymous, including checks for optional files a public repo does not have. After a successful authenticated read, subsequent files from that repo use the current session directly. Disconnecting, reconnecting, or token expiry invalidates that routing hint. A failed repository access check leaves the current dataset and caches intact.
-
-Shared links to private datasets require each recipient to connect an account that can read the repository. Loading and publishing reuse the current tab connection when its scopes permit. Tokens and the repository username stay in memory; reconnect after reload or expiry. No user credential or account record is stored in the Worker.
+Each recipient of a private link needs an account with repository access. Loading and publishing can reuse the current tab's connection until reload or expiry. Tokens go only to Hugging Face and are never included in viewer links, manifests, logs or saved settings.
 
 If a private shared link opens without a usable connection, the viewer offers sign-in after the access check fails. Connect the account, then use the dialog's retry action to open the same link with its view and settings. Retry keeps browser-only sign-in in the current tab.
 
 ## Viewer setup
 
-The custom host and GitHub builds use a public OAuth client with PKCE. Register the browser callback described below. No confidential client, Worker credential or server callback is needed; see [browser connections](account-sessions.md#deployment-and-rollback).
-
-### Browser-only setup
-
-Use the existing public OAuth app and static `hf-callback.html` callback described in [publishing setup](hugging-face-publishing.md). Add **`read-repos`** to the OAuth app's allowed scopes. Existing users must sign in again to grant that additional permission. No client secret or download relay is needed. See the [official OAuth scope documentation](https://huggingface.co/docs/hub/oauth).
+Use the public OAuth client and host-specific browser callback in [publishing setup](hugging-face-publishing.md#register-a-public-oauth-application). Add **`read-repos`** to the allowed scopes. Existing users must sign in again to grant that permission. No client secret, server callback or download relay is needed. See [browser connections](account-sessions.md#deployment-and-rollback) and the [official OAuth scope documentation](https://huggingface.co/docs/hub/oauth).
 
 To enable private viewing while leaving publishing disabled, put these public settings in the ignored `.env.local` file:
 

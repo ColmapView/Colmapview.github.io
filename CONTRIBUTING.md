@@ -13,7 +13,7 @@ npm run dev
 
 Open `http://localhost:5173`. Run commands from this repository's root. The viewer works with the built-in sample and committed WASM assets; provider credentials and a WASM toolchain are optional.
 
-The app uses Vite, React, TypeScript, Three.js and Zustand. Start with the [architecture guide](docs/architecture.md) for module ownership, [design system](docs/design-system.md) for UI work, or [dataset manifests](docs/dataset-manifests.md) for loading behavior. Keep scratch work and generated reports under ignored `.tmp/`.
+For custom scenes, see [dataset manifests](docs/dataset-manifests.md) and [camera dataset formats](docs/camera-dataset-imports.md).
 
 ## Get feedback while editing
 
@@ -26,7 +26,7 @@ The app uses Vite, React, TypeScript, Three.js and Zustand. Start with the [arch
 | `npm run check` | Code checks, WASM integrity, unit and performance budget tests, and production build; the same core check as CI |
 | `npm run test:deployment:config` | Hosting configuration, artifact policy and offline release recovery tests |
 
-Run a focused command while editing, then `npm run check` before handoff. Type checking happens before the full unit suite so type errors surface early. `npm run build` also checks types when run independently. For coverage, use `npm run test:coverage`.
+For coverage, use `npm run test:coverage`. To compare production builds, follow the [performance measurement procedure](docs/performance-results.md#reproduce).
 
 ## Browser workflows
 
@@ -58,6 +58,15 @@ $env:COLMAP_WEBVIEW_WEBGPU_CHANNEL = 'chrome'
 $env:COLMAP_WEBVIEW_REQUIRE_WEBGPU = '1'
 npx playwright test --project=chromium-webgpu-hardware --headed --workers=1 e2e/webgpu-render.spec.ts
 ```
+
+For the optional large-cloud check, use installed Chrome as above and set `COLMAP_WEBVIEW_BICYCLE_DATASET` to the bicycle scene directory containing `sparse/0/`, `images/` and `output/splat_30000.ply`:
+
+```powershell
+$env:COLMAP_WEBVIEW_BICYCLE_DATASET = (Resolve-Path '../360_v2/bicycle').Path
+npx playwright test --project=chromium-webgpu-bicycle --workers=1 e2e/webgpu-bicycle.spec.ts
+```
+
+For camera rendering issues, compare `U` off and on with a known photo on the affected GPU. Check straight edges in cropped and full-frame modes where available. For a 2:1 panorama, compare the horizon and recognizable landmarks with the point cloud at the capture center. Include the camera model, browser, GPU, screenshots and any WebGL warnings in the report.
 
 ## Optional tools and troubleshooting
 

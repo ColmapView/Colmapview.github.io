@@ -30,7 +30,7 @@ Keep browser-only authentication as the minimum rollback baseline. Rolling back 
 
 ## Validation
 
-Focused tests exercise direct browser token use, PKCE callback checks, expiry, cancellation, bucket signing and credential-free snapshots. Drive launch tests preserve the selected file through sign-in. Compiled browser checks verify no server-auth traffic and reconnection after reload. Worker tests reject old credential endpoints without reading their bodies or opening old storage. Fixture checks do not establish production provider configuration; real-provider validation must be recorded for the released revision.
+For real-provider checks on a released build, see the [live provider checklist](dual-hosting.md#optional-live-provider-checklist).
 
 ### Live checks — 2026-10-20
 
