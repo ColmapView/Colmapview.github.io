@@ -213,7 +213,9 @@ test('large local points draw before the render worker starts, refine, recolor i
   const full = await scene3d.canvas.screenshot({ path: testInfo.outputPath('point-cloud-ready.png') });
   expect((await pointPixels(page, full)).green).toBeGreaterThan(5_000);
 
-  await viewerControls.getButtonByTooltip('Point Cloud').press('ArrowDown');
+  // Rendering and capturing the first two frames can outlast the toolbar's idle timer.
+  await page.keyboard.press('Tab');
+  await viewerControls.getButtonByTooltip('Point Cloud').hover();
   await page.getByRole('combobox', { name: 'Mode', exact: true }).selectOption('error');
   const pixels = async () => pointPixels(page, await scene3d.canvas.screenshot());
   await expect.poll(async () => {
