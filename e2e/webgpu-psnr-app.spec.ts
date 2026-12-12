@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { deflateSync } from 'node:zlib';
 import { rgbToSHDC, saveSPZ } from 'gs-toolbox';
 import { test, expect } from './fixtures/test-fixtures';
+import { setPointCloudMode } from './fixtures/splat-probe';
 import { loadTestDataset, type TestDatasetFileEntry } from './fixtures/load-test-data';
 
 type CameraDisplayMode = 'frustum' | 'arrow' | 'imageplane';
@@ -613,25 +614,6 @@ async function waitForWebGpuSplatCanvasVisible(page: Page): Promise<void> {
   }, { timeout: 30_000 }).toBe('1');
 }
 
-async function switchPointCloudToSplats(page: Page): Promise<void> {
-  // Wake controls that can auto-hide while a GPU fixture is initializing.
-  await page.keyboard.press('Tab');
-  const pointCloudButton = page.locator('button[aria-label^="Point Cloud:"]').first();
-  await expect(pointCloudButton).toBeVisible({ timeout: 10_000 });
-
-  for (let attempt = 0; attempt < 7; attempt += 1) {
-    const label = await pointCloudButton.getAttribute('aria-label');
-    if (label === 'Point Cloud: Splats (P)') {
-      return;
-    }
-
-    await page.keyboard.press('p');
-    await page.waitForTimeout(50);
-  }
-
-  await expect(pointCloudButton).toHaveAttribute('aria-label', 'Point Cloud: Splats (P)');
-}
-
 async function waitForPsnrFrameReady(page: Page): Promise<void> {
   await expect.poll(async () => {
     return page.evaluate(() => {
@@ -697,7 +679,7 @@ async function loadWebGpuFixtureAndWait(
 ): Promise<WebGpuSplatDebugCounters> {
   await loadTestDataset(page, fixtureFiles);
   await expect(page.locator('text=Source:')).toBeVisible({ timeout: 45_000 });
-  await switchPointCloudToSplats(page);
+  await setPointCloudMode(page, 'Splats');
   await waitForWebGpuSplatCanvasVisible(page);
   await waitForPsnrFrameReady(page);
   await page.evaluate(async () => {
@@ -742,7 +724,7 @@ async function prepareWebGpuPsnrApp(
   await loadTestDataset(page, fixtureFiles);
   await expect(page.locator('text=Source:')).toBeVisible({ timeout: 45_000 });
   await waitForSceneProbe(page);
-  await switchPointCloudToSplats(page);
+  await setPointCloudMode(page, 'Splats');
   await waitForWebGpuSplatCanvasVisible(page);
   await waitForPsnrFrameReady(page);
   await page.evaluate(async (selectedImageId) => {
@@ -847,6 +829,13 @@ async function waitForFakePsnrComputeStarted(page: Page): Promise<void> {
   })).toBe(1);
 }
 
+async function waitForFirstFakePsnrResult(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => {
+    return (window as Window & { __COLMAP_WEBVIEW_FAKE_PSNR__?: { completed: number[] } })
+      .__COLMAP_WEBVIEW_FAKE_PSNR__?.completed;
+  })).toContain(1);
+}
+
 test.describe('WebGPU PSNR app integration', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/?e2eProbe=1&splatBackend=webgpu', { waitUntil: 'domcontentloaded' });
@@ -947,7 +936,7 @@ test.describe('WebGPU PSNR app integration', () => {
     expect(latestState.metric?.validPixelCount).toBe(EXPECTED_RENDER_WIDTH * EXPECTED_RENDER_HEIGHT);
 
     const latestComputedAt = latestState.metric?.computedAt ?? 0;
-    await page.waitForTimeout(750);
+    await waitForFirstFakePsnrResult(page);
     const afterLateFirstResult = await getPsnrState(page);
 
     expect(afterLateFirstResult.metric?.psnr).toBe(22);
@@ -967,10 +956,10 @@ test.describe('WebGPU PSNR app integration', () => {
 
     await loadTestDataset(page, createPsnrSpzFixtureFiles());
     await expect(page.locator('text=Source:')).toBeVisible({ timeout: 45_000 });
-    await switchPointCloudToSplats(page);
+    await setPointCloudMode(page, 'Splats');
     await waitForWebGpuSplatCanvasVisible(page);
     await waitForPsnrFrameReady(page);
-    await page.waitForTimeout(750);
+    await waitForFirstFakePsnrResult(page);
 
     const switchedState = await getPsnrState(page);
     expect(switchedState.metric?.psnr ?? null).not.toBe(21);
@@ -1082,7 +1071,7 @@ test.describe('Splat backend preference integration', () => {
     await waitForSceneProbe(page);
     await loadTestDataset(page, createPsnrFixtureFiles());
     await expect(page.locator('text=Source:')).toBeVisible({ timeout: 45_000 });
-    await switchPointCloudToSplats(page);
+    await setPointCloudMode(page, 'Splats');
     await expect.poll(async () => {
       const pendingState = await getSplatBackendState(page);
       return `${pendingState.availability.webGpu}:${pendingState.availability.spark}:${pendingState.resolution.backend}`;

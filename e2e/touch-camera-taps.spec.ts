@@ -114,6 +114,7 @@ test.describe('Phone touch gestures', () => {
     await page.touchscreen.tap(target.x, target.y);
     await expect.poll(() => selectedImageId(page)).toBe(target.imageId);
     await page.evaluate(() => (window as ProbeWindow).__COLMAP_WEBVIEW_E2E__!.waitForRenderFrames(10));
+    // eslint-disable-next-line no-restricted-syntax -- Real touch events must fall outside the native double-tap window.
     await page.waitForTimeout(BETWEEN_TAPS_MS);
     const selected = await captureSceneCenter(page);
     // Selection only recolours the camera; the view itself stays put.
@@ -121,16 +122,17 @@ test.describe('Phone touch gestures', () => {
     expect(selectDiff).toBeLessThan(0.01);
 
     await page.touchscreen.tap(target.x, target.y);
-    await page.waitForTimeout(1_500);
-    const flown = await captureSceneCenter(page);
+    await expect.poll(async () => {
+      const flown = await captureSceneCenter(page);
+      return (await compareScreenshots(page, selected, flown)).changedFraction;
+    }).toBeGreaterThan(0.03);
     expect(await selectedImageId(page)).toBe(target.imageId);
-    const flyDiff = (await compareScreenshots(page, selected, flown)).changedFraction;
-    expect(flyDiff).toBeGreaterThan(0.03);
   });
 
   test('long-press on empty space opens no custom menu', async ({ scene3d }) => {
     const cdp = await context.newCDPSession(page);
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 60, y: 760 }] });
+    // eslint-disable-next-line no-restricted-syntax -- Hold a real CDP touch long enough to trigger the browser's long-press gesture.
     await page.waitForTimeout(900);
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 

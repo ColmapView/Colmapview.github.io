@@ -145,4 +145,94 @@ const storageKeys = {
   },
 };
 
-export default { rules: { 'module-boundaries': moduleBoundaries, 'storage-keys': storageKeys } };
+const pascalCase = /^[A-Z][A-Za-z0-9]*$/;
+const hookName = /^use[A-Z][A-Za-z0-9]*$/;
+const camelCase = /^_*[a-z](?:[A-Za-z0-9]|(?<=\d)_(?=\d))*$/;
+const componentFactories = new Set(['memo', 'forwardRef', 'lazy']);
+
+function jsxValue(node) {
+  switch (node?.type) {
+    case 'JSXElement':
+    case 'JSXFragment': return true;
+    case 'ConditionalExpression': return jsxValue(node.consequent) || jsxValue(node.alternate);
+    case 'LogicalExpression': return jsxValue(node.left) || jsxValue(node.right);
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression': return jsxValue(node.expression);
+    default: return false;
+  }
+}
+
+const naming = {
+  meta: { type: 'suggestion', schema: [], messages: {
+    component: 'Name React components in PascalCase.',
+    hook: 'Name custom hooks useCamelCase.',
+    identifier: 'Name functions and variables in camelCase.',
+  } },
+  create(context) {
+    const code = context.sourceCode;
+    const tsx = context.filename.endsWith('.tsx');
+    const returnsJsx = new WeakSet();
+    const callsHook = new WeakSet();
+    const react = new Map();
+    for (const node of code.ast.body) {
+      if (node.type !== 'ImportDeclaration' || node.source.value !== 'react') continue;
+      for (const spec of node.specifiers) react.set(spec.local.name, spec.imported?.name ?? '*');
+    }
+
+    function reactName(node) {
+      if (node?.type === 'Identifier') return react.get(node.name);
+      if (node?.type === 'MemberExpression' && react.get(node.object.name) === '*') return propertyName(node);
+    }
+
+    function exported(declaration, name) {
+      if (declaration.parent.type === 'ExportNamedDeclaration' || declaration.parent.type === 'ExportDefaultDeclaration') return true;
+      return declaration.parent.type === 'Program' && code.ast.body.some(node =>
+        (node.type === 'ExportDefaultDeclaration' && node.declaration.name === name)
+        || (node.type === 'ExportNamedDeclaration' && !node.source && node.specifiers.some(spec => spec.local.name === name)));
+    }
+
+    function component(id) {
+      if (id && !pascalCase.test(id.name)) context.report({ node: id, messageId: 'component' });
+    }
+
+    function check(id, value, declaration) {
+      if (id?.type !== 'Identifier' || declaration.declare) return;
+      const { name } = id;
+      if (value?.type === 'CallExpression' && componentFactories.has(reactName(value.callee))) return component(id);
+      if (value?.type === 'FunctionDeclaration' || value?.type === 'ArrowFunctionExpression' || value?.type === 'FunctionExpression') {
+        // TSX also contains headless components that run hooks and return null.
+        if (tsx && pascalCase.test(name)) return;
+        // A local render helper returning JSX isn't necessarily a component.
+        if ((returnsJsx.has(value) || jsxValue(value.body)) && exported(declaration, name)) return component(id);
+        if (callsHook.has(value)) {
+          if (!hookName.test(name)) context.report({ node: id, messageId: 'hook' });
+          return;
+        }
+      } else if (declaration.kind === 'const' && (pascalCase.test(name) || /^[A-Z][A-Z0-9_]*$/.test(name))) {
+        // Constants include named schemas, enum-like objects and constructors.
+        return;
+      }
+      if (!camelCase.test(name)) context.report({ node: id, messageId: 'identifier' });
+    }
+
+    return {
+      // Attribute each return and call to its own function, never an enclosing callback factory.
+      ReturnStatement(node) {
+        if (tsx && jsxValue(node.argument)) returnsJsx.add(code.getScope(node).variableScope.block);
+      },
+      CallExpression(node) {
+        if (/^use[A-Z]/.test(node.callee.name) || /^use(?:[A-Z]|$)/.test(reactName(node.callee))) {
+          callsHook.add(code.getScope(node).variableScope.block);
+        }
+      },
+      ClassDeclaration(node) {
+        const base = reactName(node.superClass);
+        if (base === 'Component' || base === 'PureComponent') component(node.id);
+      },
+      'FunctionDeclaration:exit'(node) { check(node.id, node, node); },
+      'VariableDeclarator:exit'(node) { check(node.id, node.init, node.parent); },
+    };
+  },
+};
+
+export default { rules: { 'module-boundaries': moduleBoundaries, 'storage-keys': storageKeys, naming } };

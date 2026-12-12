@@ -1,0 +1,13 @@
+root = true
+
+[/*.{js,ts,json}]
+indent_style = space
+indent_size = 2
+
+[{src,e2e,tests,scripts}/**.{js,mjs,ts,tsx,css,json}]
+indent_style = space
+indent_size = 2
+
+[.github/workflows/*.yml]
+indent_style = space
+indent_size = 2

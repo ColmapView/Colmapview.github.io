@@ -5,6 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 import viewer from './scripts/viewerRules.mjs'
+import testPractices from './scripts/testPractices.mjs'
 
 export default defineConfig([
   globalIgnores(['.tmp/**', '.playwright-cli/**', 'dist', 'colmap-wasm', 'coverage', 'playwright-report', 'test-results', 'vendor']),
@@ -60,6 +61,7 @@ export default defineConfig([
     ignores: ['src/test/**', '**/*.{test,spec}.{ts,tsx}'],
     rules: {
       'viewer/storage-keys': 'error',
+      'viewer/naming': 'error',
     },
   },
   {
@@ -74,4 +76,5 @@ export default defineConfig([
       '@typescript-eslint/no-explicit-any': 'off',
     },
   },
+  ...testPractices,
 ])

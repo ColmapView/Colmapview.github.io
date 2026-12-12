@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { test } from './fixtures/test-fixtures';
+import { setPointCloudMode } from './fixtures/splat-probe';
 import type { ColmapManifest } from '../src/types/manifest';
 
 interface SplatPsnrState {
@@ -316,23 +317,6 @@ async function waitForWebGpuSplatCanvasVisible(page: Page): Promise<void> {
   }, { timeout: bicycleTimeoutMs }).toBe('1');
 }
 
-async function switchPointCloudToSplats(page: Page): Promise<void> {
-  const pointCloudButton = page.locator('button[aria-label^="Point Cloud:"]').first();
-  await expect(pointCloudButton).toBeVisible({ timeout: 10_000 });
-
-  for (let attempt = 0; attempt < 7; attempt += 1) {
-    const label = await pointCloudButton.getAttribute('aria-label');
-    if (label === 'Point Cloud: Splats (P)') {
-      return;
-    }
-
-    await page.keyboard.press('p');
-    await page.waitForTimeout(50);
-  }
-
-  await expect(pointCloudButton).toHaveAttribute('aria-label', 'Point Cloud: Splats (P)');
-}
-
 async function waitForPsnrFrameReady(page: Page): Promise<void> {
   await expect.poll(async () => {
     return page.evaluate(() => {
@@ -381,7 +365,7 @@ async function loadBicycleDataset(page: Page, baseUrl: string): Promise<void> {
 
   expect(loaded).toBe(true);
   await expect(page.getByTestId('scene-3d')).toBeVisible({ timeout: bicycleTimeoutMs });
-  await switchPointCloudToSplats(page);
+  await setPointCloudMode(page, 'Splats');
   await waitForWebGpuSplatCanvasVisible(page);
   await waitForPsnrFrameReady(page);
 }

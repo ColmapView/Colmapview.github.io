@@ -37,8 +37,10 @@ Thumbs.db
 .env.local
 .env.*.local
 
-# Test coverage
+# Test reports
 coverage/
+lcov.info
+junit.xml
 
 # TypeScript cache
 *.tsbuildinfo
@@ -55,8 +57,12 @@ tmpclaude-*
 .playwright-cli/
 .playwright-mcp/
 playwright-report/
+playwright-report.json
+blob-report/
 test-results/
+trace.zip
 playwright/.cache/
+playwright/.auth/
 
 # WASM build source (private - only built assets in public/wasm/ are committed)
 colmap-wasm/

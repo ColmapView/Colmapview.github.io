@@ -43,6 +43,50 @@ describe('viewer dependency direction', () => {
   });
 });
 
+describe('production declaration names', () => {
+  it.each([
+    ['components/gallery/row.tsx', 'export default function galleryRow() { return <li />; }', 'component'],
+    ['components/Panel.tsx', 'export const panel = (open: boolean) => open ? <><aside /></> : null;', 'component'],
+    ['components/Panel.tsx', 'function panel() { if (visible) return <aside />; return null; } export default panel;', 'component'],
+    ['components/Row.tsx', "import { memo as cached } from 'react'; export const row = cached(function Row() { return <li />; });", 'component'],
+    ['components/Field.tsx', "import * as React from 'react'; export const field = React.forwardRef<HTMLInputElement>((_, ref) => <input ref={ref} />);", 'component'],
+    ['components/Boundary.tsx', "import { Component } from 'react'; export class boundary extends Component { render() { return null; } }", 'component'],
+    ['hooks/selection.ts', "import { useState } from 'react'; export function Selection() { return useState(0); }", 'hook'],
+    ['hooks/selection.ts', "import React from 'react'; export const selection = () => React.useState(0);", 'hook'],
+    ['hooks/selection.ts', "import { useCamera } from './useCamera'; export const useCamera_id = () => useCamera().id;", 'hook'],
+    ['utils/labels.ts', 'export function FormatLabel(id: number) { return String(id); }', 'identifier'],
+    ['utils/labels.ts', 'export const format_label = (id: number) => String(id);', 'identifier'],
+    ['utils/labels.ts', 'export function nextId() { let next_id = 1; return ++next_id; }', 'identifier'],
+  ])('rejects %s: %s', async (file, source, role) => {
+    expect(await lint(file, source)).toContain(`viewer/naming/${role}`);
+  });
+
+  it.each([
+    ['components/Row.tsx', `
+      import { useState } from 'react';
+      function renderLabel(id: number) { return <b>{id}</b>; }
+      export function Row() {
+        const [id] = useState(1);
+        return <li>{renderLabel(id)}</li>;
+      }
+    `],
+    ['components/Field.tsx', `
+      import { memo, forwardRef } from 'react';
+      export const Field = memo(forwardRef<HTMLInputElement>((_, ref) => <input ref={ref} />));
+    `],
+    ['components/Counter.tsx', "import { useEffect } from 'react'; export function Counter() { useEffect(() => report(), []); return null; }"],
+    ['hooks/selection.ts', "import { useState } from 'react'; export const useSelection = () => useState(0);"],
+    ['hooks/selection.ts', "import { useState as state } from 'react'; export function useSelection() { return state(0); }"],
+    ['components/labels.tsx', 'export function makeLabel(id: number) { return () => <span>{id}</span>; }'],
+    ['hooks/labels.ts', 'export function labelForId(id: number) { const labelText = String(id); return labelText; }'],
+    ['utils/labels.ts', 'export const LABEL_SIZE = 4; export const LabelKind = { short: 0, long: 1 };'],
+    ['utils/labels.test.ts', 'export const sample_label = "fixture";'],
+    ['test/labels.ts', 'export const sample_label = "fixture";'],
+  ])('allows %s: %s', async (file, source) => {
+    expect(await lint(file, source)).toEqual([]);
+  });
+});
+
 describe('registered persistent settings', () => {
   it.each([
     "window.localStorage.setItem('unregistered', value);",

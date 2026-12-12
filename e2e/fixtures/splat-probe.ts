@@ -60,9 +60,11 @@ export async function setPointCloudMode(page: Page, label: 'Off' | 'Splats'): Pr
   const button = page.locator('button[aria-label^="Point Cloud:"]').first();
   await expect(button).toBeVisible({ timeout: 10_000 });
   const wanted = `Point Cloud: ${label} (P)`;
-  for (let attempt = 0; attempt < 7 && await button.getAttribute('aria-label') !== wanted; attempt += 1) {
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    const previous = await button.getAttribute('aria-label');
+    if (previous === wanted) return;
     await page.keyboard.press('p');
-    await page.waitForTimeout(50);
+    await expect(button).not.toHaveAttribute('aria-label', previous!);
   }
   await expect(button).toHaveAttribute('aria-label', wanted);
 }
