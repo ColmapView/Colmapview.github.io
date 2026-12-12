@@ -114,6 +114,32 @@ describe('WebGPU splat device initialization', () => {
     });
   });
 
+  it('never reconfigures the replacement canvas when an old scene gets its device late', async () => {
+    const request = createDeferred<GPUDevice>();
+    const { canvas, context, gpu, device } = createDeviceHarness();
+    const adapter = { limits: device.limits, requestDevice: vi.fn(() => request.promise) };
+    const controller = new AbortController();
+    const pending = initializeWebGpuSplatDevice(canvas, { gpu, adapter, signal: controller.signal });
+    expect(adapter.requestDevice).toHaveBeenCalledTimes(1);
+    controller.abort();
+    request.resolve(device);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(device.destroy).toHaveBeenCalledTimes(1);
+    expect(context?.configure).not.toHaveBeenCalled();
+    expect(context?.unconfigure).not.toHaveBeenCalled();
+  });
+
+  it('releases the canvas before the next renderer starts, even when the upload is still pending', async () => {
+    const { canvas, context, gpu, device } = createDeviceHarness();
+    const controller = new AbortController();
+    const handle = await initializeWebGpuSplatDevice(canvas, { gpu, signal: controller.signal });
+    controller.abort();
+    expect(context?.unconfigure).toHaveBeenCalledTimes(1);
+    expect(device.destroy).toHaveBeenCalledTimes(1);
+    handle.dispose();
+    expect(context?.unconfigure).toHaveBeenCalledTimes(1);
+  });
+
   it('uses a provided adapter without requesting another one', async () => {
     const { adapter, canvas, context, device, gpu } = createDeviceHarness();
 

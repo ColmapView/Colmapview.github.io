@@ -3,15 +3,12 @@ import {
   clearGaussianCloudLoadCacheForTests,
   getGaussianCloudFormatForFile,
   isGaussianCloudFile,
-  loadGaussianCloudFromBytes,
   loadGaussianCloudFromFile,
-  seedGaussianCloudLoad,
 } from './gaussianCloudLoader';
 import {
   createSh0OnlyGaussianCloud,
   validateGaussianCloud,
   type GaussianCloud,
-  type LoadedGaussianCloud,
 } from './gaussianCloud';
 import {
   getWebGpuSplatTelemetryEvents,
@@ -249,6 +246,30 @@ describe('gaussian cloud loader', () => {
     expect(worker.terminate).toHaveBeenCalledTimes(1);
   });
 
+  it('terminates a superseded page decode and does not publish a late result', async () => {
+    const controller = new AbortController();
+    const worker = createFakeWorker(makeCloud());
+    const posted = Promise.withResolvers<void>();
+    vi.mocked(worker.postMessage).mockImplementation(() => posted.resolve());
+    const pending = loadGaussianCloudFromFile(makeBinaryPlyFile(), {
+      signal: controller.signal, createWorker: () => worker,
+    });
+    await posted.promise;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+    expect(worker.onmessage).toBeNull();
+    expect(getWebGpuSplatTelemetryEvents()).toEqual([]);
+  });
+
+  it('does not retain a page cloud for subsequent whole-file metric loads', async () => {
+    const file = makeBinaryPlyFile();
+    const view = await loadGaussianCloudFromFile(file, { signal: new AbortController().signal });
+    const full = await loadGaussianCloudFromFile(file);
+    expect(full.cloud).not.toBe(view.cloud);
+    expect(full.cloud.positions).toEqual(view.cloud.positions);
+  });
+
   it('keeps worker-decoded higher-order SH in the packed upload cache', async () => {
     const cloud = makeShCloud(2);
     const worker = createFakeWorker(cloud);
@@ -293,73 +314,5 @@ describe('gaussian cloud loader', () => {
     expect(Array.from(loaded.cloud.scales)).toEqual([1, 1, 1]);
     expect(Array.from(loaded.cloud.rotations)).toEqual([1, 0, 0, 0]);
     expect(loaded.cloud.opacities[0]).toBeCloseTo(0.5);
-  });
-
-  it('decodes bytes directly through an injected loader without a File', async () => {
-    const loadPLYFromBuffer = vi.fn(() => makeCloud(5));
-    const buffer = new TextEncoder().encode('ply-data').buffer;
-
-    const loaded = await loadGaussianCloudFromBytes(buffer, 'ply', { loadPLYFromBuffer });
-
-    expect(loaded.format).toBe('ply');
-    expect(loaded.byteLength).toBe(buffer.byteLength);
-    expect(loaded.cloud.count).toBe(5);
-    expect(loadPLYFromBuffer).toHaveBeenCalledTimes(1);
-    expect(loadPLYFromBuffer).toHaveBeenCalledWith(buffer);
-    expect(getWebGpuSplatTelemetryEvents().filter((event) => event.name === 'gaussian-decode'))
-      .toHaveLength(1);
-  });
-
-  it('transfers the buffer to the worker when decoding bytes', async () => {
-    const cloud = makeCloud(4);
-    const worker = createFakeWorker(cloud);
-    const buffer = new TextEncoder().encode('ply-data').buffer;
-
-    const loaded = await loadGaussianCloudFromBytes(buffer, 'ply', {
-      createWorker: () => worker,
-    });
-
-    expect(loaded.cloud).toBe(cloud);
-    expect(worker.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'decode', format: 'ply' }),
-      expect.arrayContaining([buffer])
-    );
-    expect(worker.terminate).toHaveBeenCalledTimes(1);
-  });
-
-  it('resolves a seeded File to the seeded result without decoding it', async () => {
-    const file = new File([new Uint8Array([1, 2, 3])], 'seeded.ply');
-    const seeded: LoadedGaussianCloud = {
-      file,
-      format: 'ply',
-      byteLength: 3,
-      cloud: makeCloud(7),
-    };
-    seedGaussianCloudLoad(file, Promise.resolve(seeded));
-
-    const loaded = await loadGaussianCloudFromFile(file);
-
-    expect(loaded).toBe(seeded);
-    expect(getWebGpuSplatTelemetryEvents().some((event) => event.name === 'gaussian-decode'))
-      .toBe(false);
-  });
-
-  it('clears seeded loads when the cache is reset for tests', async () => {
-    const file = makeBinaryPlyFile();
-    const seeded: LoadedGaussianCloud = {
-      file,
-      format: 'ply',
-      byteLength: 999,
-      cloud: makeCloud(42),
-    };
-    seedGaussianCloudLoad(file, Promise.resolve(seeded));
-
-    clearGaussianCloudLoadCacheForTests();
-    const loaded = await loadGaussianCloudFromFile(file);
-
-    expect(loaded).not.toBe(seeded);
-    expect(loaded.cloud.count).toBe(1);
-    expect(getWebGpuSplatTelemetryEvents().some((event) => event.name === 'gaussian-decode'))
-      .toBe(true);
   });
 });

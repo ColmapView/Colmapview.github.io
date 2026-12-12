@@ -14,6 +14,7 @@ import {
   hasImageFiles,
 } from '../utils/fileClassification';
 import { classifyPlyFile, type PlyCloudKind } from '../parsers';
+import { classifyPagedSplat } from '../splat/pagedSplat';
 import type { AppLogger } from '../utils/logger';
 import { appLogger } from '../utils/logger';
 import { preloadSparkModule } from '../utils/sparkSplatRuntime';
@@ -36,6 +37,7 @@ import { findDatasetViewerSettingsEntry, resolveDatasetViewerSettings } from '..
 import type { PublishedViewerState } from '../utils/publishedViewerState';
 import { anySignal } from '../utils/abortSignals';
 import { prepareLocalCameraDataset, getPreparedCameraContext } from '../dataset/importers/prepareCameraDataset';
+import { CAMERA_POINT_CLOUD_PATH } from '../dataset/importers/types';
 import { chooseMixedCameraScene, isPathInCameraScene } from '../dataset/importers/sceneDiscovery';
 import { prepareNativeMedia } from '../dataset/nativeMedia';
 import { prepareManifestVideoImages } from '../dataset/video/videoFrameMedia';
@@ -235,6 +237,7 @@ async function runNewPointCloudOnlyLoad(
     FileDropzoneWorkflowDeps,
     'addNotification'
       | 'clearSplatPsnr'
+      | 'showUntrackedPointCloud'
       | 'setDroppedFiles'
       | 'setLoadedFiles'
       | 'setReconstruction'
@@ -259,8 +262,8 @@ async function runNewPointCloudOnlyLoad(
       onSceneReplaced?.();
       deps.setDroppedFiles(files);
       deps.setLoadedFiles(loadedFiles);
-      deps.setWasmReconstruction(null);
     },
+    setWasmReconstruction: deps.setWasmReconstruction,
     clearSplatPsnr: deps.clearSplatPsnr,
     clearCaches,
     setReconstruction: deps.setReconstruction,
@@ -268,11 +271,14 @@ async function runNewPointCloudOnlyLoad(
     addNotification: deps.addNotification,
     log,
   });
+  deps.showUntrackedPointCloud?.();
 }
 
 async function splitSplatAndPointCloudPlySources(
   files: Map<string, File>,
-  classify: ClassifyPlyFile
+  classify: ClassifyPlyFile,
+  signal: AbortSignal,
+  companion?: File,
 ): Promise<{
   splatFileSources: SplatFileSource[];
   pointCloudPlySources: PointCloudPlySource[];
@@ -282,17 +288,17 @@ async function splitSplatAndPointCloudPlySources(
   const pointCloudPlySources: PointCloudPlySource[] = [];
 
   for (const source of candidateSources) {
-    if (!source.file || !source.path.toLowerCase().endsWith('.ply')) {
-      splatFileSources.push(source);
-      continue;
+    signal.throwIfAborted();
+    if (source.file && source.path.toLowerCase().endsWith('.ply')) {
+      const kind: PlyCloudKind = source.file === companion ? 'point-cloud' : await classify(source.file);
+      if (kind === 'point-cloud') {
+        pointCloudPlySources.push({ ...source, kind });
+        continue;
+      }
     }
-
-    const kind: PlyCloudKind = await classify(source.file);
-    if (kind === 'point-cloud') {
-      pointCloudPlySources.push({ ...source, kind });
-      continue;
-    }
-
+    // Local and bundled sources can be switched synchronously after commit.
+    // Probe them one at a time before any renderer can begin a full decode.
+    if (source.file) await classifyPagedSplat(source.file, signal);
     splatFileSources.push(source);
   }
 
@@ -372,17 +378,18 @@ export async function processFileDropzoneFiles(
     const prepared = await prepareLocalCameraDataset(files, { signal, metadataPath: selected?.metadataPath });
     if (prepared) files = prepared.files;
     const cameraImport = getPreparedCameraContext(files);
+    const companion = cameraImport?.pointCloud && files.get(CAMERA_POINT_CLOUD_PATH);
     load.assertCurrent();
     const {
       splatFileSources,
       pointCloudPlySources,
-    } = await splitSplatAndPointCloudPlySources(files, classifyPly);
+    } = await splitSplatAndPointCloudPlySources(files, classifyPly, signal, companion);
     load.assertCurrent();
     const splatFiles = splatFileSources
       .map((source) => source.file)
       .filter((file): file is File => Boolean(file));
     let splatFile: File | undefined = splatFiles[0];
-    const pointCloudFile = pointCloudPlySources[0]?.file;
+    const pointCloudFile = companion ?? pointCloudPlySources[0]?.file;
     /** A Reload keeps the splat state on screen; any other load shows the files' default. */
     const getSplatState = (current: LoadedFiles | null) => normalizedOptions.reload
       ? carryOverSplatState(current, { splatFile, splatFiles, splatFileSources })
@@ -573,6 +580,7 @@ export async function processFileDropzoneFiles(
       rigsFile,
       framesFile,
       cameraOnly,
+      plyTransform: points3DFile === companion ? cameraImport?.pointCloud?.plyTransform : undefined,
       addNotification: deps.addNotification,
       log: logger.info,
       signal: load.signal,
@@ -668,7 +676,7 @@ export async function processFileDropzoneFiles(
 
     deps.setReconstruction(reconstruction);
     deps.resetView();
-    if (cameraImport?.pointCloud) deps.showUntrackedPointCloud?.();
+    if (cameraImport?.pointCloud || points3DFile === pointCloudFile) deps.showUntrackedPointCloud?.();
     if (cameraImport) {
       const omitted = cameraImport.metadataFrameCount - cameraImport.bindings.size;
       const skippedSettings=cameraImport.diagnostics.some(diagnostic=>diagnostic.code==='UNAVAILABLE_SETTINGS');

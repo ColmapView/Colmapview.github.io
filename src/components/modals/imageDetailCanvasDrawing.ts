@@ -242,13 +242,13 @@ function drawPointSet(ctx: ImageDetailCanvasContext, points: CanvasPoint[], colo
   ctx.fill();
 }
 
-function drawCircle(ctx: ImageDetailCanvasContext, x: number, y: number, radius: number): void {
+export function drawCircle(ctx: ImageDetailCanvasContext, x: number, y: number, radius: number): void {
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fill();
 }
 
-function getMatchLineEndpoints(
+export function getMatchLineEndpoints(
   point1: [number, number],
   point2: [number, number],
   layout: MatchViewLayout

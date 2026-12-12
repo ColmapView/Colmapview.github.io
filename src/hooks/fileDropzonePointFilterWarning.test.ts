@@ -42,6 +42,16 @@ describe('file dropzone point filter warning', () => {
     });
   });
 
+  it('scopes a filter warning to the sampled rows instead of claiming a full-model percentage', () => {
+    const warning = getPointFilterWarning({
+      minTrackLength: 3,
+      pointCount: 1_000_000,
+      wasmTrackLengths: new Uint32Array([1, 3, 2, 6]),
+    });
+    expect(warning?.message).toContain(`Preview sample (4 of ${(1_000_000).toLocaleString()} points)`);
+    expect(warning?.message).toContain('2 points (50.0%) hidden');
+  });
+
   it('counts filtered points from JS point maps when WASM data is unavailable', () => {
     const points = new Map<bigint, Point3D>([
       [1n, createPoint(1)],

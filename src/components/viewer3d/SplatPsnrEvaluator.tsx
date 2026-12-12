@@ -16,6 +16,8 @@ import type { Sim3dEuler } from '../../types/sim3d';
 import type { DatasetManager } from '../../dataset';
 import type { SplatPsnrComputeRequest } from '../../store';
 import type { LoadedGaussianCloud } from '../../splat/gaussianCloud';
+import { shouldPageSplat } from '../../splat/pagedSplat';
+import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { appLogger } from '../../utils/logger';
 import {
@@ -167,7 +169,11 @@ export function SplatPsnrEvaluator() {
   const activeTaskRef = useRef<SplatPsnrTaskControl | null>(null);
   const cachedRenderSessionRef = useRef<SplatPsnrRenderSessionCache | null>(null);
   const autoPsnrDataIdentityRef = useRef<SplatPsnrDataIdentity | null>(null);
-  const visibleWebGpuSplatReady = splatBackendResolution.status === 'resolved'
+  // Check the original file even across a backend handoff: an old device may
+  // still be ready, but neither its last page nor a full-file decode is valid.
+  const paged = !!splatFile && shouldPageSplat(splatFile);
+  const visibleWebGpuSplatReady = !paged && !!splatFile?.size
+    && splatBackendResolution.status === 'resolved'
     && splatBackendResolution.backend === 'webgpu';
   const gpuPsnrAvailable = visibleWebGpuSplatReady && splatMetricCapability.gpuPsnr;
   const currentActions = useMemo<SplatPsnrTaskActions>(() => ({
@@ -504,6 +510,15 @@ export function SplatPsnrEvaluator() {
       return;
     }
 
+    if (paged && snapshot) {
+      if (nextRequestId !== lastHandledRequestRef.current) {
+        lastHandledRequestRef.current = nextRequestId;
+        snapshot.actions.finishSplatPsnrCompute();
+        snapshot.addNotification('info', PAGED_SPLAT_METRIC_REASON);
+      }
+      return;
+    }
+
     if (
       !featureReady
       || !snapshot?.reconstruction
@@ -579,6 +594,7 @@ export function SplatPsnrEvaluator() {
     featureReady,
     getCachedRenderSession,
     latestSnapshotRef,
+    paged,
     releaseCachedRenderSession,
     requestId,
   ]);

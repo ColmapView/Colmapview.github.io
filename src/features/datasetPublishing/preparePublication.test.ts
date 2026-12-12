@@ -18,6 +18,13 @@ import { getManifestLoadSourceInfo } from '../../hooks/urlLoaderPolicy';
 import { buildImageUrl, buildMaskUrlCandidates } from '../../utils/imageFileLookupPolicy';
 import { appLogger } from '../../utils/logger';
 import { createVideoFrameMedia } from '../../dataset/video/videoFrameMedia';
+import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
+import { stubStreamStorage } from '../../test/streamStorage';
+import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
+import { stageExport } from '../../parsers/exportStorage';
+import { readSceneFile, syncSceneFiles } from '../../utils/sceneFiles';
+import { packageZipPublication } from './packagePublicationZip';
+import { releasePublicationAssets } from './publicationAssets';
 
 function input(): PublicationInput {
   const original = new File(['original png bytes'], 'nested/photo.png', { type: 'image/png' });
@@ -36,6 +43,56 @@ beforeEach(() => { vi.stubGlobal('Blob', NodeBlob); vi.stubGlobal('File', NodeFi
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('publication snapshot preparation', () => {
+  it.each(['package', 'preparation failure', 'cancel'] as const)('owns the captured tile and staged model through %s', async outcome => {
+    const { files, held } = stubStreamStorage(0);
+    const source = input(), owner = new AbortController();
+    const tile = await readSceneFile(new Response('captured splat'), 'tile.ply');
+    const loaded = source.dataset.loadedFiles!;
+    loaded.splatFile = tile;
+    loaded.splatFileSources = [{ id: 'tile', path: tile.name, file: tile, url: 'https://source.example/tile.ply' }];
+    source.activeSplatId = 'tile';
+    const empty = { loadedFiles: null, droppedFiles: null }, active = { loadedFiles: loaded, droppedFiles: null };
+    syncSceneFiles(active, empty);
+    const snapshot = buildPagedSnapshot(source.reconstruction);
+    source.source = snapshot;
+    vi.spyOn(snapshot, 'export').mockImplementation(async () => {
+      const model: Record<string, Blob> = {};
+      for (const path of ['cameras.bin', 'images.bin', 'points3D.bin']) {
+        const { blob } = await stageExport(owner.signal, async output => {
+          const writer = output.getWriter();
+          await writer.write(new TextEncoder().encode(path));
+          await writer.close();
+        });
+        model[path] = blob;
+      }
+      return model;
+    });
+    if (outcome === 'preparation failure') source.preview = new Blob(['invalid preview']);
+    const pending = preparePublication(source, owner.signal, deps());
+    // Leave the tile while the model writer is still opening, without invalidating the reconstruction.
+    syncSceneFiles(empty, active);
+    if (outcome === 'preparation failure') {
+      await expect(pending).rejects.toThrow('preview image');
+    } else {
+      const prepared = await pending;
+      await cleanupArchiveTemporaryFiles();
+      expect(files.size).toBe(4);
+      expect(await prepared.assets.find(asset => asset.kind === 'splat')!.open(owner.signal)).toBe(tile);
+      const packaging = packageZipPublication(prepared, owner.signal, message => {
+        if (outcome === 'cancel' && message.startsWith('Packaged ')) owner.abort();
+      }, () => {});
+      if (outcome === 'cancel') await expect(packaging).rejects.toMatchObject({ name: 'AbortError' });
+      else {
+        const archive = await packaging;
+        expect(files.size).toBe(1);
+        expect([...files.values()][0].size).toBe(archive.archive!.size);
+        await releasePublicationAssets(archive.assets);
+      }
+    }
+    expect(files.size).toBe(0);
+    expect(held.size).toBe(0);
+  });
+
   it('prepares video-derived frames lazily for every publication destination without a loose image URL', async () => {
     const source = input(), decode = vi.fn(async () => new File(['matched pixels'], 'nested/photo.png', { type: 'image/png' }));
     const videoFrames = createVideoFrameMedia(new Map([['nested/photo.png', {
@@ -84,7 +141,7 @@ describe('publication snapshot preparation', () => {
     const mask = prepared.assets.find(asset => asset.kind === 'mask')!;
     expect(await mask.open(signal)).toBe(maskBlob);
     expect(mask.release).toBeTypeOf('function');
-    mask.release!();
+    await mask.release!();
     await expect(mask.open(signal)).rejects.toThrow();
     expect((await prepared.assets.find(asset => asset.kind === 'colmap')!.open(signal)).size).toBeGreaterThan(0);
     expect(await maskBlob.text()).toBe('probed mask');
@@ -138,7 +195,7 @@ describe('publication snapshot preparation', () => {
     expect(() => checkAssetSize(MAX_BUFFERED_PUBLICATION_FILE_BYTES + 1, 'photo.png', 'image')).toThrow(expect.objectContaining({
       message: 'The file photo.png exceeds the 128 MiB publication limit for non-splat files.', permanent: true }));
   });
-  it('exempts the exported COLMAP model, which the export already holds in memory', () => {
+  it('exempts native COLMAP assets from the buffered media limit', () => {
     // About 700 images with 8,000 keypoints each make a 128 MiB images.bin.
     expect(() => checkAssetSize(MAX_BUFFERED_PUBLICATION_FILE_BYTES + 1, 'sparse/0/images.bin', 'colmap')).not.toThrow();
     expect(() => checkAssetSize(-1, 'sparse/0/images.bin', 'colmap')).toThrow('has an invalid size');
@@ -319,6 +376,32 @@ describe('publication snapshot preparation', () => {
     source.dataset.maskUrlBase = 'https://huggingface.co/datasets/owner/source/resolve/main/masks/';
     return source;
   };
+
+  it.each(['packaged', 'changed', 'cancelled'] as const)('keeps a staged original until consumed or abandoned: %s', async outcome => {
+    const { files, held } = stubStreamStorage(0);
+    const request = vi.fn(async () => new Response('original photo'));
+    vi.stubGlobal('fetch', request);
+    const owner = new AbortController();
+    const prepared = await preparePublication(remoteSource(), owner.signal, deps());
+    const image = prepared.assets.find(asset => asset.kind === 'image')!;
+    const original = await image.open(owner.signal);
+    await cleanupArchiveTemporaryFiles();
+    expect([...files.values()]).toEqual([original]);
+    if (outcome === 'changed') image.size = original.size + 1;
+    if (outcome === 'cancelled') owner.abort();
+    const pending = packageZipPublication(prepared, owner.signal, message => {
+      if (message === `Packaged ${image.path}`) expect(files.size).toBe(0);
+    }, () => {});
+    if (outcome === 'packaged') {
+      const archive = await pending;
+      expect(files.size).toBe(1);
+      await releasePublicationAssets(archive.assets);
+    } else if (outcome === 'changed') await expect(pending).rejects.toThrow(/source file .* changed/);
+    else await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(request).toHaveBeenCalledOnce();
+    expect(files.size).toBe(0);
+    expect(held.size).toBe(0);
+  });
 
   it('finds a remote mask under any name the viewer accepts', async () => {
     const source = remoteSource();

@@ -1,5 +1,8 @@
 import { Inflate } from 'fflate';
+import { updateArchiveCrc } from '../archive/crc';
 import { readImageDimensions } from '../utils/imageDimensions';
+import { gaussianPlyStride } from './gaussianPlyBatch';
+import { inflateSplat } from './splatInflate';
 
 /**
  * Checks a PlayCanvas SOG bundle before Spark decodes it. Reads only the zip's
@@ -61,6 +64,32 @@ interface ZipEntry {
   localHeaderOffset: number;
 }
 interface ZipDirectory { entries: Map<string, ZipEntry>; directoryOffset: number }
+interface TextureInfo {
+  entry: ZipEntry;
+  start: number;
+  end: number;
+  prefix: Uint8Array;
+  width: number;
+  height: number;
+  pixels: number;
+}
+export interface SogTexture {
+  name: string;
+  width: number;
+  height: number;
+  size: number;
+  crc: number;
+  deflated: boolean;
+  data: Blob;
+}
+export interface SogTextures extends SogBundleInfo {
+  means: Record<string, unknown>;
+  scales: Record<string, unknown>;
+  quats: Record<string, unknown>;
+  sh0: Record<string, unknown>;
+  shN?: Record<string, unknown>;
+  images: SogTexture[];
+}
 /** The rebuilt bundle, and where its entry data ends (the start of the rebuilt directory). */
 interface Archive { bundle: Blob; dataEnd: number; entries: Map<string, ZipEntry> }
 interface ParsedMeta {
@@ -213,7 +242,8 @@ function canonicalArchive(file: Blob, { entries, directoryOffset }: ZipDirectory
 async function dataRange(archive: Archive, entry: ZipEntry): Promise<[number, number]> {
   const header = await read(archive.bundle, entry.localHeaderOffset, entry.localHeaderOffset + 30);
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-  if (header.length < 30 || view.getUint32(0, true) !== LOCAL_SIGNATURE) fail(`${entry.name} is damaged.`);
+  if (header.length < 30 || view.getUint32(0, true) !== LOCAL_SIGNATURE ||
+    (view.getUint16(6, true) & 1) || view.getUint16(8, true) !== entry.method) fail(`${entry.name} is damaged.`);
   const start = entry.localHeaderOffset + 30 + view.getUint16(26, true) + view.getUint16(28, true);
   const end = start + entry.compressedSize;
   // Entry data sits before the directory; past it, the checked bytes would not be the ones Spark reads.
@@ -234,7 +264,10 @@ function inflateBounded(entry: ZipEntry, compressed: Uint8Array, complete: boole
     produced += chunk.length;
   });
   try {
-    for (let at = 0; at < compressed.length && produced < keep; at += INFLATE_STEP_BYTES) {
+    // A complete entry must consume the final block even when a previous
+    // block happened to produce exactly the declared number of bytes.
+    const fullEntry = complete && keep === entry.size;
+    for (let at = 0; at < compressed.length && (fullEntry || produced < keep); at += INFLATE_STEP_BYTES) {
       const next = Math.min(compressed.length, at + INFLATE_STEP_BYTES);
       inflater.push(compressed.subarray(at, next), complete && next === compressed.length);
     }
@@ -254,22 +287,18 @@ async function readWholeEntry(archive: Archive, entry: ZipEntry, limit: number):
   return entry.method === 0 ? data : inflateBounded(entry, data, true, entry.size);
 }
 
-async function readEntryPrefix(archive: Archive, entry: ZipEntry, length: number): Promise<Uint8Array<ArrayBuffer>> {
+/** Check geometry before passing any bytes to an image decoder. */
+async function textureInfo(archive: Archive, entry: ZipEntry): Promise<TextureInfo> {
   const [start, end] = await dataRange(archive, entry);
-  if (entry.method === 0) return read(archive.bundle, start, Math.min(end, start + length));
-  const inputEnd = Math.min(end, start + TEXTURE_PREFIX_INPUT_BYTES);
-  return inflateBounded(entry, await read(archive.bundle, start, inputEnd), inputEnd === end, length);
-}
-
-/** A texture's pixel count, from the WebP header alone. */
-async function texturePixels(archive: Archive, entry: ZipEntry): Promise<number> {
-  const prefix = await readEntryPrefix(archive, entry, TEXTURE_PREFIX_BYTES);
+  const inputEnd = Math.min(end, start + (entry.method === 0 ? TEXTURE_PREFIX_BYTES : TEXTURE_PREFIX_INPUT_BYTES));
+  const input = await read(archive.bundle, start, inputEnd);
+  const prefix = entry.method === 0 ? input : inflateBounded(entry, input, inputEnd === end, TEXTURE_PREFIX_BYTES);
   const size = isWebp(prefix) ? await readImageDimensions(new Blob([prefix])) : null;
   if (!size) return fail(`${entry.name} is not a readable WebP image.`);
   if (size.width > MAX_TEXTURE_SIDE || size.height > MAX_TEXTURE_SIDE) {
     fail(`${entry.name} is ${size.width}×${size.height} pixels; a SOG texture is at most 16,384 pixels on a side.`);
   }
-  return size.width * size.height;
+  return { entry, start, end, prefix, ...size, pixels: size.width * size.height };
 }
 
 function parseCount(value: unknown): number {
@@ -338,20 +367,20 @@ function parseV1(meta: Record<string, unknown>): ParsedMeta {
   return { version: 1, count, shBands: 0, ...textureRoles(means, scales, quats, sh0, shN) };
 }
 
-/**
- * Checks `file` and returns its info with the canonical bundle to decode. Every entry is read
- * through that bundle, so the checked bytes are exactly the ones Spark will read.
- */
-export async function validateSogBundle(file: Blob, { maxSplats }: { maxSplats?: number } = {}): Promise<ValidatedSogBundle> {
+async function inspectSogBundle(file: Blob, maxSplats?: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const archive = canonicalArchive(file, await readDirectory(file));
   const { entries } = archive;
   const metaEntry = entries.get('meta.json') ?? fail('meta.json is missing.');
   if (metaEntry.size > MAX_META_BYTES) fail(`meta.json is too large (${metaEntry.size} bytes).`);
+  const bytes = await readWholeEntry(archive, metaEntry, MAX_META_BYTES);
+  if (bytes.length !== metaEntry.size || ((updateArchiveCrc(0xffffffff, bytes) ^ 0xffffffff) >>> 0) !== metaEntry.crc) {
+    fail('meta.json failed its size or CRC integrity check.');
+  }
   let meta: unknown;
   try {
-    meta = JSON.parse(new TextDecoder().decode(await readWholeEntry(archive, metaEntry, MAX_META_BYTES)));
-  } catch (error) {
-    if (error instanceof SogBundleError) throw error;
+    meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
     fail('meta.json is not valid JSON.');
   }
   if (!isRecord(meta)) return fail('meta.json is not a JSON object.');
@@ -363,13 +392,125 @@ export async function validateSogBundle(file: Blob, { maxSplats }: { maxSplats?:
   }
   for (const name of parsed.files) if (!entries.has(name)) fail(`${name} is missing.`);
   const splatTextureLimit = 4 * parsed.count + SPLAT_TEXTURE_SLACK_PIXELS;
+  const textures: TextureInfo[] = [];
   for (const name of new Set(parsed.splatTextures)) {
-    const pixels = await texturePixels(archive, entries.get(name)!);
-    if (pixels < parsed.count) fail(`${name} holds ${pixels} splats but the bundle declares ${parsed.count}.`);
-    if (pixels > splatTextureLimit) fail(`${name} is larger than its ${parsed.count.toLocaleString()} splats need.`);
+    signal?.throwIfAborted();
+    const texture = await textureInfo(archive, entries.get(name)!);
+    if (texture.pixels < parsed.count) fail(`${name} holds ${texture.pixels} splats but the bundle declares ${parsed.count}.`);
+    if (texture.pixels > splatTextureLimit) fail(`${name} is larger than its ${parsed.count.toLocaleString()} splats need.`);
+    textures.push(texture);
   }
   for (const name of new Set(parsed.paletteTextures)) {
-    if (await texturePixels(archive, entries.get(name)!) > MAX_PALETTE_PIXELS) fail(`${name} is larger than a spherical-harmonic palette needs.`);
+    signal?.throwIfAborted();
+    const texture = await textureInfo(archive, entries.get(name)!);
+    if (texture.pixels > MAX_PALETTE_PIXELS) fail(`${name} is larger than a spherical-harmonic palette needs.`);
+    textures.push(texture);
   }
-  return { info: { version: parsed.version, count: parsed.count, shBands: parsed.shBands }, bundle: archive.bundle };
+  const info = { version: parsed.version, count: parsed.count, shBands: parsed.shBands };
+  return { info, bundle: archive.bundle, meta, textures };
+}
+
+/** Every entry is read through the same canonical bundle that Spark will receive. */
+export async function validateSogBundle(file: Blob, { maxSplats }: { maxSplats?: number } = {}): Promise<ValidatedSogBundle> {
+  const { info, bundle } = await inspectSogBundle(file, maxSplats);
+  return { info, bundle };
+}
+
+/** Deflated textures may be much larger than their ZIP directory claims.
+ * Only the paged decoder retains the encoded image, one texture at a time. */
+async function inflateTexture(data: Blob, name: string, size: number, crc: number, signal?: AbortSignal, dest?: Uint8Array) {
+  let length = 0, checksum = 0xffffffff;
+  for await (const chunk of inflateSplat(data, 'deflate-raw', name, signal)) {
+    if (length + chunk.length > size) fail(`${name} expands beyond its declared size.`);
+    dest?.set(chunk, length);
+    checksum = updateArchiveCrc(checksum, chunk);
+    length += chunk.length;
+  }
+  if (length !== size || ((checksum ^ 0xffffffff) >>> 0) !== crc) fail(`${name} failed its size or CRC integrity check.`);
+}
+
+export async function sogNeedsPaging(file: Blob, eagerBytes: number, signal?: AbortSignal): Promise<boolean> {
+  const { info, bundle, meta, textures } = await inspectSogBundle(file, undefined, signal);
+  // V1 does not declare its degree; use the largest supported layout until
+  // the palette is inspected. VP8X can contain a second image size.
+  const degree = info.version === 1 && meta.shN ? 3 : info.shBands;
+  if (info.count * gaussianPlyStride(degree) >= eagerBytes) return true;
+  let total = 0;
+  for (const { entry, pixels, prefix } of textures) {
+    total += Math.max(entry.size, entry.compressedSize, pixels * 4);
+    if (total >= eagerBytes || hasAscii(prefix, 12, 'VP8X')) return true;
+  }
+  for (const { entry, start, end } of textures) {
+    signal?.throwIfAborted();
+    if (entry.method === 8) {
+      await inflateTexture(bundle.slice(start, end), entry.name, entry.size, entry.crc, signal);
+    } else {
+      if (entry.size !== entry.compressedSize) fail(`${entry.name} has an invalid stored size.`);
+      let crc = 0xffffffff;
+      for (let at = start; at < end; at += 1024 * 1024) {
+        signal?.throwIfAborted();
+        const next = Math.min(at + 1024 * 1024, end);
+        const bytes = await read(bundle, at, next);
+        if (bytes.length !== next - at) fail(`${entry.name} is truncated.`);
+        crc = updateArchiveCrc(crc, bytes);
+      }
+      if (((crc ^ 0xffffffff) >>> 0) !== entry.crc) fail(`${entry.name} failed its CRC integrity check.`);
+    }
+  }
+  return false;
+}
+
+export async function readSogTexture(texture: SogTexture, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  const { data, name, deflated, size, crc } = texture;
+  signal.throwIfAborted();
+  if (deflated) {
+    const bytes = new Uint8Array(size);
+    await inflateTexture(data, name, size, crc, signal, bytes);
+    return bytes;
+  }
+  const bytes = new Uint8Array(await data.arrayBuffer());
+  signal.throwIfAborted();
+  if (bytes.length !== size || ((updateArchiveCrc(0xffffffff, bytes) ^ 0xffffffff) >>> 0) !== crc) {
+    fail(`${name} failed its size or CRC integrity check.`);
+  }
+  return bytes;
+}
+
+/** Paging needs the original lossless samples, not colour-managed or premultiplied images. */
+export async function openSogTextures(file: Blob, maxTextureBytes: number, signal: AbortSignal): Promise<SogTextures> {
+  const { info, bundle, meta, textures } = await inspectSogBundle(file, undefined, signal);
+  if (meta.opacity !== undefined || meta.blind !== undefined || (meta.model !== undefined && meta.model !== 'antialiased')) {
+    fail('Unsupported SOG model or extended attribute encoding for paged Gaussians.');
+  }
+  const means = section(meta, 'means'), scales = section(meta, 'scales');
+  const quats = section(meta, 'quats'), sh0 = section(meta, 'sh0');
+  const shN = meta.shN === undefined ? undefined : section(meta, 'shN');
+  if (files(means, 'means').length !== 2 || files(scales, 'scales').length !== 1 || files(quats, 'quats').length !== 1
+    || files(sh0, 'sh0').length !== 1 || (shN && files(shN, 'shN').length !== 2)
+    || new Set(textures.map(({ entry }) => entry.name)).size !== (shN ? 7 : 5)) {
+    fail('Paged SOG requires a distinct texture for each property and a single SH palette and labels pair when present.');
+  }
+  // textureRoles orders these as low/high means, scales, quats, sh0, then labels and palette.
+  const images = textures.map(({ entry, prefix, start, end, pixels, width, height }, index) => {
+    const { name, size, compressedSize, method, crc } = entry;
+    if (index < 6 && (width !== textures[0].width || height !== textures[0].height)) {
+      fail(`${name} dimensions do not match the SOG position texture.`);
+    }
+    if (pixels * 4 > maxTextureBytes || Math.max(size, compressedSize) > maxTextureBytes) {
+      fail(`${name} exceeds the ${maxTextureBytes / (1024 * 1024)} MiB SOG texture budget.`);
+    }
+    // A single VP8L chunk has just one dimension declaration. VP8X can instead
+    // describe a small canvas around a second, much larger embedded image.
+    if (prefix.length < 25 || !hasAscii(prefix, 12, 'VP8L') || prefix[20] !== 0x2f) {
+      fail(`${name} must be a single lossless VP8L WebP image for paged SOG.`);
+    }
+    const view = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
+    const chunk = view.getUint32(16, true);
+    if (view.getUint32(4, true) + 8 !== size || chunk < 5 || 20 + chunk + (chunk & 1) !== size
+      || (method === 0 && size !== compressedSize) || (prefix[24] & 0xe0)) {
+      fail(`${name} has an invalid lossless WebP layout.`);
+    }
+    return { name, width, height, size, crc, deflated: method === 8, data: bundle.slice(start, end) };
+  });
+  return { ...info, means, scales, quats, sh0, shN, images };
 }

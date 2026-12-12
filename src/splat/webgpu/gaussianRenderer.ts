@@ -239,7 +239,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
       const projectionUniforms = createSplatProjectionUniforms(this.frame, this.scene, {
         writeIndices: shouldSort,
       });
-      const rasterUniforms = createSplatRasterUniforms(this.frame, this.scene);
+      const rasterUniforms = createSplatRasterUniforms(this.frame, this.scene, projectionUniforms);
       const outputUniforms = createSplatOutputUniforms(this.frame, this.backgroundColor);
 
       this.projectionModule.setUniforms(projectionUniforms);
@@ -449,9 +449,10 @@ export function createSplatProjectionUniforms(
 
 export function createSplatRasterUniforms(
   frame: SplatCameraFrame,
-  scene: Pick<GpuGaussianSceneRef, 'count' | 'bounds'>
+  scene: Pick<GpuGaussianSceneRef, 'count' | 'bounds'>,
+  depthRange = createSplatDepthRange(frame, scene.bounds)
 ): GPURasterUniforms {
-  const { nearPlane, farPlane } = createSplatDepthRange(frame, scene.bounds);
+  const { nearPlane, farPlane } = depthRange;
   return {
     viewportWidth: requirePositiveInteger(frame.viewport.pixelWidth, 'viewport pixelWidth'),
     viewportHeight: requirePositiveInteger(frame.viewport.pixelHeight, 'viewport pixelHeight'),
@@ -468,7 +469,18 @@ export function createSplatDepthRange(
   frame: Pick<SplatCameraFrame, 'camera'>,
   bounds: WebGpuGaussianCloudBounds
 ): { nearPlane: number; farPlane: number } {
-  if (!hasFiniteVec3(frame.camera.position) || !hasFiniteVec3(bounds.center) || !isFinitePositive(bounds.size)) {
+  // The shader sorts by -viewPos.z. Project the AABB onto that row of
+  // view-from-model without normalizing away the model scale.
+  const view = frame.camera.viewMatrix;
+  const { center, min, max } = bounds;
+  const depth = -(view[2] * center[0] + view[6] * center[1] + view[10] * center[2] + view[14]);
+  const halfDepth = 0.5 * (
+    Math.abs(view[2]) * (max[0] - min[0])
+    + Math.abs(view[6]) * (max[1] - min[1])
+    + Math.abs(view[10]) * (max[2] - min[2])
+  );
+  if (!hasFiniteVec3(frame.camera.position) || !isFinitePositive(bounds.size)
+    || !Number.isFinite(depth) || !Number.isFinite(halfDepth) || halfDepth < 0) {
     const nearPlane = requireNearPlane(frame.camera.near);
     return {
       nearPlane,
@@ -476,13 +488,10 @@ export function createSplatDepthRange(
     };
   }
 
-  const dx = frame.camera.position[0] - bounds.center[0];
-  const dy = frame.camera.position[1] - bounds.center[1];
-  const dz = frame.camera.position[2] - bounds.center[2];
-  const distToCenter = Math.sqrt(dx * dx + dy * dy + dz * dz);
-  const nearPlane = Math.max(0.1, distToCenter - bounds.size);
-  const farPlane = Math.max(nearPlane + 0.001, distToCenter + bounds.size);
-  return { nearPlane, farPlane };
+  // Keep even currently culled centers ordered for translation-only frames.
+  // Pad the endpoints so the interval survives f32 rounding on flat pages.
+  const padding = Math.max(0.0005, (Math.abs(depth) + halfDepth) * 1e-6);
+  return { nearPlane: depth - halfDepth - padding, farPlane: depth + halfDepth + padding };
 }
 
 export function createSplatOutputUniforms(

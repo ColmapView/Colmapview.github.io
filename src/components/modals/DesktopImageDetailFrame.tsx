@@ -21,6 +21,7 @@ import {
 } from './imageDetailFrameViewModel';
 import type { MatchViewLayout, SingleImageLayout, Size2D } from './imageDetailLayoutViewModel';
 import type { MaskMode } from './imageDetailMaskViewModel';
+import type { ImageObservationStream } from './imageDetailObservationPages';
 import type {
   ConnectedImageOption,
   MatchLine,
@@ -28,6 +29,7 @@ import type {
 import { ModalErrorBoundary } from './ModalErrorBoundary';
 
 interface DesktopImageDetailFrameProps {
+  observationStream?: ImageObservationStream;
   videoPlayer?: ReactNode;
   mediaActions?: ReactNode;
   loadErrors?: ReactNode;
@@ -98,6 +100,7 @@ interface DesktopImageDetailFrameProps {
 }
 
 export function DesktopImageDetailFrame({
+  observationStream,
   videoPlayer,
   mediaActions,
   loadErrors,
@@ -227,6 +230,7 @@ export function DesktopImageDetailFrame({
                 {mediaActions}
                 {videoPlayer ?? (isMatchViewMode ? (
                   <MatchImagePair
+                    observationStream={observationStream}
                     image={image}
                     camera={camera}
                     imageSrc={imageSrc}
@@ -240,6 +244,7 @@ export function DesktopImageDetailFrame({
                   />
                 ) : (
                   <SingleImageView
+                    observationStream={observationStream}
                     image={image}
                     camera={camera}
                     imageSrc={imageSrc}

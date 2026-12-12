@@ -1,4 +1,4 @@
-import { downloadBlob } from '../utils/download';
+import { downloadExport } from './exportStorage';
 import { exportMediaZip, type MediaZipExportResult, type MediaZipExportSummary } from './mediaZipExport';
 
 export type MaskFetchFunction = (imageName: string, signal?: AbortSignal) => Promise<File | null>;
@@ -27,7 +27,6 @@ function buildMasksZip(
     imageNames,
     fetchFile: fetchMask,
     toZipPath: normalizeMaskPath,
-    readFile: (file) => file.arrayBuffer(),
     onProgress,
     signal,
   });
@@ -49,7 +48,7 @@ export async function downloadMasksZip(
   signal?: AbortSignal,
 ): Promise<MediaZipExportSummary> {
   const { blob, summary } = await buildMasksZip(imageNames, fetchMask, onProgress, signal);
-  signal?.throwIfAborted();
-  if (summary.exported > 0) downloadBlob(blob, 'masks.zip');
+  if (summary.exported > 0) await downloadExport(blob, 'masks.zip', signal);
+  else signal?.throwIfAborted();
   return summary;
 }

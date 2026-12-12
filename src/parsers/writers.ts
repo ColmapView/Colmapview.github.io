@@ -13,7 +13,7 @@ import type {
 import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
 import { isReconstructionSnapshot, type ReconstructionSource } from '../wasm/reconstructionService';
 import { exportReconstructionSnapshot, exportSnapshotZip } from './reconstructionSnapshotExport';
-import { downloadBlob } from '../utils/download';
+import { downloadExport } from './exportStorage';
 import {
   downloadReconstructionZipFromWriters,
   exportReconstructionZipFromWriters,
@@ -254,8 +254,7 @@ export async function downloadReconstructionZip(
 ): Promise<void> {
   if (isReconstructionSnapshot(wasmReconstruction)) {
     const blob = await exportSnapshotZip(wasmReconstruction, options, imageFiles, onProgress);
-    options.signal?.throwIfAborted();
-    downloadBlob(blob, filename);
+    await downloadExport(blob, filename, options.signal);
     return;
   }
   await downloadReconstructionZipFromWriters(

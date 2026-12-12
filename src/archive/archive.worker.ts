@@ -1,6 +1,7 @@
 import { createArchiveByteSource } from './byteSource';
 import { IndexedZipBackend } from './indexedZip';
 import { IndexedTarBackend } from './indexedTar';
+import { IndexedArchiveBackend } from './indexedEntry';
 import { NativeArchiveBackend } from './nativeArchive';
 import { createArchiveImagePreview } from './imagePreview';
 import { encodePublicationJpeg } from './publicationJpeg';
@@ -11,7 +12,7 @@ import { getStorageAccessRequest } from '../features/storageAccess';
 
 const worker = self as unknown as {
   onmessage: (event: MessageEvent<ArchiveRequest>) => void;
-  postMessage: (response: ArchiveResponse) => void;
+  postMessage: (response: ArchiveResponse, transfer?: Transferable[]) => void;
 };
 let backend: ArchiveBackend | undefined;
 let active: { id: number; controller: AbortController } | undefined;
@@ -80,11 +81,18 @@ worker.onmessage = ({ data }) => {
         worker.postMessage({ kind: 'result', id: data.id, file });
       } else {
         if (!backend) throw new Error('Archive reader is closed.');
-        let file = await backend.extract(operation.path, controller.signal);
+        const entry = backend instanceof IndexedArchiveBackend
+          ? await backend.readEntry(operation.path, controller.signal)
+          : await backend.extract(operation.path, controller.signal);
         controller.signal.throwIfAborted();
-        if (operation.bounds) file = await createArchiveImagePreview(file, operation.bounds, controller.signal);
-        controller.signal.throwIfAborted();
-        worker.postMessage({ kind: 'result', id: data.id, file });
+        if ('path' in entry) {
+          // The scene, not this worker, owns the lifetime of disk-backed inputs.
+          worker.postMessage({ kind: 'stream', id: data.id, entry }, [entry.stream]);
+        } else {
+          const file = operation.bounds ? await createArchiveImagePreview(entry, operation.bounds, controller.signal) : entry;
+          controller.signal.throwIfAborted();
+          worker.postMessage({ kind: 'result', id: data.id, file });
+        }
       }
     } catch (error) {
       worker.postMessage({ kind: 'result', id: data.id, error: error instanceof Error ? error.message : 'Archive operation failed.',

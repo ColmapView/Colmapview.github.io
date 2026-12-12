@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetDiagnostics, type DatasetDiagnosticsState } from './DatasetDiagnostics';
+import { buildPagedSnapshot } from '../test/builders/pagedSnapshot';
 import type { LoadedFiles, Reconstruction } from '../types/colmap';
 import { buildCamera, buildImage, buildPoint2D, buildPoint3D, buildReconstruction } from '../test/builders';
 import type { getFrustumTextureCacheStats } from '../hooks/useFrustumTexture';
@@ -82,6 +83,23 @@ describe('DatasetDiagnostics', () => {
     expect(stats.zipImages.sizeFormatted).toBe('2.00 MB');
     expect(stats.total.count).toBe(88);
     expect(stats.total.sizeBytes).toBe(1024 * 1024 + 256 * 1024 + 2 * 1024 * 1024 + 512 * 1024 + 5 * 1024 * 1024);
+  });
+
+  it('separates file-backed totals from the cost of the resident preview', () => {
+    const reconstruction = buildReconstruction({
+      images: [buildImage({ numPoints2D: 4_000_000_000 })],
+      globalStats: { totalPoints: 6_000_000_000, totalObservations: 3_000_000_000 },
+    });
+    const source = buildPagedSnapshot(reconstruction);
+    state.reconstruction = reconstruction;
+    state.wasmReconstruction = source;
+    const stats = diagnostics.getMemoryStats();
+    expect(stats.points3D).toMatchObject({ strategy: 'lazy', memoryType: 'js', memory: { count: 6_000_000_000, sizeBytes: 40 } });
+    expect(stats.points2D).toMatchObject({ strategy: 'lazy', memory: { count: 4_000_000_000, sizeBytes: 0 } });
+    expect(stats.matches).toMatchObject({ strategy: 'lazy', memory: { count: 3_000_000_000, sizeBytes: 0 } });
+    expect(stats.totalWasm.sizeBytes).toBe(0);
+    expect(stats.totalJs.sizeBytes).toBeLessThan(1024);
+    source.dispose();
   });
 
   it('builds memory stats from reconstruction, source, and cache readers', () => {

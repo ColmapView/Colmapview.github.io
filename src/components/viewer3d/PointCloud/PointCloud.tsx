@@ -4,7 +4,9 @@
  */
 // @refresh reset
 
-import React, { useMemo, useEffect, useLayoutEffect } from 'react';
+import React, { useMemo, useLayoutEffect } from 'react';
+import { useFrame } from '@react-three/fiber';
+import type { UpdatePointView } from '../../../hooks/pointCloud/usePagedPointView';
 import * as THREE from 'three';
 import { requestSceneRender } from '../../../utils/sceneRenderInvalidation';
 import { usePointCloudData } from '../../../hooks/pointCloud/usePointCloudData';
@@ -12,6 +14,7 @@ import { usePointPicking } from '../../../hooks/pointCloud/usePointPicking';
 import { useSelectionAnimation } from '../../../hooks/pointCloud/useSelectionAnimation';
 import { SelectionOverlay } from './SelectionOverlay';
 import { usePointCloudStoreFacade } from './usePointCloudStoreFacade';
+import { usePointMotionDraw } from './usePointMotionDraw';
 import {
   getPointGeometryDataColorMode,
   getPointGeometryLayerProps,
@@ -30,6 +33,14 @@ function installColors(geometry: THREE.BufferGeometry, colors: Float32Array): vo
   } else {
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   }
+}
+
+/** This anchor stays in the transformed scene even for an empty frustum or
+ * selection-only view. Trackball updates at -2, before we sample its pose. */
+function PagedPointGroup({ update, children }: { update: UpdatePointView; children: React.ReactNode }) {
+  const group = useMemo(() => new THREE.Group(), []);
+  useFrame(({ camera, frameloop }) => update(camera, group, frameloop === 'demand'), -1);
+  return <primitive object={group} matrixAutoUpdate={false}>{children}</primitive>;
 }
 
 /**
@@ -109,22 +120,24 @@ export function PointCloud(): React.JSX.Element | null {
   });
 
   // Compute point cloud data (positions, colors, selection)
-  const { positions, colors, sphere, renderStage, selectedPositions, indexToPoint3DIdRef } =
-    usePointCloudData({
-      enabled: computePointCloudData,
-      reconstruction,
-      wasmReconstruction,
-      colorMode: pointColorMode,
-      minTrackLength,
-      maxReprojectionError,
-      thinning,
-      selectedImageId: effectiveSelectedImageId,
-      showSelectionHighlight,
-      selectionColor,
-      floorColorMode: floor.floorColorMode,
-      pointDistances: floor.pointDistances,
-      distanceThreshold: floor.distanceThreshold,
-    });
+  const {
+    positions, precisePositions, colors, sphere, renderStage, selectedPositions, indexToPoint3DIdRef, updatePointView,
+  } = usePointCloudData({
+    enabled: computePointCloudData,
+    reconstruction,
+    wasmReconstruction,
+    colorMode: pointColorMode,
+    minTrackLength,
+    maxReprojectionError,
+    thinning,
+    selectedImageId: effectiveSelectedImageId,
+    showSelectionHighlight,
+    selectionColor,
+    floorColorMode: floor.floorColorMode,
+    detectedPlane: floor.detectedPlane,
+    pointDistances: floor.pointDistances,
+    distanceThreshold: floor.distanceThreshold,
+  });
 
   // Create geometry for main point cloud
   const geometry = useMemo(() => {
@@ -135,11 +148,17 @@ export function PointCloud(): React.JSX.Element | null {
     return geo;
   }, [positions, sphere]);
 
+  usePointMotionDraw(
+    geometry,
+    showPointGeometry && renderStage !== 'preview' && pointPicking.pickingMode === 'off',
+  );
+
   const { pointsRef, handlePointClick, needsMorePoints } = usePointPicking({
     pickingMode: pointPicking.pickingMode,
     selectedPointsLength: pointPicking.selectedPointsLength,
     pointSize,
-    targetGeometry: showPointGeometry ? geometry : null,
+    targetGeometry: showPointGeometry && (!updatePointView || precisePositions) ? geometry : null,
+    precisePositions,
     indexToPoint3DIdRef,
     addSelectedPoint,
     setHoveredPoint,
@@ -151,32 +170,29 @@ export function PointCloud(): React.JSX.Element | null {
   }, [geometry, colors]);
 
   // Only committed geometry advances readiness; recolors reuse its positions.
+  const totalPoints = updatePointView ? reconstruction?.globalStats.totalPoints : undefined;
   useLayoutEffect(() => {
     if (!renderStage || !positions) return;
     const name = `point-cloud-${renderStage}`;
+    if (updatePointView && renderStage === 'preview') performance.clearMarks?.('point-cloud-ready');
     performance.clearMarks?.(name);
-    performance.mark?.(name, { detail: { count: positions.length / 3 } });
-  }, [renderStage, positions]);
-
-  // Dispose geometry when it changes to prevent GPU memory leaks
-  useEffect(() => {
-    return () => {
-      geometry?.dispose();
-    };
-  }, [geometry]);
+    const count = positions.length / 3;
+    performance.mark?.(name, { detail: updatePointView ? { count, paged: true, totalPoints } : { count } });
+  }, [renderStage, positions, updatePointView, totalPoints]);
 
   // Return null only if there's nothing to render at all
   const hasMainGeometry = geometry !== null && colors !== null;
   const hasSelectionOverlay =
     selectedPositions !== null && selectedPositions.length > 0;
 
-  if (!hasMainGeometry && !hasSelectionOverlay) return null;
+  if (!updatePointView && !hasMainGeometry && !hasSelectionOverlay) return null;
 
-  return (
+  const content = (
     <>
       {/* Main point cloud - hidden for splat-only rendering, overlaid for splat point modes. */}
       {showPointGeometry && geometry && (
         <points
+          key={needsMorePoints ? geometry.uuid : undefined}
           ref={pointsRef}
           matrixAutoUpdate={false}
           geometry={geometry}
@@ -210,4 +226,5 @@ export function PointCloud(): React.JSX.Element | null {
       )}
     </>
   );
+  return updatePointView ? <PagedPointGroup update={updatePointView}>{content}</PagedPointGroup> : content;
 }

@@ -1,7 +1,8 @@
 // @refresh reset
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Reconstruction } from '../../types/colmap';
+import type { GlobalStats, Reconstruction } from '../../types/colmap';
+import type { Plane } from '../../utils/ransac';
 import type { ColorMode } from '../../store/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
@@ -10,6 +11,7 @@ import { detectTouchDevice } from '../useIsTouchDevice';
 import type { Point3DIdLookup, PointCloudDataResult } from './types';
 import type { PointCloudFilterOptions } from './pointCloudDataPolicy';
 import {
+  colorPointPage,
   createGeometryLookup,
   createPointCloudKernel,
   type PointCloudColumns,
@@ -24,6 +26,8 @@ import {
   type PointCloudSession,
 } from './pointCloudSession';
 import { computeSelectedPointOverlay } from './pointCloudSelectionOverlay';
+import { pointPageDistances, pointPageSphere, selectedPagePositions } from './pointPage';
+import { usePagedPointView, type UpdatePointView } from './usePagedPointView';
 
 export interface UsePointCloudDataParams {
   enabled: boolean;
@@ -37,11 +41,14 @@ export interface UsePointCloudDataParams {
   showSelectionHighlight: boolean;
   selectionColor: string;
   floorColorMode: FloorColorMode;
+  detectedPlane?: Plane | null;
   pointDistances: Float32Array | null;
   distanceThreshold: number;
 }
 
 export interface UsePointCloudDataResult extends PointCloudDataResult {
+  precisePositions: Float64Array | null;
+  updatePointView: UpdatePointView | null;
   indexToPoint3DIdRef: React.RefObject<Point3DIdLookup>;
 }
 
@@ -52,8 +59,9 @@ const UNUSED_HIGHLIGHT: [number, number, number] = [0, 0, 0];
 
 // Small clouds are available on the first render. Keep only the last geometry;
 // changing style needs new colors but not a new ordering, lookup or GPU buffer.
-function createImmediateRenderer(input: PointCloudInput) {
+function createImmediateRenderer(input: PointCloudInput, stats?: GlobalStats) {
   const source = preparePointCloudColumns(input);
+  const preview = stats ? { stats, precisePositions: input.wasmReconstruction?.precisePositions } : undefined;
   let cached: {
     columns: PointCloudColumns;
     kernel: PointCloudKernel;
@@ -62,7 +70,7 @@ function createImmediateRenderer(input: PointCloudInput) {
   } | null = null;
   return (filters: PointCloudFilterOptions, style: PointCloudStyle) => {
     const columns = source.read(filters);
-    const kernel = cached?.columns === columns ? cached.kernel : createPointCloudKernel(columns);
+    const kernel = cached?.columns === columns ? cached.kernel : createPointCloudKernel(columns, preview);
     const previous = cached?.filters === filters ? cached.geometry : null;
     const { geometry, colors } = kernel.render({ filters, style, limit: Infinity }, !previous);
     if (geometry) cached = { columns, kernel, filters, geometry };
@@ -156,7 +164,7 @@ export function usePointCloudData(params: UsePointCloudDataParams): UsePointClou
     enabled, reconstruction, wasmReconstruction, colorMode,
     minTrackLength, maxReprojectionError, thinning,
     selectedImageId, showSelectionHighlight,
-    floorColorMode, pointDistances, distanceThreshold,
+    floorColorMode, detectedPlane, pointDistances, distanceThreshold,
   } = params;
   const points3D = reconstruction?.points3D;
   const count = !enabled || !reconstruction ? 0
@@ -167,24 +175,42 @@ export function usePointCloudData(params: UsePointCloudDataParams): UsePointClou
   const filters = useMemo(() => ({
     minTrackLength, maxReprojectionError, thinning,
   }), [minTrackLength, maxReprojectionError, thinning]);
-  const distances = floorColorMode === 'off' ? null : pointDistances;
+  const pagedSource = input?.wasmReconstruction?.paged ? input.wasmReconstruction : null;
+  const stats = pagedSource ? reconstruction?.globalStats : undefined;
+  const { page, previewIds, updatePointView } = usePagedPointView(
+    pagedSource, filters, showSelectionHighlight ? selectedImageId : null,
+    reconstruction?.imageToPoint3DIds.size === 0,
+  );
+  const rows = page?.rows;
+  const world = page?.world;
+  const bounds = useMemo(() => pagedSource?.getBoundingBox() ?? null, [pagedSource]);
+  const pageSphere = useMemo(() => pointPageSphere(bounds), [bounds]);
+  const plane = floorColorMode === 'off' ? null : detectedPlane;
+  const pageFloor = useMemo(() => (
+    rows && world && plane && bounds ? pointPageDistances(rows.positions, world, plane, bounds) : undefined
+  ), [rows, world, plane, bounds]);
+  const distances = rows ? pageFloor?.distances ?? null : floorColorMode === 'off' ? null : pointDistances;
   const threshold = distances ? distanceThreshold : 0;
   const style = useMemo<PointCloudStyle>(() => ({
     colorMode, floorColorMode, pointDistances: distances, distanceThreshold: threshold,
   }), [colorMode, floorColorMode, distances, threshold]);
 
-  const large = count >= PROGRESSIVE_THRESHOLD;
+  const large = !pagedSource && count >= PROGRESSIVE_THRESHOLD;
   const immediate = useMemo(() => (
-    input && !large ? createImmediateRenderer(input) : null
-  ), [input, large]);
-  const smallFrame = useMemo(() => immediate?.(filters, style), [immediate, filters, style]);
+    input && !large ? createImmediateRenderer(input, stats) : null
+  ), [input, large, stats]);
+  const smallFrame = useMemo(() => rows ? null : immediate?.(filters, style), [rows, immediate, filters, style]);
+  const pageColors = useMemo(() => (
+    rows && stats ? colorPointPage(rows, style, stats, pageFloor) : null
+  ), [rows, style, stats, pageFloor]);
   const progressiveFrame = useProgressiveFrame(large ? input : null, filters, style);
   const frame = smallFrame ?? progressiveFrame;
   const geometry = frame?.geometry;
-  const positions = geometry?.positions ?? null;
-  const indexToPoint3DId = useMemo(() => (
-    geometry ? createGeometryLookup(geometry) : EMPTY_POINT_ID_LOOKUP
-  ), [geometry]);
+  const positions = rows?.positions ?? geometry?.positions ?? null;
+  const indexToPoint3DId = useMemo<Point3DIdLookup>(() => {
+    if (rows) return { get: index => rows.point3DIds[index] };
+    return geometry ? createGeometryLookup(geometry) : EMPTY_POINT_ID_LOOKUP;
+  }, [rows, geometry]);
   const indexToPoint3DIdRef = useRef<Point3DIdLookup>(EMPTY_POINT_ID_LOOKUP);
   useLayoutEffect(() => {
     indexToPoint3DIdRef.current = indexToPoint3DId;
@@ -195,22 +221,29 @@ export function usePointCloudData(params: UsePointCloudDataParams): UsePointClou
     if (!showSelectionHighlight || selectedImageId === null || !positions?.length) {
       return { selectedPositions: null, selectedColors: null };
     }
+    if (page) {
+      const selectedPositions = page.selectedImageId === selectedImageId
+        ? selectedPagePositions(page.rows, page.selectedIds) : null;
+      return { selectedPositions, selectedColors: null };
+    }
     return computeSelectedPointOverlay({
       pointCount: positions.length / 3,
       positions,
       point3DIds: null,
       pointIdLookup: indexToPoint3DId,
-      selectedPointIds: reconstruction?.imageToPoint3DIds.get(selectedImageId) ?? EMPTY_SELECTION,
+      selectedPointIds: reconstruction?.imageToPoint3DIds.get(selectedImageId) ?? previewIds ?? EMPTY_SELECTION,
       highlightColor: UNUSED_HIGHLIGHT,
       includeColors: false,
     });
-  }, [showSelectionHighlight, selectedImageId, positions, indexToPoint3DId, reconstruction]);
+  }, [showSelectionHighlight, selectedImageId, positions, indexToPoint3DId, reconstruction, page, previewIds]);
 
   return {
     positions,
-    colors: frame?.colors ?? null,
-    sphere: geometry?.sphere ?? null,
-    renderStage: progressiveFrame?.stage ?? null,
+    precisePositions: rows?.precisePositions ?? geometry?.precisePositions ?? null,
+    colors: pageColors ?? frame?.colors ?? null,
+    sphere: rows ? pageSphere : geometry?.sphere ?? null,
+    renderStage: pagedSource ? (page ? 'ready' : 'preview') : progressiveFrame?.stage ?? null,
+    updatePointView,
     ...selectionOverlay,
     indexToPoint3DId,
     indexToPoint3DIdRef,

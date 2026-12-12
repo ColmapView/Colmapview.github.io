@@ -27,6 +27,8 @@ export interface SplatBackendAvailability {
    * Spark and need its download whatever the WebGPU state; absent means 'any'.
    */
   activeSplatRenderer?: SplatRendererRequirement;
+  /** A view-dependent working set cannot be used for full-image metrics. */
+  activeSplatPaged?: boolean;
 }
 
 export interface SplatMetricAvailability {
@@ -99,6 +101,7 @@ export const SPARK_ONLY_FORMAT_FORCED_WEBGPU_REASON = 'The WebGPU renderer canno
 export const PREPARING_SPARK_FOR_FORMAT_REASON = 'Preparing Spark renderer for SOG';
 export const SPARK_ONLY_FORMAT_UNAVAILABLE_REASON = 'Spark renderer unavailable; SOG cannot be displayed';
 export const SPARK_ONLY_FORMAT_METRIC_REASON = 'PSNR/SSIM needs the WebGPU renderer, which cannot read SOG';
+export const PAGED_SPLAT_METRIC_REASON = 'PSNR/SSIM requires the complete splat and is unavailable for paged views.';
 
 function resolveSparkOnlySplatBackend(
   requested: SplatBackendPreference,
@@ -262,7 +265,7 @@ export function resolveSplatBackend(
         status: 'resolved',
         requested,
         backend: 'webgpu',
-        gpuPsnr: true,
+        gpuPsnr: !availability.activeSplatPaged,
         reason: 'WebGPU renderer forced by splatBackend=webgpu',
       };
     }
@@ -281,7 +284,7 @@ export function resolveSplatBackend(
       status: 'resolved',
       requested,
       backend: 'webgpu',
-      gpuPsnr: true,
+      gpuPsnr: !availability.activeSplatPaged,
       reason: 'WebGPU renderer selected automatically',
     };
   }
@@ -406,8 +409,12 @@ export function isSparkSplatRuntimePreloadPending(
 
 export function resolveSplatMetricCapability(
   availability: SplatMetricAvailability,
-  resolution?: SplatBackendResolution
+  resolution?: SplatBackendResolution,
+  activeSplatPaged = false
 ): SplatMetricCapability {
+  if (activeSplatPaged) {
+    return { status: 'unavailable', backend: null, gpuPsnr: false, reason: PAGED_SPLAT_METRIC_REASON };
+  }
   // A SOG never reaches the WebGPU renderer, so GPU PSNR is never offered for it,
   // including while Spark is still loading or after its download failed — states
   // that would otherwise fall through to the WebGPU metric path below.
@@ -463,7 +470,7 @@ export function shouldExposeSplatMetricVisualizations({
     return false;
   }
 
-  if (!activeSplatFile) {
+  if (!activeSplatFile || metricCapability.reason === PAGED_SPLAT_METRIC_REASON) {
     return false;
   }
 

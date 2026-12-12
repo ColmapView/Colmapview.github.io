@@ -1,6 +1,8 @@
 import { appLogger } from '../utils/logger';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { compressZip, type ZipFiles } from './zipCompression';
+import { MAX_BUFFERED_ZIP_INPUT, zipEntryOverhead } from './zipExportPolicy';
+import { stageStreamingZip } from './streamingZipExport';
 
 export interface MediaZipExportSummary {
   total: number;
@@ -25,7 +27,7 @@ interface MediaZipExportOptions {
   imageNames: string[];
   fetchFile: (imageName: string, signal?: AbortSignal) => Promise<File | null>;
   toZipPath: (imageName: string) => string;
-  readFile: (file: File) => Promise<ArrayBuffer>;
+  prepareFile?: (file: File, signal?: AbortSignal) => Promise<Blob>;
   onProgress?: (percent: number, message?: string) => void;
   signal?: AbortSignal;
 }
@@ -35,7 +37,7 @@ export async function exportMediaZip({
   imageNames,
   fetchFile,
   toZipPath,
-  readFile,
+  prepareFile,
   onProgress,
   signal,
 }: MediaZipExportOptions): Promise<MediaZipExportResult> {
@@ -48,32 +50,62 @@ export async function exportMediaZip({
     paths.add(path);
     return { imageName, path };
   });
-  const zipData: ZipFiles = {};
-  let processed = 0;
-  let exported = 0;
-
-  for (const { imageName, path } of entries) {
-    signal?.throwIfAborted();
-    let skipped = false;
-    try {
-      const file = await awaitWithAbort(fetchFile(imageName, signal), signal);
-      signal?.throwIfAborted();
-      if (file) {
-        zipData[path] = new Uint8Array(await awaitWithAbort(readFile(file), signal));
-        signal?.throwIfAborted();
-        exported++;
-      } else {
-        skipped = true;
+  let processed = 0, exported = 0;
+  let activeSignal = signal;
+  async function* media() {
+    for (const { imageName, path } of entries) {
+      activeSignal?.throwIfAborted();
+      let skipped = false, body: Blob | undefined;
+      try {
+        const file = await awaitWithAbort(fetchFile(imageName, activeSignal), activeSignal);
+        activeSignal?.throwIfAborted();
+        if (file) body = prepareFile ? await awaitWithAbort(prepareFile(file, activeSignal), activeSignal) : file;
+        else skipped = true;
+      } catch (err) {
+        activeSignal?.throwIfAborted();
+        appLogger.warn(`[${kind} Export] Failed to process ${imageName}:`, err);
       }
+      if (body) yield { path, body, imageName };
+      const percent = Math.round((++processed / entries.length) * 100);
+      if (skipped) onProgress?.(percent, `Skipped: ${imageName}`);
+      else onProgress?.(percent);
+    }
+  }
+
+  const zipData: ZipFiles = {};
+  let totalBytes = 0, overhead = 0, blob: Blob | undefined;
+  const source = media();
+  for await (const { path, body, imageName } of source) {
+    overhead += zipEntryOverhead(path);
+    if (totalBytes + body.size + overhead > MAX_BUFFERED_ZIP_INPUT) {
+      // Flush only the bounded prefix. Keep consuming the same iterator so neither
+      // remote fetches nor JPEG conversions are restarted at the storage boundary.
+      const output = await stageStreamingZip(signal ?? new AbortController().signal, async (add, exportSignal) => {
+        activeSignal = exportSignal;
+        for (const key in zipData) {
+          await add(key, new Blob([zipData[key]]));
+          delete zipData[key];
+        }
+        await add(path, body);
+        exported++;
+        for await (const entry of source) {
+          await add(entry.path, entry.body);
+          exported++;
+        }
+      }, { minimumBytes: totalBytes + body.size });
+      blob = output.blob;
+      break;
+    }
+    try {
+      const bytes = await awaitWithAbort(body.arrayBuffer(), signal);
+      signal?.throwIfAborted();
+      zipData[path] = new Uint8Array(bytes);
+      totalBytes += bytes.byteLength;
+      exported++;
     } catch (err) {
       signal?.throwIfAborted();
       appLogger.warn(`[${kind} Export] Failed to process ${imageName}:`, err);
     }
-
-    processed++;
-    const percent = Math.round((processed / entries.length) * 100);
-    if (skipped) onProgress?.(percent, `Skipped: ${imageName}`);
-    else onProgress?.(percent);
   }
 
   const summary = { total: entries.length, exported, failed: entries.length - exported };
@@ -81,5 +113,5 @@ export async function exportMediaZip({
     appLogger.warn(`[${kind} Export] ${summary.failed}/${summary.total} ${kind.toLowerCase()}s failed to export`);
   }
 
-  return { blob: await compressZip(zipData, { signal }), summary };
+  return { blob: blob ?? await compressZip(zipData, { signal }), summary };
 }

@@ -226,6 +226,15 @@ describe('WebGPU splat PSNR session', () => {
     resetWebGpuSplatTelemetryEventsForTests();
   });
 
+  it('rejects paged sources before decoding or accepting a partial visible cloud', async () => {
+    const { device, splatFile, deps, loadedCloud } = createHarness();
+    Object.defineProperty(splatFile, 'size', { value: 64 * 1024 * 1024 });
+    await expect(createWebGpuSplatPsnrSession({ device, splatFile, deps })).rejects.toThrow(/paged/i);
+    await expect(createWebGpuSplatPsnrSession({ device, splatFile, deps, loadedCloud })).rejects.toThrow(/paged/i);
+    expect(deps.loadGaussianCloudFromFile).not.toHaveBeenCalled();
+    expect(deps.createRenderSession).not.toHaveBeenCalled();
+  });
+
   it('can create an isolated metric render session on shared visible scene resources', async () => {
     const fakeDevice = makeDevice();
     const harness = createHarness({ device: fakeDevice.device });

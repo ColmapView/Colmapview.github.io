@@ -32,20 +32,23 @@ export function createPublicationController(client: HubClient,
     state = { ...state, ...change, canRetry: job !== null };
     listeners.forEach(listener => listener());
   };
-  const discardJob = () => {
-    if (job) releasePublicationAssets(job.prepared.assets);
-    job = null;
+  const discardJob = (mode: 'discard' | 'reconcile' = 'discard') => {
+    const current = job;
+    // After a source change only the receipt can be reconciled; bytes are never sent again.
+    if (mode === 'discard' || !current?.pending) job = null;
+    if (current) return releasePublicationAssets(current.prepared.assets, current.next);
   };
-  const record = (current: Job, oid: string) => {
+  const record = async (current: Job, oid: string) => {
     const batch = current.pending!;
+    const start = current.next;
     current.head = oid;
     if (batch.metadata) current.metadataCommit = oid;
     else {
-      releasePublicationAssets(current.prepared.assets.slice(current.next, batch.end));
       current.next = batch.end;
       current.inventory.push(...batch.files.filter(file => file.path !== BATCH_RECEIPT_PATH).map(file => ({ path: file.path, size: file.content.size })));
     }
     current.pending = undefined;
+    if (!batch.metadata) await releasePublicationAssets(current.prepared.assets, start, batch.end);
     set({ uncertain: false, filesDone: current.next, bytesDone: current.inventory.reduce((sum, file) => sum + file.size, 0) });
   };
   const commit = async (current: Job, signal: AbortSignal, retry: boolean) => {
@@ -53,7 +56,7 @@ export function createPublicationController(client: HubClient,
     if (retry) {
       set({ phase: 'reconciling', message: 'Checking the previous upload…' });
       const existing = await client.reconcile(current.repoId, batch.parent, batch.marker, batch.receipt, signal);
-      if (existing) { record(current, existing); return; }
+      if (existing) return record(current, existing);
       batch.outcomeUnknown = false;
     }
     signal.throwIfAborted();
@@ -69,13 +72,12 @@ export function createPublicationController(client: HubClient,
       signal.throwIfAborted();
       try {
         batch.outcomeUnknown = true;
-        record(current, await client.upload(current.repoId, batch.files, batch.parent, batch.marker, signal,
+        return record(current, await client.upload(current.repoId, batch.files, batch.parent, batch.marker, signal,
           message => { if (!signal.aborted) set({ message }); }));
-        return;
       } catch (error) {
         set({ phase: 'reconciling', message: 'Checking whether the upload completed…' });
         const existing = await client.reconcile(current.repoId, batch.parent, batch.marker, batch.receipt, timeoutSignal(20_000));
-        if (existing) { record(current, existing); return; }
+        if (existing) return record(current, existing);
         batch.outcomeUnknown = false;
         const status = errorStatus(error);
         if (signal.aborted || attempt >= 2 || !(status === 429 || (status !== undefined && status >= 500) || error instanceof TypeError)) throw error;
@@ -101,10 +103,10 @@ export function createPublicationController(client: HubClient,
           set({ phase: 'reconciling', message: 'Checking the stopped publication…' });
           const batch = current.pending;
           const existing = await client.reconcile(current.repoId, batch.parent, batch.marker, batch.receipt, signal);
-          if (existing) record(current, existing);
+          if (existing) await record(current, existing);
           current.pending = undefined;
         }
-        discardJob();
+        await discardJob();
         set({ phase: 'cancelled', uncertain: false, message: 'The previous publication is stopped. Start a new publication for the current dataset.' });
         return;
       }
@@ -155,22 +157,24 @@ export function createPublicationController(client: HubClient,
         ? 'Verifying your private dataset…' : 'Checking that recipients can open the dataset without signing in…' });
       await verify(receipt, current.prepared, current.inventory, signal);
       signal.throwIfAborted();
-      discardJob();
+      await discardJob();
+      signal.throwIfAborted();
       set({ phase: 'completed', message: 'Your dataset is ready to share.', receipt, error: undefined, uncertain: false });
     } catch (error) {
       if (errorStatus(error) === 409 && !current.head && !invalidated) {
         // The name is taken and nothing was uploaded: back to the form so only the name changes.
-        discardJob();
+        await discardJob();
         set({ phase: 'failed', message: '', uncertain: false, repoUrl: undefined, error: publicationErrorMessage(error) });
         return;
       }
       if (errorStatus(error) === 409) {
         // A confirmed foreign head cannot be resumed. Allow a new destination.
         current.pending = undefined;
-        discardJob(); invalidated = true;
+        invalidated = true;
       }
+      if (invalidated) await discardJob('reconcile');
       // A failure bound to the captured input fails the same way on every retry. With no batch to reconcile, end the job.
-      if (!signal.aborted && error instanceof HfError && error.permanent && !current.pending) discardJob();
+      else if (!signal.aborted && error instanceof HfError && error.permanent && !current.pending) await discardJob();
       // A cancelled batch the repository confirmed absent can be abandoned; a retry still reconciles it first.
       set({ phase: signal.aborted ? 'cancelled' : 'failed',
         uncertain: signal.aborted ? Boolean(current.pending?.outcomeUnknown) : Boolean(current.pending),
@@ -180,7 +184,7 @@ export function createPublicationController(client: HubClient,
   };
   const reset = () => {
     if (controller || state.uncertain) return;
-    discardJob(); invalidated = false;
+    void discardJob(); invalidated = false;
     state = { phase: 'idle', message: '', filesDone: 0, filesTotal: 0, bytesDone: 0, canRetry: false }; listeners.forEach(listener => listener());
   };
   return {
@@ -205,7 +209,7 @@ export function createPublicationController(client: HubClient,
         prepared = await work(owner.signal, message => { if (!owner.signal.aborted) set({ message }); });
         owner.signal.throwIfAborted();
       } catch (error) {
-        if (prepared) releasePublicationAssets(prepared.assets);
+        if (prepared) await releasePublicationAssets(prepared.assets);
         set({ phase: owner.signal.aborted ? 'cancelled' : 'failed', message: '', error: owner.signal.aborted ? undefined : publicationErrorMessage(error) });
         return;
       } finally { if (controller === owner) controller = null; }
@@ -219,7 +223,10 @@ export function createPublicationController(client: HubClient,
       // A finished publication belongs to the previous dataset; the new one starts from a fresh form.
       if (!job && !controller) { if (state.phase === 'completed') reset(); return; }
       invalidated = true; controller?.abort();
-      if (!controller) set({ phase: 'cancelled', message: 'The source dataset changed. Start a new publication for the current dataset.' });
+      if (!controller) {
+        void discardJob('reconcile');
+        set({ phase: 'cancelled', message: 'The source dataset changed. Start a new publication for the current dataset.' });
+      }
     },
     reset,
   };

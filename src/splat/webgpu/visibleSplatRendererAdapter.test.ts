@@ -205,6 +205,47 @@ describe('visible WebGPU splat renderer adapter', () => {
     vi.restoreAllMocks();
   });
 
+  it('clears the previous page on an empty frustum and resumes without replacing the device', async () => {
+    const harness = createHarness();
+    const { device, context } = harness.deviceHandle;
+    const beginRenderPass = vi.fn(() => ({ end: vi.fn() }));
+    const submit = vi.fn();
+    Object.assign(device, { createCommandEncoder: () => ({ beginRenderPass, finish: () => 'clear' }) });
+    Object.assign(device.queue, { submit });
+    Object.assign(context, { getCurrentTexture: () => ({ createView: () => 'surface' }) });
+    const adapter = await createVisibleWebGpuSplatRendererAdapter(harness.canvas, {
+      initializeDevice: harness.initializeDevice,
+      createSceneResourceManager: () => harness.resourceManager as unknown as GaussianSceneResourceManager,
+      createRenderSession: harness.createRenderSession,
+      onFirstFrame: harness.onFirstFrame,
+    });
+    adapter.setFrameSnapshot(makeFrame());
+    await adapter.loadCloud(makeCloud(), { sceneId: 'left' });
+    await flushPromises();
+    harness.onFirstFrame.mockClear();
+    await adapter.loadCloud(null, { sceneId: 'empty' });
+    await flushPromises();
+    expect(harness.session.dispose).toHaveBeenCalledTimes(1);
+    expect(harness.resourceManager.acquire).toHaveBeenCalledTimes(1);
+    expect(beginRenderPass).toHaveBeenCalledWith({
+      colorAttachments: [{
+        view: 'surface', clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store',
+      }],
+    });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(['clear']);
+    expect(harness.onFirstFrame).toHaveBeenCalledTimes(1);
+    adapter.setFrameSnapshot(makeFrameAt([8, 2, 3]));
+    const next = makeSession().session;
+    harness.createRenderSession.mockReturnValueOnce(next);
+    await adapter.loadCloud(makeCloud(), { sceneId: 'right' });
+    await flushPromises();
+    expect(harness.initializeDevice).toHaveBeenCalledTimes(1);
+    expect(next.setCamera).toHaveBeenCalledExactlyOnceWith(makeFrameAt([8, 2, 3]));
+    expect(next.renderToCanvas).toHaveBeenCalledTimes(1);
+    adapter.dispose();
+    expect(next.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it('captures a fresh submitted frame before the browser discards the canvas texture', async () => {
     const harness = createHarness();
     const adapter = await createVisibleWebGpuSplatRendererAdapter(harness.canvas, {

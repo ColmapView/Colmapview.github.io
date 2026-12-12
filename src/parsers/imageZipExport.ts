@@ -1,4 +1,4 @@
-import { downloadBlob } from '../utils/download';
+import { downloadExport } from './exportStorage';
 import { convertToJpeg } from '../utils/convertToJpeg';
 import { exportMediaZip, type MediaZipExportResult, type MediaZipExportSummary } from './mediaZipExport';
 
@@ -39,7 +39,7 @@ function buildImagesZip(
     imageNames,
     fetchFile: fetchImage,
     toZipPath: toJpegZipPath,
-    readFile: async (file) => (await convertToJpeg(file, options.jpegQuality, signal)).arrayBuffer(),
+    prepareFile: (file, exportSignal) => convertToJpeg(file, options.jpegQuality, exportSignal),
     onProgress,
     signal,
   });
@@ -63,7 +63,7 @@ export async function downloadImagesZip(
   signal?: AbortSignal,
 ): Promise<MediaZipExportSummary> {
   const { blob, summary } = await buildImagesZip(imageNames, fetchImage, options, onProgress, signal);
-  signal?.throwIfAborted();
-  if (summary.exported > 0) downloadBlob(blob, 'images.zip');
+  if (summary.exported > 0) await downloadExport(blob, 'images.zip', signal);
+  else signal?.throwIfAborted();
   return summary;
 }

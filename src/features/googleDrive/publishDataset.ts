@@ -1,4 +1,5 @@
 import { HfError } from '../huggingface/http';
+import { disposeExport } from '../../parsers/exportStorage';
 import { normalizeDriveArchiveName } from './archivePolicy';
 import type { DriveArchive, DriveArchiveProgress } from './prepareArchive';
 import { DRIVE_OPERATION_KEY, DRIVE_UPLOAD_CHUNK_BYTES, driveSharingUrl, GoogleDrivePublishError, type DrivePublishedFile, type DriveUploadClient } from './upload';
@@ -18,17 +19,27 @@ export function drivePublicationErrorMessage(error: unknown): string {
     : 'Drive publication could not finish. Check your connection and retry in this tab.';
 }
 const initial = (): DrivePublicationState => ({ phase: 'idle', message: '', bytesDone: 0, bytesTotal: 0, filesDone: 0, filesTotal: 0, canRetry: false });
-type PrepareArchive = (signal: AbortSignal, progress: DriveArchiveProgress) => Promise<DriveArchive>;
+export interface PrepareArchive {
+  (signal: AbortSignal, progress: DriveArchiveProgress): Promise<DriveArchive>;
+  /** Keep the captured tile for retries only until a complete ZIP replaces the source. */
+  release?: () => Promise<void>;
+}
 interface Job {
-  name: string; shared: boolean; operationId: string; prepare: PrepareArchive; assertCurrent: () => void;
+  name: string; shared: boolean; operationId: string;
+  input?: { prepare: PrepareArchive; assertCurrent: () => void };
   archive?: DriveArchive; ownerId?: string; fileId?: string; sessionUrl?: string; invalid: boolean;
 }
 const staleDataset = () => new GoogleDrivePublishError('The dataset changed. Start a new Drive publication.');
-/** A finished or stale job keeps only its Drive bookkeeping; its closures held the previous dataset. */
-function release(target: Job): void {
+function releaseInput(target: Job) {
+  const input = target.input;
+  target.input = undefined;
+  return input?.prepare.release?.();
+}
+
+function release(target: Job) {
+  const archive = target.archive;
   target.archive = undefined;
-  target.prepare = async () => { throw staleDataset(); };
-  target.assertCurrent = () => { throw staleDataset(); };
+  return archive ? disposeExport(archive.blob) : releaseInput(target);
 }
 
 /** A pre-generated file ID and private operation marker bind every retry to this upload. */
@@ -48,7 +59,7 @@ export function createDrivePublicationController(client: DriveUploadClient) {
       signal.throwIfAborted();
       if (current.invalid || current !== job) throw staleDataset();
       // A built ZIP no longer reads the scene; only another dataset (invalidate) stops its upload.
-      if (!current.archive) current.assertCurrent();
+      current.input?.assertCurrent();
     };
     const update = (next: Partial<DrivePublicationState>) => { check(); set(next); };
     const owned = (file: DrivePublishedFile) => {
@@ -69,7 +80,10 @@ export function createDrivePublicationController(client: DriveUploadClient) {
     };
     try {
       update({ phase: 'preparing', message: 'Preparing dataset ZIP…', canRetry: false, error: undefined, receipt: undefined });
-      if (!current.archive) current.archive = await current.prepare(signal, (message, filesDone, filesTotal) => update({ message, filesDone, filesTotal }));
+      if (!current.archive) {
+        current.archive = await current.input!.prepare(signal, (message, filesDone, filesTotal) => update({ message, filesDone, filesTotal }));
+        await releaseInput(current);
+      }
       check();
       const archive = current.archive;
       update({ message: 'Checking Google Drive account…', bytesTotal: archive.blob.size });
@@ -141,7 +155,7 @@ export function createDrivePublicationController(client: DriveUploadClient) {
       update({ phase: 'completed', message: 'Dataset saved to Google Drive.', canRetry: false, fileUrl: driveUrl,
         receipt: { fileId: current.fileId, driveUrl, viewerUrl: makePublicationViewerLink(archive.viewerBaseUrl, driveUrl), shared: current.shared,
           ...(archive.assets ? { assets: archive.assets } : {}) } });
-      release(current);
+      return release(current);
     } catch (error) {
       const permanent = !signal.aborted && (error instanceof GoogleDrivePublishError || error instanceof HfError) && error.permanent;
       if (current === job) {
@@ -153,18 +167,20 @@ export function createDrivePublicationController(client: DriveUploadClient) {
         // A failure bound to the captured input fails the same way on every retry: end the job, which also releases its dataset.
         if (permanent) job = null;
       }
-      if (current.invalid) release(current);
+      if (current.invalid || permanent) return release(current);
     } finally { if (active === controller) active = null; }
   };
   const cancel = () => { if (active) { set({ phase: 'cancelling', message: 'Cancelling upload…' }); active.abort(); } };
   // Callbacks from earlier transfers may still reference the job, so drop its dataset closures before forgetting it.
-  const reset = () => { if (!active) { if (job) release(job); job = null; state = initial(); listeners.forEach(listener => listener()); } };
+  const reset = () => { if (!active) { if (job) void release(job); job = null; state = initial(); listeners.forEach(listener => listener()); } };
   return {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async publish(name: string, shared: boolean, prepare: PrepareArchive, assertCurrent: () => void = () => {}) {
       if (active) return;
-      job = { name: normalizeDriveArchiveName(name), shared, prepare, assertCurrent, operationId: crypto.randomUUID(), invalid: false };
+      const filename = normalizeDriveArchiveName(name);
+      if (job) void release(job);
+      job = { name: filename, shared, input: { prepare, assertCurrent }, operationId: crypto.randomUUID(), invalid: false };
       state = initial();
       await run();
     },
@@ -173,7 +189,7 @@ export function createDrivePublicationController(client: DriveUploadClient) {
     /** Another dataset ends any publication; an edit or deletion mark ends one only until its ZIP is built, as on Hugging Face. */
     invalidate(change: 'dataset' | 'edit' = 'dataset') {
       if (change === 'edit' && job?.archive) return;
-      if (active && job && state.phase !== 'completed') { job.invalid = true; cancel(); release(job); set({ canRetry: false }); return; }
+      if (active && job && state.phase !== 'completed') { job.invalid = true; cancel(); set({ canRetry: false }); return; }
       // A finished, failed or cancelled publication belongs to the previous scene; the new one starts from a fresh form.
       if (job || state.phase !== 'idle') reset();
     },

@@ -20,6 +20,19 @@ describe('remote file download', () => {
     expect(fetch.mock.calls[0][1].credentials).toBe('omit');
   });
 
+  it('cancels an oversized original before buffering it when disk storage is unavailable', async () => {
+    const cancel = vi.fn(), pull = vi.fn();
+    const response = new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+      headers: { 'content-length': String(3 * 1024 ** 3) },
+    });
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+    await expect(downloadRemoteFile('https://huggingface.co/pinned.ply', 'splats/huge.ply', new AbortController().signal))
+      .rejects.toThrow(/browser storage/);
+    expect(pull).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('stops reading a size-limited file once it passes the limit, even without a declared length', async () => {
     const cancel = vi.fn();
     let pulls = 0;

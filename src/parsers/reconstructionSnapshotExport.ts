@@ -2,6 +2,7 @@ import type { Sim3dEuler } from '../types/sim3d';
 import type { ReconstructionSnapshot } from '../wasm/reconstructionService';
 import type { ReconstructionExportFiles } from '../wasm/reconstructionProtocol';
 import { downloadFile } from '../utils/download';
+import { discardExportFiles, downloadExport } from './exportStorage';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import {
   downloadReconstructionZipFromWriters, exportReconstructionZipFromWriters,
@@ -32,14 +33,24 @@ export async function exportReconstructionSnapshot(
 ): Promise<void> {
   signal?.throwIfAborted();
   onProgress?.(0, 'Preparing COLMAP files...');
-  const files = await awaitWithAbort(snapshot.export({ format: format === 'zip' ? 'binary' : format, transform }, signal), signal);
-  signal?.throwIfAborted();
-  if (format === 'zip') {
-    await downloadReconstructionZipFromWriters(snapshotZipWriters(files, 'binary'), { format: 'binary', signal }, imageFiles, onProgress);
-    return;
+  const files = await awaitWithAbort(snapshot.export({ format: format === 'zip' ? 'binary' : format, transform }, signal), signal, discardExportFiles);
+  try {
+    signal?.throwIfAborted();
+    if (format === 'zip') {
+      await downloadReconstructionZipFromWriters(snapshotZipWriters(files, 'binary'), { format: 'binary', signal }, imageFiles, onProgress);
+      return;
+    }
+    for (const [name, data] of Object.entries(files)) {
+      if (ArrayBuffer.isView(data)) {
+        const fullBuffer = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength;
+        downloadFile(fullBuffer ? data.buffer as ArrayBuffer : data.slice().buffer, name);
+      } else await downloadExport(data, name, signal);
+    }
+    onProgress?.(100, 'Done');
+  } finally {
+    // Only files actually handed off to the browser have left our ownership.
+    await discardExportFiles(files);
   }
-  for (const [name, bytes] of Object.entries(files)) downloadFile(bytes.buffer as ArrayBuffer, name);
-  onProgress?.(100, 'Done');
 }
 
 export async function exportSnapshotZip(
@@ -47,7 +58,11 @@ export async function exportSnapshotZip(
   imageFiles?: Map<string, File> | null, onProgress?: ZipExportProgressCallback,
 ): Promise<Blob> {
   options.signal?.throwIfAborted();
-  const files = await awaitWithAbort(snapshot.export({ format: options.format }, options.signal), options.signal);
-  options.signal?.throwIfAborted();
-  return exportReconstructionZipFromWriters(snapshotZipWriters(files, options.format), options, imageFiles, onProgress);
+  const files = await awaitWithAbort(snapshot.export({ format: options.format }, options.signal), options.signal, discardExportFiles);
+  try {
+    options.signal?.throwIfAborted();
+    return await exportReconstructionZipFromWriters(snapshotZipWriters(files, options.format), options, imageFiles, onProgress);
+  } finally {
+    await discardExportFiles(files);
+  }
 }

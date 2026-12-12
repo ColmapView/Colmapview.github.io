@@ -35,6 +35,7 @@ interface ImageGalleryToolbarProps {
   hasMasks: boolean;
   sortDirection: SortDirection;
   sortField: SortField;
+  showCovisibleSort?: boolean;
   showSplatMetricBorder: boolean;
   showSplatMetricSort: boolean;
   thumbnailDisplayMode: GalleryThumbnailDisplayMode;
@@ -62,6 +63,7 @@ export function ImageGalleryToolbar({
   hasMasks,
   sortDirection,
   sortField,
+  showCovisibleSort = true,
   showSplatMetricBorder,
   showSplatMetricSort,
   thumbnailDisplayMode,
@@ -113,7 +115,7 @@ export function ImageGalleryToolbar({
           }}
           className={`${toolbarSelectClass} image-gallery-toolbar__sort`}
         >
-          {sortFieldOptions.map((option) => (
+          {sortFieldOptions.map((option) => (showCovisibleSort || option.value !== 'covisibleCount') && (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>

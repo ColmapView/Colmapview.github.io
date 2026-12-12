@@ -5,7 +5,7 @@ import type { MediaPriority } from '../dataset/types';
 import { removeArchiveTemporaryFile } from './temporaryStorage';
 import { HfError } from '../features/huggingface/http';
 
-vi.mock('./temporaryStorage', () => ({ removeArchiveTemporaryFile: vi.fn(async () => {}) }));
+vi.mock('./temporaryStorage', () => ({ removeArchiveTemporaryFile: vi.fn(async () => {}), canUseArchiveStorage: async () => false }));
 class FakeWorker extends EventTarget {
   messages: ArchiveRequest[] = [];
   terminate = vi.fn();
@@ -27,6 +27,34 @@ async function open(worker = new FakeWorker(), name = 'scene.zip') {
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe('archive worker session', () => {
+  it('serializes following operations behind a transferred stream and cancels a stalled read on close', async () => {
+    const { worker, reader, entries } = await open();
+    const started = Promise.withResolvers<void>();
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ pull() { started.resolve(); }, cancel }, { highWaterMark: 0 });
+    const first = entries[0].extract();
+    const second = entries[1].extract();
+    const rejected = [first, second].map(promise => expect(promise).rejects.toMatchObject({ name: 'AbortError' }));
+    worker.emit({ kind: 'stream', id: worker.requests().at(-1)!.id, entry: { path: 'scene.ply', size: 80 * 1024 ** 2, lastModified: 0, stream } });
+    await started.promise;
+    expect(worker.requests()).toHaveLength(2);
+    await reader.close();
+    await Promise.all(rejected);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  });
+
+  it('rejects a short worker stream instead of activating a partial scene', async () => {
+    const { worker, reader, entries } = await open();
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3])); controller.close();
+    } });
+    const pending = entries[0].extract();
+    worker.emit({ kind: 'stream', id: worker.requests().at(-1)!.id, entry: { path: 'scene.ply', size: 80 * 1024 ** 2, lastModified: 0, stream } });
+    await expect(pending).rejects.toThrow('incomplete');
+    await reader.close();
+  });
+
   it('gives the worker an absolute codec URL inside the mounted release', async () => {
     vi.stubEnv('BASE_URL', '/v1.2.3/');
     const { worker, reader } = await open(new FakeWorker(), 'scene.7z');

@@ -1,4 +1,6 @@
-import { Blob as NodeBlob } from 'node:buffer';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
+import { stubStreamStorage } from '../../test/streamStorage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HubClient } from '../huggingface/hubClient';
 import { HfError } from '../huggingface/http';
@@ -84,20 +86,43 @@ describe('publication controller', () => {
     expect(client.create).not.toHaveBeenCalled();
   });
   it('retries the captured ZIP without reopening released sources or adopting a changed format', async () => {
+    vi.stubGlobal('File', NodeFile);
+    const { files, held } = stubStreamStorage(0);
     const { controller, client } = setup();
     const settings = { ...details, format: 'zip' as 'zip' | 'folder' };
     const work = vi.fn((signal: AbortSignal, progress: (message: string) => void) => packageZipPublication(fixture(), signal, progress, () => {}));
     vi.mocked(client.upload).mockRejectedValueOnce(new HfError('Offline'));
     await controller.publish('owner', settings, work);
+    await cleanupArchiveTemporaryFiles();
+    expect(files.size).toBe(1);
     settings.format = 'folder';
     await controller.retry();
     expect(controller.getSnapshot().phase).toBe('completed');
+    expect(files.size).toBe(0);
+    expect(held.size).toBe(0);
     expect(work).toHaveBeenCalledOnce();
     const uploads = vi.mocked(client.upload).mock.calls;
     expect(uploads[0][1][0].path).toBe('dataset.zip');
     expect(uploads[1][1][0].content).toBe(uploads[0][1][0].content);
     expect(uploads[2][1].some(file => file.path === 'colmapview.json')).toBe(false);
   });
+  it('releases the ZIP when a source switch leaves only a receipt to reconcile', async () => {
+    vi.stubGlobal('File', NodeFile);
+    const { files, held } = stubStreamStorage();
+    const { controller, client } = setup();
+    vi.mocked(client.upload).mockRejectedValueOnce(new HfError('Interrupted'));
+    vi.mocked(client.reconcile).mockRejectedValueOnce(new HfError('Offline')).mockResolvedValueOnce('b'.repeat(40));
+    await controller.publish('owner', { ...details, format: 'zip' },
+      (signal, progress) => packageZipPublication(fixture(), signal, progress, () => {}));
+    expect(files.size).toBe(1);
+    controller.invalidate();
+    await vi.waitFor(() => expect(held.size).toBe(0));
+    expect(files.size).toBe(0);
+    await controller.retry();
+    expect(client.upload).toHaveBeenCalledOnce();
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'cancelled', uncertain: false, canRetry: false });
+  });
+
   it('uploads ZIP as a native Blob with repository metadata and a pinned private viewer link', async () => {
     const { controller, client } = setup();
     const input = fixture();

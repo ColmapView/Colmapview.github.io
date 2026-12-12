@@ -1,4 +1,5 @@
-import { Blob as NodeBlob } from 'node:buffer';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { stubStreamStorage } from '../../test/streamStorage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBucketConnection } from './connection';
 import { createBucketPublicationController } from './publishDataset';
@@ -54,16 +55,26 @@ describe('bucket dataset publication', () => {
   });
 
   it('does not share a ZIP when readback verification fails or the bucket disconnects', async () => {
+    vi.stubGlobal('File', NodeFile);
+    const { files, held } = stubStreamStorage();
     const target = session();
-    const publisher = createBucketPublicationController({ upload: vi.fn(), verifyArchive: async () => { throw new Error('unavailable'); } });
+    let stagedAtUpload = 0;
+    const unavailable = vi.fn(async () => { throw new Error('unavailable'); });
+    const publisher = createBucketPublicationController({ upload: async () => { stagedAtUpload = files.size; }, verifyArchive: unavailable });
     await publisher.publish(target, 'scene', (signal, progress) => packageZipPublication(prepared(), signal, progress, () => {}), () => {});
+    expect(stagedAtUpload).toBe(1);
+    expect(unavailable).toHaveBeenCalledOnce();
     expect(publisher.getSnapshot().phase).toBe('failed');
     expect(publisher.getSnapshot().viewerUrl).toBeUndefined();
+    expect(files.size).toBe(0);
+    expect(held.size).toBe(0);
     const verifyArchive = vi.fn();
     const disconnected = createBucketPublicationController({ upload: async () => { disconnected.cancel(); }, verifyArchive });
     await disconnected.publish(target, 'scene', (signal, progress) => packageZipPublication(prepared(), signal, progress, () => {}), () => {});
     expect(disconnected.getSnapshot().phase).toBe('cancelled');
     expect(verifyArchive).not.toHaveBeenCalled();
+    expect(files.size).toBe(0);
+    expect(held.size).toBe(0);
   });
 
   it('cancels ZIP packaging before creating any bucket objects', async () => {

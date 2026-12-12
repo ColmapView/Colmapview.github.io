@@ -40,7 +40,7 @@ export function sortSplatCandidatesByPreference<TCandidate extends SplatCandidat
   return candidates.toSorted((a, b) => compareSplatCandidates(b, a));
 }
 
-/** Formats our WebGPU renderer, PSNR/SSIM evaluator and byte-less touch loader can decode. */
+/** Formats our WebGPU renderer and PSNR/SSIM evaluator can decode. */
 const WEBGPU_DECODABLE_EXTENSIONS = ['.ply', '.spz'] as const;
 
 export type SplatRendererRequirement = 'any' | 'spark-only';

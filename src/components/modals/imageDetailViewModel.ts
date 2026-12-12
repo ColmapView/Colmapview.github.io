@@ -165,11 +165,12 @@ export function getPointCounts(
 export function buildConnectedImages(
   reconstruction: Reconstruction | null,
   imageDetailId: ImageId | null,
-  pendingDeletions: Set<ImageId>
+  pendingDeletions: Set<ImageId>,
+  pagedConnections?: ReadonlyMap<ImageId, number>
 ): ConnectedImageOption[] {
   if (!reconstruction || imageDetailId === null) return [];
 
-  const connections = reconstruction.connectedImagesIndex.get(imageDetailId);
+  const connections = pagedConnections ?? reconstruction.connectedImagesIndex.get(imageDetailId);
   if (!connections) return [];
 
   return Array.from(connections.entries())

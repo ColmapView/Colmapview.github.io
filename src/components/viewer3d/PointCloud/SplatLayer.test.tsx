@@ -4,6 +4,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { SplatLayer } from './SplatLayer';
+import type { SplatPageDisplay } from '../pagedSplatView';
 import type { SplatLayerStoreFacade } from './SplatLayerStoreFacade';
 import { appLogger, noopLogger } from '../../../utils/logger';
 import { SogBundleError } from '../../../splat/sogBundle';
@@ -15,6 +16,7 @@ import {
   useUIStore,
 } from '../../../store';
 import { buildPendingFetch, buildLoadedFiles } from '../../../test/builders';
+import { buildSpzFile } from '../../../test/builders/splatFile';
 
 const {
   detectTouchDeviceMock,
@@ -725,6 +727,81 @@ describe('SplatLayer', () => {
     }
   });
 
+  it('only decodes PLY pages for a paged SOG, retaining the old mesh until the new one is initialized', async () => {
+    const original = new File(['source'], 'model.sog');
+    Object.defineProperty(original, 'size', { value: 96 * 1024 * 1024 });
+    const facade = createFacade({ splatFile: original });
+    useSplatLayerStoreFacadeMock.mockReturnValue(facade);
+    const disconnect = vi.fn();
+    const connect = vi.fn<SplatPageDisplay['connect']>().mockReturnValue(disconnect);
+    const first = createSplatMeshConstructor(Promise.resolve());
+    const pending = createDeferred<void>();
+    const second = createSplatMeshConstructor(pending.promise);
+    const SplatMesh = vi.fn().mockImplementationOnce(first.SplatMesh).mockImplementationOnce(second.SplatMesh);
+    const SparkRenderer = vi.fn(function SparkRenderer(this: { dispose: () => void }) { this.dispose = vi.fn(); });
+    preloadSparkModuleMock.mockResolvedValue({ SparkRenderer, SplatMesh });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const view = render(<SplatLayer />);
+      await waitFor(() => expect(facade.actions.setSparkBackendAvailable).toHaveBeenCalledWith(true));
+      expect(getSplatMeshSourceOptionsMock).not.toHaveBeenCalled();
+      view.rerender(<SplatLayer pages={{ file: original, connect }} />);
+      await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+      const [display] = connect.mock.calls[0];
+      const preview = new File(['preview'], 'preview.ply');
+      const page = new File(['visible'], 'view.ply');
+      await act(async () => { await display(preview); });
+      expect(SplatMesh).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'preview.ply' }));
+      expect(facade.actions.addNotification).toHaveBeenCalledWith(
+        'info', expect.stringMatching(/model\.sog.*PSNR.*paged/), expect.any(Number)
+      );
+      const next = display(page);
+      await waitFor(() => expect(SplatMesh).toHaveBeenCalledTimes(2));
+      expect(first.dispose).not.toHaveBeenCalled();
+      await act(async () => {
+        pending.resolve();
+        await next;
+      });
+      expect(first.dispose).toHaveBeenCalledTimes(1);
+      expect(second.dispose).not.toHaveBeenCalled();
+      expect(SparkRenderer).toHaveBeenCalledTimes(1);
+      expect(validateSogBundleMock).not.toHaveBeenCalled();
+      expect(getSplatMeshSourceOptionsMock).toHaveBeenCalledTimes(2);
+      expect(getSplatMeshSourceOptionsMock.mock.calls[0][0]).toBe(preview);
+      expect(getSplatMeshSourceOptionsMock.mock.calls[1][0]).toBe(page);
+      expect(facade.actions.addNotification).toHaveBeenCalledTimes(2);
+      await act(async () => { await display(null); });
+      expect(second.dispose).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      expect(second.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('releases a page that initializes after Spark was unmounted without completing its load', async () => {
+    const original = new File(['source'], 'city.spz');
+    Object.defineProperty(original, 'size', { value: 96 * 1024 * 1024 });
+    const facade = createFacade({ splatFile: original });
+    useSplatLayerStoreFacadeMock.mockReturnValue(facade);
+    const connect = vi.fn<SplatPageDisplay['connect']>().mockReturnValue(vi.fn());
+    const pending = createDeferred<void>();
+    const { SplatMesh, dispose } = createSplatMeshConstructor(pending.promise);
+    preloadSparkModuleMock.mockResolvedValue({ SplatMesh });
+    const view = render(<SplatLayer pages={{ file: original, connect }} />);
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    const [display] = connect.mock.calls[0];
+    const loading = display(new File(['preview'], 'preview.ply'));
+    await waitFor(() => expect(SplatMesh).toHaveBeenCalledTimes(1));
+    view.unmount();
+    pending.resolve();
+    await loading;
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(facade.actions.setUrlProgress).not.toHaveBeenCalledWith(expect.objectContaining({ percent: 100 }));
+    expect(facade.actions.dropFailedSplat).not.toHaveBeenCalled();
+  });
+
   it('hands Spark the canonical SOG bundle, never the original file, and never validates PLY files', async () => {
     const SparkRenderer = vi.fn(function SparkRenderer(this: { dispose: () => void }) { this.dispose = vi.fn(); });
     const { SplatMesh } = createSplatMeshConstructor(Promise.resolve());
@@ -953,7 +1030,7 @@ describe('SplatLayer while a new dataset load settles before replacing the scene
 
   it.each(['local', 'URL'] as const)('hands the committed %s scene to Spark while its saved view finishes restoring', async source => {
     const store = useReconstructionStore.getState;
-    const splat = new File(['splat'], 'committed.spz');
+    const splat = buildSpzFile('committed.spz');
     const restoring = createDeferred<void>();
     let restoringView = false;
     const signal = source === 'URL' ? store().tryStartUrlLoad()! : undefined;

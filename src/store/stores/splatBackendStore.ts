@@ -35,7 +35,7 @@ export interface SplatBackendState {
    * preload pending for the rest of the session.
    */
   setSparkPreloadFailed: () => void;
-  setActiveSplatRenderer: (activeSplatRenderer: SplatRendererRequirement) => void;
+  setActiveSplatRenderer: (activeSplatRenderer: SplatRendererRequirement, activeSplatPaged?: boolean) => void;
   resetSplatBackendState: () => void;
 }
 
@@ -55,14 +55,7 @@ function createInitialSplatBackendState(): Pick<
     webGpu: getBrowserWebGpuMetricState(),
     webGpuFailureReason,
   };
-  const resolution = resolveSplatBackend(requestedBackend, availability);
-  return {
-    requestedBackend,
-    availability,
-    resolution,
-    metricAvailability,
-    metricCapability: resolveSplatMetricCapability(metricAvailability, resolution),
-  };
+  return resolveNextState(requestedBackend, availability, metricAvailability);
 }
 
 function resolveNextState(
@@ -79,7 +72,7 @@ function resolveNextState(
     availability,
     resolution,
     metricAvailability,
-    metricCapability: resolveSplatMetricCapability(metricAvailability, resolution),
+    metricCapability: resolveSplatMetricCapability(metricAvailability, resolution, availability.activeSplatPaged),
   };
 }
 
@@ -139,12 +132,13 @@ export const useSplatBackendStore = create<SplatBackendState>()((set) => ({
         state.metricAvailability
       )
   ),
-  setActiveSplatRenderer: (activeSplatRenderer) => set((state) =>
+  setActiveSplatRenderer: (activeSplatRenderer, activeSplatPaged = false) => set((state) =>
     (state.availability.activeSplatRenderer ?? 'any') === activeSplatRenderer
+    && Boolean(state.availability.activeSplatPaged) === activeSplatPaged
       ? state
       : resolveNextState(
         state.requestedBackend,
-        { ...state.availability, activeSplatRenderer },
+        { ...state.availability, activeSplatRenderer, activeSplatPaged },
         state.metricAvailability
       )
   ),

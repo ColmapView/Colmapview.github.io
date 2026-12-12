@@ -677,15 +677,14 @@ async function loadWebGpuFixtureAndWait(
   page: Page,
   fixtureFiles: TestDatasetFileEntry[]
 ): Promise<WebGpuSplatDebugCounters> {
+  // The previous scene remains visible and fully scored while its replacement loads.
+  const previous = (await getPsnrState(page)).metric?.computedAt ?? 0;
   await loadTestDataset(page, fixtureFiles);
   await expect(page.locator('text=Source:')).toBeVisible({ timeout: 45_000 });
   await setPointCloudMode(page, 'Splats');
+  await waitForSelectedPsnrReadyAfter(page, previous);
   await waitForWebGpuSplatCanvasVisible(page);
   await waitForPsnrFrameReady(page);
-  await page.evaluate(async () => {
-    const api = (window as Window & { __COLMAP_WEBVIEW_E2E__?: ColmapWebViewE2EApi }).__COLMAP_WEBVIEW_E2E__;
-    await api?.waitForRenderFrames(6);
-  });
   await waitForBackgroundPsnrSettled(page);
 
   return getWebGpuSplatDebugCounters(page);
@@ -883,6 +882,8 @@ test.describe('WebGPU PSNR app integration', () => {
 
   test('repeats selected-image PSNR without leaking WebGPU resources', async ({ page }) => {
     await prepareWebGpuPsnrApp(page);
+    // Frame readiness starts automatic PSNR for both photos; measure only after those jobs finish.
+    await waitForBackgroundPsnrSettled(page);
     const baselineCounters = await getWebGpuSplatDebugCounters(page);
     expect(baselineCounters).toMatchObject({
       canvases: 1,

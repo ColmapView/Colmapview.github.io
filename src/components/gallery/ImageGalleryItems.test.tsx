@@ -131,6 +131,14 @@ describe('ImageGallery grid item', () => {
 });
 
 describe('ImageGallery list item', () => {
+  it('keeps point and error columns aligned while covisibility is only available on demand', () => {
+    renderListItem(createImage({ covisibleCount: -1 }));
+    expect(screen.getByText('8/12 · 0.25')).toBeInTheDocument();
+    expect(screen.getByText('pts · err')).toBeInTheDocument();
+    expect(screen.queryByText('covisible')).toBeNull();
+    expect(screen.queryByText('-1')).toBeNull();
+  });
+
   it('identifies missing photos while keeping their camera statistics', () => {
     renderListItem(createImage({ photoMissing: true }));
 

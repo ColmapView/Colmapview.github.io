@@ -191,10 +191,12 @@ async function processZipArchive(
     const [path, entry] = settingsEntry;
     try {
       if (entry.size > MAX_VIEWER_STATE_BYTES) throw new Error('Settings exceed size limit');
-      const extracted = await entry.extract();
+      const extracted = await entry.extract({ signal });
+      signal?.throwIfAborted();
       if (extracted.size > MAX_VIEWER_STATE_BYTES) throw new Error('Settings exceed size limit');
       colmapFiles.set(path, extracted);
     } catch {
+      signal?.throwIfAborted();
       appLogger.warn('[Archive Loader] Skipping unavailable or oversized colmapview.yaml settings.');
     }
   }
@@ -202,7 +204,8 @@ async function processZipArchive(
   for (let i = 0; i < chosenColmapEntries.length; i++) {
     signal?.throwIfAborted();
     const entry = chosenColmapEntries[i];
-    const extractedFile = await entry.file.extract();
+    const extractedFile = await entry.file.extract({ signal });
+    signal?.throwIfAborted();
 
     const filename = entry.path.split('/').pop() ?? entry.path;
     const key = getColmapArchiveKey(entry.path);
@@ -222,7 +225,8 @@ async function processZipArchive(
     for (const splatEntry of sortedSplatEntries) {
       signal?.throwIfAborted();
       const filename = splatEntry.path.split('/').pop() ?? splatEntry.path;
-      const extractedFile = await splatEntry.file.extract();
+      const extractedFile = await splatEntry.file.extract({ signal });
+      signal?.throwIfAborted();
       const namedFile = isArchiveSplatPath(extractedFile.name)
         ? extractedFile
         : new File([extractedFile], filename, { type: extractedFile.type });

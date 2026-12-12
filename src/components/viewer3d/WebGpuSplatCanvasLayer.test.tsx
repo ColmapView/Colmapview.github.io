@@ -19,6 +19,7 @@ import {
   WebGpuSplatCanvasLayer,
 } from './WebGpuSplatCanvasLayer';
 import { waitForWebGpuSplatViewIdle } from './webGpuSplatViewIdle';
+import { createPagedSplatView, type SplatPageDisplay } from './pagedSplatView';
 import {
   createWebGpuSplatFrameSnapshot,
   syncWebGpuSplatFrameSnapshot,
@@ -49,6 +50,7 @@ import type { GaussianCloudLoadProgress } from '../../splat/gaussianCloudLoader'
 import { getSplatLoadingProgress } from '../../utils/splatLoadingProgressPolicy';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 import { buildPendingFetch, buildReconstruction } from '../../test/builders';
+import { buildSpzFile } from '../../test/builders/splatFile';
 
 vi.mock('../../splat/webgpu/visibleSplatRendererAdapter', () => ({
   createLoadedVisibleWebGpuSplatRendererAdapter: vi.fn(),
@@ -244,6 +246,9 @@ describe('WebGpuSplatCanvasLayer', () => {
     expect(shouldRenderWebGpuSplatCanvas(webGpuResolution, file)).toBe(true);
     expect(shouldRenderWebGpuSplatCanvas(webGpuResolution, file, false)).toBe(false);
     expect(shouldRenderWebGpuSplatCanvas(webGpuResolution, undefined)).toBe(false);
+    const placeholder = new File([], 'not-downloaded.spz');
+    expect(shouldRenderWebGpuSplatCanvas(webGpuResolution, placeholder)).toBe(false);
+    expect(shouldMountWebGpuSplatCanvas('webgpu', readyWebGpuAvailability, placeholder)).toBe(false);
     expect(shouldRenderWebGpuSplatCanvas({
       status: 'resolved',
       requested: 'auto',
@@ -414,6 +419,110 @@ describe('WebGpuSplatCanvasLayer', () => {
 
     const canvas = screen.getByTestId('webgpu-splat-canvas');
     expect(canvas.className).toContain('opacity-0');
+  });
+
+  it('updates only the visible pages on one WebGPU device and never advertises them as a metric scene', async () => {
+    const file = new File(['source'], 'city.spz');
+    Object.defineProperty(file, 'size', { value: 64 * 1024 * 1024 });
+    const disconnect = vi.fn();
+    const connect = vi.fn<SplatPageDisplay['connect']>().mockReturnValue(disconnect);
+    const renderer = {
+      loadCloud: vi.fn<VisibleWebGpuSplatRendererAdapter['loadCloud']>().mockResolvedValue(undefined),
+      setFrameSnapshot: vi.fn(), render: vi.fn(), captureFrame: vi.fn(), dispose: vi.fn(),
+    };
+    const addNotification = vi.fn(() => 'notice');
+    const ready = vi.fn();
+    const metricReady = vi.fn();
+    const failed = vi.fn();
+    vi.mocked(createVisibleWebGpuSplatRendererAdapter).mockResolvedValue(renderer);
+    const preview = new File(['left'], 'scene.ply', { lastModified: 1 });
+    const page = new File(['next'], 'scene.ply', { lastModified: 1 });
+    const left = makeCloud();
+    const right = makeCloud();
+    right.positions[0] = 6;
+    const stale = createDeferred<LoadedGaussianCloud>();
+    const decode = vi.mocked(loadGaussianCloudFromFile)
+      .mockResolvedValueOnce({ file: preview, format: 'ply', byteLength: 4, cloud: left })
+      .mockResolvedValueOnce({ file: page, format: 'ply', byteLength: 4, cloud: right })
+      .mockReturnValueOnce(stale.promise);
+    const view = render(
+      <WebGpuSplatCanvasLayer
+        mounted visible splatFile={file} pages={{ file, connect }}
+        addNotification={addNotification} removeNotification={vi.fn()}
+        onRuntimeReady={ready} onMetricRuntimeReady={metricReady} onRuntimeFailed={failed}
+      />
+    );
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    const [display] = connect.mock.calls[0];
+    const { onFirstFrame, signal } = vi.mocked(createVisibleWebGpuSplatRendererAdapter).mock.calls[0][1]!;
+    await display(preview);
+    expect(ready).not.toHaveBeenCalled();
+    onFirstFrame?.();
+    await display(page);
+    onFirstFrame?.();
+    await display(null);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(metricReady).not.toHaveBeenCalled();
+    expect(addNotification).toHaveBeenCalledWith('info', expect.stringMatching(/city\.spz.*PSNR.*paged/), expect.any(Number));
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(decode.mock.calls[0][0]).toBe(preview);
+    expect(decode.mock.calls[1][0]).toBe(page);
+    expect(createLoadedVisibleWebGpuSplatRendererAdapter).not.toHaveBeenCalled();
+    expect(createVisibleWebGpuSplatRendererAdapter).toHaveBeenCalledTimes(1);
+    const uploads = renderer.loadCloud.mock.calls;
+    expect(uploads.map(([cloud]) => cloud)).toEqual([left, right, null]);
+    expect(uploads[1][1].sceneId).not.toEqual(uploads[0][1].sceneId);
+    const late = display(preview);
+    await waitFor(() => expect(decode).toHaveBeenCalledTimes(3));
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+    expect(decode.mock.calls[2][1]?.signal).toBe(signal);
+    stale.resolve({ file: preview, format: 'ply', byteLength: 4, cloud: left });
+    await late;
+    expect(renderer.loadCloud).toHaveBeenCalledTimes(3);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(renderer.dispose).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
+  });
+
+  it('hands the same bounded page to a fallback renderer after an upload error', async () => {
+    const file = new File(['source'], 'city.ply');
+    Object.defineProperty(file, 'size', { value: 96 * 1024 * 1024 });
+    const page = new File(['visible'], 'page.ply');
+    const read = vi.fn(async () => page);
+    const dispose = vi.fn();
+    const failure = vi.fn();
+    const pages = createPagedSplatView(file, failure, { limit: 8, open: () => ({ read, dispose }) });
+    pages.update(new THREE.PerspectiveCamera(), null, true, 0);
+    const renderer = {
+      loadCloud: vi.fn().mockRejectedValue(new Error('GPU upload failed')),
+      setFrameSnapshot: vi.fn(), render: vi.fn(), captureFrame: vi.fn(), dispose: vi.fn(),
+    };
+    vi.mocked(createVisibleWebGpuSplatRendererAdapter).mockResolvedValue(renderer);
+    const decode = vi.mocked(loadGaussianCloudFromFile)
+      .mockResolvedValue({ file: page, cloud: makeCloud(), byteLength: page.size, format: 'ply' });
+    const failed = vi.fn();
+    const ready = vi.fn();
+    const warning = vi.spyOn(appLogger, 'warn').mockImplementation(() => undefined);
+    try {
+      const view = render(<WebGpuSplatCanvasLayer
+        mounted visible splatFile={file} pages={pages} onRuntimeFailed={failed} onRuntimeReady={ready}
+      />);
+      await waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith('GPU upload failed'));
+      expect(ready).not.toHaveBeenCalled();
+      expect(failure).not.toHaveBeenCalled();
+      expect(decode).toHaveBeenCalledTimes(1);
+      expect(decode.mock.calls[0][0]).toBe(page);
+      view.unmount();
+      const fallback = vi.fn<(page: File | null) => Promise<void>>().mockResolvedValue(undefined);
+      pages.connect(fallback, failure);
+      expect(fallback.mock.calls[0][0]).toBe(page);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(dispose).not.toHaveBeenCalled();
+    } finally {
+      pages.dispose();
+      warning.mockRestore();
+    }
   });
 
   it('reports runtime ready only after the app renderer reports its first rendered frame', async () => {
@@ -1939,7 +2048,7 @@ function StoreWiredLayer({ mounted = true }: { mounted?: boolean }) {
 
 describe('WebGpuSplatCanvasLayer decoding a splat that another load or download overtakes', () => {
   const originalGpu = (navigator as Navigator & { gpu?: unknown }).gpu;
-  const old = new File(['old splat'], 'old.spz');
+  let old: File;
   const colmap = () => new Map(['cameras.bin', 'images.bin', 'points3D.bin'].map(name => [name, new File([name], name)] as [string, File]));
   let decode: { resolve: (loaded: LoadedGaussianCloud) => void; reject: (error: Error) => void;
     onProgress?: (progress: GaussianCloudLoadProgress) => void; } | undefined;
@@ -1949,6 +2058,8 @@ describe('WebGpuSplatCanvasLayer decoding a splat that another load or download 
     vi.resetAllMocks();
     vi.spyOn(appLogger, 'info').mockImplementation(() => undefined);
     installWebGpuPreflightProvider();
+    // Reload preflights the active file and retains the result by File identity.
+    old = buildSpzFile('old.spz');
     decode = undefined;
     firstFrame = undefined;
     useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
@@ -1975,7 +2086,7 @@ describe('WebGpuSplatCanvasLayer decoding a splat that another load or download 
   });
 
   async function finishOldDecode() {
-    await act(async () => { decode!.resolve({ file: old, format: 'spz', byteLength: 1, cloud: makeCloud() }); });
+    await act(async () => { decode!.resolve({ file: old, format: 'spz', byteLength: old.size, cloud: makeCloud() }); });
     await waitFor(() => expect(firstFrame).toBeDefined());
     act(() => firstFrame!());
   }

@@ -5,6 +5,7 @@ import { ARCHIVE_INITIALIZATION_TIMEOUT_MS, archiveError, type ArchiveMetadata, 
   type ArchiveRequest, type ArchiveResponse, type ArchiveSource } from './protocol';
 import { validateByteRange } from './byteSource';
 import { removeArchiveTemporaryFile } from './temporaryStorage';
+import { ArchiveEntryFiles } from './indexedEntry';
 import { getStorageAccessRequest } from '../features/storageAccess';
 
 export type ArchiveWorker = Pick<Worker, 'postMessage' | 'terminate' | 'addEventListener' | 'removeEventListener'>;
@@ -21,6 +22,7 @@ interface Job {
   resolve(response: Extract<ArchiveResponse, { kind: 'result' }>): void;
   reject(error: Error): void;
   controller: AbortController;
+  readError?: Error;
   cancel(): void;
   settled: boolean;
 }
@@ -34,6 +36,8 @@ function createArchiveSession(source: ArchiveSource | undefined, options: Archiv
   let closing: Promise<void> | undefined;
   let active: Job | undefined;
   const queue: Job[] = [];
+  const files = new ArchiveEntryFiles();
+  let receiving: Promise<void> | undefined;
   const initializationTimer = setTimeout(() => fail(archiveError('Archive worker initialization timed out.')), ARCHIVE_INITIALIZATION_TIMEOUT_MS);
 
   function settle(job: Job, error?: Error, response?: Extract<ArchiveResponse, { kind: 'result' }>) {
@@ -68,8 +72,11 @@ function createArchiveSession(source: ArchiveSource | undefined, options: Archiv
   }
   function close(): Promise<void> {
     if (closing) return closing;
-    closing = Promise.resolve().then(() => source && !('kind' in source) && /\.(tar\.gz|tgz)$/i.test(source.name)
-      ? removeArchiveTemporaryFile(temporaryName) : undefined);
+    closing = Promise.resolve().then(async () => {
+      await receiving;
+      await files.close();
+      if (source && !('kind' in source) && /\.(tar\.gz|tgz)$/i.test(source.name)) await removeArchiveTemporaryFile(temporaryName);
+    });
     closed = true; clearTimeout(initializationTimer);
     worker.removeEventListener('message', onMessage);
     worker.removeEventListener('error', onError);
@@ -102,14 +109,27 @@ function createArchiveSession(source: ArchiveSource | undefined, options: Archiv
           if (bytes.byteLength !== response.length) throw new Error('Archive range response is incomplete.');
           if (!closed) worker.postMessage({ kind: 'bytes', id: response.id, bytes } satisfies ArchiveRequest, [bytes]);
         } catch (error) {
-          if (!closed) worker.postMessage({ kind: 'bytes', id: response.id,
-            error: error && typeof error === 'object' && 'message' in error ? String(error.message) : 'Archive range read failed.',
-            errorName: error instanceof Error ? error.name : 'Error', access: getStorageAccessRequest(error) } satisfies ArchiveRequest);
+          const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : 'Archive range read failed.';
+          const name = error instanceof Error ? error.name : 'Error';
+          const access = getStorageAccessRequest(error);
+          // Custom provider-access fields are lost when a transferred stream errors.
+          if (ownedJob) ownedJob.readError = archiveError(message, name, access);
+          if (!closed) worker.postMessage({ kind: 'bytes', id: response.id, error: message, errorName: name, access } satisfies ArchiveRequest);
         }
       })();
       return;
     }
     if (!active || response.id !== active.id) return;
+    if (response.kind === 'stream') {
+      // Keep this operation active while the transferred stream requests more
+      // ranges. Both consumer cancellation and close abort its pending reads.
+      const job = active;
+      receiving = files.consume(response.entry, job.controller.signal).then(
+        file => settle(job, undefined, { kind: 'result', id: job.id, file }),
+        error => settle(job, job.readError ?? error)
+      ).finally(() => { receiving = undefined; active = undefined; dispatch(); });
+      return;
+    }
     settle(active, response.error ? archiveError(response.error, response.errorName, response.access) : undefined, response);
     active = undefined; dispatch();
   };

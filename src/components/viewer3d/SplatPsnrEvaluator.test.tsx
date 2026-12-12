@@ -207,6 +207,23 @@ describe('SplatPsnrEvaluator', () => {
     });
   });
 
+  it('refuses stale full-scene requests without probing or decoding the paged source', async () => {
+    vi.useFakeTimers();
+    const file = buildFile('paged.spz');
+    Object.defineProperty(file, 'size', { value: 32 * 1024 * 1024 });
+    const { facade, actions } = createFacade({ splatFile: file });
+    useSplatPsnrEvaluatorStoreFacadeMock.mockReturnValue(facade);
+    render(<SplatPsnrEvaluator />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(actions.finishSplatPsnrCompute).toHaveBeenCalledTimes(1);
+    expect(actions.addNotification).toHaveBeenCalledWith('info', expect.stringMatching(/paged/i));
+    expect(actions.setSplatPsnrFrameReady).not.toHaveBeenCalledWith(true);
+    expect(actions.requestSplatPsnrCompute).not.toHaveBeenCalled();
+    expect(ensureSplatPsnrWebGpuDeviceMock).not.toHaveBeenCalled();
+    expect(loadGaussianCloudFromFileMock).not.toHaveBeenCalled();
+    expect(createWebGpuSplatPsnrSessionMock).not.toHaveBeenCalled();
+  });
+
   it('stops PSNR after a systematic metric-image size mismatch instead of failing every image', async () => {
     const camera = buildCamera({ cameraId: 7, width: 4, height: 3 });
     const firstImage = buildImage({ imageId: 11, cameraId: camera.cameraId, name: 'first.jpg' });

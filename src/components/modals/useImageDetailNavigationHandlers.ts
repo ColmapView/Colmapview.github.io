@@ -22,6 +22,7 @@ const DEFAULT_WHEEL_THROTTLE_MS = 100;
 
 interface UseImageDetailNavigationHandlersOptions {
   disabled?: boolean;
+  loadingConnections?: boolean;
   imageContainerRef: RefObject<HTMLDivElement | null>;
   showMatchesInModal: boolean;
   connectedImages: ConnectedImageOption[];
@@ -57,6 +58,7 @@ interface ImageTouchEndEvent {
 
 export function useImageDetailNavigationHandlers({
   disabled = false,
+  loadingConnections = false,
   imageContainerRef,
   showMatchesInModal,
   connectedImages,
@@ -156,6 +158,7 @@ export function useImageDetailNavigationHandlers({
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
+      if (loadingConnections) return;
 
       const plan = getImageWheelNavigationPlan({
         deltaY: event.deltaY,
@@ -173,6 +176,7 @@ export function useImageDetailNavigationHandlers({
     return () => container.removeEventListener('wheel', handleWheel);
   }, [
     disabled,
+    loadingConnections,
     connectedImages.length,
     imageContainerRef,
     now,

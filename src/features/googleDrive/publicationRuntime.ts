@@ -2,7 +2,8 @@ import { useDrivePublicationStatus } from '../../store';
 import { assertPublicationInputCurrent, captureCurrentView, capturePublicationInput, getHubSource } from '../datasetPublishing/publicationSnapshot';
 import { googleDriveAuth } from './auth';
 import { createDriveUploadClient } from './upload';
-import { createDrivePublicationController, isDrivePublishing } from './publishDataset';
+import { createDrivePublicationController, isDrivePublishing, type PrepareArchive } from './publishDataset';
+import { retainSceneFile } from '../../utils/sceneFiles';
 import { prepareDriveArchive } from './prepareArchive';
 import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
 import type { PublicationImageFormat } from '../datasetPublishing/types';
@@ -22,9 +23,14 @@ onPublicationSourceChange(change => drivePublication.invalidate(change));
 export function publishCurrentDatasetToDrive(name: string, shared: boolean, imageFormat: PublicationImageFormat = 'original', preview: File | null = null): Promise<void> {
   const input = capturePublicationInput();
   const assertCurrent = () => assertPublicationInputCurrent(input);
+  const prepare: PrepareArchive = (signal, progress) => {
+    // Drive can retry preparation itself, even if the active tile changed between attempts.
+    const file = input.dataset.loadedFiles?.splatFile;
+    if (file) prepare.release ??= retainSceneFile(file);
+    return prepareDriveArchive(input, signal, progress, assertCurrent, ARCHIVE_SIZE_LIMIT, imageFormat);
+  };
   // The controller checks the name; the card title is the name without the ".zip" it appends.
   return hubPublications.googleDrive.prepare({ title: name.trim().replace(/\.zip$/i, '') || 'Dataset' },
     { access: shared ? 'public' : 'private', preview, capture: captureCurrentView, source: getHubSource() },
-    () => drivePublication.publish(name, shared,
-      (signal, progress) => prepareDriveArchive(input, signal, progress, assertCurrent, ARCHIVE_SIZE_LIMIT, imageFormat), assertCurrent));
+    () => drivePublication.publish(name, shared, prepare, assertCurrent));
 }

@@ -6,9 +6,11 @@ import { getPoints3DForExport } from './reconstructionExportData';
 import { writeCamerasBinary, writeImagesBinary, writePoints3DBinary, writeRigsBinary, writeFramesBinary } from './colmapBinaryWriters';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { renameImagesBinary } from './renameImagesBinary';
+import { discardExportFiles } from './exportStorage';
 import { assertReconstructionObservationIntegrity } from './observationIntegrity';
 
-/** Serialize the current model without scheduling browser downloads. */
+/** Serialize the current model without scheduling downloads. The recipient
+ * disposes staged files when packaging, publication or retries finish. */
 export async function prepareReconstructionFiles(
   reconstruction: Reconstruction,
   source: ReconstructionSource | null,
@@ -19,10 +21,23 @@ export async function prepareReconstructionFiles(
   signal.throwIfAborted();
   const baked = !isIdentityEuler(transform);
   if (isReconstructionSnapshot(source)) {
-    const bytes = await awaitWithAbort(source.export({ format: 'binary', transform: baked ? transform : undefined }, signal), signal);
-    signal.throwIfAborted();
-    return Object.fromEntries(Object.entries(bytes).map(([name, data]) => [name,
-      name === 'images.bin' && imageNames ? renameImagesBinary(new Uint8Array(data), imageNames) : new Blob([new Uint8Array(data)])]));
+    // The paged owner writes replacement names alongside each streamed pose header.
+    const files = await awaitWithAbort(source.export({
+      format: 'binary', transform: baked ? transform : undefined,
+      ...(source.paged && imageNames ? { imageNames } : {}),
+    }, signal), signal, discardExportFiles);
+    try {
+      signal.throwIfAborted();
+      return Object.fromEntries(Object.entries(files).map(([name, data]) => {
+        if (!ArrayBuffer.isView(data)) return [name, data];
+        const bytes = data as Uint8Array<ArrayBuffer>;
+        return [name, !source.paged && name === 'images.bin' && imageNames
+          ? renameImagesBinary(bytes, imageNames) : new Blob([bytes])];
+      }));
+    } catch (error) {
+      await discardExportFiles(files);
+      throw error;
+    }
   }
   const model = baked ? transformReconstruction(createSim3dFromEuler(transform), reconstruction, source) : reconstruction;
   assertReconstructionObservationIntegrity(model, source);

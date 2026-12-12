@@ -239,13 +239,13 @@ export const ListItem = memo(function ListItem({
   const splatMetricPairValue = `${formatSplatPsnrValue(img.splatPsnr)}/${formatSplatSsimValue(img.splatSsim)}`;
   const compactValues = [
     `${img.numPoints3D}/${img.numPoints2D}`,
-    String(img.covisibleCount),
+    ...(img.covisibleCount >= 0 ? [String(img.covisibleCount)] : []),
     img.avgError.toFixed(2),
     ...(hasSplatMetrics ? [splatMetricPairValue] : []),
   ];
   const compactLabels = [
     'pts',
-    'covis',
+    ...(img.covisibleCount >= 0 ? ['covis'] : []),
     'err',
     ...(hasSplatMetrics ? ['psnr/ssim'] : []),
   ];
@@ -299,10 +299,12 @@ export const ListItem = memo(function ListItem({
         <div className="text-ds-primary text-sm">{img.numPoints3D}<span className="text-ds-muted">/{img.numPoints2D}</span></div>
         <div className="text-ds-muted text-xs">3D/2D pts</div>
       </div>
-      <div className="flex-shrink-0 text-right w-16 list-stats-full">
-        <div className="text-ds-primary text-sm">{img.covisibleCount}</div>
-        <div className="text-ds-muted text-xs">covisible</div>
-      </div>
+      {img.covisibleCount >= 0 && (
+        <div className="flex-shrink-0 text-right w-16 list-stats-full">
+          <div className="text-ds-primary text-sm">{img.covisibleCount}</div>
+          <div className="text-ds-muted text-xs">covisible</div>
+        </div>
+      )}
       <div className="flex-shrink-0 text-right w-16 list-stats-full">
         <div className="text-ds-primary text-sm">{img.avgError.toFixed(2)}</div>
         <div className="text-ds-muted text-xs">avg err</div>

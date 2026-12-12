@@ -6,6 +6,7 @@ import type { ImportedImageBinding } from '../dataset/importers/types';
 import { normalizeSourcePath } from '../dataset/importers/sourcePaths';
 import { readImageDimensions, readImageOrientation } from '../utils/imageDimensions';
 import { prepareReconstructionFiles } from './prepareReconstructionFiles';
+import { discardExportFiles, disposeExport } from './exportStorage';
 import { downloadStreamingZip, saveStreamingZip, type AddZipBlob } from './streamingZipExport';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import type { ZipExportProgressCallback } from './reconstructionZipExport';
@@ -61,7 +62,6 @@ export async function writeCameraDatasetPackage(reconstruction: Reconstruction, 
     if (!name || used.has(name.toLowerCase())) throw new Error(`Duplicate export image path: ${name}`);
     used.add(name.toLowerCase()); names.set(image.imageId, name);
   }
-  const native = await prepareReconstructionFiles(reconstruction, source, transform, signal, names);
   type PathNode = { file: boolean; children: Map<string, PathNode> };
   const root: PathNode = { file: false, children: new Map() };
   function reservePath(path: string) {
@@ -85,7 +85,15 @@ export async function writeCameraDatasetPackage(reconstruction: Reconstruction, 
     await write(path, blob);
     signal.throwIfAborted();
   }
-  for (const [path, blob] of Object.entries(native)) await add(`sparse/0/${path}`, blob);
+  const native = await prepareReconstructionFiles(reconstruction, source, transform, signal, names);
+  try {
+    for (const [path, blob] of Object.entries(native)) {
+      await add(`sparse/0/${path}`, blob);
+      await disposeExport(blob);
+    }
+  } finally {
+    await discardExportFiles(native);
+  }
   for (let index = 0; index < images.length; index++) {
     signal.throwIfAborted();
     const image = images[index], name = names.get(image.imageId)!;

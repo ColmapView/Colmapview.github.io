@@ -17,6 +17,7 @@ import {
   writeRigsBinary,
 } from './colmapBinaryWriters';
 import { COLMAP_INVALID_POINT3D_ID } from './colmapWriterUtils';
+import { parseImagesBinary } from './images';
 
 describe('colmapBinaryWriters', () => {
   it('writes cameras in sorted ID order', () => {
@@ -105,6 +106,13 @@ describe('colmapBinaryWriters', () => {
       .toEqual([4.5, 5.5, 9n]);
     expect(getImagePoints2DArray).toHaveBeenCalledWith(3);
     expect(reader.remaining).toBe(0);
+  });
+
+  it('round-trips the unsigned upper half of feature IDs and maps only UINT64_MAX to unmatched', () => {
+    const ids = [0n, 1n << 63n, COLMAP_INVALID_POINT3D_ID - 1n, UNMATCHED_POINT3D_ID];
+    const image = buildImage({ points2D: ids.map(point3DId => buildPoint2D({ point3DId })) });
+    const bytes = writeImagesBinary(new Map([[image.imageId, image]]));
+    expect(parseImagesBinary(bytes).get(image.imageId)!.points2D.map(point => point.point3DId)).toEqual(ids);
   });
 
   it('writes 3D points in sorted ID order with tracks', () => {

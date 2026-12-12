@@ -1,5 +1,7 @@
 import type { LoadedFiles, Point3D, Point3DId, Reconstruction } from '../types/colmap';
 import { parsePointCloudPlyFile } from '../parsers';
+import { shouldPageFile } from '../paging/policy';
+import { ReconstructionService, type ReconstructionSnapshot } from '../wasm/reconstructionService';
 import { createEmptyReconstruction } from '../utils/fileClassification';
 import { appLogger } from '../utils/logger';
 
@@ -17,12 +19,13 @@ interface RunPointCloudOnlyLoadOptions {
   mapProgress: (localPercent: number) => number;
   setUrlProgress: (progress: ProgressUpdate) => void;
   setLoadedFiles: (files: LoadedFiles) => void;
+  setWasmReconstruction: (source: ReconstructionSnapshot | null) => void;
   clearSplatPsnr?: () => void;
   clearCaches: (options: { preserveZip: true }) => void;
   setReconstruction: (reconstruction: Reconstruction) => void;
   resetView: () => void;
   parsePointCloudFile?: typeof parsePointCloudPlyFile;
-  addNotification: (type: 'info', message: string, duration?: number) => void;
+  addNotification: (type: 'info' | 'warning', message: string, duration?: number) => void;
   log?: (message: string) => void;
 }
 
@@ -33,6 +36,7 @@ export async function runPointCloudOnlyLoad({
   mapProgress,
   setUrlProgress,
   setLoadedFiles,
+  setWasmReconstruction,
   clearSplatPsnr,
   clearCaches,
   setReconstruction,
@@ -49,39 +53,58 @@ export async function runPointCloudOnlyLoad({
     currentFile: pointCloudFile.name,
   });
 
-  const points3D = await parsePointCloudFile(pointCloudFile);
-  if (signal?.aborted) throw new DOMException('Reconstruction operation cancelled', 'AbortError');
-  await beforeCommit?.();
-  const reconstruction = createPointCloudOnlyReconstruction(points3D);
+  signal?.throwIfAborted();
+  let source: ReconstructionSnapshot | null = null;
+  if (shouldPageFile(pointCloudFile)) {
+    // Empty binary camera/image tables are service inputs, not part of the user's dataset.
+    const emptyTable = new Uint8Array(8);
+    source = await new ReconstructionService({
+      camerasFile: new File([emptyTable], 'cameras.bin'),
+      imagesFile: new File([emptyTable], 'images.bin'),
+      points3DFile: pointCloudFile,
+    }, { signal }).load();
+  }
 
-  clearSplatPsnr?.();
-  setLoadedFiles({
-    camerasFile: undefined,
-    imagesFile: undefined,
-    points3DFile: pointCloudFile,
-    splatFile: undefined,
-    splatFiles: [],
-    splatFileSources: [],
-    rigsFile: undefined,
-    framesFile: undefined,
-    imageFiles: new Map(),
-    hasMasks: false,
-  });
+  let installed = false;
+  try {
+    const reconstruction = source?.reconstruction
+      ?? createPointCloudOnlyReconstruction(await parsePointCloudFile(pointCloudFile));
+    signal?.throwIfAborted();
+    await beforeCommit?.();
+    signal?.throwIfAborted();
 
-  clearCaches({ preserveZip: true });
+    clearSplatPsnr?.();
+    setLoadedFiles({
+      camerasFile: undefined,
+      imagesFile: undefined,
+      points3DFile: pointCloudFile,
+      splatFile: undefined,
+      splatFiles: [],
+      splatFileSources: [],
+      rigsFile: undefined,
+      framesFile: undefined,
+      imageFiles: new Map(),
+      hasMasks: false,
+    });
+    setWasmReconstruction(source);
+    installed = true;
+    clearCaches({ preserveZip: true });
 
-  setUrlProgress({
-    percent: mapProgress(95),
-    message: 'Finalizing point cloud...',
-    currentFile: pointCloudFile.name,
-  });
-  setReconstruction(reconstruction);
-  resetView();
-  addNotification('info', `Loaded ${points3D.size.toLocaleString()} points`, 5000);
-
-  log(`[PointCloud] Loaded ${points3D.size.toLocaleString()} points from ${pointCloudFile.name}`);
-
-  return reconstruction;
+    setUrlProgress({
+      percent: mapProgress(95),
+      message: 'Finalizing point cloud...',
+      currentFile: pointCloudFile.name,
+    });
+    setReconstruction(reconstruction);
+    resetView();
+    const count = reconstruction.globalStats.totalPoints.toLocaleString();
+    addNotification('info', `Loaded ${count} points`, 5000);
+    if (source) for (const warning of source.data.warnings) addNotification('warning', warning);
+    log(`[PointCloud] Loaded ${count} points from ${pointCloudFile.name}`);
+    return reconstruction;
+  } finally {
+    if (!installed) source?.dispose();
+  }
 }
 
 export function createPointCloudOnlyReconstruction(

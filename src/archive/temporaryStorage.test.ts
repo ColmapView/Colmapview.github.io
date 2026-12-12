@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARCHIVE_STORAGE_DIRECTORY, cleanupArchiveTemporaryFiles, releaseArchiveTemporaryLease, removeArchiveTemporaryFile, storeArchiveStream } from './temporaryStorage';
+import { ARCHIVE_STORAGE_DIRECTORY, acquireTemporaryLease, cleanupArchiveTemporaryFiles, releaseArchiveTemporaryLease, removeArchiveTemporaryFile, storeArchiveStream } from './temporaryStorage';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 function storage() {
@@ -75,16 +75,24 @@ describe('temporary archive storage', () => {
       held.add(name); try { return await callback({ name } as Lock); } finally { held.delete(name); }
     });
     Object.assign(navigator, { locks: { request } });
-    Object.assign(directory, { async *keys() { yield 'archive-aabb'; yield 'download-ccdd'; yield 'other.txt'; } });
-    const file = await storeArchiveStream(stream(), 'archive-aabb', new AbortController().signal);
+    const live = ['model-1234', 'spatial-abcd', 'splat-ffaa'];
+    const signal = new AbortController().signal;
+    for (const name of live) await acquireTemporaryLease(name, signal);
+    Object.assign(directory, { async *keys() { yield 'archive-aabb'; yield 'download-ccdd'; yield* live; yield 'other.txt'; } });
+    const file = await storeArchiveStream(stream(), 'archive-aabb', signal);
     expect(file).toBeDefined(); directory.removeEntry.mockClear();
     await cleanupArchiveTemporaryFiles();
     expect(directory.removeEntry).not.toHaveBeenCalledWith('archive-aabb');
     expect(directory.removeEntry).toHaveBeenCalledWith('download-ccdd');
     expect(directory.removeEntry).not.toHaveBeenCalledWith('other.txt');
+    for (const name of live) {
+      expect(directory.removeEntry).not.toHaveBeenCalledWith(name);
+      await releaseArchiveTemporaryLease(name);
+    }
     await removeArchiveTemporaryFile('archive-aabb'); expect(held.size).toBe(0);
     directory.removeEntry.mockClear(); await cleanupArchiveTemporaryFiles();
     expect(directory.removeEntry).toHaveBeenCalledWith('archive-aabb');
+    for (const name of live) expect(directory.removeEntry).toHaveBeenCalledWith(name);
   });
   it('retains recent exports for browser downloads and reclaims expired exports only after their writer releases its lock', async () => {
     const {directory, handle} = storage(), held = new Set<string>();

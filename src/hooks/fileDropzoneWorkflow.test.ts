@@ -1,3 +1,6 @@
+import { File as NativeFile } from 'node:buffer';
+import { gzipSync } from 'fflate';
+import { shouldPageSplat } from '../splat/pagedSplat';
 import { emptyParseResult } from '../test/workflowStubs';
 import { describe, expect, it, vi } from 'vitest';
 import type { LoadedFiles, Reconstruction } from '../types/colmap';
@@ -818,6 +821,33 @@ describe('file dropzone workflow', () => {
     expect(deps.setError).not.toHaveBeenCalled();
     expect(deps.setUrlLoading).toHaveBeenLastCalledWith(false);
     expect(logger.info).toHaveBeenCalledWith('[Splats] Updated splat file: replacement.ply');
+  });
+
+  it('classifies every bundled SPZ before the scene can activate a compressed alternative', async () => {
+    const spz = (name: string, count: number) => {
+      // The large fixture deliberately stops after the header: admission must
+      // defer its body to the paged decoder rather than requiring a full load.
+      const input = new Uint8Array(16 + (count === 1 ? 19 : 0));
+      const header = new DataView(input.buffer);
+      header.setUint32(0, 0x5053474e, true);
+      header.setUint32(4, 2, true);
+      header.setUint32(8, count, true);
+      return new NativeFile([gzipSync(input)], name) as unknown as File;
+    };
+    const small = spz('a.spz', 1), dense = spz('b.spz', 3_500_000);
+    const files = new Map([[small.name, small], [dense.name, dense]]);
+    const store = loadedFilesStore(null);
+    const admissions: boolean[][] = [];
+    const deps = createDeps({
+      getLoadedFiles: store.getLoadedFiles,
+      setLoadedFiles: inputs => {
+        admissions.push([shouldPageSplat(dense), shouldPageSplat(small)]);
+        store.setLoadedFiles(inputs);
+      },
+    });
+    expect(await processFileDropzoneFiles(files, deps, { throwOnError: true })).toBe(true);
+    expect(store.getLoadedFiles()?.splatFiles).toContain(dense);
+    expect(admissions[0]).toEqual([true, false]);
   });
 
   it('replaces the scene for direct splat URL loads even when a dataset is already loaded', async () => {

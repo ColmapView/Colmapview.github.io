@@ -1,4 +1,6 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
+import { checkReconstructionObservations } from '../../parsers/observationIntegrity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { useCameraStore, useReconstructionStore, useUIStore } from '../../store';
@@ -27,9 +29,25 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  useReconstructionStore.setState({ reconstruction: null });
+  useReconstructionStore.getState().wasmReconstruction?.dispose();
+  useReconstructionStore.setState({ reconstruction: null, wasmReconstruction: null });
   useCameraStore.setState({ selectedImageId: null, cameraDisplayMode: 'frustum' });
   useUIStore.setState({ showMatches: false });
+});
+
+it('draws an on-demand connection with exact camera endpoints for a paged graph', async () => {
+  const reconstruction = useReconstructionStore.getState().reconstruction!;
+  reconstruction.observationIntegrity = checkReconstructionObservations(reconstruction);
+  reconstruction.connectedImagesIndex.clear();
+  reconstruction.imageStats.get(2)!.covisibleCount = -1;
+  const source = buildPagedSnapshot(reconstruction);
+  vi.spyOn(source, 'imageConnections').mockResolvedValue(new Map([[1, 1]]));
+  useReconstructionStore.setState({ wasmReconstruction: source });
+  const { result } = renderHook(CameraMatches);
+  await waitFor(() => expect(result.current).not.toBeNull());
+  const object = result.current!.props.object as LineSegments2;
+  expect(object.geometry.getAttribute('instanceStart').getX(0)).toBe(-2);
+  expect(object.geometry.getAttribute('instanceEnd').getX(0)).toBe(0);
 });
 
 it('renders actual cross-family track connections for a selected panorama in every display mode', () => {

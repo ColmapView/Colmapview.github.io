@@ -1,6 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { Canvas2dContextSource } from '../../test/builders/browserFakes';
+import type { Point2D } from '../../types/colmap';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildCamera, buildImage } from '../../test/builders';
+import { buildCamera, buildImage, buildPoint2D, buildReconstruction } from '../../test/builders';
+import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import type { MatchViewLayout, SingleImageLayout, Size2D } from './imageDetailLayoutViewModel';
 import { MatchImagePair, SingleImageView } from './ImageDetailViews';
 
@@ -9,6 +12,7 @@ const MASK_SRC = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 function getRenderedRoot(container: HTMLElement): HTMLElement {
@@ -20,6 +24,63 @@ function getRenderedRoot(container: HTMLElement): HTMLElement {
 }
 
 describe('ImageDetailViews', () => {
+  it('keeps both overlays available when all original observations are file-backed', () => {
+    const image = buildImage({ imageId: 7, numPoints2D: 900_000 });
+    const matchedImage = buildImage({ imageId: 9, numPoints2D: 150_000 });
+    const source = buildPagedSnapshot(buildReconstruction({ images: [image, matchedImage], globalStats: { totalPoints: 42_000 } }));
+    const props = {
+      image, camera: buildCamera(), imageSrc: IMAGE_SRC, containerSize: buildContainerSize(),
+      observationStream: { source, image, matchedImage, matchCount: 84 },
+    };
+    const { container, rerender, unmount } = render(
+      <SingleImageView {...props} layout={buildSingleImageLayout()} isMarkedForDeletion={false}
+        showPoints2D showPoints3D points2D={[]} />
+    );
+    expect(container.querySelector('canvas')).toHaveAttribute('width', '320');
+    rerender(
+      <MatchImagePair {...props} matchedImage={matchedImage} matchedCamera={props.camera}
+        matchedImageSrc={IMAGE_SRC} layout={buildMatchViewLayout()} matchLines={[]} matchLineOpacity={0.5} />
+    );
+    expect(container.querySelector('canvas')).toHaveAttribute('width', '640');
+    unmount();
+    source.dispose();
+  });
+
+  it('composites opacity during and after a single paged join without dimming or clearing the markers', async () => {
+    const strokes: HTMLCanvasElement[] = [];
+    const markers: HTMLCanvasElement[] = [];
+    const clearRect = vi.fn();
+    vi.spyOn<Canvas2dContextSource<Partial<CanvasRenderingContext2D>>, 'getContext'>(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation(function (this: HTMLCanvasElement) {
+        return {
+          canvas: this, clearRect, beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), fill: vi.fn(),
+          stroke: () => { strokes.push(this); }, arc: () => { markers.push(this); },
+        };
+      });
+    const image = buildImage({ imageId: 7, numPoints2D: 1 });
+    const matchedImage = buildImage({ imageId: 9, numPoints2D: 1 });
+    const pending = Promise.withResolvers<Point2D[]>();
+    const observationPage = vi.fn(async (id: number) => id === 7
+      ? pending.promise : [buildPoint2D({ point3DId: 99n, xy: [30, 40] })]);
+    const props = {
+      image, camera: buildCamera(), imageSrc: IMAGE_SRC, matchedImage, matchedCamera: buildCamera(),
+      matchedImageSrc: IMAGE_SRC, layout: buildMatchViewLayout(), containerSize: buildContainerSize(), matchLines: [],
+      observationStream: { source: { observationPage }, image, matchedImage, matchCount: 1 },
+    };
+    const { container, rerender } = render(<MatchImagePair {...props} matchLineOpacity={0.8} />);
+    rerender(<MatchImagePair {...props} matchLineOpacity={0.4} />);
+    await act(async () => { pending.resolve([buildPoint2D({ point3DId: 99n, xy: [10, 20] })]); });
+    const [lineLayer, markerLayer] = container.querySelectorAll('canvas');
+    await waitFor(() => expect(strokes).toEqual([lineLayer]));
+    expect(markers).toEqual([markerLayer, markerLayer]);
+    expect(lineLayer.style.opacity).toBe('0.4');
+    rerender(<MatchImagePair {...props} matchLineOpacity={0} />);
+    expect(lineLayer.style.opacity).toBe('0');
+    expect(markerLayer.style.opacity).toBe('');
+    expect(clearRect).toHaveBeenCalledTimes(2);
+    expect(observationPage).toHaveBeenCalledTimes(2);
+  });
+
   it('renders match-pair images and the match-line canvas when both sides are available', () => {
     const { container } = render(
       <MatchImagePair

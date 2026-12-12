@@ -5,6 +5,7 @@ import type { MatchViewLayout, SingleImageLayout, Size2D } from './imageDetailLa
 import type { MaskMode } from './imageDetailMaskViewModel';
 import { getSingleImageViewRenderState } from './imageDetailSingleImageViewModel';
 import type { MatchLine } from './imageDetailViewModel';
+import type { ImageObservationStream } from './imageDetailObservationPages';
 import {
   DeletedCrossOverlay,
   ImagePlaceholder,
@@ -13,6 +14,7 @@ import {
 } from './ImageDetailMedia';
 
 interface MatchImagePairProps {
+  observationStream?: ImageObservationStream;
   image: Image;
   camera: Camera;
   imageSrc: string | null;
@@ -26,6 +28,7 @@ interface MatchImagePairProps {
 }
 
 export function MatchImagePair({
+  observationStream,
   image,
   camera,
   imageSrc,
@@ -43,7 +46,7 @@ export function MatchImagePair({
     hasImageSrc: Boolean(imageSrc),
     hasMatchedImageSrc: Boolean(matchedImageSrc),
     hasMatchedCamera: Boolean(matchedCamera),
-    matchLineCount: matchLines.length,
+    matchLineCount: observationStream?.matchCount ?? matchLines.length,
   });
 
   return (
@@ -88,6 +91,7 @@ export function MatchImagePair({
       )}
       {viewState.showMatchLines && (
         <MatchCanvas
+          observationStream={observationStream}
           lines={matchLines}
           layout={layout}
           containerWidth={containerSize.width}
@@ -100,6 +104,7 @@ export function MatchImagePair({
 }
 
 interface SingleImageViewProps {
+  observationStream?: ImageObservationStream;
   image: Image;
   camera: Camera;
   imageSrc: string | null;
@@ -119,6 +124,7 @@ interface SingleImageViewProps {
 }
 
 export function SingleImageView({
+  observationStream,
   image,
   camera,
   imageSrc,
@@ -142,7 +148,7 @@ export function SingleImageView({
     isMarkedForDeletion,
     showPoints2D,
     showPoints3D,
-    pointCount: points2D.length,
+    pointCount: observationStream?.image.numPoints2D ?? points2D.length,
     // With no photograph to hover over, show the available mask immediately.
     maskMode: !imageSrc && maskMode === 'hover' ? 'mask' : maskMode,
     splitX,
@@ -208,6 +214,7 @@ export function SingleImageView({
       )}
       {viewState.showKeypoints && (
         <KeypointCanvas
+          observationStream={observationStream}
           points2D={points2D}
           camera={camera}
           imageWidth={renderedImageWidth}

@@ -1,6 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { buildImage, buildPoint2D, buildReconstruction } from '../../test/builders';
+import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import type { ImageId, Point2D } from '../../types/colmap';
 import { WasmReconstructionWrapper } from '../../wasm/reconstruction';
 import { useLazyImagePoints2D } from './useLazyImagePoints2D';
@@ -32,6 +33,22 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
 }
 
 describe('useLazyImagePoints2D', () => {
+  it('drops a previous whole-image cache without requesting every observation of a paged replacement', async () => {
+    const old = createWasm(new Map([[1, [buildPoint2D({ point3DId: 99n })]]]));
+    const { result, rerender, unmount } = renderHook((options: HookOptions) => useLazyImagePoints2D(options), {
+      initialProps: createOptions({ wasmReconstruction: old.wasm }),
+    });
+    await waitFor(() => expect(result.current.get(1)?.[0].point3DId).toBe(99n));
+    const reconstruction = buildReconstruction({ images: [buildImage({ numPoints2D: 3_000_000 })] });
+    const source = buildPagedSnapshot(reconstruction);
+    const fullRead = vi.spyOn(source, 'observations');
+    rerender(createOptions({ reconstruction, wasmReconstruction: source }));
+    expect(result.current.get(1)).toBeUndefined();
+    expect(fullRead).not.toHaveBeenCalled();
+    unmount();
+    source.dispose();
+  });
+
   it('loads missing current-image points from the active WASM reconstruction', async () => {
     const imagePoints = [buildPoint2D({ xy: [1, 2], point3DId: 10n })];
     const { wasm, getImagePoints2DArray } = createWasm(new Map([[1, imagePoints]]));

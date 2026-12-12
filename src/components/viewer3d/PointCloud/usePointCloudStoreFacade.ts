@@ -26,6 +26,7 @@ interface PointCloudDataFacade {
     selectedPointsLength: number;
   };
   floor: {
+    detectedPlane: FloorPlaneState['detectedPlane'];
     pointDistances: FloorPlaneState['pointDistances'];
     distanceThreshold: FloorPlaneState['distanceThreshold'];
     floorColorMode: FloorPlaneState['floorColorMode'];
@@ -48,7 +49,7 @@ export interface PointCloudStoreFacade {
 
 export function usePointCloudStoreFacade(): PointCloudStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
-  const wasmReconstruction = useReconstructionStore((s) => s.wasmReconstruction);
+  const wasmReconstruction = useReconstructionStore<ReconstructionPointSource | null>((s) => s.wasmReconstruction);
   const splatFile = useReconstructionStore((s) => s.loadedFiles?.splatFile);
   const points = usePointsNode();
   const selection = useSelectionNode();
@@ -59,6 +60,9 @@ export function usePointCloudStoreFacade(): PointCloudStoreFacade {
   const pointDistances = useFloorPlaneStore((s) => s.pointDistances);
   const distanceThreshold = useFloorPlaneStore((s) => s.distanceThreshold);
   const floorColorMode = useFloorPlaneStore((s) => s.floorColorMode);
+  const detectedPlane = useFloorPlaneStore((s) =>
+    wasmReconstruction?.paged && s.floorColorMode !== 'off' ? s.detectedPlane : null
+  );
   const pendingDeletions = useDeletionStore((s) => s.pendingDeletions);
 
   return {
@@ -72,6 +76,7 @@ export function usePointCloudStoreFacade(): PointCloudStoreFacade {
         selectedPointsLength,
       },
       floor: {
+        detectedPlane,
         pointDistances,
         distanceThreshold,
         floorColorMode,

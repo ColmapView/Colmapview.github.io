@@ -1,6 +1,7 @@
 import { BinaryReader } from './BinaryReader';
 import { assertDeclaredColmapTextSchema, isPhotometricImagesText } from './photometricColmap';
-import type { Image, Point2D } from '../types/colmap';
+import { UNMATCHED_POINT3D_ID, type Image, type Point2D } from '../types/colmap';
+import { COLMAP_INVALID_POINT3D_ID } from './colmapWriterUtils';
 import {
   parseColmapBigIntToken,
   parseColmapIntegerToken,
@@ -69,11 +70,11 @@ export function parseImagesBinary(
       for (let j = 0; j < numPoints2D; j++) {
         const x = reader.readFloat64();
         const y = reader.readFloat64();
-        const point3DId = reader.readInt64(); // signed, -1 means not triangulated
+        const id = reader.readUint64();
 
         points2D.push({
           xy: [x, y],
-          point3DId: point3DId,
+          point3DId: id === COLMAP_INVALID_POINT3D_ID ? UNMATCHED_POINT3D_ID : id,
         });
       }
     }
@@ -92,6 +93,16 @@ export function parseImagesBinary(
   return images;
 }
 
+/** Unassigned features can have nonfinite coordinates. They still occupy a
+ * feature index, and a later track targeting one must fail integrity checks. */
+export function parseObservationCoordinate(token: string): number | null {
+  const value = parseColmapNumberToken(token);
+  if (value !== null) return value;
+  if (/^[+-]?nan$/i.test(token)) return NaN;
+  if (/^[+-]?inf(?:inity)?$/i.test(token)) return token.startsWith('-') ? -Infinity : Infinity;
+  return null;
+}
+
 /**
  * Parse images.txt text file
  *
@@ -103,19 +114,23 @@ export function parseImagesBinary(
  * 1 0.851773 0.0165051 0.503764 -0.142941 -0.737434 1.02973 3.74354 1 image001.jpg
  * 2362.39 248.498 58396 1784.7 268.254 59027 1784.7 268.254 -1
  */
-function isUnambiguousImageHeader(line: string, photometric: boolean): boolean {
-  // Avoid splitting potentially huge, purely numeric observation rows twice.
-  if (!/[^\d.eE+\-\s]/.test(line)) return false;
+export function parseImagePose(line: string, photometric: boolean, expectingObservations = false): Omit<Image, 'points2D'> | null {
+  // Some camera-only exports omit blank observation rows. Require a
+  // nonnumeric filename before taking an observation row for the next pose.
+  if (expectingObservations && !/[^\d.eE+\-\s]/.test(line)) return null;
   const parts = line.trim().split(/\s+/);
-  if (parts.length < (photometric ? 15 : 10)) return false;
-  const cameraOffset = photometric ? 11 : 8;
-  if (parseColmapIntegerToken(parts[0], { min: 0 }) === null
-    || parseColmapNumberTokens(parts.slice(1, 8)) === null
-    || parseColmapIntegerToken(parts[cameraOffset], { min: 0 }) === null) return false;
-  // Observation rows contain only numbers. Requiring a nonnumeric name avoids
-  // interpreting a long, valid observation row as another image header.
+  if (parts.length < (photometric ? 15 : 10)) return null;
+  const imageId = parseColmapIntegerToken(parts[0], { min: 0 });
+  const pose = parseColmapNumberTokens(parts.slice(1, 8));
+  const cameraId = parseColmapIntegerToken(parts[photometric ? 11 : 8], { min: 0 });
+  if (imageId === null || pose === null || cameraId === null) return null;
   const name = photometric ? parts.slice(12, -2) : parts.slice(9);
-  return name.some(token => parseColmapNumberToken(token) === null);
+  if (expectingObservations && !name.some(token => parseObservationCoordinate(token) === null)) return null;
+  return {
+    imageId, cameraId, name: name.join(' '),
+    qvec: [pose[0], pose[1], pose[2], pose[3]],
+    tvec: [pose[4], pose[5], pose[6]],
+  };
 }
 
 export function parseImagesText(text: string, skipPoints2D = false): Map<number, Image> {
@@ -134,42 +149,15 @@ export function parseImagesText(text: string, skipPoints2D = false): Map<number,
       continue;
     }
 
-    // Parse image header line
-    const headerParts = line.split(/\s+/);
-    if (headerParts.length < (photometric ? 15 : 10)) {
+    const pose = parseImagePose(line, photometric);
+    if (!pose) {
       i++;
       continue;
     }
 
-    const imageId = parseColmapIntegerToken(headerParts[0], { min: 0 });
-    const qvecValues = parseColmapNumberTokens(headerParts.slice(1, 5));
-    const tvecValues = parseColmapNumberTokens(headerParts.slice(5, 8));
-    const cameraId = parseColmapIntegerToken(headerParts[photometric ? 11 : 8], { min: 0 });
-    const name = photometric ? headerParts.slice(12, -2).join(' ') : headerParts.slice(9).join(' ');
-
-    if (imageId === null || qvecValues === null || tvecValues === null || cameraId === null) {
-      i++;
-      continue;
-    }
-
-    const qvec: [number, number, number, number] = [
-      qvecValues[0],
-      qvecValues[1],
-      qvecValues[2],
-      qvecValues[3],
-    ];
-    const tvec: [number, number, number] = [
-      tvecValues[0],
-      tvecValues[1],
-      tvecValues[2],
-    ];
-
-    // Parse points2D line (next line)
     i++;
     const points2D: Point2D[] = [];
-    // Some camera-only exports omit empty observation rows entirely. Preserve
-    // the next pose rather than consuming it as an invalid observation row.
-    const nextIsHeader = i < lines.length && isUnambiguousImageHeader(lines[i], photometric);
+    const nextIsHeader = i < lines.length && parseImagePose(lines[i], photometric, true);
 
     if (!nextIsHeader && !skipPoints2D && i < lines.length && !lines[i].startsWith('#')) {
       const pointsLine = lines[i].trim();
@@ -193,14 +181,7 @@ export function parseImagesText(text: string, skipPoints2D = false): Map<number,
       }
     }
 
-    images.set(imageId, {
-      imageId,
-      qvec,
-      tvec,
-      cameraId,
-      name,
-      points2D,
-    });
+    images.set(pose.imageId, { ...pose, points2D });
 
     if (!nextIsHeader) i++;
   }

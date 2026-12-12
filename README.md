@@ -63,7 +63,7 @@ The toolbar's **Align** button holds everything that works out *where the scene 
 - **Keyboard Shortcuts** - Full hotkey support for all major actions, listed in the in-app Help panel.
 
 ### Performance
-- **Large point clouds** - At 100,000 points or more, you may see a preview of up to 32,768 points on desktop (fewer on mobile) before the full filtered scene appears. Thinning and selection apply to the displayed points. The preview does not limit exports.
+- **Large point clouds** - A preview appears first. While you move, the viewer can draw fewer points. For very large files it loads detail for the current view instead of keeping every point on the GPU. Zoom in and pause to refine a region. Point counts and exports refer to the model, not the displayed sample.
 - **WASM Acceleration** - Memory-efficient parsing for large reconstructions (1M+ points).
 - **Lazy Loading** - 2D points loaded on-demand to handle 1.9GB+ images.bin files.
 - **GPU Instancing** - Efficient rendering of thousands of cameras.
@@ -85,6 +85,10 @@ For gated or private sources, see [manifest access requirements](docs/manifest-a
 
 Subfolders are scanned automatically (`sparse/0/`, `sparse/`, or any subfolder). A folder of images alone loads as a gallery. For other formats, including NeRF, OpenMVG and LLFF, see [camera datasets and export options](docs/camera-dataset-imports.md).
 
+### Large scenes
+
+The viewer switches to paged loading for large binary models, text models and XYZ point clouds. Keep source files available while the scene is open. Indexing and some downloads or exports use temporary browser storage; check available site storage if an operation fails. Camera metadata still needs to fit in memory. For the lowest overhead, prefer native binary files and a local folder over text or compressed archives.
+
 ### Archives
 
 Drop an archive instead of a folder, or paste its URL. For large scenes, prefer ZIP or uncompressed TAR: the viewer reads photos on demand and can open archives larger than 2 GiB, with a 2 GiB limit per extracted file. Preview images are limited to 64 megapixels; previews do not replace the originals used for export or image comparisons.
@@ -93,9 +97,9 @@ For remote ZIP or TAR files of known size (32 MiB or more), enable HTTP byte ran
 
 ### Gaussian splats and image comparisons
 
-Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. If the GPU cannot handle the cloud, try a smaller file or the Spark compatibility renderer (`?splatBackend=spark`); remove the override to return to automatic selection. PlayCanvas SOG always uses Spark. Phones and tablets limit SOG files to 50 MB and 3 million splats; the count is checked after download.
+Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. PlayCanvas SOG uses Spark. To try Spark for other formats, use `?splatBackend=spark`; remove the override to return to automatic selection. Large splats load in camera-dependent pages. On phones and tablets, remote files over 50 MB require explicit selection.
 
-PSNR and SSIM require WebGPU, a PLY or SPZ splat, and matching undistorted `SIMPLE_PINHOLE` or `PINHOLE` photos. Other cameras are skipped. Check the photo dimensions and alignment if scores are missing or unexpectedly low. PSNR assumes a black render background, which can differ from the training background.
+PSNR and SSIM require WebGPU, a complete resident PLY or SPZ splat, and matching undistorted `SIMPLE_PINHOLE` or `PINHOLE` photos. The viewer does not score a partial view of a paged splat. Other cameras are skipped. Check the photo dimensions and alignment if scores are missing or unexpectedly low. PSNR assumes a black render background, which can differ from the training background.
 
 ## Interface Tour
 

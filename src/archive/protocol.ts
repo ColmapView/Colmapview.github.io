@@ -19,8 +19,13 @@ export type ArchiveRequest =
   | { kind: 'cancel'; id: number }
   | { kind: 'bytes'; id: number; bytes?: ArrayBuffer; error?: string; errorName?: string; access?: StorageAccessRequest };
 
+export interface ArchiveStream extends ArchiveMetadata {
+  stream: ReadableStream<Uint8Array>;
+}
+
 export type ArchiveResponse =
   | { kind: 'ready' }
+  | { kind: 'stream'; id: number; entry: ArchiveStream }
   | { kind: 'result'; id: number; entries?: ArchiveMetadata[]; file?: File; error?: string; errorName?: string; access?: StorageAccessRequest }
   | { kind: 'read'; id: number; offset: number; length: number };
 

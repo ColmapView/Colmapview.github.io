@@ -1,5 +1,8 @@
 import { memo, useEffect, useRef, type CSSProperties } from 'react';
 import type { Camera, Point2D } from '../../types/colmap';
+import { useNotificationStore } from '../../store/stores/notificationStore';
+import { appLogger } from '../../utils/logger';
+import { paintKeypointPages, paintMatchPages, type ImageObservationStream } from './imageDetailObservationPages';
 import type { MatchViewLayout } from './imageDetailLayoutViewModel';
 import {
   drawDeletedCrossOverlay,
@@ -57,7 +60,29 @@ export function CameraPoseInfoDisplay({ camera, qvec, tvec }: { camera: Camera; 
   );
 }
 
+function paintObservationStream(
+  ctx: CanvasRenderingContext2D,
+  paint: (signal: AbortSignal) => Promise<void>,
+  markers?: CanvasRenderingContext2D
+) {
+  const controller = new AbortController();
+  const clear = () => {
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    markers?.clearRect(0, 0, markers.canvas.width, markers.canvas.height);
+  };
+  clear();
+  void paint(controller.signal).catch(error => {
+    if (controller.signal.aborted) return;
+    // A partial overlay must not survive an unreadable page.
+    clear();
+    appLogger.warn('Image observations failed:', error);
+    useNotificationStore.getState().addNotification('warning', 'Could not load the image observations.');
+  });
+  return () => controller.abort();
+}
+
 interface KeypointCanvasProps {
+  observationStream?: ImageObservationStream;
   points2D: Point2D[];
   camera: Camera;
   imageWidth: number;
@@ -69,6 +94,7 @@ interface KeypointCanvasProps {
 }
 
 export const KeypointCanvas = memo(function KeypointCanvas({
+  observationStream,
   points2D,
   camera,
   imageWidth,
@@ -87,6 +113,11 @@ export const KeypointCanvas = memo(function KeypointCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    if (observationStream) {
+      return paintObservationStream(ctx, signal => paintKeypointPages(ctx, observationStream, {
+        camera, imageWidth, imageHeight, showPoints2D, showPoints3D,
+      }, signal));
+    }
     drawKeypoints(ctx, {
       points2D,
       camera,
@@ -95,7 +126,7 @@ export const KeypointCanvas = memo(function KeypointCanvas({
       showPoints2D,
       showPoints3D,
     });
-  }, [points2D, camera, imageWidth, imageHeight, showPoints2D, showPoints3D]);
+  }, [observationStream, points2D, camera, imageWidth, imageHeight, showPoints2D, showPoints3D]);
 
   const canvasState = getCenteredCanvasOverlayState({
     imageWidth,
@@ -118,6 +149,7 @@ export const KeypointCanvas = memo(function KeypointCanvas({
 });
 
 interface MatchCanvasProps {
+  observationStream?: ImageObservationStream;
   lines: { point1: [number, number]; point2: [number, number] }[];
   layout: MatchViewLayout;
   containerWidth: number;
@@ -126,6 +158,7 @@ interface MatchCanvasProps {
 }
 
 export const MatchCanvas = memo(function MatchCanvas({
+  observationStream,
   lines,
   layout,
   containerWidth,
@@ -133,12 +166,21 @@ export const MatchCanvas = memo(function MatchCanvas({
   lineOpacity,
 }: MatchCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const markersRef = useRef<HTMLCanvasElement>(null);
+
+  // An opacity drag composites the retained line layer, never another file join.
+  // The endpoints stay fully opaque on their own canvas throughout the scan.
+  useEffect(() => {
+    if (!observationStream) return;
+    const ctx = canvasRef.current?.getContext('2d');
+    const markers = markersRef.current?.getContext('2d');
+    if (!ctx || !markers) return;
+    return paintObservationStream(ctx, signal => paintMatchPages(ctx, markers, observationStream, layout, signal), markers);
+  }, [observationStream, layout, containerWidth, containerHeight]);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext('2d');
+    if (observationStream) return;
+    const ctx = canvasRef.current?.getContext('2d');
     if (!ctx) return;
 
     drawMatchLines(ctx, {
@@ -148,15 +190,26 @@ export const MatchCanvas = memo(function MatchCanvas({
       containerHeight,
       lineOpacity,
     });
-  }, [lines, layout, containerWidth, containerHeight, lineOpacity]);
+  }, [observationStream, lines, layout, containerWidth, containerHeight, lineOpacity]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      width={containerWidth}
-      height={containerHeight}
-      className="absolute inset-0 pointer-events-none"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        width={containerWidth}
+        height={containerHeight}
+        style={observationStream ? { opacity: lineOpacity } : undefined}
+        className="absolute inset-0 pointer-events-none"
+      />
+      {observationStream && (
+        <canvas
+          ref={markersRef}
+          width={containerWidth}
+          height={containerHeight}
+          className="absolute inset-0 pointer-events-none"
+        />
+      )}
+    </>
   );
 });
 

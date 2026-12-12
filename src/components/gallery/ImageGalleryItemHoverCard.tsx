@@ -70,7 +70,7 @@ export function ImageGalleryItemHoverCard({
             <div className={hoverCardStyles.subtitle}>{imageLabel}</div>
             <div className={hoverCardStyles.subtitle}>{img.numPoints3D} 3D points</div>
             <div className={hoverCardStyles.subtitle}>{img.numPoints2D} 2D points</div>
-            <div className={hoverCardStyles.subtitle}>{img.covisibleCount} covisible</div>
+            {img.covisibleCount >= 0 && <div className={hoverCardStyles.subtitle}>{img.covisibleCount} covisible</div>}
             <div className={hoverCardStyles.subtitle}>{img.avgError.toFixed(2)} avg error</div>
             {hasSplatPsnrValue(img.splatPsnr) && (
               <div className={hoverCardStyles.subtitle}>{formatSplatPsnrMetric(img.splatPsnr)}</div>

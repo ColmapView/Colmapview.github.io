@@ -1,7 +1,6 @@
 import { holdUrlLoadBeforeSceneCommit } from '../test/urlLoadHolds';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoadedFiles } from '../types/colmap';
-import type { UrlLoadProgress } from '../types/manifest';
 import { abandonUrlAutoLoadRequest, clearUrlLoadRequestFromLocation, hasUrlToLoad, useReconstructionStore } from './reconstructionStore';
 import { usePointCloudStore } from './stores/pointCloudStore';
 import { useSplatBackendStore } from './stores/splatBackendStore';
@@ -11,11 +10,6 @@ import { useNotificationStore } from './stores/notificationStore';
 import { unavailableObservationIntegrity } from '../parsers/observationIntegrity';
 import { useDeletionStore } from './stores/deletionStore';
 import { isSplatColorMode } from './types';
-import {
-  clearGaussianCloudLoadCacheForTests,
-  loadGaussianCloudFromFile,
-} from '../splat/gaussianCloudLoader';
-import type { GaussianCloud } from '../splat/gaussianCloud';
 import { getActiveZipImageIndex, setActiveZipArchive } from '../utils/zipArchiveState';
 import { buildPendingFetch, buildArchiveReader, buildReconstruction } from '../test/builders';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
@@ -32,38 +26,6 @@ import {
 } from '../hooks/datasetTimeoutWarnings';
 import { notificationsWithMessage } from '../test/notifications';
 import { collectShareConfig } from '../hooks/useUrlState';
-
-// Byte-less activation seams: the decode step is mocked (no real gs-toolbox
-// decode in store tests), while seedGaussianCloudLoad / loadGaussianCloudFromFile
-// stay REAL so the tests can verify the decode cache actually got seeded under
-// the placeholder File. detectTouchDevice defaults to desktop; touch tests
-// override per test.
-const loadGaussianCloudFromBytesMock = vi.hoisted(() => vi.fn());
-const detectTouchDeviceMock = vi.hoisted(() => vi.fn(() => false));
-
-// One-shot hook fired the instant the store reads loadGaussianCloudFromBytes off
-// the dynamically-imported gaussianCloudLoader module — i.e. right AFTER the
-// dynamic import resolves but BEFORE the decode is invoked. This is the only seam
-// into that window (the fetch-level stubDeferredFetch seam can only supersede
-// during the download). Null (the per-test default) makes the getter a transparent
-// passthrough, so every other byte-less test is unaffected.
-const onByteLessDecodeSymbolRead = vi.hoisted(() => ({ current: null as (() => void) | null }));
-
-vi.mock('../splat/gaussianCloudLoader', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../splat/gaussianCloudLoader')>();
-  return {
-    ...actual,
-    get loadGaussianCloudFromBytes() {
-      onByteLessDecodeSymbolRead.current?.();
-      return loadGaussianCloudFromBytesMock;
-    },
-  };
-});
-
-vi.mock('../hooks/useIsTouchDevice', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../hooks/useIsTouchDevice')>();
-  return { ...actual, detectTouchDevice: detectTouchDeviceMock };
-});
 
 function baseLoadedFiles(overrides: Partial<LoadedFiles>): LoadedFiles {
   return {
@@ -1065,337 +1027,6 @@ describe('reconstruction store lazy splat source switching', () => {
   });
 });
 
-describe('reconstruction store byte-less oversized splat activation', () => {
-  beforeEach(() => {
-    useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
-    usePointCloudStore.setState(usePointCloudStore.getInitialState(), true);
-    useTransformStore.setState(useTransformStore.getInitialState(), true);
-    useUIStore.setState(useUIStore.getInitialState(), true);
-    useSplatBackendStore.setState(useSplatBackendStore.getInitialState(), true);
-    detectTouchDeviceMock.mockReturnValue(false);
-    loadGaussianCloudFromBytesMock.mockReset();
-    onByteLessDecodeSymbolRead.current = null;
-    clearGaussianCloudLoadCacheForTests();
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  const decodedCloud = { count: 3, shDegree: 0 } as unknown as GaussianCloud;
-
-  function decodedResult() {
-    return { file: new File([], ''), format: 'ply' as const, byteLength: 11, cloud: decodedCloud };
-  }
-
-  /** Touch hardware with a WebGPU-capable backend: the byte-less gate is open. */
-  function armTouchWebGpu() {
-    detectTouchDeviceMock.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'ready', webGpuFailureReason: null, spark: false },
-    });
-  }
-
-  // Hand-rolled streaming response (like urlUtils.test.ts): in this test
-  // environment `new Response(new Blob([...]))` is not byte-faithful, and the
-  // byte-less test asserts the exact bytes handed to the decoder.
-  function stubSplatBytesFetch() {
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      body: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('splat-bytes'));
-          controller.close();
-        },
-      }),
-    }) as unknown as Response));
-  }
-
-  function loadOversizedLazySource() {
-    useReconstructionStore.getState().setLoadedFiles(baseLoadedFiles({
-      splatFileSources: [
-        { id: 'splats/big.ply', path: 'splats/big.ply', url: 'https://x/splats/big.ply', size: 150_000_000 },
-      ],
-    }));
-  }
-
-  function getBigSource() {
-    return useReconstructionStore.getState().loadedFiles?.splatFileSources
-      ?.find((s) => s.id === 'splats/big.ply');
-  }
-
-  it('activates an oversized remote splat byte-lessly on touch with WebGPU available', async () => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    loadGaussianCloudFromBytesMock.mockResolvedValue(decodedResult());
-    loadOversizedLazySource();
-    usePointCloudStore.setState({ colorMode: 'rgb', showSplats: false });
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const state = useReconstructionStore.getState();
-    const splatFile = state.loadedFiles?.splatFile;
-    // A zero-byte placeholder named like the source is active; the source keeps
-    // no bytes (stays re-fetchable/offloadable).
-    expect(splatFile?.name).toBe('big.ply');
-    expect(splatFile?.size).toBe(0);
-    expect(getBigSource()?.file).toBeUndefined();
-    expect(state.requestedSplatSourceId).toBe('splats/big.ply');
-    expect(state.urlLoading).toBe(false);
-    expect(state.urlProgress).toBeNull();
-    expect(state.urlError).toBeNull();
-    // Decode ran from the downloaded bytes (no File roundtrip), format from the extension.
-    expect(loadGaussianCloudFromBytesMock).toHaveBeenCalledTimes(1);
-    const [buffer, format] = loadGaussianCloudFromBytesMock.mock.calls[0] as [ArrayBuffer, string];
-    expect(new TextDecoder().decode(new Uint8Array(buffer))).toBe('splat-bytes');
-    expect(format).toBe('ply');
-    // The decode cache is seeded under the placeholder: the renderer's first
-    // loadGaussianCloudFromFile(placeholder) is a guaranteed cache hit whose
-    // file identity is the placeholder (not the bytes entry's synthetic file).
-    const seeded = await loadGaussianCloudFromFile(splatFile!);
-    expect(seeded.cloud).toBe(decodedCloud);
-    expect(seeded.file).toBe(splatFile);
-    // Fresh activation switches into a splat-visible display mode.
-    expect(usePointCloudStore.getState().colorMode).toBe('splatPoints');
-  });
-
-  it('does not start the superseded decode when a newer selection wins after the import resolves', async () => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    loadGaussianCloudFromBytesMock.mockResolvedValue(decodedResult());
-    loadOversizedLazySource();
-    // Supersede in exactly the window the post-import re-check guards: the bytes
-    // are downloaded and the dynamic gaussianCloudLoader import has resolved, but
-    // the worker decode has NOT been invoked yet. A COLMAP-only switch is the
-    // cheapest superseding selection; it aborts the request synchronously.
-    onByteLessDecodeSymbolRead.current = () => {
-      onByteLessDecodeSymbolRead.current = null; // fire once
-      void useReconstructionStore.getState().selectSplatSource('');
-    };
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    // The loser must never START a second, concurrent 100-416MB worker decode —
-    // the transient double memory this byte-less path exists to avoid.
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-    const state = useReconstructionStore.getState();
-    // The superseded tile never activated its placeholder; the COLMAP-only winner stands.
-    expect(state.loadedFiles?.splatFile).toBeUndefined();
-    expect(state.requestedSplatSourceId).toBeNull();
-  });
-
-  it('advances the overlay to a decode-phase progress while the seeded worker decode runs', async () => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    let progressAtDecode: UrlLoadProgress | null | undefined;
-    loadGaussianCloudFromBytesMock.mockImplementation(async () => {
-      // The store invokes the decode, sets the decode-phase progress, then awaits
-      // it — all synchronously. Yield one microtask so that burst finishes, then
-      // snapshot the overlay a phone would show for the multi-second decode.
-      await Promise.resolve();
-      progressAtDecode = useReconstructionStore.getState().urlProgress;
-      return decodedResult();
-    });
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    // Not the stale "Downloading splat: …" frame left by the last download tick.
-    expect(progressAtDecode?.message).toBe('Decoding splat...');
-    expect(progressAtDecode?.currentFile).toBe('big.ply');
-    expect(progressAtDecode?.percent).toBeLessThan(100);
-  });
-
-  it.each(['clear', 'replace'])('ignores an already-running decode after dataset %s', async (action) => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    let finishDecode!: (result: ReturnType<typeof decodedResult>) => void;
-    loadGaussianCloudFromBytesMock.mockImplementation(() => new Promise((resolve) => {
-      finishDecode = resolve;
-    }));
-    loadOversizedLazySource();
-    const pending = useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-    await vi.waitFor(() => expect(loadGaussianCloudFromBytesMock).toHaveBeenCalledOnce());
-
-    if (action === 'clear') useReconstructionStore.getState().clear();
-    else useReconstructionStore.getState().setLoadedFiles(baseLoadedFiles({}));
-    const expectedState = useReconstructionStore.getState();
-    finishDecode(decodedResult());
-    await pending;
-
-    expect(useReconstructionStore.getState().loadedFiles).toBe(expectedState.loadedFiles);
-    expect(useReconstructionStore.getState().requestedSplatSourceId).toBeNull();
-    expect(useReconstructionStore.getState().urlProgress).toBe(expectedState.urlProgress);
-    expect(useReconstructionStore.getState().urlError).toBeNull();
-  });
-
-  it('keeps the byte-retaining path on desktop for oversized remote splats', async () => {
-    // Desktop (detectTouchDevice=false) with a fully capable WebGPU backend.
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'ready', webGpuFailureReason: null, spark: false },
-    });
-    stubSplatBytesFetch();
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const source = getBigSource();
-    expect(source?.file).toBeDefined();
-    expect(source?.file?.size).toBeGreaterThan(0);
-    expect(useReconstructionStore.getState().loadedFiles?.splatFile).toBe(source?.file);
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps the byte-retaining path for small touch splats', async () => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    useReconstructionStore.getState().setLoadedFiles(baseLoadedFiles({
-      splatFileSources: [
-        // At the touch auto-load budget but under the 100MB retention threshold.
-        { id: 'splats/big.ply', path: 'splats/big.ply', url: 'https://x/splats/big.ply', size: 50_000_000 },
-      ],
-    }));
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const source = getBigSource();
-    expect(source?.file).toBeDefined();
-    expect(source?.file?.size).toBeGreaterThan(0);
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps the byte-retaining path on Spark-bound touch devices (requestedBackend spark)', async () => {
-    detectTouchDeviceMock.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'spark',
-      availability: { webGpu: 'ready', webGpuFailureReason: null, spark: true },
-    });
-    stubSplatBytesFetch();
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const source = getBigSource();
-    // Spark streams splatFile bytes directly; a byte-less placeholder would
-    // render empty, so the bytes must be retained.
-    expect(source?.file).toBeDefined();
-    expect(source?.file?.size).toBeGreaterThan(0);
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps the byte-retaining path on touch without WebGPU support', async () => {
-    detectTouchDeviceMock.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      // 'unsupported' auto-resolves to the Spark fallback.
-      availability: { webGpu: 'unsupported', webGpuFailureReason: null, spark: true },
-    });
-    stubSplatBytesFetch();
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const source = getBigSource();
-    expect(source?.file).toBeDefined();
-    expect(source?.file?.size).toBeGreaterThan(0);
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps the byte-retaining path when Spark is already loaded while WebGPU initializes', async () => {
-    // Codex-gate P1: auto mode, WebGPU still 'unavailable' (initializing), but the
-    // Spark module is already loaded (e.g. a prior splat rendered via Spark this
-    // session). resolveSplatBackend picks Spark NOW, and the visible Spark renderer
-    // streams splatFile bytes directly - a zero-byte placeholder would render empty.
-    // The bytes must be retained (no byte-less activation).
-    detectTouchDeviceMock.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'unavailable', webGpuFailureReason: null, spark: true },
-    });
-    stubSplatBytesFetch();
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const source = getBigSource();
-    expect(source?.file).toBeDefined();
-    expect(source?.file?.size).toBeGreaterThan(0);
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-  });
-
-  it('still activates byte-lessly on a fresh first load while WebGPU initializes (Spark not yet loaded)', async () => {
-    // Adjudicated invariant, pinned at the store layer: same 'unavailable' WebGPU
-    // state as above, but Spark is NOT loaded yet, so auto mode resolves to no
-    // renderer (not Spark). Byte-less must still activate - the common capable-phone
-    // first-load path - so the fix must not over-correct into always retaining.
-    detectTouchDeviceMock.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'unavailable', webGpuFailureReason: null, spark: false },
-    });
-    stubSplatBytesFetch();
-    loadGaussianCloudFromBytesMock.mockResolvedValue(decodedResult());
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    const state = useReconstructionStore.getState();
-    expect(state.loadedFiles?.splatFile?.size).toBe(0);
-    expect(getBigSource()?.file).toBeUndefined();
-    expect(loadGaussianCloudFromBytesMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('surfaces a byte-less decode failure like a fetch failure and retries with a fresh placeholder', async () => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    loadGaussianCloudFromBytesMock.mockRejectedValueOnce(new Error('corrupt header'));
-    loadOversizedLazySource();
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    let state = useReconstructionStore.getState();
-    expect(state.urlLoading).toBe(false);
-    expect(state.urlProgress).toBeNull();
-    expect(state.urlError?.message).toBe('Failed to load splat');
-    expect(state.urlError?.details).toContain('corrupt header');
-    expect(state.error).toBe(`Failed to load splat big.ply: ${state.urlError?.details}`);
-    // The failed attempt never activated its placeholder.
-    expect(state.loadedFiles?.splatFile).toBeUndefined();
-
-    // Retry succeeds: each attempt seeds a FRESH placeholder, so the rejected
-    // seed from the failed attempt is unreachable and cannot poison the retry.
-    loadGaussianCloudFromBytesMock.mockResolvedValue(decodedResult());
-    await useReconstructionStore.getState().selectSplatSource('splats/big.ply');
-
-    state = useReconstructionStore.getState();
-    expect(state.loadedFiles?.splatFile?.name).toBe('big.ply');
-    expect(state.urlError).toBeNull();
-    expect(state.error).toBeNull();
-    const seeded = await loadGaussianCloudFromFile(state.loadedFiles!.splatFile!);
-    expect(seeded.cloud).toBe(decodedCloud);
-  });
-
-  it('keeps the byte-retaining path for an oversized SOG, which the WebGPU decoder cannot read', async () => {
-    armTouchWebGpu();
-    stubSplatBytesFetch();
-    useReconstructionStore.getState().setLoadedFiles(baseLoadedFiles({
-      splatFileSources: [
-        { id: 'splats/big.sog', path: 'splats/big.sog', url: 'https://x/splats/big.sog', size: 150_000_000 },
-      ],
-    }));
-
-    await useReconstructionStore.getState().selectSplatSource('splats/big.sog');
-
-    const source = useReconstructionStore.getState().loadedFiles?.splatFileSources?.find((s) => s.id === 'splats/big.sog');
-    expect(source?.file?.size).toBeGreaterThan(0);
-    expect(loadGaussianCloudFromBytesMock).not.toHaveBeenCalled();
-  });
-});
-
 describe('abandonUrlAutoLoadRequest', () => {
   beforeEach(() => {
     useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
@@ -1800,16 +1431,15 @@ describe('reconstruction store loading cancellation', () => {
     expect(useReconstructionStore.getState().loadedFiles?.splatFile).toBeUndefined();
   });
 
-  it('returns to the landing page when the only splat is a byte-less tile whose renderer work is cancelled', () => {
-    const placeholder = new File([], 'b.spz');
-    useReconstructionStore.getState().setLoadedFiles({ imageFiles: new Map(), hasMasks: false, splatFile: placeholder, splatFiles: [],
-      splatFileSources: [{ id: 'tiles/b.spz', path: 'tiles/b.spz', url: 'https://x/tiles/b.spz', size: 10 }] });
+  it('returns to the landing page when the only splat is a remote tile whose renderer work is cancelled', () => {
+    const file = new File(['bytes'], 'b.spz');
+    useReconstructionStore.getState().setLoadedFiles({ imageFiles: new Map(), hasMasks: false, splatFile: file, splatFiles: [file],
+      splatFileSources: [{ id: 'tiles/b.spz', path: 'tiles/b.spz', url: 'https://x/tiles/b.spz', file }] });
     useReconstructionStore.setState({ reconstruction: buildReconstruction(), urlLoading: true,
-      urlProgress: getSplatLoadingProgress(placeholder, { startPercent: 60 }) });
+      urlProgress: getSplatLoadingProgress(file, { startPercent: 60 }) });
 
     useReconstructionStore.getState().cancelLoading();
 
-    // The placeholder stands for the tile's own source, so no other splat is left to show.
     expect(useReconstructionStore.getState().loadedFiles).toBeNull();
   });
 

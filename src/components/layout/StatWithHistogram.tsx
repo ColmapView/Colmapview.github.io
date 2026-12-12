@@ -41,7 +41,7 @@ export function StatWithHistogram({
   psnrTotalCount,
 }: StatWithHistogramProps) {
   const [isHovered, setIsHovered] = useState(false);
-  const [remote, setRemote] = useState<{ generation: number; revision: number; type: HistogramType; result: HistogramData } | null>(null);
+  const [remote, setRemote] = useState<{ generation: number; revision: number; type: HistogramType; result: HistogramData | null } | null>(null);
   const snapshot = isReconstructionSnapshot(wasmReconstruction) ? wasmReconstruction : null;
   const remoteMatches = snapshot && remote?.generation === snapshot.service.generation && remote.revision === snapshot.revision && remote.type === type;
   useEffect(() => {
@@ -49,7 +49,11 @@ export function StatWithHistogram({
     const controller = new AbortController();
     void snapshot.histogram(type, controller.signal).then(result => {
       if (!controller.signal.aborted) setRemote({ generation: snapshot.service.generation, revision: snapshot.revision, type, result });
-    }).catch(error => { if (!controller.signal.aborted) appLogger.warn('Histogram computation failed:', error); });
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      appLogger.warn('Histogram computation failed:', error);
+      if (snapshot.paged) setRemote({ generation: snapshot.service.generation, revision: snapshot.revision, type, result: null });
+    });
     return () => controller.abort();
   }, [isHovered, snapshot, type, remoteMatches]);
 
@@ -88,9 +92,17 @@ export function StatWithHistogram({
     <span
       className="relative cursor-help overflow-visible"
       onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseLeave={() => {
+        setIsHovered(false);
+        if (remote?.result === null) setRemote(null);
+      }}
     >
       {label}: <span className="text-ds-primary">{value}</span>
+      {isHovered && snapshot?.paged && !histogramData && (
+        <span role="status" className="absolute left-0 bottom-full mb-2 whitespace-nowrap rounded bg-ds-secondary px-2 py-1">
+          {remoteMatches ? 'Histogram unavailable' : 'Loading full histogram…'}
+        </span>
+      )}
       {isHovered && histogramData && (
         <StatHistogramTooltip
           title={getStatHistogramTitle(type, {

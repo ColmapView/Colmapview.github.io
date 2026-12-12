@@ -12,7 +12,7 @@ import type { CameraViewState } from '../store/types';
 import type { ColmapManifest } from '../types/manifest';
 import type { PublishedViewerState } from '../utils/publishedViewerState';
 import { serializeDatasetViewerSettings } from '../utils/datasetViewerSettings';
-import { buildPendingFetch, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../test/builders';
+import { buildPendingFetch, buildLoadedFiles, buildPoint3D, buildReconstruction, readBlobAsArrayBuffer } from '../test/builders';
 import { createDefaultManifest } from './urlLoaderPolicy';
 import { getActiveSplatSourceId, getShareActiveSplatSourceId } from '../utils/splatFileSourcePolicy';
 import { hfAuth, type HfAuthState } from '../features/huggingface/auth';
@@ -1302,12 +1302,8 @@ describe('useUrlLoader', () => {
 
   it('keeps URL loading active after a direct splat URL hands off to the renderer', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => String(url).endsWith('colmapview.yaml')
-      ? new Response(null, { status: 404 }) : ({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        blob: vi.fn(async () => new Blob(['splat'], { type: 'application/octet-stream' })),
-      })));
+      ? new Response(null, { status: 404 })
+      : new Response(Uint8Array.of(0, 255, 0, 42), { headers: { 'content-type': 'application/octet-stream' } })));
     processFilesMock.mockImplementation(async (files, _range, options) => {
       options?.onSceneReplaced?.();
       const splatFile = files.get('scene.spz');
@@ -1343,7 +1339,10 @@ describe('useUrlLoader', () => {
         onViewerState: expect.any(Function),
       })
     );
-    expect(processFilesMock.mock.calls[0][0].get('scene.spz')).toBeInstanceOf(File);
+    const file = processFilesMock.mock.calls[0][0].get('scene.spz')!;
+    expect(file).toBeInstanceOf(File);
+    expect(file.type).toBe('application/octet-stream');
+    expect(Array.from(new Uint8Array(await readBlobAsArrayBuffer(file)))).toEqual([0, 255, 0, 42]);
     expect(clearAllCachesMock).toHaveBeenCalledTimes(1);
     expect(useReconstructionStore.getState()).toMatchObject({
       urlLoadActive: false,
@@ -1392,12 +1391,8 @@ describe('useUrlLoader', () => {
 
   it('clears caches again when a URL load fails after it replaced the scene', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => String(url).endsWith('colmapview.yaml')
-      ? new Response(null, { status: 404 }) : ({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        blob: vi.fn(async () => new Blob(['splat'], { type: 'application/octet-stream' })),
-      })));
+      ? new Response(null, { status: 404 })
+      : new Response(Uint8Array.of(0, 255, 0, 42), { headers: { 'content-type': 'application/octet-stream' } })));
     // Like processFiles reporting its commit, then failing.
     processFilesMock.mockImplementationOnce(async (_files, _range, options) => {
       options?.onSceneReplaced?.();

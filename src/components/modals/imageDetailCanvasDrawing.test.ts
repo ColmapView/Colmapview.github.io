@@ -9,11 +9,15 @@ import {
   type ImageDetailCanvasContext,
 } from './imageDetailCanvasDrawing';
 import type { MatchViewLayout } from './imageDetailLayoutViewModel';
+import { buildImage, buildPoint2D } from '../../test/builders/colmapBuilders';
+import { MAX_OBSERVATION_PAGE } from '../../wasm/reconstructionProtocol';
+import { paintKeypointPages, paintMatchPages, type ImageObservationStream } from './imageDetailObservationPages';
 
 class RecordingCanvasContext implements ImageDetailCanvasContext {
   fillStyle: string | CanvasGradient | CanvasPattern = '';
   font = '';
   globalAlpha = 1;
+  globalCompositeOperation: GlobalCompositeOperation = 'source-over';
   lineCap: CanvasLineCap = 'butt';
   lineWidth = 1;
   strokeStyle: string | CanvasGradient | CanvasPattern = '';
@@ -76,6 +80,57 @@ class RecordingCanvasContext implements ImageDetailCanvasContext {
 }
 
 describe('image detail canvas drawing', () => {
+  it('joins every primary page against all secondary pages, preserving exact uint64 IDs and the last merged feature', async () => {
+    const ctx = new RecordingCanvasContext();
+    const shared = 0x8000000000000001n;
+    const unassigned = buildPoint2D({ point3DId: 0xffffffffffffffffn });
+    const image = buildImage({ imageId: 7, numPoints2D: MAX_OBSERVATION_PAGE + 1 });
+    const matchedImage = buildImage({ imageId: 9, numPoints2D: MAX_OBSERVATION_PAGE + 1 });
+    const source: ImageObservationStream['source'] = {
+      async observationPage(id, first, count) {
+        if (count > MAX_OBSERVATION_PAGE) throw new Error('Whole-image read');
+        const points = new Array<Point2D>(count).fill(unassigned);
+        if (id === 7) {
+          points[0] = buildPoint2D({ point3DId: shared, xy: first === 0 ? [2, 3] : [20, 30] });
+          if (first === 0) points[1] = buildPoint2D({ point3DId: shared + 1n, xy: [7, 8] });
+        } else {
+          points[0] = buildPoint2D({ point3DId: shared, xy: first === 0 ? [50, 50] : [4, 8] });
+        }
+        return points;
+      },
+    };
+    const markers = new RecordingCanvasContext();
+    await paintMatchPages(ctx, markers, { source, image, matchedImage, matchCount: 1 },
+      buildMatchLayout(), new AbortController().signal);
+    expect(ctx.calls.filter(call => call.startsWith('moveTo:'))).toEqual(['moveTo:14:29', 'moveTo:50:110']);
+    expect(ctx.calls.filter(call => call.startsWith('lineTo:'))).toEqual(['lineTo:102:202', 'lineTo:102:202']);
+    expect(ctx.calls.filter(call => call.startsWith('stroke:'))).toEqual(['stroke:#00ff00:1:1', 'stroke:#00ff00:1:1']);
+    expect(markers.calls.filter(call => call.startsWith('arc:'))).toEqual([
+      'arc:14:29:2', 'arc:102:202:2', 'arc:50:110:2', 'arc:102:202:2',
+    ]);
+  });
+
+  it('streams only tracked markers when requested and ignores observations completed after cancellation', async () => {
+    const ctx = new RecordingCanvasContext();
+    const sample = [
+      buildPoint2D({ xy: [3, 4] }),
+      buildPoint2D({ xy: [5, 6], point3DId: 0xffffffffffffffffn }),
+      buildPoint2D({ xy: [8, 9], point3DId: 0xfffffffffffffffen }),
+    ];
+    const stream = {
+      source: { observationPage: async () => sample },
+      image: buildImage({ numPoints2D: sample.length }), matchedImage: null, matchCount: 0,
+    };
+    const options = { camera: buildCamera(), imageWidth: 200, imageHeight: 50, showPoints2D: false, showPoints3D: true };
+    const controller = new AbortController();
+    const pending = paintKeypointPages(ctx, stream, options, controller.signal);
+    controller.abort();
+    await pending;
+    expect(ctx.calls).toEqual([]);
+    await paintKeypointPages(ctx, stream, options, new AbortController().signal);
+    expect(ctx.calls.filter(call => call.startsWith('arc:'))).toEqual(['arc:16:4.5:2']);
+  });
+
   it('scales and separates keypoints by 3D match state', () => {
     const ctx = new RecordingCanvasContext();
     const points2D: Point2D[] = [

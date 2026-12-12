@@ -1,6 +1,6 @@
-import { archiveFileType, validateByteRange, type ArchiveByteSource } from './byteSource';
-import type { ArchiveBackend } from './backend';
-import { archiveError, ARCHIVE_ENTRY_COUNT_LIMIT, ARCHIVE_ENTRY_SIZE_LIMIT, type ArchiveMetadata } from './protocol';
+import { archiveFileType, validateByteRange } from './byteSource';
+import { canStreamModel, IndexedArchiveBackend, streamEntry } from './indexedEntry';
+import { archiveError, ARCHIVE_ENTRY_COUNT_LIMIT, type ArchiveMetadata, type ArchiveStream } from './protocol';
 import { MAX_TAR_PREFIX_METADATA_BYTES } from './geometryLimits';
 
 interface TarEntry extends ArchiveMetadata { offset: number }
@@ -40,11 +40,7 @@ function paxFields(bytes: Uint8Array): Record<string, string> {
 }
 
 /** TAR entries are indexed by offsets; image bodies are read only when requested. */
-export class IndexedTarBackend implements ArchiveBackend {
-  private entries = new Map<string, TarEntry>();
-  private source: ArchiveByteSource;
-  constructor(source: ArchiveByteSource) { this.source = source; }
-
+export class IndexedTarBackend extends IndexedArchiveBackend<TarEntry> {
   async list(signal: AbortSignal, firstFile = false): Promise<ArchiveMetadata[]> {
     this.entries.clear();
     let offset = 0, count = 0;
@@ -103,20 +99,28 @@ export class IndexedTarBackend implements ArchiveBackend {
     return [...this.entries.values()].map(({ path, size, lastModified }) => ({ path, size, lastModified }));
   }
 
-  async extract(path: string, signal: AbortSignal): Promise<File> {
+  async readEntry(path: string, signal: AbortSignal): Promise<File | ArchiveStream> {
     const entry = this.entries.get(path);
     if (!entry) throw new Error('Archive entry is unavailable.');
     signal.throwIfAborted();
-    if (entry.size > ARCHIVE_ENTRY_SIZE_LIMIT) throw new Error('An archive entry exceeds the 2 GiB extraction limit.');
+    const stream = canStreamModel(entry, false);
+    const name = path.split('/').pop() ?? path;
+    const options = { type: archiveFileType(path), lastModified: entry.lastModified };
+    if (this.source.slice) return new File([this.source.slice(entry.offset, entry.size)], name, options);
+
+    const chunks = this.chunks(entry, signal);
+    if (stream) return streamEntry(entry, chunks);
     const parts: Uint8Array<ArrayBuffer>[] = [];
-    if (!this.source.slice) for (let offset = 0; offset < entry.size; offset += 1024 * 1024) {
-      signal.throwIfAborted();
-      parts.push(await this.source.read(entry.offset + offset, Math.min(1024 * 1024, entry.size - offset)));
-    }
-    signal.throwIfAborted();
-    return new File([this.source.slice?.(entry.offset, entry.size) ?? new Blob(parts)], path.split('/').pop() ?? path,
-      { type: archiveFileType(path), lastModified: entry.lastModified });
+    for await (const bytes of chunks) parts.push(bytes);
+    return new File(parts, name, options);
   }
 
-  async close(): Promise<void> { this.entries.clear(); }
+  private async *chunks(entry: TarEntry, signal: AbortSignal) {
+    for (let offset = 0; offset < entry.size; offset += 1024 * 1024) {
+      signal.throwIfAborted();
+      const bytes = await this.source.read(entry.offset + offset, Math.min(1024 * 1024, entry.size - offset));
+      signal.throwIfAborted();
+      yield bytes;
+    }
+  }
 }

@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback } from 'react';
+import { lazy, Suspense, useCallback, useMemo } from 'react';
+import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
 import { createPortal } from 'react-dom';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { HOTKEYS } from '../../config/hotkeys';
@@ -83,6 +84,7 @@ export function ImageDetailModal() {
     connectedImages,
     containerSize,
     currentMatchCount,
+    loadingConnections,
     effectivePoints2D,
     handleDragStart,
     handleResizeStart,
@@ -115,6 +117,11 @@ export function ImageDetailModal() {
     pendingDeletions,
     lazyPoints2D,
   });
+
+  const observationStream = useMemo(() =>
+    image && isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged && wasmReconstruction.reconstruction === reconstruction
+      ? { source: wasmReconstruction, image, matchedImage, matchCount: currentMatchCount }
+      : undefined, [image, matchedImage, currentMatchCount, wasmReconstruction, reconstruction]);
 
   const videoSource = image ? dataset.getVideoSource(image.name) : undefined;
   const [videoRequested, setVideoRequested] = useResetKeyedState(videoSource && !isMatchViewMode ? videoSource.signal : undefined, false);
@@ -174,6 +181,7 @@ export function ImageDetailModal() {
     handleTouchStart,
   } = useImageDetailNavigationHandlers({
     disabled: videoActive,
+    loadingConnections,
     imageContainerRef,
     showMatchesInModal,
     connectedImages,
@@ -223,6 +231,7 @@ export function ImageDetailModal() {
   </button> : undefined;
 
   const loadErrors = <>
+    {loadingConnections && <span role="status" className="text-xs text-ds-secondary">Loading connected images…</span>}
     {imageFailed && <MediaLoadError message="Image could not be loaded." retryLabel="Retry image" onRetry={retryImage} />}
     {maskFailed && <MediaLoadError message="Mask could not be loaded." retryLabel="Retry mask" onRetry={retryMask} />}
     {isMatchViewMode && matchedImageFailed && <MediaLoadError message="Matched image could not be loaded." retryLabel="Retry matched image" onRetry={retryMatchedImage} />}
@@ -231,6 +240,7 @@ export function ImageDetailModal() {
   if (touchMode) {
     return createPortal(
       <TouchImageDetailFrame
+        observationStream={observationStream}
         videoPlayer={videoPlayer}
         mediaActions={mediaActions}
         loadErrors={loadErrors}
@@ -282,6 +292,7 @@ export function ImageDetailModal() {
 
   return createPortal(
     <DesktopImageDetailFrame
+      observationStream={observationStream}
       videoPlayer={videoPlayer}
       mediaActions={mediaActions}
       loadErrors={loadErrors}

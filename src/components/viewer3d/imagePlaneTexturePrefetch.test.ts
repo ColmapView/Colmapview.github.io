@@ -6,7 +6,7 @@ import { clearFrustumTextureCache, getFrustumTextureCacheStats, hasFrustumBitmap
 import { buildCamera, buildFile, buildImage, buildImageBitmap } from '../../test/builders';
 import { createImagePlaneTexturePrefetch } from './imagePlaneTexturePrefetch';
 import { MAX_IMAGE_PLANE_TEXTURES } from './cameraFrustumConstants';
-import { buildImagePlaneCandidates, selectImagePlaneWorkingSet } from './imagePlaneWorkingSet';
+import { buildImagePlaneCandidates, buildImagePlaneIndex, selectImagePlaneWorkingSet } from './imagePlaneWorkingSet';
 
 function candidates(count: number) {
   const camera = buildCamera();
@@ -31,7 +31,7 @@ describe('view-dependent image-plane reads', () => {
     const items = planes.map(({ frustum }) => ({
       frustum, style: { color: '#fff', opacity: 1 }, isMatched: false, wouldGoBack: false,
     }));
-    const set = selectImagePlaneWorkingSet(planes, items, new THREE.Matrix4(), projection, 600, null, 450);
+    const set = selectImagePlaneWorkingSet(buildImagePlaneIndex(planes), items, new THREE.Matrix4(), projection, 600, null, 450);
     prefetch.update(set);
     expect(getImage).toHaveBeenCalledTimes(4);
     expect(getImage.mock.calls[0][0]).toBe('450.jpg');

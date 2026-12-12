@@ -40,6 +40,8 @@ export type GaussianCloudLoadProgress =
     };
 
 export interface GaussianCloudLoaderDeps {
+  /** A cancellable view owns its decode and never populates the shared metric cache. */
+  signal?: AbortSignal;
   loadPLYFromBuffer?: (buffer: ArrayBuffer) => GaussianCloud;
   loadSPZFromBuffer?: (buffer: ArrayBuffer) => GaussianCloud;
   createWorker?: (() => Worker | null) | null;
@@ -106,45 +108,11 @@ export function clearGaussianCloudLoadCacheForTests(): void {
   gaussianCloudLoadCache = new WeakMap<File, Promise<LoadedGaussianCloud>>();
 }
 
-/**
- * Pre-populate the File-keyed decode cache with an already-decoded (or in-flight)
- * cloud. Lets a caller decode bytes up front (see loadGaussianCloudFromBytes) and
- * hand the renderer a guaranteed cache hit under a placeholder File, so the later
- * loadGaussianCloudFromFile(file) never re-reads or re-decodes bytes.
- */
-export function seedGaussianCloudLoad(
-  file: File,
-  loaded: Promise<LoadedGaussianCloud>
-): void {
-  gaussianCloudLoadCache.set(file, loaded);
-}
-
-/**
- * Decode Gaussian cloud bytes that are already in memory, bypassing the File read
- * (and its 'reading' progress). This is the post-read tail of
- * loadGaussianCloudFromFileUncached: telemetry start, 'decoding' progress,
- * worker-or-sync decode with buffer transfer, packing, and telemetry. It is not
- * cached because no File key exists; a caller that wants renderer cache hits should
- * seed the result with seedGaussianCloudLoad(placeholderFile, result).
- */
-export async function loadGaussianCloudFromBytes(
-  buffer: ArrayBuffer,
-  format: GaussianCloudFormat,
-  deps: GaussianCloudLoaderDeps = {}
-): Promise<LoadedGaussianCloud> {
-  return decodeLoadedGaussianCloudFromBytes(buffer, format, deps, {
-    telemetryStart: nowWebGpuSplatTelemetryMs(),
-    // No source File exists on the bytes entry; use an empty placeholder so the
-    // returned LoadedGaussianCloud stays well-typed. Callers that need a named File
-    // (e.g. to seed the cache) supply their own placeholder via seedGaussianCloudLoad.
-    file: new File([], ''),
-  });
-}
-
 async function loadGaussianCloudFromFileUncached(
   file: File,
   deps: GaussianCloudLoaderDeps
 ): Promise<LoadedGaussianCloud> {
+  deps.signal?.throwIfAborted();
   const telemetryStart = nowWebGpuSplatTelemetryMs();
   const format = getGaussianCloudFormatForFile(file);
   deps.onProgress?.({
@@ -158,29 +126,18 @@ async function loadGaussianCloudFromFileUncached(
       loadedBytes,
       totalBytes,
     });
-  });
+  }, deps.signal);
+  deps.signal?.throwIfAborted();
   const byteLength = buffer.byteLength;
   deps.onProgress?.({
     phase: 'reading',
     loadedBytes: byteLength,
     totalBytes: byteLength,
   });
-  return decodeLoadedGaussianCloudFromBytes(buffer, format, deps, {
-    telemetryStart,
-    file,
-  });
-}
-
-async function decodeLoadedGaussianCloudFromBytes(
-  buffer: ArrayBuffer,
-  format: GaussianCloudFormat,
-  deps: GaussianCloudLoaderDeps,
-  context: { telemetryStart: number; file: File }
-): Promise<LoadedGaussianCloud> {
-  const { telemetryStart, file } = context;
-  const byteLength = buffer.byteLength;
   deps.onProgress?.({ phase: 'decoding' });
+  deps.signal?.throwIfAborted();
   const loaded = await decodeGaussianCloud(format, buffer, deps);
+  deps.signal?.throwIfAborted();
   const cloud = loaded.cloud;
 
   validateGaussianCloud(cloud);
@@ -213,7 +170,8 @@ async function decodeLoadedGaussianCloudFromBytes(
 }
 
 function shouldUseGaussianCloudLoadCache(deps: GaussianCloudLoaderDeps): boolean {
-  return deps.loadPLYFromBuffer === undefined
+  return deps.signal === undefined
+    && deps.loadPLYFromBuffer === undefined
     && deps.loadSPZFromBuffer === undefined
     && deps.createWorker === undefined;
 }
@@ -241,7 +199,7 @@ async function decodeGaussianCloud(
     };
   }
 
-  return decodeGaussianCloudInWorker(worker, format, buffer, deps.onProgress);
+  return decodeGaussianCloudInWorker(worker, format, buffer, deps);
 }
 
 async function decodeGaussianCloudInProcess(
@@ -276,14 +234,15 @@ function decodeGaussianCloudInWorker(
   worker: Worker,
   format: GaussianCloudFormat,
   buffer: ArrayBuffer,
-  onProgress?: GaussianCloudLoaderDeps['onProgress']
+  { onProgress, signal }: GaussianCloudLoaderDeps
 ): Promise<{ cloud: GaussianCloud; packed: PackedWebGpuGaussianCloud }> {
   const id = nextWorkerRequestId++;
   return new Promise((resolve, reject) => {
     let settled = false;
+    const abort = () => settle(() => reject(signal?.reason));
     const cleanup = () => {
-      worker.onmessage = null;
-      worker.onerror = null;
+      signal?.removeEventListener('abort', abort);
+      worker.onmessage = worker.onmessageerror = worker.onerror = null;
       worker.terminate();
     };
     const settle = (callback: () => void) => {
@@ -324,23 +283,28 @@ function decodeGaussianCloudInWorker(
       settle(() => reject(new Error(event.message || 'Gaussian cloud worker failed')));
     };
 
+    worker.onmessageerror = () => settle(() => reject(new Error('Unable to receive the decoded Gaussian cloud')));
+    signal?.addEventListener('abort', abort, { once: true });
     const request: GaussianCloudWorkerDecodeRequest = {
       type: 'decode',
       id,
       format,
       buffer,
     };
-    worker.postMessage(request, [buffer]);
+    try {
+      worker.postMessage(request, [buffer]);
+    } catch (error) {
+      settle(() => reject(error));
+    }
   });
 }
 
 function readFileAsArrayBuffer(
   file: File,
-  onProgress?: (loadedBytes: number, totalBytes: number) => void
+  onProgress: (loadedBytes: number, totalBytes: number) => void,
+  signal?: AbortSignal
 ): Promise<ArrayBuffer> {
-  if (!onProgress && typeof file.arrayBuffer === 'function') {
-    return file.arrayBuffer();
-  }
+  signal?.throwIfAborted();
 
   if (typeof FileReader !== 'function') {
     return file.arrayBuffer();
@@ -348,9 +312,15 @@ function readFileAsArrayBuffer(
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    if (signal) {
+      const abort = () => reader.abort();
+      signal.addEventListener('abort', abort, { once: true });
+      reader.onabort = () => reject(signal.reason);
+      reader.onloadend = () => signal.removeEventListener('abort', abort);
+    }
     reader.onerror = () => reject(reader.error ?? new Error(`Failed to read ${file.name}`));
     reader.onprogress = (event) => {
-      onProgress?.(
+      onProgress(
         event.loaded,
         event.lengthComputable ? event.total : file.size
       );

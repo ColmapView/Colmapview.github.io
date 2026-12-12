@@ -30,6 +30,42 @@ function example(immutableBuffers = true) {
   return { arrays, input: { wasmReconstruction, points3D: undefined } };
 }
 
+function largeExample() {
+  const count = 100_001;
+  const positions = new Float32Array(count * 3 + 2).subarray(1, -1);
+  const colors = new Float32Array(count * 3);
+  const point3DIds = new BigUint64Array(count);
+  const errors = new Float32Array(count);
+  const trackLengths = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    positions[i * 3] = i;
+    colors[i * 3] = i / (count - 1);
+    point3DIds[i] = highId - BigInt(i);
+    errors[i] = i;
+    trackLengths[i] = 1 + i % 3;
+  }
+
+  // Distinguish the bounded gather from scanning source arrays on the UI thread.
+  let reads = 0;
+  function observe<T extends Float32Array | BigUint64Array | Uint32Array>(array: T) {
+    return new Proxy(array, {
+      get(target, key) {
+        if (typeof key === 'string' && Number.isInteger(Number(key))) reads++;
+        return Reflect.get(target, key, target);
+      },
+    });
+  }
+  const wasmReconstruction = Object.assign(buildWasmReconstructionWrapper({
+    positions: observe(positions), colors: observe(colors), point3DIds: observe(point3DIds),
+    errors: observe(errors), trackLengths: observe(trackLengths),
+  }), { immutableBuffers: true });
+  return {
+    input: { wasmReconstruction, points3D: undefined },
+    columns: { positions, colors, point3DIds, errors, trackLengths, fromMap: false },
+    get reads() { return reads; },
+  };
+}
+
 // Exercise the actual renderer and ownership transfer in both directions. Hold
 // a reply when a test needs to change the scene while the worker is busy.
 function installWorker(hold?: 'received' | 'frame') {
@@ -200,6 +236,107 @@ describe('point-cloud source and transfer ownership', () => {
     const unfiltered = await session.render(full, true);
     expect(unfiltered.geometry!.positions).toBe(arrays.positions);
     expect(unfiltered.geometry!.point3DIds).toBe(arrays.point3DIds);
+    session.dispose();
+  });
+});
+
+describe('bounded point-cloud previews', () => {
+  it('gathers just the sampled positions, IDs and RGB before the exact worker upload', async () => {
+    const { workers, uploaded, frames } = installWorker();
+    const source = largeExample();
+    const { input, columns } = source;
+    const session = createPointCloudSession(input);
+    const request = { ...full, limit: 5 };
+    const first = await session.render(request, true);
+    expect(workers).toHaveLength(0);
+    expect(uploaded).toEqual({});
+    expect(source.reads).toBeLessThanOrEqual(1 + 7 * request.limit);
+    expectFrame(first, createPointCloudKernel(columns).render(request, true));
+
+    const exact = await session.render(full, true);
+    expect(frames).toHaveLength(1);
+    expect(uploaded).toEqual({
+      positions: columns.positions.byteLength, point3DIds: columns.point3DIds.byteLength, colors: columns.colors.byteLength,
+    });
+    expect(exact.geometry!.positions).toBe(input.wasmReconstruction.getPositions());
+    expect(exact.geometry!.point3DIds).toBe(input.wasmReconstruction.getPoint3DIds());
+    expect(exact.colors).toHaveLength(columns.colors.length);
+    for (let i = 0; i < request.limit; i++) {
+      const row = i * 25_000;
+      expect(first.geometry!.positions[i * 3]).toBe(row);
+      expect(first.geometry!.point3DIds![i]).toBe(highId - BigInt(row));
+      expect(first.colors[i * 3]).toBe(exact.colors[row * 3]);
+    }
+    session.dispose();
+  });
+
+  it('keeps implicit IDs and white colors at the preview cap, then offloads larger jobs', async () => {
+    const { uploaded, frames } = installWorker();
+    const positions = new Float32Array(120_000 * 3);
+    const wasmReconstruction = Object.assign(buildWasmReconstructionWrapper({ positions }), { immutableBuffers: true });
+    const session = createPointCloudSession({ wasmReconstruction, points3D: undefined });
+    const first = await session.render({ ...full, limit: 32_768 }, true);
+    expect(uploaded).toEqual({});
+    expect(first.geometry!.point3DIds!.at(-1)).toBe(120_000n);
+    expect(first.colors).toHaveLength(32_768 * 3);
+    expect(Array.from(first.colors.subarray(-3))).toEqual([1, 1, 1]);
+    const larger = await session.render({ ...full, limit: 32_769 }, true);
+    expect(larger.geometry!.point3DIds!).toHaveLength(32_769);
+    expect(uploaded.positions).toBe(positions.byteLength);
+    expect(frames).toHaveLength(1);
+    session.dispose();
+  });
+
+  it.each(['error', 'trackLength', 'distance', 'binary'] as const)('keeps %s previews on the worker', async mode => {
+    const { frames } = installWorker();
+    const { input, columns } = largeExample();
+    const style = mode === 'error' || mode === 'trackLength'
+      ? { ...full.style, colorMode: mode }
+      : { ...full.style, floorColorMode: mode, pointDistances: columns.errors };
+    const request = { ...preview, style };
+    const session = createPointCloudSession(input);
+    expectFrame(await session.render(request, true), createPointCloudKernel(columns).render(request, true));
+    expect(frames).toHaveLength(1);
+    session.dispose();
+  });
+
+  it('coalesces a deferred preview and refinement into the latest filtered worker request', async () => {
+    const { frames } = installWorker();
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    vi.stubGlobal('scheduler', { yield() { paused.resolve(); return resume.promise; } });
+    const source = largeExample();
+    const session = createPointCloudSession(source.input);
+    const initialReads = source.reads;
+    const first = expect(session.render(preview, true)).rejects.toMatchObject({ name: 'AbortError' });
+    await paused.promise;
+    const middle = expect(session.render(full, true)).rejects.toMatchObject({ name: 'AbortError' });
+    const request = { ...filtered, limit: 7 };
+    const latest = session.render(request, true);
+    resume.resolve();
+    await Promise.all([first, middle]);
+    expectFrame(await latest, createPointCloudKernel(source.columns).render(request, true));
+    expect(source.reads).toBe(initialReads);
+    expect(frames).toHaveLength(1);
+    session.dispose();
+  });
+
+  it('pauses an in-flight upload for a new preview and resumes without copying the same column twice', async () => {
+    const { held, uploaded, frames } = installWorker('received');
+    const { input, columns } = largeExample();
+    const session = createPointCloudSession(input);
+    const first = expect(session.render(full, true)).rejects.toMatchObject({ name: 'AbortError' });
+    const release = await held;
+    const latest = session.render(preview, true);
+    release();
+    await first;
+    expectFrame(await latest, createPointCloudKernel(columns).render(preview, true));
+    expect(uploaded).toEqual({ positions: columns.positions.byteLength });
+    expect(frames).toHaveLength(0);
+    const exact = await session.render(full, true);
+    expect(exact.colors).toHaveLength(columns.colors.length);
+    expect(uploaded.positions).toBe(columns.positions.byteLength);
+    expect(frames).toHaveLength(1);
     session.dispose();
   });
 });

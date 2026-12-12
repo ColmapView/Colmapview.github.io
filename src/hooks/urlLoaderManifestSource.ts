@@ -13,6 +13,7 @@ import { anySignal } from '../utils/abortSignals';
 import { getManifestMediaArchives, type ManifestMediaArchives } from './urlLoaderMediaArchives';
 import { closeZipArchive, setActiveZipArchive } from '../utils/zipArchiveState';
 import { withManifestAccess } from '../utils/manifestAccess';
+import { releaseUninstalledSceneFile } from '../utils/sceneFiles';
 
 export { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MS } from './urlLoaderViewerState';
 
@@ -174,9 +175,10 @@ export async function loadManifestSource(
   };
   let mediaResources: ManifestMediaArchives | undefined;
   let mediaCommitted = false;
+  let files: Map<string, File> | undefined;
   try {
 
-  const files = await fetchColmapFiles(manifest);
+  files = await fetchColmapFiles(manifest);
   mediaResources = getManifestMediaArchives(files);
   assertCurrent();
   // An explicitly referenced state document is required for a correctly aligned publication.
@@ -247,5 +249,6 @@ export async function loadManifestSource(
     optionalSettings?.cancel();
     explicitSettingsController?.abort();
     discoveryController.abort();
+    if (files) await Promise.all(Array.from(files.values(), releaseUninstalledSceneFile));
   }
 }

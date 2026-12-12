@@ -44,8 +44,8 @@ describe('getSplatPickerItems', () => {
         { isTouchDevice: false }
       )
     ).toEqual([
-      { id: 'inside.ply', name: 'inside.ply', sizeLabel: '46 MB', tier: 'ok', warning: null, disabledReason: null },
-      { id: 'splats/5x5#-5_-15_0_-10#-1_-3.ply', name: '5x5#-5_-15_0_-10#-1_-3.ply', sizeLabel: '943 MB', tier: 'ok', warning: null, disabledReason: null },
+      { id: 'inside.ply', name: 'inside.ply', sizeLabel: '46 MB', warning: null },
+      { id: 'splats/5x5#-5_-15_0_-10#-1_-3.ply', name: '5x5#-5_-15_0_-10#-1_-3.ply', sizeLabel: '943 MB', warning: null },
     ]);
   });
 
@@ -69,54 +69,23 @@ describe('getSplatPickerItems', () => {
   });
 });
 
-describe('splat picker device tiers', () => {
+describe('splat picker hints', () => {
   const sources = [
     { id: 'a', path: 'splats/huge.ply', url: 'u', size: 1_040_000_634, splatCount: 10_000_000 },
-    { id: 'b', path: 'splats/mid.spz', url: 'u', size: 55_000_000, splatCount: 2_000_000 },
-    { id: 'c', path: 'splats/small.spz', url: 'u', size: 40_000_000, splatCount: 1_000_000 },
+    { id: 'b', path: 'splats/mid.ply', url: 'u', size: 55_000_000, splatCount: 500_000 },
+    { id: 'c', path: 'splats/small.ply', url: 'u', size: 40_000_000, splatCount: 400_000 },
     { id: 'd', path: 'splats/mid.sog', url: 'u', size: 40_000_000 },
   ];
 
-  it('maps sources to ok/hint/disabled tiers on touch hardware', () => {
+  it('shows how a large source opens on touch devices, sorting equal sizes by path', () => {
     const items = getSplatPickerItems(sources, { isTouchDevice: true });
-    const byId = new Map(items.map((item) => [item.id, item]));
-    expect(items.map((i) => i.id)).toEqual(['d', 'c', 'b', 'a']); // Equal sizes sort by path.
-    expect(byId.get('d')?.tier).toBe('hint');
-    expect(byId.get('d')?.warning).toBe("may exceed this device's splat limit");
-    expect(byId.get('a')?.tier).toBe('disabled');
-    expect(byId.get('a')?.disabledReason).toBe('Too large for this device (1.0 GB) - open on a desktop to view');
-    expect(byId.get('b')?.warning).toBe("may exceed this device's memory");
-    expect(byId.get('c')?.warning).toBeNull();
+    expect(items.map(({ id, warning }) => [id, warning])).toEqual([
+      ['d', 'shown in pages'], ['c', null], ['b', "may exceed this device's memory"], ['a', 'shown in pages'],
+    ]);
   });
 
-  it('offers a mid-size SOG on touch with a splat-limit warning, and refuses one over the byte budget', () => {
-    const items = getSplatPickerItems([
-      { id: 'mid.sog', path: 'splats/mid.sog', size: 40_000_000 },
-      { id: 'big.sog', path: 'splats/big.sog', size: 60_000_000 },
-      { id: 'mid.ply', path: 'splats/mid.ply', size: 40_000_000 },
-    ], { isTouchDevice: true });
-    const byId = new Map(items.map((item) => [item.id, item]));
-    expect(byId.get('mid.sog')).toMatchObject({ tier: 'hint', warning: "may exceed this device's splat limit", disabledReason: null });
-    expect(byId.get('big.sog')).toMatchObject({
-      tier: 'disabled', warning: null, disabledReason: 'Too large for this device (60 MB) - open on a desktop to view',
-    });
-    expect(byId.get('mid.ply')).toMatchObject({ tier: 'ok', warning: null, disabledReason: null });
-  });
-
-  it('leaves everything ok on desktop', () => {
-    for (const item of getSplatPickerItems(sources, { isTouchDevice: false })) {
-      expect(item.tier).toBe('ok');
-      expect(item.disabledReason).toBeNull();
-    }
-  });
-
-  it('applies the raised byte-less ceiling only to formats the WebGPU decoder reads', () => {
-    const items = getSplatPickerItems([
-      { id: 'a.ply', path: 'a.ply', size: 40_000_000, splatCount: 3_500_000 },
-      { id: 'b.sog', path: 'b.sog', size: 40_000_000, splatCount: 3_500_000 },
-    ], { isTouchDevice: true, byteLessLoaderAvailable: true });
-    expect(items.find((item) => item.id === 'a.ply')?.tier).not.toBe('disabled');
-    expect(items.find((item) => item.id === 'b.sog')?.tier).toBe('disabled');
+  it('leaves desktop rows without touch warnings', () => {
+    for (const item of getSplatPickerItems(sources, { isTouchDevice: false })) expect(item.warning).toBeNull();
   });
 });
 

@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { File as NodeFile } from 'node:buffer';
 import { ReconstructionService, type ReconstructionServiceOptions } from './reconstructionService';
-import { isReconstructionRequest, isReconstructionResponse, type ReconstructionRequest, type ReconstructionSnapshotData } from './reconstructionProtocol';
+import { isReconstructionExportFiles, isReconstructionRequest, isReconstructionResponse, MAX_OBSERVATION_PAGE, reconstructionResultTransfers, type ReconstructionRequest, type ReconstructionSnapshotData } from './reconstructionProtocol';
+import type { PointViewRequest, PointViewResult } from '../paging/pointView';
 import { buildReconstruction } from '../test/builders/colmapBuilders';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 import { beginReconstructionLoad, cancelPendingReconstructionLoad, isReconstructionLoadPending } from './reconstructionLoadLifecycle';
 import { packPointMembership } from './compactPointMembership';
 import { appLogger } from '../utils/logger';
+import { discardExportFiles } from '../parsers/exportStorage';
 
 const File = NodeFile as unknown as typeof globalThis.File;
 
@@ -20,6 +22,20 @@ function data(revision = 1): ReconstructionSnapshotData {
     diagnostics: { parser: 'wasm', parseMs: 1, statisticsMs: 1, snapshotMs: 1, renderBytes: 40, wasmHeapBytes: 65536, retainedImageBufferBytes: 64 },
   };
 }
+const cameraView: PointViewRequest = {
+  clip: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], limit: 12,
+  minTrackLength: 1, maxReprojectionError: Infinity, thinning: 0, selectedImageId: 7,
+};
+
+function pagedData(revision = 1, total = 2 ** 32 + 1) {
+  const value = data(revision);
+  value.paged = true;
+  value.diagnostics.parser = 'paged';
+  value.precisePositions = new Float64Array([1 + 1e-9, 2, 3]);
+  value.reconstruction.globalStats.totalPoints = total;
+  return value;
+}
+
 const files = {
   camerasFile: new File(['cameras'], 'cameras.bin'), imagesFile: new File(['images'], 'images.bin'), points3DFile: new File(['points'], 'points3D.bin'),
 };
@@ -35,7 +51,7 @@ class FakeWorker {
   postMessage = vi.fn((request: ReconstructionRequest) => {
     this.requests.push(request);
     queueMicrotask(() => {
-      if (request.operation === 'init') this.result(request, null);
+      if (request.operation === 'init' || request.operation === 'dispose') this.result(request, null);
       if (request.operation === 'load' && this.autoLoad) this.result(request, data(this.revision));
       if (request.operation === 'transform') this.result(request, data(++this.revision));
     });
@@ -55,7 +71,13 @@ function service(worker: FakeWorker, options: ReconstructionServiceOptions = {})
   services.push(result);
   return result;
 }
-afterEach(() => { services.splice(0).forEach(value => value.dispose()); cancelPendingReconstructionLoad(); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => {
+  services.splice(0).forEach(value => value.dispose());
+  cancelPendingReconstructionLoad();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('reconstruction worker lifecycle', () => {
   it('passes Files to its owner and keeps transfer-owned snapshot buffers stable', async () => {
@@ -181,10 +203,14 @@ describe('reconstruction worker lifecycle', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const owner = service(worker, { authorityFactory: async () => authority });
     const first = await owner.load();
-    const edited = await first.transform({ ...createIdentityEuler(), scale: 2 });
+    const transform = { ...createIdentityEuler(), scale: 2 };
+    const editing = first.transform(transform);
+    transform.scale = 5;
+    const edited = await editing;
     worker.crash();
     expect(await edited.export({ format: 'ply' })).toEqual({ 'points.ply': new Uint8Array([1]) });
     expect(operations).toEqual(['load', 'transform', 'export']);
+    expect(authority.execute.mock.calls[1][0].payload).toEqual({ transform: { ...createIdentityEuler(), scale: 2 } });
     expect(owner.mode).toBe('main-thread-fallback');
     expect(worker.terminate).toHaveBeenCalledOnce();
     owner.dispose();
@@ -227,6 +253,166 @@ describe('reconstruction worker lifecycle', () => {
     beginReconstructionLoad();
     cancelPendingReconstructionLoad();
     expect(isReconstructionLoadPending()).toBe(false);
+  });
+
+  it('cancels a paged read at its worker, ignores late pages, and preserves exact coordinates on the next view', async () => {
+    const worker = new FakeWorker();
+    worker.autoLoad = false;
+    const loading = service(worker).load();
+    await vi.waitFor(() => expect(worker.requests.at(-1)?.operation).toBe('load'));
+    worker.result(worker.requests.at(-1)!, pagedData());
+    const snapshot = await loading;
+    expect(snapshot.paged).toBe(true);
+    expect(snapshot.pointCount).toBe(1);
+    expect(snapshot.reconstruction.globalStats.totalPoints).toBe(2 ** 32 + 1);
+
+    const controller = new AbortController();
+    const waiting = snapshot.pointView(cameraView, controller.signal).catch(error => error);
+    await vi.waitFor(() => expect(worker.requests.at(-1)?.operation).toBe('pointView'));
+    const first = worker.requests.at(-1)!;
+    controller.abort();
+    expect((await waiting).name).toBe('AbortError');
+    expect(worker.postMessage).toHaveBeenCalledWith({ type: 'cancel', generation: first.generation, requestId: first.requestId });
+    const reading = snapshot.pointView(cameraView);
+    await vi.waitFor(() => expect(worker.requests.at(-1)?.operation).toBe('pointView'));
+    const page: PointViewResult = {
+      positions: new Float32Array([1, 0, 0]), precisePositions: new Float64Array([1 - 1e-10, 0, 0]),
+      colors: new Float32Array([1, 0, 0]), errors: new Float32Array([0]), trackLengths: new Uint32Array([1]),
+      point3DIds: new BigUint64Array([2n ** 63n + 7n]), selectedIds: new BigUint64Array([2n ** 63n + 7n]),
+    };
+    worker.result(first, { ...page, precisePositions: new Float64Array(3) });
+    const copy = structuredClone(page, { transfer: reconstructionResultTransfers(page) });
+    expect(page.precisePositions.byteLength).toBe(0);
+    worker.result(worker.requests.at(-1)!, copy);
+    const selected = await reading;
+    expect(selected.precisePositions[0]).toBe(1 - 1e-10);
+    expect(selected.selectedIds[0]).toBe(2n ** 63n + 7n);
+    expect(snapshot.precisePositions?.[0]).toBe(1 + 1e-9);
+  });
+
+  it('accepts transferred preview selections only for IDs in the active preview', async () => {
+    const worker = new FakeWorker(), scene = pagedData();
+    const selected = scene.point3DIds.slice();
+    const copy = structuredClone(selected, { transfer: reconstructionResultTransfers(selected) });
+    expect(selected.byteLength).toBe(0);
+    const responses = [scene, copy, new BigUint64Array([17n]), new Uint32Array([1])];
+    worker.postMessage.mockImplementation(request => worker.result(request, request.operation === 'init' ? null : responses.shift()));
+    const snapshot = await service(worker).load();
+    expect([...(await snapshot.previewMembership(7))]).toEqual([...scene.point3DIds]);
+    await expect(snapshot.previewMembership(7)).rejects.toThrow('Invalid preview membership');
+    await expect(snapshot.previewMembership(7)).rejects.toThrow('Invalid preview membership');
+  });
+
+  it('rejects inconsistent page columns, short observation pages and edits changing the authoritative total', async () => {
+    const worker = new FakeWorker();
+    const responses = [pagedData(), { ...pagedData(), precisePositions: new Float64Array(0), selectedIds: new BigUint64Array(0) },
+      [], pagedData(2, 4)];
+    worker.postMessage.mockImplementation(request => worker.result(request, request.operation === 'init' ? null : responses.shift()));
+    const snapshot = await service(worker).load();
+    await expect(snapshot.pointView(cameraView)).rejects.toThrow('Invalid point view');
+    await expect(snapshot.observationPage(7, 100, 1)).rejects.toThrow('Invalid observation');
+    await expect(snapshot.deleteImages([7])).rejects.toThrow('total point count');
+    await expect(snapshot.pointView(cameraView)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('rejects queued views of the old revision and waits for paged cleanup before terminating', async () => {
+    const worker = new FakeWorker();
+    worker.postMessage.mockImplementation(request => {
+      if (request.operation === 'dispose') worker.requests.push(request);
+      else worker.result(request, request.operation === 'init' ? null : pagedData(request.operation === 'load' ? 1 : 2));
+    });
+    const first = await service(worker).load();
+    const editing = first.deleteImages([7]);
+    const stale = first.pointView(cameraView);
+    const edited = await editing;
+    await expect(stale).rejects.toThrow('changed');
+    expect(edited.revision).toBe(2);
+    edited.dispose();
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.result(worker.requests[0], null);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Blob-backed exports out of the transfer list', async () => {
+    const worker = new FakeWorker();
+    const snapshot = await service(worker).load();
+    const exported = { 'images.bin': new Blob(['original poses']), 'cameras.bin': new Uint8Array([4, 5]) };
+    worker.postMessage.mockImplementation(request => worker.result(request, exported));
+    expect(reconstructionResultTransfers(exported)).toEqual([exported['cameras.bin'].buffer]);
+    expect((await snapshot.export({ format: 'binary' }))['images.bin']).toBe(exported['images.bin']);
+  });
+
+  it('transfers encoded bytes across realms but rejects signed and disguised columns', () => {
+    const encoded = { 'images.txt': new TextEncoder().encode('two cameras') };
+    expect(isReconstructionExportFiles(encoded)).toBe(true);
+    const transferred = structuredClone(encoded, { transfer: reconstructionResultTransfers(encoded) });
+    expect(encoded['images.txt'].byteLength).toBe(0);
+    expect(new TextDecoder().decode(transferred['images.txt'])).toBe('two cameras');
+    const signed = new Int8Array([42]);
+    Object.defineProperty(signed, Symbol.toStringTag, { value: 'Uint8Array' });
+    expect(isReconstructionExportFiles({ 'images.bin': signed })).toBe(false);
+    expect(isReconstructionExportFiles({ 'images.bin': new Uint8ClampedArray([42]) })).toBe(false);
+  });
+
+  it('accepts ownership only for distinct staged Blob paths in an export result', () => {
+    const response = {
+      requestId: 2, generation: 1, operation: 'export', type: 'result',
+      result: { 'images.bin': new Blob(['poses']), 'points3D.bin': new Blob(['points']), 'cameras.bin': new Uint8Array([1]) },
+      temporaryExports: { 'images.bin': 'export-abc' },
+    };
+    expect(isReconstructionResponse({ ...response, originalExports: ['points3D.bin'] })).toBe(true);
+    expect(isReconstructionResponse({ ...response, originalExports: ['images.bin'] })).toBe(false);
+    expect(isReconstructionResponse({ ...response, operation: 'load' })).toBe(false);
+    expect(isReconstructionResponse({ ...response, type: 'progress', phase: 'exporting' })).toBe(false);
+    for (const temporaryExports of [
+      { 'images.bin': 'export-abc', 'points3D.bin': 'export-abc' },
+      { 'images.bin': 'archive-abc' }, { 'missing.bin': 'export-abc' }, { 'cameras.bin': 'export-abc' },
+    ]) expect(isReconstructionResponse({ ...response, temporaryExports })).toBe(false);
+  });
+
+  it('adopts only explicitly staged outputs and removes late exports after their caller cancels', async () => {
+    const removed: string[] = [];
+    vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({
+      getDirectoryHandle: async () => ({ removeEntry: async (name: string) => { removed.push(name); } }),
+    }) } });
+    const worker = new FakeWorker(), snapshot = await service(worker).load();
+    const deliver = (request: ReconstructionRequest, name: string) => {
+      worker.onmessage?.({ data: {
+        ...request, type: 'result',
+        result: { 'images.bin': new globalThis.File(['original'], 'export-ffff'), 'points3D.bin': new Blob(['staged']) },
+        originalExports: ['images.bin'], temporaryExports: { 'points3D.bin': name },
+      } } as MessageEvent);
+    };
+    const first = snapshot.export({ format: 'binary' });
+    await vi.waitFor(() => expect(worker.requests.at(-1)?.operation).toBe('export'));
+    deliver(worker.requests.at(-1)!, 'export-aaaa');
+    const files = await first;
+    expect(removed).toEqual([]);
+    await discardExportFiles(files);
+    expect(removed).toEqual(['export-aaaa']);
+
+    const controller = new AbortController();
+    const aborted = snapshot.export({ format: 'binary' }, controller.signal);
+    await vi.waitFor(() => expect(worker.requests.filter(request => request.operation === 'export')).toHaveLength(2));
+    const late = worker.requests.at(-1)!;
+    controller.abort();
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    deliver(late, 'export-bbbb');
+    await vi.waitFor(() => expect(removed).toEqual(['export-aaaa', 'export-bbbb']));
+  });
+
+  it('bounds paged requests while accepting the ordinary unfiltered error limit', () => {
+    const envelope = { requestId: 7, generation: 2 };
+    const view = { ...envelope, operation: 'pointView', payload: cameraView };
+    expect(isReconstructionRequest(view)).toBe(true);
+    for (const invalid of [
+      { clip: [1, 2] }, { clip: new Array(16) }, { clip: Array(16).fill(Infinity) }, { limit: 0 },
+      { limit: 1.5 }, { selectedImageId: -1 }, { thinning: -1 }, { maxReprojectionError: NaN }, { maxReprojectionError: -Infinity },
+    ]) expect(isReconstructionRequest({ ...view, payload: { ...cameraView, ...invalid } })).toBe(false);
+    const page = { ...envelope, operation: 'observationPage' };
+    expect(isReconstructionRequest({ ...page, payload: { imageId: 7, first: 0, count: MAX_OBSERVATION_PAGE + 1 } })).toBe(false);
+    expect(isReconstructionRequest({ ...page, payload: { imageId: 7, first: 2 ** 31, count: MAX_OBSERVATION_PAGE } })).toBe(true);
+    expect(isReconstructionRequest({ ...envelope, operation: 'export', payload: { format: 'binary', imageNames: new Map([[7, 'bad\0name']]) } })).toBe(false);
   });
 
   it('validates protocol envelopes and payloads', () => {

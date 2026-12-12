@@ -43,6 +43,7 @@ it('honors a declared URL without a directory listing and preserves its query', 
   const result = await readCompanionPointCloud({ kind: 'url', baseUrl: 'https://example.test/scene/' }, 'transforms.json',
     { ply_file_path: 'https://geometry.example.test/source.ply?version=2' }, []);
   expect(result?.sourcePath).toBe('https://geometry.example.test/source.ply?version=2');
+  expect(result?.file.name).toBe('source.ply');
   expect(fetch).toHaveBeenCalledWith('https://geometry.example.test/source.ply?version=2', expect.anything());
 });
 
@@ -75,13 +76,31 @@ it('reports a declared missing cloud and honors cancellation', async () => {
     .rejects.toMatchObject({ name: 'AbortError' });
 });
 
-it('bounds a listed cloud before extracting an archive entry or reading a response body', async () => {
+it('still bounds in-memory archive extraction before reading a listed cloud', async () => {
   const extract = vi.fn();
   await expect(readCompanionPointCloud({ kind: 'archive', entries: new Map([['points_gt.ply', {
     name: 'points_gt.ply', size: 65 * 1024 * 1024, lastModified: 0, extract, extractPreview: extract,
   }]]) }, 'transforms.json', {}, [])).rejects.toMatchObject({ code: 'IMPORT_LIMIT_EXCEEDED' });
   expect(extract).not.toHaveBeenCalled();
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(ply, { headers: { 'content-length': String(65 * 1024 * 1024) } })));
-  await expect(readCompanionPointCloud({ kind: 'url', baseUrl: 'https://example.test/', filePaths: ['points_gt.ply'] },
-    'transforms.json', {}, [])).rejects.toMatchObject({ code: 'IMPORT_LIMIT_EXCEEDED' });
+});
+
+it('keeps the NPZ budget for declared remote arrays regardless of the PLY paging policy', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('invalid', { headers: { 'content-length': String(17 * 1024 * 1024) } })));
+  await expect(readCompanionPointCloud({ kind: 'url', baseUrl: 'https://example.test/' }, 'transforms.json', {}, [], undefined,
+    { format: 'npz', url: 'https://example.test/points.npz', array: 'xyz', frame: 0 }))
+    .rejects.toMatchObject({ code: 'IMPORT_LIMIT_EXCEEDED' });
+});
+
+it('keeps a large local PLY seekable and rejects meshes before a paged load', async () => {
+  const cloud = file();
+  Object.defineProperty(cloud, 'size', { value: 65 * 1024 * 1024 });
+  const readAll = vi.spyOn(cloud, 'arrayBuffer').mockRejectedValue(new Error('whole-file read'));
+  const files = new Map([['points_gt.ply', cloud]]);
+  const source = { kind: 'local' as const, files };
+  expect((await readCompanionPointCloud(source, 'transforms.json', {}, []))?.file).toBe(cloud);
+  expect(readAll).not.toHaveBeenCalled();
+  const mesh = file(ply.replace('end_header', '  element face 1\nproperty list uchar int vertex_indices\nend_header'));
+  Object.defineProperty(mesh, 'size', { value: 65 * 1024 * 1024 });
+  files.set('points_gt.ply', mesh);
+  await expect(readCompanionPointCloud(source, 'transforms.json', {}, [])).rejects.toMatchObject({ code: 'INVALID_POINT_CLOUD' });
 });

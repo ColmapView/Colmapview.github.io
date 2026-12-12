@@ -26,6 +26,7 @@ interface CameraFrustumNavigationHandlersOptions {
   imageSource: Pick<DatasetManager, 'getImageSync'>;
   selectedImageId: ImageId | null;
   matchedImageIds: Set<ImageId>;
+  loadingConnections?: boolean;
   controls?: CameraFrustumNavigationControls | null;
   viewportSize: {
     width: number;
@@ -92,6 +93,7 @@ export function useCameraFrustumNavigationHandlers({
   imageSource,
   selectedImageId,
   matchedImageIds,
+  loadingConnections = false,
   controls,
   viewportSize,
   cameraFov,
@@ -188,6 +190,7 @@ export function useCameraFrustumNavigationHandlers({
   ]);
 
   const getArrowAction = useCallback((imageId: ImageId) => {
+    if (loadingConnections && imageId !== selectedImageId) return { frustum: undefined, action: 'none' as const };
     const frustum = frustums.find(f => f.image.imageId === imageId);
     const action = getArrowContextMenuAction({
       frustumExists: Boolean(frustum),
@@ -198,7 +201,7 @@ export function useCameraFrustumNavigationHandlers({
       canReadCurrentViewState: Boolean(controls?.getCurrentViewState),
     });
     return { frustum, action };
-  }, [controls, frustums, matchedImageIds, navActions, selectedImageId]);
+  }, [controls, frustums, loadingConnections, matchedImageIds, navActions, selectedImageId]);
 
   const handleArrowContextMenu = useCallback((imageId: ImageId) => {
     const { frustum, action } = getArrowAction(imageId);

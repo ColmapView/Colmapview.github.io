@@ -38,7 +38,7 @@ interface PointPropertyIndices {
   normalizedColors: boolean[];
 }
 
-const PLY_HEADER_READ_LIMIT_BYTES = 1024 * 1024;
+export const PLY_HEADER_READ_LIMIT_BYTES = 1024 * 1024;
 const GAUSSIAN_PLY_PROPERTIES = [
   'x', 'y', 'z',
   'f_dc_0', 'f_dc_1', 'f_dc_2',
@@ -88,7 +88,14 @@ export async function parsePointCloudPlyFile(file: File): Promise<Map<bigint, Po
   return parsePointCloudPlyBuffer(await readBlobAsArrayBuffer(file));
 }
 
-export function parsePointCloudPlyBuffer(buffer: ArrayBuffer): Map<bigint, Point3D> {
+export interface PointCloudPlyHeader {
+  header: PlyHeader;
+  vertexElement: PlyElement;
+  indices: PointPropertyIndices;
+}
+
+/** Shared schema and property selection for buffered and file-backed point clouds. */
+export function parsePointCloudPlyHeader(buffer: ArrayBuffer): PointCloudPlyHeader {
   const headerText = decodePlyHeaderText(buffer);
   const header = parsePlyHeader(headerText);
   if (classifyPlyHeader(header) !== 'point-cloud') {
@@ -109,7 +116,11 @@ export function parsePointCloudPlyBuffer(buffer: ArrayBuffer): Map<bigint, Point
     return property.kind === 'scalar' && ['float', 'float32', 'double', 'float64'].includes(property.type);
   });
   const indices = { xIndex, yIndex, zIndex, colorIndices, normalizedColors };
+  return { header, vertexElement, indices };
+}
 
+export function parsePointCloudPlyBuffer(buffer: ArrayBuffer): Map<bigint, Point3D> {
+  const { header, indices } = parsePointCloudPlyHeader(buffer);
   return header.format === 'ascii'
     ? parseAsciiPointCloudPly(new TextDecoder('utf-8').decode(buffer), header, indices)
     : parseBinaryPointCloudPly(buffer, header, indices);
@@ -120,7 +131,7 @@ async function readPlyHeaderText(file: File): Promise<string> {
   return decodePlyHeaderText(await readBlobAsArrayBuffer(headerBlob));
 }
 
-function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+export function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
   if (typeof blob.arrayBuffer === 'function') {
     return blob.arrayBuffer();
   }
@@ -397,7 +408,7 @@ function getFixedScalarRowLayout(element: PlyElement): {
   return { byteLength, properties };
 }
 
-function validateListCountType(type: string): void {
+export function validateListCountType(type: string): void {
   if (!['char', 'int8', 'uchar', 'uint8', 'short', 'int16', 'ushort', 'uint16', 'int', 'int32', 'uint', 'uint32'].includes(type)) {
     throw new Error('PLY list counts must use an integer type');
   }
@@ -435,7 +446,7 @@ function addPoint(
   });
 }
 
-function normalizeColor(value: number, normalized: boolean): number {
+export function normalizeColor(value: number, normalized: boolean): number {
   if (!Number.isFinite(value)) {
     return 255;
   }
@@ -444,7 +455,7 @@ function normalizeColor(value: number, normalized: boolean): number {
   return Math.max(0, Math.min(255, Math.round(scaled)));
 }
 
-function getScalarTypeSize(type: string): number {
+export function getScalarTypeSize(type: string): number {
   switch (type) {
     case 'char':
     case 'int8':
@@ -471,7 +482,7 @@ function getScalarTypeSize(type: string): number {
   }
 }
 
-function readScalar(view: DataView, offset: number, type: string, littleEndian: boolean): number {
+export function readScalar(view: DataView, offset: number, type: string, littleEndian: boolean): number {
   switch (type) {
     case 'char':
     case 'int8':

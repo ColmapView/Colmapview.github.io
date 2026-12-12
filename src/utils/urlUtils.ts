@@ -5,7 +5,7 @@
 
 import type { UrlLoadError } from '../types/manifest';
 import { detectCloudProvider, getCorsInstructions, getStorageCorsOrigins } from './urlCloudStorage';
-import { parseSafeIntegerString } from './numberParsing';
+import { readSceneFile } from './sceneFiles';
 import { fetchDatasetResource } from './fetchDatasetResource';
 import { normalizeHuggingFaceDatasetUrl } from './huggingFaceUrl';
 import { getStorageAccessRequest, storageAccessFailure } from '../features/storageAccess';
@@ -77,13 +77,6 @@ export function classifyFetchError(err: unknown, url?: string): UrlLoadError {
 }
 
 /**
- * Create a File object from fetched blob.
- */
-export function blobToFile(blob: Blob, filename: string): File {
-  return new File([blob], filename, { type: blob.type });
-}
-
-/**
  * Percent-encode each segment of a relative URL path, preserving slashes.
  * Splat tile filenames can contain characters like '#' (e.g.
  * `splats/5x5#-5_-10.ply`); left raw, the browser treats `#...` as a URL
@@ -113,10 +106,6 @@ export function joinManifestUrlPath(baseUrl: string, relativePath: string): stri
  * Fetch a splat file from a URL on demand (e.g. when switching to a lazy tile).
  * The inactivity timeout allows large downloads to continue while bytes arrive.
  * A caller signal cancels both the request and its response stream.
- *
- * When an onProgress callback is given and the response is streamable, the body
- * is read incrementally so the caller can report real download progress. Without
- * it (or without a readable body), falls back to response.blob().
  */
 export async function fetchRemoteSplatFile(
   url: string,
@@ -128,182 +117,7 @@ export async function fetchRemoteSplatFile(
     void response.body?.cancel().catch(() => {});
     throw new Error(`Failed to fetch splat (${response.status})`);
   }
-  return blobToFile(await readResponseToBlob(response, onProgress), getFilenameFromUrl(url));
-}
-
-/**
- * Fetch a splat file from a URL into a single Uint8Array, minimizing peak memory.
- * Unlike {@link fetchRemoteSplatFile} (which returns a File and keeps the Blob
- * around), this returns the raw bytes so the lazy-tier path can hand them straight
- * to activation without a second copy.
- *
- * When Content-Length is known and the body is streamable, downloads into one
- * pre-allocated buffer. A mis-reported length is handled transparently: if the
- * stream yields more bytes than declared, the overflow is accumulated and merged
- * once at the end; if it yields fewer, a subarray of the received bytes is
- * returned. With no Content-Length the chunks are accumulated and consolidated
- * once; with no readable body at all, the whole response is taken in one copy.
- * Progress is reported as (loaded, total) bytes arrive, with total 0 when unknown.
- */
-export async function fetchRemoteSplatBytes(
-  url: string,
-  onProgress?: DownloadProgressCallback,
-  signal?: AbortSignal
-): Promise<{ bytes: Uint8Array; name: string }> {
-  const response = await fetchDatasetResource(url, undefined, { signal });
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    throw new Error(`Failed to fetch splat (${response.status})`);
-  }
-  const name = getFilenameFromUrl(url);
-  const total = parseSafeIntegerString(response.headers.get('content-length') ?? '') ?? 0;
-
-  // No readable body to stream: take the whole response in a single copy.
-  if (!response.body) {
-    return { bytes: new Uint8Array(await response.arrayBuffer()), name };
-  }
-
-  // Merge accumulated chunks into one buffer with a single final copy.
-  const consolidate = (chunks: Uint8Array<ArrayBuffer>[], size: number): Uint8Array<ArrayBuffer> => {
-    const merged = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return merged;
-  };
-
-  const reader = response.body.getReader();
-  // Pre-allocate when the length is known; otherwise accumulate every chunk.
-  const buffer: Uint8Array<ArrayBuffer> | null = total > 0 ? new Uint8Array(total) : null;
-  // Chunks past the declared length (mis-report), or all chunks when unknown.
-  const overflow: Uint8Array<ArrayBuffer>[] = [];
-  let received = 0;
-  try {
-    onProgress?.(0, total);
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (buffer && received + value.length <= total) {
-        buffer.set(value, received);
-      } else if (buffer && received < total) {
-        // This chunk straddles the declared end: fill the rest, overflow the tail.
-        buffer.set(value.subarray(0, total - received), received);
-        overflow.push(new Uint8Array(value.subarray(total - received)));
-      } else {
-        // Unknown length, or already past the declared end.
-        overflow.push(new Uint8Array(value));
-      }
-      received += value.length;
-      onProgress?.(received, total);
-    }
-  } finally {
-    // Tear down the stream if the loop exits abnormally (read rejection or a
-    // throwing progress callback); a no-op once fully drained or already errored.
-    reader.cancel().catch(() => {});
-  }
-
-  if (!buffer) {
-    // Unknown length: one consolidation of all accumulated chunks.
-    return { bytes: consolidate(overflow, received), name };
-  }
-  if (overflow.length > 0) {
-    // Undercounted length: merge the filled buffer with the overflow tail.
-    return { bytes: consolidate([buffer, ...overflow], received), name };
-  }
-  // Exact fill, or fewer bytes than declared (return only what arrived).
-  return { bytes: received < total ? buffer.subarray(0, received) : buffer, name };
-}
-
-/**
- * View-exact ArrayBuffer for handing {@link fetchRemoteSplatBytes} output to a
- * decoder. On a Content-Length over-report that function returns a `subarray`
- * view backed by the FULL pre-allocation; returning that backing buffer would
- * feed trailing garbage past the view's end, so copy unless the view spans its
- * buffer exactly (the common case, which stays zero-copy).
- */
-export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const { buffer, byteOffset, byteLength } = bytes;
-  if (buffer instanceof ArrayBuffer && byteOffset === 0 && byteLength === buffer.byteLength) {
-    return buffer;
-  }
-  const copy = new Uint8Array(byteLength);
-  copy.set(bytes);
-  return copy.buffer;
-}
-
-/**
- * Read a successful response into a Blob. When an onProgress callback is given and
- * the body is streamable, reports bytes (vs Content-Length) as they arrive;
- * otherwise falls back to response.blob(). Shared by remote splat and COLMAP-file
- * downloads so both can drive the byte counter in the loading overlay.
- */
-export async function readResponseToBlob(
-  response: Response,
-  onProgress?: DownloadProgressCallback
-): Promise<Blob> {
-  if (!onProgress || !response.body) {
-    return response.blob();
-  }
-  const total = parseSafeIntegerString(response.headers.get('content-length') ?? '') ?? 0;
-  if (total >= 1024 ** 3) {
-    // Let the browser stream large responses into its Blob store. Registering
-    // accumulated renderer byte payloads can exceed Chromium's Blob quota.
-    let loaded = 0;
-    try {
-      onProgress(0, total);
-      const tracked = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-        transform(bytes, controller) { loaded += bytes.length; onProgress(loaded, total); controller.enqueue(bytes); },
-      }));
-      return await new Response(tracked).blob();
-    } catch (error) {
-      if (!response.body.locked) void response.body.cancel().catch(() => {});
-      throw error;
-    }
-  }
-  return readResponseStreamToBlob(response.body, total, onProgress);
-}
-
-/**
- * Commit small byte batches to Blobs while downloading. Composing those Blob
- * references avoids registering a multi-GB raw byte payload at the end and
- * allows the browser to move completed batches out of renderer memory.
- */
-async function readResponseStreamToBlob(
-  body: ReadableStream<Uint8Array>,
-  total: number,
-  onProgress: DownloadProgressCallback
-): Promise<Blob> {
-  const reader = body.getReader();
-  const blobs: Blob[] = [];
-  let chunks: Uint8Array<ArrayBuffer>[] = [], buffered = 0;
-  const flush = () => {
-    if (buffered) blobs.push(new Blob(chunks));
-    chunks = []; buffered = 0;
-  };
-  let loaded = 0;
-  try {
-    onProgress(0, total);
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      // Copy into an ArrayBuffer-backed view: detaches from the stream buffer and
-      // satisfies the BlobPart type (the raw chunk is Uint8Array<ArrayBufferLike>).
-      chunks.push(new Uint8Array(value));
-      buffered += value.length;
-      if (buffered >= 16 * 1024 * 1024) flush();
-      loaded += value.length;
-      onProgress(loaded, total);
-    }
-  } finally {
-    // Tear down the stream if the loop exits abnormally (read rejection, or a
-    // throwing progress callback) so the underlying connection isn't left open.
-    // A no-op once the stream is fully drained or already errored.
-    reader.cancel().catch(() => {});
-  }
-  flush();
-  return new Blob(blobs);
+  return readSceneFile(response, getFilenameFromUrl(url), { signal, onProgress });
 }
 
 /**

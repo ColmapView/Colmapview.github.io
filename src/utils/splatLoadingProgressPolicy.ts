@@ -1,4 +1,7 @@
 import type { UrlLoadProgress } from '../types/manifest';
+import { shouldPageSplat } from '../splat/pagedSplat';
+import { PAGED_SPLAT_METRIC_REASON } from './splatBackendPolicy';
+import { isSogSplatPath } from './splatFilePolicy';
 
 /** A pending tile or dataset load owns progress until it hands its committed splat to a renderer. */
 export function splatYieldsLoadingState(
@@ -122,6 +125,20 @@ export function getSplatUploadProgress(
   options: SplatByteProgressOptions
 ): UrlLoadProgress {
   return getSplatByteProgress(file, 'Uploading splat to GPU...', 0.72, 0.9, options);
+}
+
+export function getSplatSourceFailureNotice(file: File, error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  // Worker errors preserve the validation message but not its exception class.
+  return isSogSplatPath(file.name)
+    ? `This SOG file can't be opened: ${reason}`
+    : `Failed to page ${file.name}: ${reason}`;
+}
+
+export function getSplatLoadedNotice(file: File): [message: string, duration: number] {
+  return shouldPageSplat(file)
+    ? [`Viewing ${file.name} in pages. ${PAGED_SPLAT_METRIC_REASON}`, 8000]
+    : [`Loaded splat: ${file.name}`, 3000];
 }
 
 export function getSplatLoadedProgress(file: File, options: Pick<SplatProgressOptions, 'renderer'> = {}): UrlLoadProgress {

@@ -11,9 +11,11 @@ import type {
 import type { SkippedCameraRecord } from '../parsers';
 import type { Camera, Image as ColmapImage, Point3D } from '../types/colmap';
 import { appLogger } from '../utils/logger';
+import { getModelPointCount } from '../utils/modelPointCount';
 import type { RigData } from '../types/rig';
 import { ReconstructionService, type ReconstructionSnapshot, type ReconstructionSource } from '../wasm/reconstructionService';
 import type { ReconstructionPhase } from '../wasm/reconstructionProtocol';
+import { shouldPageReconstruction } from '../paging/policy';
 import { detachUntrackedCloudObservations } from '../parsers/untrackedCloudObservations';
 import { observationIntegrityWarning } from '../parsers/observationIntegrity';
 
@@ -24,6 +26,7 @@ export interface ColmapParserFiles {
   rigsFile?: File;
   framesFile?: File;
   cameraOnly?: boolean;
+  plyTransform?: readonly number[];
 }
 
 export interface ColmapParseResult {
@@ -62,16 +65,18 @@ export async function parseColmapFiles({
   rigsFile,
   framesFile,
   cameraOnly,
+  plyTransform,
   parsers,
   signal,
   onProgress,
   addNotification,
   log = appLogger.info,
 }: ParseColmapFilesOptions): Promise<ColmapParseResult> {
-  if (!parsers) {
-    const service = new ReconstructionService({ camerasFile, imagesFile, points3DFile, rigsFile, framesFile, cameraOnly }, { signal, onProgress });
+  const files = { camerasFile, imagesFile, points3DFile, rigsFile, framesFile, cameraOnly, plyTransform };
+  if (!parsers || shouldPageReconstruction(files)) {
+    const service = new ReconstructionService(files, { signal, onProgress });
     const snapshot = await service.load();
-    addNotification('info', `Loaded ${snapshot.pointCount.toLocaleString()} points`, 5000);
+    addNotification('info', `Loaded ${getModelPointCount(snapshot).toLocaleString()} points`, 5000);
     const integrityWarning = snapshot.reconstruction.observationIntegrity
       ? observationIntegrityWarning(snapshot.reconstruction.observationIntegrity) : null;
     // The scene store owns this warning, so failed/cancelled loads cannot replace it.

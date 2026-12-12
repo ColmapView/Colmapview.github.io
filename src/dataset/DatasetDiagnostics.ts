@@ -10,7 +10,8 @@ import type {
 } from './types';
 import { getDatasetSourceAdapter } from './datasetSourceAdapters';
 import type { Reconstruction } from '../types/colmap';
-import type { ReconstructionSource } from '../wasm/reconstructionService';
+import { isReconstructionSnapshot, type ReconstructionSource } from '../wasm/reconstructionService';
+import { getModelPointCount } from '../utils/modelPointCount';
 import { getLocalImageStats } from '../utils/imageFileUtils';
 import { getUrlImageCacheStats, getUrlMaskCacheStats, getUrlFileRetentionStats } from '../utils/urlImageFiles';
 import { getZipImageCacheStats, getZipMaskCacheStats } from '../utils/zipImageFiles';
@@ -83,12 +84,16 @@ export class DatasetDiagnostics {
     const state = this.getState();
     const { sourceType, loadedFiles, reconstruction, wasmReconstruction } = state;
 
-    const useWasm = wasmReconstruction?.hasPoints() ?? false;
+    const paged = isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged
+      ? wasmReconstruction.data.diagnostics : null;
+    const useWasm = !paged && (wasmReconstruction?.hasPoints() ?? false);
+    const strategy = paged ? 'lazy' : 'memory';
 
-    const points3DCount = useWasm
-      ? wasmReconstruction!.pointCount
+    // A file-backed model contributes its full counts but only resident snapshot bytes.
+    const points3DCount = wasmReconstruction && (paged || useWasm)
+      ? getModelPointCount(wasmReconstruction)
       : reconstruction?.points3D?.size ?? 0;
-    const points3DBytes = points3DCount * 80;
+    const points3DBytes = paged?.renderBytes ?? points3DCount * 80;
 
     let points2DCount = 0;
     if (reconstruction?.images) {
@@ -96,7 +101,7 @@ export class DatasetDiagnostics {
         points2DCount += image.numPoints2D ?? image.points2D.length;
       }
     }
-    const points2DBytes = points2DCount * 16;
+    const points2DBytes = paged ? 0 : points2DCount * 16;
 
     const cameraCount = reconstruction?.cameras.size ?? 0;
     const camerasBytes = cameraCount * 200;
@@ -105,7 +110,7 @@ export class DatasetDiagnostics {
     const imagePosesBytes = imageCount * 200;
 
     const matchCount = reconstruction?.globalStats?.totalObservations ?? 0;
-    const matchesBytes = matchCount * 12;
+    const matchesBytes = paged ? paged.membershipBytes ?? 0 : matchCount * 12;
 
     const cacheStats = this.getCacheStats();
     const isLocalSource = sourceType === 'local';
@@ -150,9 +155,9 @@ export class DatasetDiagnostics {
     const totalJsBytes = jsReconstructionBytes + rigsBytes + splatsBytes;
 
     return {
-      points3D: this.resource(points3DCount > 0, 'memory', useWasm ? 'wasm' : 'js', points3DCount, points3DBytes),
-      points2D: this.resource(points2DCount > 0, 'memory', 'js', points2DCount, points2DBytes),
-      matches: this.resource(matchCount > 0, 'memory', 'js', matchCount, matchesBytes),
+      points3D: this.resource(points3DCount > 0, strategy, useWasm ? 'wasm' : 'js', points3DCount, points3DBytes),
+      points2D: this.resource(points2DCount > 0, strategy, 'js', points2DCount, points2DBytes),
+      matches: this.resource(matchCount > 0, strategy, 'js', matchCount, matchesBytes),
       cameras: this.resource(cameraCount > 0, 'memory', 'js', cameraCount, camerasBytes),
       imagePoses: this.resource(imageCount > 0, 'memory', 'js', imageCount, imagePosesBytes),
       imageFiles: this.resource(

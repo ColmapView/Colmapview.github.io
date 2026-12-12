@@ -1,4 +1,7 @@
-import { Blob as NodeBlob } from 'node:buffer';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
+import { stageExport } from '../../parsers/exportStorage';
+import { stubStreamStorage } from '../../test/streamStorage';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +33,37 @@ function fixture(size = 20) {
 }
 
 describe('Drive publication lifecycle', () => {
+  it.each(['retry', 'reset', 'invalidate', 'replace', 'permanent'] as const)('keeps the staged ZIP only while resumable: %s', async outcome => {
+    vi.stubGlobal('File', NodeFile);
+    const { files, held } = stubStreamStorage(0);
+    const { controller, client, prepare } = fixture();
+    const stage = async (signal: AbortSignal) => {
+      const { blob } = await stageExport(signal, async output => {
+        const writer = output.getWriter();
+        await writer.write(new Uint8Array(20));
+        await writer.close();
+      });
+      return { blob, md5: 'fixture-md5', viewerBaseUrl: 'https://viewer.example/latest/' };
+    };
+    client.chunk.mockRejectedValueOnce(new GoogleDrivePublishError('Interrupted', undefined, outcome === 'permanent'));
+    await controller.publish('scene', false, stage);
+    expect(client.chunk).toHaveBeenCalledOnce();
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'failed', canRetry: outcome !== 'permanent' });
+    if (outcome !== 'permanent') {
+      await cleanupArchiveTemporaryFiles();
+      expect(files.size).toBe(1);
+      if (outcome === 'retry') {
+        await controller.retry();
+        expect(client.chunk.mock.calls[1][1]).toBe(client.chunk.mock.calls[0][1]);
+        expect(controller.getSnapshot().phase).toBe('completed');
+      } else if (outcome === 'replace') await controller.publish('other', false, prepare);
+      else if (outcome === 'reset') controller.reset();
+      else controller.invalidate();
+    }
+    await vi.waitFor(() => expect(held.size).toBe(0));
+    expect(files.size).toBe(0);
+  });
+
   it('saves privately, verifies the committed archive and produces credential-free Drive/viewer links', async () => {
     const { controller, client, prepare } = fixture();
     await controller.publish('scene', false, prepare);

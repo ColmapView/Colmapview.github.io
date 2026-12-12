@@ -9,9 +9,13 @@ export function createVideoFrameFile(blob: Blob, name: string): File {
   return file;
 }
 
+export function needsVideoFrameEncoding(file: File, name: string): boolean {
+  return derivedFrames.has(file) && !/\.png$/i.test(name) && /\.[^/\\.]+$/.test(name);
+}
+
 export async function prepareVideoFrameExport(file: File, name: string, signal?: AbortSignal): Promise<Blob> {
   signal?.throwIfAborted();
-  if (!derivedFrames.has(file) || /\.png$/i.test(name) || !/\.[^/\\.]+$/.test(name)) return file;
+  if (!needsVideoFrameEncoding(file, name)) return file;
   if (/\.jpe?g$/i.test(name)) return convertToJpeg(file, 0.95, signal);
   throw new Error(`Video-derived image export needs a PNG or JPEG filename: ${name}`);
 }

@@ -15,6 +15,7 @@ export function shouldRenderWebGpuSplatCanvas(
   return Boolean(
     splatsVisible &&
     splatFile &&
+    isWebGpuGaussianCloudFile(splatFile) &&
     resolution.status === 'resolved' &&
     resolution.backend === 'webgpu'
   );
@@ -73,5 +74,5 @@ export function shouldClearUnavailableForcedWebGpuSplatLoading(
 }
 
 export function isWebGpuGaussianCloudFile(file: File): boolean {
-  return supportsWebGpuRenderer(file.name);
+  return file.size > 0 && supportsWebGpuRenderer(file.name);
 }

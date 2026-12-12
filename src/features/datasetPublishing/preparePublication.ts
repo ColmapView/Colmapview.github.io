@@ -7,6 +7,8 @@ import type { DatasetState } from '../../dataset/types';
 import { DatasetManager } from '../../dataset/DatasetManager';
 import { prepareVideoFrameExport } from '../../dataset/video/videoFrameFile';
 import { prepareReconstructionFiles } from '../../parsers/prepareReconstructionFiles';
+import { discardExportFiles } from '../../parsers/exportStorage';
+import { retainSceneFile } from '../../utils/sceneFiles';
 import { composeSim3d, createIdentityEuler, createSim3dFromEuler, sim3dToEuler } from '../../utils/sim3dTransforms';
 import { parsePublishedViewerState, sanitizeShareConfig } from '../../utils/publishedViewerState';
 import { getZipImageGeneration } from '../../utils/zipImageFiles';
@@ -18,7 +20,7 @@ import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, type PreparedPublication, type Pub
 import { downloadRemoteFile } from './downloadRemoteFile';
 import { DATASET_VIEWER_SETTINGS_FILE, serializeDatasetViewerSettings } from '../../utils/datasetViewerSettings';
 import { PUBLICATION_PREVIEW_PATH, MAX_PREVIEW_INPUT_BYTES } from './publicationPreview';
-import { PUBLICATION_MODEL_DIRECTORY } from './publicationAssets';
+import { PUBLICATION_MODEL_DIRECTORY, stagedPublicationAsset } from './publicationAssets';
 import { publicationJpegNames } from './publicationImageNames';
 
 export interface PublicationInput {
@@ -46,41 +48,50 @@ interface PrepareDeps {
   remoteSize?: (url: string, signal: AbortSignal) => Promise<number | null>;
 }
 
-function publicationSplats(dataset: DatasetState): SplatFileSource[] {
-  if (dataset.loadedFiles?.splatFileSources?.length) return dataset.loadedFiles.splatFileSources.map(source => ({ ...source }));
-  const files = dataset.loadedFiles?.splatFiles ?? (dataset.loadedFiles?.splatFile ? [dataset.loadedFiles.splatFile] : []);
-  return files.map(file => ({ id: file.name, path: file.name, file }));
+interface CapturedSplat extends SplatFileSource { release?: () => Promise<void> }
+
+/** Switching tiles leaves the reconstruction current, but can unload the exact File we captured. */
+function publicationSplats({ dataset, splats, activeSplatId }: PublicationInput): CapturedSplat[] {
+  const loaded = dataset.loadedFiles;
+  const sources = loaded?.splatFileSources?.length ? loaded.splatFileSources
+    : (loaded?.splatFiles ?? (loaded?.splatFile ? [loaded.splatFile] : [])).map(file => ({ id: file.name, path: file.name, file }));
+  const selected: CapturedSplat[] = [];
+  for (const source of sources) {
+    if (splats === 'active' && source.id !== activeSplatId) continue;
+    selected.push({ ...source, release: source.file?.size ? retainSceneFile(source.file) : undefined });
+  }
+  return selected;
 }
 
 export function checkAssetSize(size: number, path: string, kind: PublishAsset['kind']): void {
   if (!Number.isSafeInteger(size) || size < 0) throw new HfError(`The file ${path} has an invalid size.`, undefined, true);
-  // The export already holds the COLMAP model in memory, so capping it frees nothing.
+  // Model files, archives and splats can be disk-backed and are consumed as Blobs.
   if (kind !== 'splat' && kind !== 'colmap' && kind !== 'archive' && size > MAX_BUFFERED_PUBLICATION_FILE_BYTES) {
     throw new HfError(`The file ${path} exceeds the 128 MiB publication limit for non-splat files.`, undefined, true);
   }
 }
 
-/** Probed masks belong to this preparation, so the ZIP can release them entry by entry. */
-function bufferedMask(path: string, content: Blob): PublishAsset {
-  const size = content.size;
-  let buffer: Blob | null = content;
-  return { path, kind: 'mask', size,
-    open: async signal => {
-      signal.throwIfAborted();
-      if (!buffer) throw new HfError('Prepare the publication again before opening its masks.');
-      return buffer;
-    },
-    release: () => { buffer = null; },
-  };
+export async function preparePublication(input: PublicationInput, signal: AbortSignal, deps: PrepareDeps): Promise<PreparedPublication> {
+  signal.throwIfAborted();
+  deps.assertCurrent();
+  const splats = publicationSplats(input);
+  let exported: Record<string, Blob> | undefined;
+  try {
+    deps.progress('Exporting current COLMAP reconstruction…');
+    const imageNames = input.imageFormat === 'jpeg' ? publicationJpegNames(input.reconstruction.images) : undefined;
+    const outputNames = imageNames ? new Map([...input.reconstruction.images].map(([id, image]) => [image.name, imageNames.get(id)!])) : undefined;
+    exported = await prepareReconstructionFiles(input.reconstruction, input.source, input.transform, signal, imageNames);
+    return await prepareAssets(input, signal, deps, splats, exported, outputNames);
+  } catch (error) {
+    if (exported) await discardExportFiles(exported);
+    for (const source of splats) if (source.release) await source.release();
+    throw error;
+  }
 }
 
-export async function preparePublication(input: PublicationInput, signal: AbortSignal, deps: PrepareDeps): Promise<PreparedPublication> {
+async function prepareAssets(input: PublicationInput, signal: AbortSignal, deps: PrepareDeps,
+  splats: CapturedSplat[], exported: Record<string, Blob>, outputNames?: Map<string, string>): Promise<PreparedPublication> {
   const check = () => { signal.throwIfAborted(); deps.assertCurrent(); };
-  check();
-  deps.progress('Exporting current COLMAP reconstruction…');
-  const imageNames = input.imageFormat === 'jpeg' ? publicationJpegNames(input.reconstruction.images) : undefined;
-  const outputNames = imageNames ? new Map([...input.reconstruction.images].map(([id, image]) => [image.name, imageNames.get(id)!])) : undefined;
-  const exported = await prepareReconstructionFiles(input.reconstruction, input.source, input.transform, signal, imageNames);
   check();
   if (!['cameras.bin', 'images.bin', 'points3D.bin'].every(name => exported[name])) throw new HfError('The reconstruction export is incomplete.');
   const assets: PublishAsset[] = [];
@@ -94,7 +105,9 @@ export async function preparePublication(input: PublicationInput, signal: AbortS
   };
   const fixed = (path: string, content: Blob, kind: PublishAsset['kind']): PublishAsset =>
     ({ path, kind, size: content.size, open: async targetSignal => { targetSignal.throwIfAborted(); return content; } });
-  for (const [name, content] of Object.entries(exported)) add(fixed(`${PUBLICATION_MODEL_DIRECTORY}/${name}`, content, 'colmap'));
+  for (const [name, content] of Object.entries(exported)) {
+    add(stagedPublicationAsset(`${PUBLICATION_MODEL_DIRECTORY}/${name}`, 'colmap', content));
+  }
   if (input.preview) {
     if (input.preview.type !== 'image/png' || !input.preview.size || input.preview.size > MAX_PREVIEW_INPUT_BYTES) {
       throw new HfError('Choose a valid preview image before publishing.');
@@ -123,9 +136,8 @@ export async function preparePublication(input: PublicationInput, signal: AbortS
   })();
   const remote = async (url: string, path: string, kind: PublishAsset['kind']): Promise<PublishAsset> => {
     const pinned = await pin(url);
-    return { path, kind, size: null,
-      open: targetSignal => downloadRemoteFile(pinned, path, targetSignal,
-        Math.min(deps.maxAssetBytes ?? Infinity, kind === 'splat' ? Infinity : MAX_BUFFERED_PUBLICATION_FILE_BYTES)) };
+    const limit = Math.min(deps.maxAssetBytes ?? Infinity, kind === 'splat' ? Infinity : MAX_BUFFERED_PUBLICATION_FILE_BYTES);
+    return stagedPublicationAsset(path, kind, targetSignal => downloadRemoteFile(pinned, path, targetSignal, limit));
   };
   const isRemote = captured.sourceType === 'url' || captured.sourceType === 'manifest';
   let videoFrameCount = 0;
@@ -139,7 +151,7 @@ export async function preparePublication(input: PublicationInput, signal: AbortS
         const found = await deps.readRemoteMask(captured.maskUrlBase, name, signal);
         check();
         if (!found) return null;
-        if ('blob' in found) return bufferedMask(path, found.blob);
+        if ('blob' in found) return stagedPublicationAsset(path, 'mask', found.blob);
         const asset = await remote(found.url, path, 'mask');
         asset.size = found.size;
         return asset;
@@ -222,11 +234,13 @@ export async function preparePublication(input: PublicationInput, signal: AbortS
   }
   const splatPaths: string[] = [];
   let activeSourceId: string | undefined;
-  for (const source of publicationSplats(captured)) {
-    if (input.splats === 'active' && source.id !== input.activeSplatId) continue;
+  for (const source of splats) {
     const path = `splats/${publicationPath(source.path)}`;
-    if (source.file?.size) add(fixed(path, source.file, 'splat'));
-    else if (source.url) {
+    if (source.file?.size) {
+      const asset = fixed(path, source.file, 'splat');
+      if (source.release) asset.release = source.release;
+      add(asset);
+    } else if (source.url) {
       const asset = await remote(source.url, path, 'splat');
       asset.size = await deps.remoteSize?.(source.url, signal) ?? null;
       // The catalogued size was read at load (0 when unknown); the source may have changed since, so it only plans.

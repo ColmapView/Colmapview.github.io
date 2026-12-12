@@ -109,10 +109,11 @@ async function exportScene() {
         reconstruction.points3D?.size ? reconstruction.points3D : source?.buildPoints3DMap() ?? new Map()
       )),
     };
+  const buffer = (data: Uint8Array | Blob) => ArrayBuffer.isView(data) ? copyBytesToArrayBuffer(data) : data.arrayBuffer();
   return {
-    cameras: parseCamerasBinary(copyBytesToArrayBuffer(files['cameras.bin'])),
-    images: parseImagesBinary(copyBytesToArrayBuffer(files['images.bin'])),
-    points3D: parsePoints3DBinary(copyBytesToArrayBuffer(files['points3D.bin'])),
+    cameras: parseCamerasBinary(await buffer(files['cameras.bin'])),
+    images: parseImagesBinary(await buffer(files['images.bin'])),
+    points3D: parsePoints3DBinary(await buffer(files['points3D.bin'])),
   };
 }
 

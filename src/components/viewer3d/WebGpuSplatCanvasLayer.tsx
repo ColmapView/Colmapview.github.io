@@ -5,6 +5,8 @@ import { appLogger } from '../../utils/logger';
 import type { NotificationState } from '../../store';
 import type { UrlLoadProgress } from '../../types/manifest';
 import type { GaussianCloud, LoadedGaussianCloud } from '../../splat/gaussianCloud';
+import { shouldPageSplat } from '../../splat/pagedSplat';
+import type { SplatPageDisplay } from './pagedSplatView';
 import {
   createWebGpuSplatFrameSnapshot,
   registerWebGpuSplatCanvasHost,
@@ -39,6 +41,7 @@ import {
   waitForWebGpuSplatViewIdle,
 } from './webGpuSplatViewIdle';
 import {
+  getSplatLoadedNotice,
   getSplatLoadedProgress,
   getSplatLoadingProgress,
   getSplatPhaseProgress,
@@ -52,6 +55,9 @@ import {
 } from '../../utils/splatLoadingProgressPolicy';
 import type { GaussianCloudLoadProgress } from '../../splat/gaussianCloudLoader';
 import type { WebGpuGaussianSceneUploadProgress } from '../../splat/webgpu/gaussianSceneResources';
+
+// The adapter pulls in gs-toolbox; keep it off the eager Spark/scene path.
+const loadVisibleRenderer = () => import('../../splat/webgpu/visibleSplatRendererAdapter');
 
 const PROGRESSIVE_SPLAT_MIN_GAUSSIANS = 1_000_000;
 const PROGRESSIVE_PREVIEW_FIRST_FRAME_TIMEOUT_MS = 1500;
@@ -77,6 +83,7 @@ export function WebGpuSplatCanvasLayer({
   mounted,
   visible,
   splatFile,
+  pages,
   addNotification,
   removeNotification,
   getUrlProgress,
@@ -93,6 +100,7 @@ export function WebGpuSplatCanvasLayer({
   mounted?: boolean;
   visible: boolean;
   splatFile?: File;
+  pages?: SplatPageDisplay;
   addNotification?: NotificationState['addNotification'];
   removeNotification?: NotificationState['removeNotification'];
   getUrlProgress?: () => UrlLoadProgress | null;
@@ -303,7 +311,7 @@ export function WebGpuSplatCanvasLayer({
       return;
     }
 
-    addNotification?.('info', `Loaded splat: ${file.name}`, 3000);
+    addNotification?.('info', ...getSplatLoadedNotice(file));
   }, [addNotification, clearSplatLoadingNotification, ownsWebGpuSplatLoading, setUrlLoading, setUrlProgress, yieldsLoadingState]);
 
   const failSplatLoadingNotification = useCallback((file: File) => {
@@ -372,9 +380,13 @@ export function WebGpuSplatCanvasLayer({
 
     const canvas = canvasRef.current;
     const sourceFile = splatFile;
+    const paged = shouldPageSplat(sourceFile);
+    if (paged && pages?.file !== sourceFile) return;
+    let disconnectPages: (() => void) | undefined;
     rendererRef.current = null;
     readyReportedRef.current = false;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let renderer: VisibleWebGpuSplatRendererAdapter | null = null;
     let failureReported = false;
     let adapterUnavailableRetryId: ReturnType<typeof setTimeout> | null = null;
@@ -388,7 +400,7 @@ export function WebGpuSplatCanvasLayer({
     let loadedLogged = false;
 
     function reportFailure(reason: string): void {
-      if (cancelled || failureReported) {
+      if (signal.aborted || failureReported) {
         return;
       }
 
@@ -400,7 +412,7 @@ export function WebGpuSplatCanvasLayer({
     function getLoadedCloud(): Promise<LoadedGaussianCloud> {
       if (!loadedPromise) {
         loadedPromise = loadSplatCloud(sourceFile, (progress) => {
-          if (!cancelled) {
+          if (!signal.aborted) {
             setSplatLoadProgress(sourceFile, progress);
           }
         });
@@ -415,7 +427,7 @@ export function WebGpuSplatCanvasLayer({
     }
 
     function scheduleAdapterUnavailableRetry(): boolean {
-      if (cancelled || adapterUnavailableRetryId) {
+      if (signal.aborted || adapterUnavailableRetryId) {
         return true;
       }
 
@@ -441,10 +453,55 @@ export function WebGpuSplatCanvasLayer({
         setSplatPhaseProgress(sourceFile, 'preparingRenderer');
 
         const adapterPreflight = await preflightAdapterAvailable();
-        if (cancelled) return;
+        if (signal.aborted) return;
+
+        if (paged && pages) {
+          const { createVisibleWebGpuSplatRendererAdapter } = await loadVisibleRenderer();
+          if (signal.aborted) return;
+          const pageRenderer = await createVisibleWebGpuSplatRendererAdapter(canvas, {
+            adapter: adapterPreflight.adapter,
+            signal,
+            onFirstFrame: () => {
+              if (signal.aborted || readyReportedRef.current) return;
+              setSplatPhaseProgress(sourceFile, 'renderingFirstFrame');
+              reportReady(sourceFile);
+            },
+            onError: reportFailure,
+          });
+          if (signal.aborted) {
+            pageRenderer.dispose();
+            return;
+          }
+          renderer = rendererRef.current = pageRenderer;
+          if (latestFrameRef.current) pageRenderer.setFrameSnapshot(latestFrameRef.current);
+          setSplatPhaseProgress(sourceFile, 'readingFile');
+          const sceneId = createVisibleWebGpuSplatSceneId(sourceFile);
+          let pageNumber = 0;
+          disconnectPages = pages.connect(async page => {
+            const loaded = page && await loadSplatCloud(page, progress => {
+              if (!signal.aborted && !readyReportedRef.current) setSplatLoadProgress(sourceFile, progress);
+            }, signal);
+            if (signal.aborted || failureReported) return;
+            // Consecutive pages can share name, size and timestamp. Never reuse
+            // their GPU buffers by metadata or register a page as the full scene.
+            pageNumber++;
+            await pageRenderer.loadCloud(loaded?.cloud ?? null, {
+              sceneId: `${sceneId}:page:${pageNumber}`,
+              labelPrefix: `webgpu splat ${sourceFile.name} page ${pageNumber}`,
+              onUploadProgress: progress => {
+                if (!signal.aborted && !readyReportedRef.current) setSplatUploadProgress(sourceFile, progress);
+              },
+            });
+          }, error => {
+            if (signal.aborted) return;
+            reportFailure(error instanceof Error ? error.message : String(error));
+            if (!readyReportedRef.current) failSplatLoadingNotification(sourceFile);
+          });
+          return;
+        }
 
         const loaded = await getLoadedCloud();
-        if (cancelled) return;
+        if (signal.aborted) return;
 
         if (!loadedLogged) {
           loadedLogged = true;
@@ -466,19 +523,19 @@ export function WebGpuSplatCanvasLayer({
               createdRenderer.setFrameSnapshot(latestFrameRef.current);
             }
           },
-          shouldCancel: () => cancelled,
+          signal,
           waitForViewIdle: () => waitForWebGpuSplatViewIdle(
             () => lastFrameChangeAtRef.current,
             FULL_SH_UPGRADE_IDLE_MS,
-            () => cancelled
+            () => signal.aborted
           ),
           reportReady: () => {
-            if (!cancelled) {
+            if (!signal.aborted) {
               reportReady(sourceFile);
             }
           },
           reportMetricReady: () => {
-            if (!cancelled) {
+            if (!signal.aborted) {
               onMetricRuntimeReady?.();
             }
           },
@@ -489,17 +546,17 @@ export function WebGpuSplatCanvasLayer({
             );
           },
           onProgress: (phase) => {
-            if (!cancelled) {
+            if (!signal.aborted) {
               setSplatPhaseProgress(sourceFile, phase);
             }
           },
           onUploadProgress: (progress) => {
-            if (!cancelled) {
+            if (!signal.aborted) {
               setSplatUploadProgress(sourceFile, progress);
             }
           },
         });
-        if (cancelled) {
+        if (signal.aborted) {
           nextRenderer.dispose();
           return;
         }
@@ -510,7 +567,7 @@ export function WebGpuSplatCanvasLayer({
           renderer.setFrameSnapshot(latestFrameRef.current);
         }
       } catch (error) {
-        if (cancelled) return;
+        if (signal.aborted) return;
 
         const reason = error instanceof Error ? error.message : String(error);
         if (rendererRef.current === renderer) {
@@ -548,10 +605,9 @@ export function WebGpuSplatCanvasLayer({
     void initializeAndLoad();
 
     return () => {
-      cancelled = true;
-      if (adapterUnavailableRetryId) {
-        clearTimeout(adapterUnavailableRetryId);
-      }
+      controller.abort();
+      clearTimeout(adapterUnavailableRetryId ?? undefined);
+      disconnectPages?.();
       clearSplatLoadingNotification(sourceFile);
       renderer?.dispose();
       if (rendererRef.current === renderer) {
@@ -564,6 +620,7 @@ export function WebGpuSplatCanvasLayer({
     onAdapterUnavailable,
     onMetricRuntimeReady,
     onRuntimeFailed,
+    pages,
     reportReady,
     setSplatLoadProgress,
     setSplatPhaseProgress,
@@ -589,10 +646,12 @@ export function WebGpuSplatCanvasLayer({
 
 async function loadSplatCloud(
   file: File,
-  onProgress?: (progress: GaussianCloudLoadProgress) => void
+  onProgress: (progress: GaussianCloudLoadProgress) => void,
+  signal?: AbortSignal
 ) {
+  // As with the visible renderer, only load gs-toolbox on the WebGPU path.
   const { loadGaussianCloudFromFile } = await import('../../splat/gaussianCloudLoader');
-  return loadGaussianCloudFromFile(file, { onProgress });
+  return loadGaussianCloudFromFile(file, { onProgress, signal });
 }
 
 async function requestWebGpuSplatAdapterLimits(
@@ -645,7 +704,7 @@ async function createLoadedVisibleRenderer({
   adapter,
   adapterLimits,
   onRendererCreated,
-  shouldCancel,
+  signal,
   waitForViewIdle,
   reportReady,
   reportMetricReady,
@@ -660,7 +719,7 @@ async function createLoadedVisibleRenderer({
   adapter?: WebGpuSplatDeviceOptions['adapter'];
   adapterLimits: WebGpuSplatRequiredLimits;
   onRendererCreated: (renderer: VisibleWebGpuSplatRendererAdapter) => void;
-  shouldCancel: () => boolean;
+  signal: AbortSignal;
   waitForViewIdle: () => Promise<void>;
   reportReady: () => void;
   reportMetricReady: () => void;
@@ -677,7 +736,7 @@ async function createLoadedVisibleRenderer({
       adapter,
       adapterLimits,
       onRendererCreated,
-      shouldCancel,
+      signal,
       waitForViewIdle,
       reportReady,
       reportMetricReady,
@@ -688,15 +747,14 @@ async function createLoadedVisibleRenderer({
     });
   }
 
-  const { createLoadedVisibleWebGpuSplatRendererAdapter } = await import(
-    '../../splat/webgpu/visibleSplatRendererAdapter'
-  );
+  const { createLoadedVisibleWebGpuSplatRendererAdapter } = await loadVisibleRenderer();
   return createLoadedVisibleWebGpuSplatRendererAdapter(canvas, cloud, {
     sceneId: createVisibleWebGpuSplatSceneId(loadedFile),
     labelPrefix: `webgpu splat ${loadedFile.name}`,
     onUploadProgress,
   }, {
     adapter,
+    signal,
     onFirstFrame: () => {
       onProgress('renderingFirstFrame');
       reportReady();
@@ -714,7 +772,7 @@ async function createProgressiveVisibleRenderer({
   adapter,
   adapterLimits,
   onRendererCreated,
-  shouldCancel,
+  signal,
   waitForViewIdle,
   reportReady,
   reportMetricReady,
@@ -729,7 +787,7 @@ async function createProgressiveVisibleRenderer({
   adapter?: WebGpuSplatDeviceOptions['adapter'];
   adapterLimits: WebGpuSplatRequiredLimits;
   onRendererCreated: (renderer: VisibleWebGpuSplatRendererAdapter) => void;
-  shouldCancel: () => boolean;
+  signal: AbortSignal;
   waitForViewIdle: () => Promise<void>;
   reportReady: () => void;
   reportMetricReady: () => void;
@@ -741,7 +799,7 @@ async function createProgressiveVisibleRenderer({
   const {
     createLoadedVisibleWebGpuSplatRendererAdapter,
     createVisibleWebGpuSplatRendererAdapter,
-  } = await import('../../splat/webgpu/visibleSplatRendererAdapter');
+  } = await loadVisibleRenderer();
   const sceneId = createVisibleWebGpuSplatSceneId(loadedFile);
   const preview = createProgressivePreviewCloud(cloud, adapterLimits);
   const previewCloud = preview.cloud;
@@ -757,6 +815,7 @@ async function createProgressiveVisibleRenderer({
   try {
     renderer = await createVisibleWebGpuSplatRendererAdapter(canvas, {
       adapter,
+      signal,
       requiredLimits: getWebGpuSplatRequiredLimitsForCloud(previewOnly ? previewCloud : cloud),
       onFirstFrame: () => {
         if (stage === 'preview' && !previewFirstFrameResolved) {
@@ -777,7 +836,7 @@ async function createProgressiveVisibleRenderer({
       onError,
     });
   } catch (error) {
-    if (!shouldRetryProgressiveSplatAsSh0(error, cloud)) {
+    if (signal.aborted || !shouldRetryProgressiveSplatAsSh0(error, cloud)) {
       throw error;
     }
     onShFallback(error instanceof Error ? error.message : String(error));
@@ -787,6 +846,7 @@ async function createProgressiveVisibleRenderer({
       onUploadProgress,
     }, {
       adapter,
+      signal,
       onFirstFrame: () => {
         onProgress('renderingFirstFrame');
         reportReady();
@@ -796,6 +856,7 @@ async function createProgressiveVisibleRenderer({
     });
   }
 
+  if (signal.aborted) return renderer;
   if (previewOnlyReason) {
     onShFallback(previewOnlyReason);
   }
@@ -809,7 +870,7 @@ async function createProgressiveVisibleRenderer({
     });
     onProgress('renderingFirstFrame');
     await waitForProgressivePreviewFirstFrame(previewFirstFrame);
-    if (shouldCancel()) {
+    if (signal.aborted) {
       return renderer;
     }
     if (previewOnly) {
@@ -819,7 +880,7 @@ async function createProgressiveVisibleRenderer({
     // Keep the SH0 preview interactive and defer the heavy full higher-order SH
     // upload until the camera settles, so loading/panning stays snappy.
     await waitForViewIdle();
-    if (shouldCancel()) {
+    if (signal.aborted) {
       return renderer;
     }
 

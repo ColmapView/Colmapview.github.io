@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
 import { GAP } from '../../theme';
 import type { ImageId, Point2D, Reconstruction } from '../../types/colmap';
 import {
@@ -51,9 +52,10 @@ export function useImageDetailModalData({
     [image, reconstruction, imageDetailId]
   );
 
+  const paged = usePagedImageConnections(reconstruction, showMatchesInModal ? imageDetailId : null);
   const connectedImages = useMemo(
-    () => buildConnectedImages(reconstruction, imageDetailId, pendingDeletions),
-    [reconstruction, imageDetailId, pendingDeletions]
+    () => buildConnectedImages(reconstruction, imageDetailId, pendingDeletions, paged?.connections),
+    [reconstruction, imageDetailId, pendingDeletions, paged?.connections]
   );
 
   const currentMatchCount = useMemo(
@@ -86,7 +88,8 @@ export function useImageDetailModalData({
     effectiveMatchedPoints2D,
   ]);
 
-  const isMatchViewMode = Boolean(trustedMatches && showMatchesInModal && matchedImageId !== null && matchedImage && matchedCamera);
+  const isMatchViewMode = Boolean(trustedMatches && showMatchesInModal && matchedImageId !== null
+    && matchedImage && matchedCamera && (!paged || currentMatchCount > 0));
   const matchViewGap = GAP.matchView;
 
   const singleImageLayout = useMemo(
@@ -107,6 +110,7 @@ export function useImageDetailModalData({
   return {
     camera,
     connectedImages,
+    loadingConnections: paged?.loading ?? false,
     currentMatchCount,
     effectivePoints2D,
     image,

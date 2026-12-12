@@ -1,10 +1,15 @@
-import { Blob as NodeBlob } from 'node:buffer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { strFromU8, unzipSync } from 'fflate';
 import { useDeletionStore, useReconstructionStore } from '../../store';
-import { buildReconstruction } from '../../test/builders';
+import { buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
+import { stubStreamStorage } from '../../test/streamStorage';
+import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
+import { readSceneFile } from '../../utils/sceneFiles';
+import { clearActiveSplatFile } from '../../utils/splatFileSourcePolicy';
 import { assertPublicationInputCurrent, capturePublicationInput } from '../datasetPublishing/publicationSnapshot';
 import { GoogleDrivePublishError } from './upload';
-import { drivePublication } from './publicationRuntime';
+import { drivePublication, publishCurrentDatasetToDrive } from './publicationRuntime';
 
 const client = vi.hoisted(() => {
   const files = new Map<string, Record<string, unknown>>();
@@ -38,6 +43,39 @@ describe('Drive publication receipt', () => {
     useDeletionStore.setState({ pendingDeletions: new Set() });
     useReconstructionStore.setState({ ...useReconstructionStore.getInitialState(),
       reconstruction: buildReconstruction(), sourceType: 'url', sourceUrl: 'https://example.test/fixture/' }, true);
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+  it('retains the captured tile across a failed preparation, then holds only the retryable ZIP', async () => {
+    vi.stubGlobal('File', NodeFile);
+    vi.stubEnv('VITE_HUB_BASE_URL', '');
+    const { files, held } = stubStreamStorage(0);
+    const tile = await readSceneFile(new Response('captured bytes'), 'tile.ply');
+    const loadedFiles = buildLoadedFiles({ splatFile: tile, splatFileSources: [
+      { id: 'tile', path: tile.name, file: tile, url: 'https://source.example/tile.ply' },
+    ] });
+    useReconstructionStore.setState({ loadedFiles, imageUrlBase: 'https://source.example/images/', maskUrlBase: null,
+      reconstruction: buildReconstruction({ images: [buildImage({ name: 'photo.jpg' })], points3D: [buildPoint3D()] }) });
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 })).mockResolvedValueOnce(new Response('photo'));
+    vi.stubGlobal('fetch', fetch);
+    const attempt = publishCurrentDatasetToDrive('scene', false);
+    useReconstructionStore.setState({ loadedFiles: clearActiveSplatFile(loadedFiles) });
+    await attempt;
+    expect(drivePublication.getSnapshot()).toMatchObject({ phase: 'failed', canRetry: true, error: expect.stringContaining('photo.jpg') });
+    await cleanupArchiveTemporaryFiles();
+    expect(files.size).toBe(1);
+    expect(await [...files.values()][0].text()).toBe('captured bytes');
+    client.hooks.beforeChunk = () => { throw new GoogleDrivePublishError('Interrupted transfer'); };
+    await drivePublication.retry();
+    expect(drivePublication.getSnapshot()).toMatchObject({ phase: 'failed', canRetry: true, error: 'Interrupted transfer' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(files.size).toBe(1);
+    const entries = unzipSync(new Uint8Array(await [...files.values()][0].arrayBuffer()));
+    expect(strFromU8(entries['splats/tile.ply'])).toBe('captured bytes');
+    drivePublication.reset();
+    await vi.waitFor(() => expect(held.size).toBe(0));
+    expect(files.size).toBe(0);
   });
 
   it('clears a finished Drive receipt when another dataset loads', async () => {

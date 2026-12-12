@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { File as NativeFile } from 'node:buffer';
+import { readSceneFile } from './sceneFiles';
 import {
   detectCloudProvider,
   isPreSignedUrl,
@@ -7,10 +9,7 @@ import {
   isManifestUrl,
   getCorsInstructions,
   fetchRemoteSplatFile,
-  fetchRemoteSplatBytes,
-  toArrayBuffer,
   getFilenameFromUrl,
-  readResponseToBlob,
 } from './urlUtils';
 
 describe('large response Blob storage', () => {
@@ -19,7 +18,7 @@ describe('large response Blob storage', () => {
     const body = new ReadableStream<Uint8Array>({ start(controller) {
       controller.enqueue(new Uint8Array([1, 2, 3])); controller.enqueue(new Uint8Array([4])); controller.close();
     } });
-    const blob = await readResponseToBlob(new Response(body, { headers: { 'content-length': String(1024 ** 3) } }), progress);
+    const blob = await readSceneFile(new Response(body, { headers: { 'content-length': String(96 * 1024 ** 2) } }), 'points3D.bin', { onProgress: progress });
     const bytes = typeof blob.arrayBuffer === 'function' ? await blob.arrayBuffer() : await new Promise<ArrayBuffer>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result as ArrayBuffer);
@@ -27,14 +26,14 @@ describe('large response Blob storage', () => {
       reader.readAsArrayBuffer(blob);
     });
     expect([...new Uint8Array(bytes)]).toEqual([1, 2, 3, 4]);
-    expect(progress.mock.calls).toEqual([[0, 1024 ** 3], [3, 1024 ** 3], [4, 1024 ** 3]]);
+    expect(progress.mock.calls).toEqual([[0, 96 * 1024 ** 2], [3, 96 * 1024 ** 2], [4, 96 * 1024 ** 2]]);
   });
 
   it('cancels a large source stream if a progress consumer fails', async () => {
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({ pull(controller) { controller.enqueue(new Uint8Array([1])); }, cancel });
-    await expect(readResponseToBlob(new Response(body, { headers: { 'content-length': String(1024 ** 3) } }), loaded => {
-      if (loaded) throw new Error('progress failed');
+    await expect(readSceneFile(new Response(body, { headers: { 'content-length': String(96 * 1024 ** 2) } }), 'points3D.bin', {
+      onProgress(loaded) { if (loaded) throw new Error('progress failed'); },
     })).rejects.toThrow('progress failed');
     expect(cancel).toHaveBeenCalledOnce();
   });
@@ -421,26 +420,20 @@ describe('fetchRemoteSplatFile', () => {
     expect(loaded).toEqual([...loaded].sort((a, b) => a - b));
   });
 
-  it('preserves byte boundaries across multiple browser-backed Blob batches', async () => {
+  it('preserves byte boundaries when the source exceeds the small-file buffer', async () => {
+    vi.stubGlobal('File', NativeFile);
     const first = new Uint8Array(9 * 1024 * 1024).fill(17), second = new Uint8Array(first.length).fill(29);
     vi.stubGlobal('fetch', vi.fn(async () => streamingResponse([first, second, new Uint8Array([41])], first.length * 2 + 1)));
     const file = await fetchRemoteSplatFile('https://host/large.ply', () => {});
-    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader(); reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = () => reject(reader.error); reader.readAsArrayBuffer(file);
-    });
-    const data = new Uint8Array(bytes);
-    expect(data.length).toBe(first.length * 2 + 1);
-    expect([data[0], data[first.length - 1], data[first.length], data.at(-2), data.at(-1)]).toEqual([17, 17, 29, 29, 41]);
+    expect(file.size).toBe(first.length * 2 + 1);
+    expect(Array.from(new Uint8Array(await file.slice(first.length - 1, first.length + 1).arrayBuffer()))).toEqual([17, 29]);
+    expect(Array.from(new Uint8Array(await file.slice(-2).arrayBuffer()))).toEqual([29, 41]);
   });
 
-  it('falls back to blob() (no streaming) when no progress callback is given', async () => {
-    // jsdom's Response.blob() is not byte-faithful, so assert the branch returns a
-    // correctly-named File rather than an env-dependent size. The byte-accurate
-    // path is covered by the streaming test above.
+  it('streams the original file even when no progress callback is given', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('ten-bytes!', { status: 200 })));
     const file = await fetchRemoteSplatFile('https://host/dir/scene.ply');
-    expect(file).toBeInstanceOf(File);
+    expect(file.size).toBe(10);
     expect(file.name).toBe('scene.ply');
   });
 
@@ -477,10 +470,7 @@ describe('fetchRemoteSplatFile', () => {
   });
 });
 
-describe.each([
-  ['file', fetchRemoteSplatFile],
-  ['bytes', fetchRemoteSplatBytes],
-] as const)('remote splat %s stream cleanup', (_name, download) => {
+describe('remote splat stream cleanup', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('cancels the response stream when the caller aborts mid-download', async () => {
@@ -495,7 +485,7 @@ describe.each([
       cancel,
     }))));
 
-    await expect(download('https://x/tile.ply', (loaded) => {
+    await expect(fetchRemoteSplatFile('https://x/tile.ply', (loaded) => {
       if (loaded > 0) abort.abort();
     }, abort.signal)).rejects.toMatchObject({ name: 'AbortError' });
 
@@ -506,85 +496,11 @@ describe.each([
     const cancel = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ cancel }))));
 
-    await expect(download('https://x/tile.ply', () => {
+    await expect(fetchRemoteSplatFile('https://x/tile.ply', () => {
       throw new Error('progress failed');
     })).rejects.toThrow('progress failed');
 
     expect(cancel).toHaveBeenCalledOnce();
-  });
-});
-
-describe('fetchRemoteSplatBytes', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  function streamOf(chunks: Uint8Array[], headers: Record<string, string> = {}) {
-    return new Response(new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (const chunk of chunks) controller.enqueue(chunk);
-          controller.close();
-        },
-      }), { status: 200, headers });
-  }
-
-  it('downloads into a single pre-allocated buffer when Content-Length is known', async () => {
-    const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])];
-    vi.stubGlobal('fetch', vi.fn(async () => streamOf(chunks, { 'content-length': '5' })));
-    const progress: Array<[number, number]> = [];
-
-    const result = await fetchRemoteSplatBytes('https://x/splats/scene.spz', (l, t) => progress.push([l, t]));
-
-    expect(Array.from(result.bytes)).toEqual([1, 2, 3, 4, 5]);
-    expect(result.name).toBe('scene.spz');
-    expect(progress.at(-1)).toEqual([5, 5]);
-  });
-
-  it('consolidates once when Content-Length is missing', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => streamOf([new Uint8Array([9, 8])], {})));
-    const result = await fetchRemoteSplatBytes('https://x/a.ply');
-    expect(Array.from(result.bytes)).toEqual([9, 8]);
-  });
-
-  it('survives a lying Content-Length that undercounts', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => streamOf([new Uint8Array([1, 2]), new Uint8Array([3, 4, 5])], { 'content-length': '3' })));
-    const result = await fetchRemoteSplatBytes('https://x/a.ply');
-    expect(Array.from(result.bytes)).toEqual([1, 2, 3, 4, 5]);
-  });
-
-  it('throws the standard message on a non-OK response', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
-    await expect(fetchRemoteSplatBytes('https://x/a.ply')).rejects.toThrow('Failed to fetch splat (404)');
-  });
-});
-
-describe('toArrayBuffer', () => {
-  it('returns the backing buffer without copying when the view spans it exactly', () => {
-    const bytes = new Uint8Array([1, 2, 3, 4]);
-    expect(toArrayBuffer(bytes)).toBe(bytes.buffer);
-  });
-
-  it('copies a trimmed view so a Content-Length over-report cannot leak trailing garbage', () => {
-    // Simulates fetchRemoteSplatBytes' underrun result: a 3-byte subarray over a
-    // 6-byte pre-allocation whose tail was never filled.
-    const backing = new Uint8Array([7, 8, 9, 0, 0, 0]);
-    const view = backing.subarray(0, 3);
-
-    const buffer = toArrayBuffer(view);
-
-    expect(buffer).not.toBe(backing.buffer);
-    expect(buffer.byteLength).toBe(3);
-    expect(Array.from(new Uint8Array(buffer))).toEqual([7, 8, 9]);
-  });
-
-  it('copies an offset view', () => {
-    const backing = new Uint8Array([1, 2, 3, 4, 5]);
-    const view = backing.subarray(2);
-
-    const buffer = toArrayBuffer(view);
-
-    expect(buffer.byteLength).toBe(3);
-    expect(Array.from(new Uint8Array(buffer))).toEqual([3, 4, 5]);
   });
 });
 

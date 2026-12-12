@@ -1,5 +1,5 @@
 import { create, type StoreApi } from 'zustand';
-import type { Reconstruction, LoadedFiles, SplatFileSource } from '../types/colmap';
+import type { Reconstruction, LoadedFiles } from '../types/colmap';
 import type { ReconstructionSource } from '../wasm/reconstructionService';
 import { isReconstructionSnapshot } from '../wasm/reconstructionService';
 import { cancelPendingReconstructionLoad, hasReconstructionSceneCommitted, isReconstructionLoadPending } from '../wasm/reconstructionLoadLifecycle';
@@ -13,15 +13,17 @@ import {
   POINT_CLOUD_DEFAULT_OPACITY,
 } from './stores/pointCloudStore';
 import { useSplatBackendStore } from './stores/splatBackendStore';
+import { useImageMetricsStore } from './stores/imageMetricsStore';
+import { shouldPageSplat } from '../splat/pagedSplat';
 import { useTransformStore } from './stores/transformStore';
 import { useDeletionStore } from './stores/deletionStore';
 import { useCameraStore } from './stores/cameraStore';
 import { getAutoCameraScale } from '../utils/cameraAutoScale';
+import { getModelPointCount } from '../utils/modelPointCount';
 import { getImageWorldPosition } from '../utils/colmapTransforms';
 import { getDefaultBackgroundColorForSplatLoad } from './splatBackgroundPolicy';
 import {
   applyActiveSplatFile,
-  applyActiveSplatPlaceholder,
   clearActiveSplatFile,
   findSplatSourceById,
   getActiveSplatSourceId,
@@ -30,11 +32,11 @@ import {
   mergeRemoteSplatCatalog as mergeRemoteSplatCatalogIntoLoadedFiles,
 } from '../utils/splatFileSourcePolicy';
 import { isSplatColorMode } from './types';
-import { getSplatRendererRequirement, supportsWebGpuRenderer } from '../utils/splatFilePolicy';
-import { fetchRemoteSplatBytes, fetchRemoteSplatFile, toArrayBuffer } from '../utils/urlUtils';
-import { getSplatDownloadProgress, getSplatPhaseProgress, isSplatLoadingProgressForFile } from '../utils/splatLoadingProgressPolicy';
-import { canUseByteLessSplatLoader, TOUCH_SPLAT_BYTELESS_RETENTION_MIN_BYTES } from '../splat/loadingPolicy';
-import { detectTouchDevice } from '../hooks/useIsTouchDevice';
+import { getSplatRendererRequirement } from '../utils/splatFilePolicy';
+import { fetchRemoteSplatFile } from '../utils/urlUtils';
+import { releaseUninstalledSceneFile, syncSceneFiles } from '../utils/sceneFiles';
+import { classifyPagedSplat } from '../splat/pagedSplat';
+import { getSplatDownloadProgress, isSplatLoadingProgressForFile } from '../utils/splatLoadingProgressPolicy';
 import { dismissDatasetTimeoutWarnings } from '../hooks/datasetTimeoutWarnings';
 import { updateObservationIntegrityNotification } from './observationIntegrityNotification';
 import { clearHubViewerLaunch, readHubViewerUrl } from '../utils/hubViewerLaunch';
@@ -166,31 +168,6 @@ function applySplatActivationVisuals(): void {
     uiStore.setBackgroundColor(nextBackgroundColor);
   }
   applySplatPointDisplayDefaults();
-}
-
-/**
- * Byte-less gate for a lazily-selected remote splat: touch hardware, above the
- * retention budget, AND a backend context where the seeded WebGPU decode cache
- * will actually serve the render. The Spark fallback streams `splatFile` bytes
- * directly and would render a byte-less placeholder as empty, so Spark-bound
- * devices (and desktop, and small tiles) keep the byte-retaining path.
- */
-function shouldActivateSplatSourceByteLess(source: SplatFileSource): boolean {
-  // Byte-less activation seeds the WebGPU decode cache; formats only Spark reads keep their bytes.
-  if (!supportsWebGpuRenderer(source.path)) {
-    return false;
-  }
-  const isTouchDevice = detectTouchDevice();
-  if (!isTouchDevice || (source.size ?? 0) <= TOUCH_SPLAT_BYTELESS_RETENTION_MIN_BYTES) {
-    return false;
-  }
-  const { requestedBackend, availability } = useSplatBackendStore.getState();
-  return canUseByteLessSplatLoader({
-    isTouchDevice,
-    requestedBackend,
-    webGpuAvailability: availability.webGpu,
-    sparkBackendAvailable: availability.spark,
-  });
 }
 
 /** Source type for loaded reconstruction */
@@ -601,69 +578,19 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       set({ urlProgress: getSplatDownloadProgress(splatName, loaded, total) });
     };
     try {
-      if (shouldActivateSplatSourceByteLess(source)) {
-        // Oversized tile on WebGPU-capable touch hardware: keep ONE copy of the
-        // bytes (download buffer -> decoder), seed the decode cache under a
-        // zero-byte placeholder File, and leave the source file-less so it
-        // stays re-fetchable. This avoids the blob+buffer coexistence that
-        // caps phones around ~300 MB tiles.
-        const { bytes, name } = await fetchRemoteSplatBytes(source.url, onDownloadProgress, signal);
-        if (signal.aborted) {
-          return;
-        }
-        const {
-          getGaussianCloudFormatForFile,
-          loadGaussianCloudFromBytes,
-          seedGaussianCloudLoad,
-        } = await import('../splat/gaussianCloudLoader');
-        // Re-check after the dynamic import's await (mirrors the post-fetch and
-        // post-decode latest-wins checks): a selection made while the import was
-        // resolving supersedes this one, and starting its worker decode anyway
-        // would run two 100-416MB decodes at once — the transient double memory
-        // this byte-less path exists to avoid on constrained phones. A decode
-        // already begun can't be cancelled; the goal is to not START the loser's.
-        if (signal.aborted) {
-          return;
-        }
-        // FRESH placeholder per attempt: a rejected seeded promise never
-        // self-evicts from the decode cache, so a reused placeholder would stay
-        // poisoned across retries; a fresh one leaves a failed attempt's seed
-        // unreachable (WeakMap-collected).
-        const placeholder = new File([], name);
-        const format = getGaussianCloudFormatForFile(placeholder);
-        const seeded = loadGaussianCloudFromBytes(toArrayBuffer(bytes), format, {})
-          // The bytes entry carries a synthetic empty file; rewrite it to the
-          // placeholder so the cached result matches its cache key.
-          .then((loaded) => ({ ...loaded, file: placeholder }));
-        // Seed BEFORE activation so the renderer's first
-        // loadGaussianCloudFromFile(placeholder) is a guaranteed cache hit.
-        seedGaussianCloudLoad(placeholder, seeded);
-        // Advance the overlay to the decode phase before the multi-second worker
-        // decode: unlike the byte-retaining path there is no renderer-side file
-        // read left to drive progress, so without this the overlay would sit on
-        // the last download frame for the whole phone decode.
-        set({ urlProgress: getSplatPhaseProgress(placeholder, 'decodingFile') });
-        await seeded;
-        if (signal.aborted) {
-          return;
-        }
-        const latest = get().loadedFiles ?? loadedFiles;
-        // Download and decode are done; no renderer-side file read remains to clear the indicator.
-        showSplat(set, latest, applyActiveSplatPlaceholder(latest, source.id, placeholder), source.id,
-          { urlLoading: false, urlProgress: null });
-        return;
-      }
+      // Keep the original file for paging, renderer changes, reload and export.
       const file = await fetchRemoteSplatFile(source.url, onDownloadProgress, signal);
-      // A newer selection won the race: drop this stale result and leave the
-      // winner's state untouched.
-      if (signal.aborted) {
-        return;
+      try {
+        signal.throwIfAborted();
+        await classifyPagedSplat(file, signal);
+        signal.throwIfAborted();
+        const latest = get().loadedFiles ?? loadedFiles;
+        showSplat(set, latest, applyActiveSplatFile(latest, source.id, file), source.id);
+      } finally {
+        await releaseUninstalledSceneFile(file);
       }
-      const latest = get().loadedFiles ?? loadedFiles;
-      showSplat(set, latest, applyActiveSplatFile(latest, source.id, file), source.id);
     } catch (err) {
-      // Fetch and byte-less decode failures land here alike; a superseded
-      // attempt's failure must not clobber the winner's state.
+      // A superseded attempt's failure must not clobber the winner's state.
       if (signal.aborted) {
         return;
       }
@@ -789,18 +716,21 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
   },
 }));
 
+useReconstructionStore.subscribe(syncSceneFiles);
+
 // Backend resolution is per active splat: a format only Spark decodes (SOG) must
 // resolve to Spark the moment it becomes active, without waiting on React effects.
 useReconstructionStore.subscribe((state, previous) => {
   const splatFile = state.loadedFiles?.splatFile;
   if (splatFile === previous.loadedFiles?.splatFile) return;
-  useSplatBackendStore.getState().setActiveSplatRenderer(getSplatRendererRequirement(splatFile?.name));
+  const paged = !!splatFile && shouldPageSplat(splatFile);
+  useSplatBackendStore.getState().setActiveSplatRenderer(getSplatRendererRequirement(splatFile?.name), paged);
+  if (paged) useImageMetricsStore.getState().clearSplatPsnr();
 });
 
 export const selectPointCount = (state: ReconstructionState) => {
-  // Prefer WASM point count (always accurate), fall back to JS Map
   if (state.wasmReconstruction?.hasPoints()) {
-    return state.wasmReconstruction.pointCount;
+    return getModelPointCount(state.wasmReconstruction);
   }
   return state.reconstruction?.points3D?.size ?? 0;
 };

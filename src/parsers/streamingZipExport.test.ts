@@ -1,11 +1,20 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { unzipSync } from 'fflate';
+import { BlobReader, ZipReader } from '@zip.js/zip.js/lib/zip-core-native.js';
 import { downloadStreamingZip, saveStreamingZip, writeStreamingZip } from './streamingZipExport';
+import { exportReconstructionSnapshot } from './reconstructionSnapshotExport';
+import { disposeExport } from './exportStorage';
+import { downloadMasksZip } from './maskZipExport';
+import { exportReconstructionZipFromWriters } from './reconstructionZipExport';
+import { createVideoFrameFile } from '../dataset/video/videoFrameFile';
+import { convertToJpeg } from '../utils/convertToJpeg';
+import type { ReconstructionSnapshot } from '../wasm/reconstructionService';
 import { downloadBlob } from '../utils/download';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 
 vi.mock('../utils/download', () => ({downloadBlob: vi.fn()}));
+vi.mock('../utils/convertToJpeg', () => ({ convertToJpeg: vi.fn() }));
 beforeEach(() => { vi.stubGlobal('Blob', NodeBlob); vi.stubGlobal('File', NodeFile); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
@@ -133,6 +142,94 @@ describe('direct ZIP saves', () => {
 });
 
 describe('streaming ZIP exports', () => {
+  it('sends a paged model download through the disk sink without reading the original file in full', async () => {
+    const { writable } = storage();
+    const block = new Uint8Array(1024 * 1024);
+    block[0] = 17;
+    block[block.length - 1] = 233;
+    const file = new File([block, block], 'points3D.bin');
+    vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('Whole source read'));
+    const snapshot = { export: async () => ({
+      'cameras.bin': new Uint8Array([9]), 'images.bin': new Blob(['poses']), 'points3D.bin': file,
+      'rigs.bin': new Uint8Array([11]), 'frames.bin': new Uint8Array([12]),
+    }) } as unknown as ReconstructionSnapshot;
+    await exportReconstructionSnapshot(snapshot, 'zip');
+    expect(writable.close).toHaveBeenCalledOnce();
+    const [zip, name] = vi.mocked(downloadBlob).mock.calls[0];
+    expect(name).toBe('reconstruction.zip');
+    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    expect(Object.keys(files)).toEqual(['sparse/0/cameras.bin', 'sparse/0/images.bin', 'sparse/0/points3D.bin', 'sparse/0/rigs.bin', 'sparse/0/frames.bin']);
+    const points = files['sparse/0/points3D.bin'];
+    expect(points.byteLength).toBe(file.size);
+    expect([points[0], points[block.length - 1], points[block.length], points[points.length - 1]]).toEqual([17, 233, 17, 233]);
+    expect(new TextDecoder().decode(files['sparse/0/images.bin'])).toBe('poses');
+  });
+
+  it('refuses a known oversized mask ZIP before reading past the fallback ceiling', async () => {
+    vi.stubGlobal('navigator', {});
+    const huge = new File([], 'large.png');
+    Object.defineProperty(huge, 'size', { value: 3 * 1024 ** 3 });
+    const read = vi.spyOn(huge, 'arrayBuffer');
+    const fetch = vi.fn().mockResolvedValueOnce(new File(['first'], 'one.png')).mockResolvedValueOnce(huge);
+    await expect(downloadMasksZip(['first.jpg', 'large.jpg', 'last.jpg'], fetch)).rejects.toThrow('Large exports require writable browser storage');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(read).not.toHaveBeenCalled();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('streams an encoded frame of unknown output size (disk available: %s)', async available => {
+    if (available) storage();
+    else vi.stubGlobal('navigator', {});
+    const frame = createVideoFrameFile(new Blob(['pixels']), 'frame.jpg');
+    const encoded = new Blob(['encoded JPEG'], { type: 'image/jpeg' });
+    vi.mocked(convertToJpeg).mockResolvedValueOnce(encoded);
+    const zip = await exportReconstructionZipFromWriters({
+      writeCameras: () => new Uint8Array([1]), writeImages: () => new Uint8Array([2]), writePoints3D: () => new Uint8Array([3]),
+    }, { format: 'binary', includeImages: true }, new Map([['frame.jpg', frame]]));
+    const entries = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    expect(new TextDecoder().decode(entries['images/frame.jpg'])).toBe('encoded JPEG');
+    expect(await frame.text()).toBe('pixels');
+    await disposeExport(zip);
+  });
+
+  it('spools masks across the buffer boundary without refetching or losing the prefix and tail', async () => {
+    const { handle } = storage();
+    const block = new Blob([new Uint8Array(1024 * 1024)]);
+    const large = new File(Array<Blob>(32).fill(block), 'large.png');
+    const whole = vi.spyOn(large, 'arrayBuffer').mockRejectedValue(new Error('whole file read'));
+    const fetch = vi.fn().mockResolvedValueOnce(new File(['one'], 'first.png')).mockResolvedValueOnce(large)
+      .mockResolvedValueOnce(new File(['three'], 'last.png'));
+    const summary = await downloadMasksZip(['first.jpg', 'large.jpg', 'last.jpg'], fetch);
+    expect(summary).toEqual({ total: 3, exported: 3, failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(whole).not.toHaveBeenCalled();
+    const zip = new ZipReader(new BlobReader(await handle.getFile.mock.results[0].value));
+    try {
+      expect((await zip.getEntries()).map(entry => [entry.filename, entry.uncompressedSize])).toEqual([
+        ['masks/first.jpg.png', 3], ['masks/large.jpg.png', large.size], ['masks/last.jpg.png', 5],
+      ]);
+    } finally { await zip.close(); }
+  });
+
+  it('unlinks a completed ZIP if browser activation throws', async () => {
+    const { directory } = storage();
+    vi.mocked(downloadBlob).mockImplementationOnce(() => { throw new Error('Download unavailable'); });
+    await expect(downloadStreamingZip('scene.zip', new AbortController().signal, async add => {
+      await add('images.txt', new Blob(['poses']));
+    })).rejects.toThrow('Download unavailable');
+    expect(directory.removeEntry).toHaveBeenCalledOnce();
+  });
+
+  it('discards a truncated disk file instead of activating the download', async () => {
+    const { handle, directory } = storage();
+    handle.getFile.mockResolvedValueOnce(new File(['partial'], 'truncated.zip'));
+    await expect(downloadStreamingZip('scene.zip', new AbortController().signal, async add => {
+      await add('cameras.txt', new Blob(['expected cameras']));
+    })).rejects.toThrow('incomplete export');
+    expect(directory.removeEntry).toHaveBeenCalledOnce();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
   it('finishes a readable archive before downloading its disk-backed file', async () => {
     const {handle, writable, directory} = storage();
     const result = await downloadStreamingZip('scene.zip', new AbortController().signal, async add => {

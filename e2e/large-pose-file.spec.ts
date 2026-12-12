@@ -33,13 +33,16 @@ test('a real worker indexes a pose file beyond 2 GiB and reads late original obs
       const snapshot = await service.load();
       const selected = await snapshot.observations([9]);
       return { mode: service.mode, parser: snapshot.data.diagnostics.parser, bytes: imagesFile.size,
+        paged: snapshot.paged, totalPoints: snapshot.reconstruction.globalStats.totalPoints,
         retained: snapshot.data.diagnostics.retainedImageBufferBytes, count: snapshot.pointCount,
         images: [...snapshot.reconstruction.images.values()].map(image => [image.imageId, image.numPoints2D]),
         late: selected.get(9).map((value: { xy: number[]; point3DId: bigint }) => ({ xy: value.xy, id: String(value.point3DId) })) };
     } finally { service.dispose(); }
   });
   expect(result.mode).toBe('worker');
-  expect(result.parser).toBe('wasm');
+  expect(result.parser).toBe('paged');
+  expect(result.paged).toBe(true);
+  expect(result.totalPoints).toBe(1);
   expect(result.bytes).toBeGreaterThan(2 ** 31);
   expect(result.retained).toBeLessThan(1024);
   expect(result.count).toBe(1);

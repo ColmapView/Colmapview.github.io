@@ -76,7 +76,8 @@ function createLazyPointCacheResource(): LazyPointCacheResource {
         snapshot = { wasmReconstruction: null, points: EMPTY_LAZY_POINTS, loadOrder: EMPTY_LAZY_LOAD_ORDER };
         emit();
       }
-      if (!wasmReconstruction) return;
+      // Paged images stream straight to the visible canvas, never into the whole-image cache.
+      if (!wasmReconstruction || (isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged)) return;
 
       const cacheBelongsToCurrentWasm = snapshot.wasmReconstruction === wasmReconstruction;
       const lazyPoints2D = cacheBelongsToCurrentWasm ? snapshot.points : EMPTY_LAZY_POINTS;

@@ -2,7 +2,8 @@ export const ARCHIVE_STORAGE_DIRECTORY = 'colmapview-archive-cache';
 const temporaryLeases = new Map<string, { release(): void; done: Promise<unknown> }>();
 const lockName = (name: string) => `${ARCHIVE_STORAGE_DIRECTORY}:${name}`;
 
-async function acquireTemporaryLease(name: string, signal: AbortSignal): Promise<void> {
+export async function acquireTemporaryLease(name: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   if (typeof navigator.locks?.request !== 'function') return;
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const { promise: ready, resolve: acquired, reject } = Promise.withResolvers<void>();
@@ -24,7 +25,7 @@ export async function cleanupArchiveTemporaryFiles(): Promise<void> {
   const directory = await archiveStorageDirectory() as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
   if (typeof directory.keys !== 'function') return;
   for await (const name of directory.keys()) {
-    if (!/^(archive|download|export)-[\da-f-]+$/i.test(name)) continue;
+    if (!/^(archive|download|export|spatial|model|splat)-[\da-f-]+$/i.test(name)) continue;
     await navigator.locks.request(lockName(name), { ifAvailable: true }, async lock => {
       if (!lock) return;
       if (name.startsWith('export-')) {
@@ -83,7 +84,7 @@ export async function removeArchiveTemporaryFile(name: string): Promise<void> {
 
 /** Disk-backed streaming keeps large compressed/remote archives out of JS/WASM buffers. */
 export async function storeArchiveStream(stream: ReadableStream<Uint8Array>, name: string,
-  signal: AbortSignal, onChunk?: (bytes: number) => void): Promise<File> {
+  signal: AbortSignal, onChunk?: (bytes: number) => void, onReady?: () => void): Promise<File> {
   const reader = stream.getReader();
   const cancel = () => { void reader.cancel(signal.reason).catch(() => {}); };
   signal.addEventListener('abort', cancel, { once: true });
@@ -98,6 +99,9 @@ export async function storeArchiveStream(stream: ReadableStream<Uint8Array>, nam
     const handle = await directory.getFileHandle(name, { create: true });
     writable = await handle.createWritable();
     setupComplete = true;
+    signal.throwIfAborted();
+    // Start non-replayable producers only after opening the disk sink succeeds.
+    onReady?.();
     for (;;) {
       signal.throwIfAborted();
       const { done, value } = await reader.read();
@@ -109,6 +113,7 @@ export async function storeArchiveStream(stream: ReadableStream<Uint8Array>, nam
     signal.throwIfAborted();
     await writable.close();
     const file = await handle.getFile();
+    signal.throwIfAborted();
     complete = true;
     return file;
   } catch (error) {

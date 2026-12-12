@@ -1,10 +1,14 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { useImageDetailModalData } from '../modals/useImageDetailModalData';
+import { unavailableObservationIntegrity } from '../../parsers/observationIntegrity';
+import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useImageGalleryViewModel } from './useImageGalleryViewModel';
 import {
   buildCamera,
   buildFile,
   buildImage,
+  buildImageStats,
   buildLoadedFiles,
   buildReconstruction,
 } from '../../test/builders';
@@ -50,6 +54,39 @@ afterEach(() => {
 });
 
 describe('useImageGalleryViewModel', () => {
+  it('shares exact on-demand matches with the modal, while excluding pending deletions from its choices', async () => {
+    const images = [7, 12, 23].map(imageId => buildImage({ imageId, name: `${imageId}.jpg`, numPoints2D: 20 }));
+    const reconstruction = buildReconstruction({
+      images, globalStats: { totalPoints: 100_000 },
+      imageStats: new Map(images.map(image => [image.imageId, buildImageStats({ covisibleCount: -1 })])),
+    });
+    reconstruction.observationIntegrity = { ...unavailableObservationIntegrity(''), status: 'valid' };
+    const source = buildPagedSnapshot(reconstruction);
+    const pending = Promise.withResolvers<Map<number, number>>();
+    const read = vi.spyOn(source, 'imageConnections').mockReturnValue(pending.promise);
+    useReconstructionStore.setState({ reconstruction, wasmReconstruction: source });
+    useCameraStore.setState({ selectedImageId: 7 });
+    useUIStore.setState({ showMatches: true, gallerySortField: 'covisibleCount' });
+    const gallery = renderHook(() => useImageGalleryViewModel());
+    const modal = renderHook(() => useImageDetailModalData({
+      reconstruction, imageDetailId: 7, showMatchesInModal: true, matchedImageId: 12,
+      pendingDeletions: new Set([23]), lazyPoints2D: new Map(),
+    }));
+    act(() => gallery.result.current.handleRightClick(12));
+    expect(useCameraStore.getState().selectedImageId).toBe(7);
+    expect(useCameraStore.getState().flyToImageId).toBeNull();
+    await act(async () => { pending.resolve(new Map([[12, 9], [23, 11]])); });
+    await waitFor(() => expect(gallery.result.current.matchedImageIds).toEqual(new Set([12, 23])));
+    expect(gallery.result.current.sortField).toBe('name');
+    expect(gallery.result.current.showCovisibleSort).toBe(false);
+    expect(modal.result.current.connectedImages).toEqual([{ imageId: 12, name: '12.jpg', matchCount: 9 }]);
+    expect(modal.result.current.currentMatchCount).toBe(9);
+    expect(modal.result.current.isMatchViewMode).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+    gallery.unmount();
+    modal.unmount();
+  });
+
   it('exposes known photo gaps from the loaded source before any photo is cached', () => {
     const camera = buildCamera();
     const state = useReconstructionStore.getState();

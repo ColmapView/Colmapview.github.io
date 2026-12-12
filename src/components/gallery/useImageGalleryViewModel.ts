@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { prioritizeFrustumTexture } from '../../hooks/useFrustumTexture';
+import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
 import { COLUMNS } from '../../theme';
 import { parseSafeIntegerString } from '../../utils/numberParsing';
 import { shouldHideChromeWithButtons } from '../layout/autoHideChromePolicy';
@@ -144,7 +145,16 @@ export function useImageGalleryViewModel() {
     && splatPsnrFrameReady
     && splatPsnrByImage.size > 0;
   const isSplatMetricSort = gallerySortField === 'splatPsnr' || gallerySortField === 'splatSsim';
-  const effectiveSortField = showSplatMetrics || !isSplatMetricSort ? gallerySortField : 'name';
+  const showCovisibleSort = useMemo(() => {
+    if (reconstruction && reconstruction.connectedImagesIndex.size < reconstruction.imageStats.size) {
+      for (const stats of reconstruction.imageStats.values()) {
+        if (stats.covisibleCount < 0) return false;
+      }
+    }
+    return true;
+  }, [reconstruction]);
+  const effectiveSortField = (!showSplatMetrics && isSplatMetricSort) || (!showCovisibleSort && gallerySortField === 'covisibleCount')
+    ? 'name' : gallerySortField;
 
   const setViewMode = useCallback((nextViewMode: ViewMode) => {
     setGalleryViewMode(nextViewMode);
@@ -165,9 +175,12 @@ export function useImageGalleryViewModel() {
     ));
   }, [setGalleryBorderColorMode, splatMetricVisualizationsAvailable]);
 
+  const pagedMatches = usePagedImageConnections(reconstruction, showMatches ? selectedImageId : null);
+  const connections = pagedMatches?.connections;
+  const loadingConnections = pagedMatches?.loading;
   const matchedImageIds = useMemo(
-    () => buildMatchedImageIds(reconstruction, selectedImageId, showMatches),
-    [reconstruction, selectedImageId, showMatches]
+    () => buildMatchedImageIds(reconstruction, selectedImageId, showMatches, connections),
+    [reconstruction, selectedImageId, showMatches, connections]
   );
 
   const handleClick = useCallback((imageId: number) => {
@@ -179,6 +192,9 @@ export function useImageGalleryViewModel() {
   }, [openImageDetail]);
 
   const handleRightClick = useCallback((imageId: number) => {
+    // A different target might be a comparison, not a flight. Keep the selection
+    // (and its scan) until that distinction is known.
+    if (loadingConnections && imageId !== selectedImageId) return;
     const action = getImageGalleryRightClickAction({
       imageId,
       selectedImageId,
@@ -232,6 +248,7 @@ export function useImageGalleryViewModel() {
     flyToState,
     selectedImageId,
     matchedImageIds,
+    loadingConnections,
     setShowMatchesInModal,
     setMatchedImageId,
     openImageDetail,
@@ -318,6 +335,7 @@ export function useImageGalleryViewModel() {
     setViewMode,
     hideImageOverlay,
     hideToolbar: false,
+    showCovisibleSort,
     showSplatMetricBorder,
     showSplatMetrics,
     showMatches,

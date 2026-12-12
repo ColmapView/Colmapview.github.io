@@ -40,13 +40,15 @@ describe('zip download', () => {
     })).rejects.toThrow('size limit');
     expect(pull).not.toHaveBeenCalled(); expect(cancel).toHaveBeenCalledOnce();
   });
-  it('retries in bounded memory after writer setup fails and cancels the unused response', async () => {
+  it('falls back on the original stream when writer setup fails without issuing a second request', async () => {
     const directory = { removeEntry: vi.fn(async () => {}), getFileHandle: async () => ({ createWritable: async () => { throw new DOMException('Writing denied', 'NotAllowedError'); } }) };
     vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) } });
-    const cancel = vi.fn(), body = new ReadableStream<Uint8Array>({ cancel });
-    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response(body)).mockResolvedValueOnce(createStreamedResponse([[1, 2, 3]]));
-    expect((await downloadZip('https://example.com/data.zip', vi.fn(), { fetchImpl })).size).toBe(3);
-    expect(fetchImpl).toHaveBeenCalledTimes(2); expect(cancel).toHaveBeenCalledOnce(); expect(body.locked).toBe(false);
+    const response = createStreamedResponse([[1, 2, 3]]);
+    const fetchImpl = vi.fn(async () => response);
+    const blob = await downloadZip('https://example.com/data.zip', vi.fn(), { fetchImpl });
+    expect(blob.size).toBe(3);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(response.body!.locked).toBe(false);
   });
   it('cancels the response and preserves cancellation during a storage capability probe', async () => {
     const controller = new AbortController(), cancel = vi.fn();

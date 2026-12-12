@@ -1,3 +1,6 @@
+import type { PointViewResult } from '../../paging/pointView';
+import { previewOrdinal } from '../../paging/previewOrdinal';
+import type { GlobalStats } from '../../types/colmap';
 import type { ColorMode } from '../../store/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import { sRGBToLinear, writeJetColor, writeTrackColor } from '../../utils/pointCloudColors';
@@ -37,6 +40,7 @@ export interface PointCloudRequest {
 
 export interface PointCloudGeometry {
   positions: Float32Array;
+  precisePositions?: Float64Array;
   point3DIds: BigUint64Array | null;
   order: Uint32Array | null | 'duplicates';
   sphere: { x: number; y: number; z: number; radius: number };
@@ -62,6 +66,7 @@ interface FilteredRows {
 
 function filterRows(
   columns: PointCloudColumns, filters: PointCloudFilterOptions, scratch?: Uint32Array | null,
+  previewTotal?: number,
 ): FilteredRows {
   const total = columns.positions.length / 3;
   if (!columns.fromMap && shouldUsePointCloudFastPath(filters)) {
@@ -75,11 +80,15 @@ function filterRows(
   let count = 0;
   let minError = Infinity, maxError = -Infinity;
   let minTrack = Infinity, maxTrack = -Infinity;
-  const stride = filters.thinning > 0 && Number.isInteger(filters.thinning) ? filters.thinning + 1 : 1;
+  // The preview samples original ordinals, so stepping by preview rank would
+  // incorrectly drop (or include) rows when thinning is enabled.
+  const sampled = previewTotal !== undefined && filters.thinning > 0;
+  const stride = !sampled && filters.thinning > 0 && Number.isInteger(filters.thinning) ? filters.thinning + 1 : 1;
   for (let row = 0; row < total; row += stride) {
     const track = trackLengths[row];
     const error = errors[row];
-    if (!shouldIncludePointByFilters(row, track, error, filters)) continue;
+    const ordinal = sampled ? previewOrdinal(row, previewTotal, total) : row;
+    if (!shouldIncludePointByFilters(ordinal, track, error, filters)) continue;
 
     if (!indices && row !== count) {
       const capacity = count + Math.ceil((total - row) / stride);
@@ -121,11 +130,12 @@ function sourceRow(indices: Uint32Array | null, i: number, step: number): number
 }
 
 function buildGeometry(
-  columns: PointCloudColumns, rows: FilteredRows, count: number, step: number,
+  columns: PointCloudColumns, rows: FilteredRows, count: number, step: number, preciseSource?: Float64Array,
 ): PointCloudGeometry {
   const source = columns.positions;
   const full = count * 3 === source.length;
   const positions = full ? source : new Float32Array(count * 3);
+  const precisePositions = full || !preciseSource ? preciseSource : new Float64Array(count * 3);
   const subsetIds = full ? null : new BigUint64Array(count);
   const point3DIds = subsetIds ?? columns.point3DIds;
 
@@ -142,6 +152,11 @@ function buildGeometry(
       positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = z;
       subsetIds[i] = getPoint3DIdForIndex(columns.point3DIds, row);
+      if (precisePositions && preciseSource) {
+        precisePositions[i * 3] = preciseSource[offset];
+        precisePositions[i * 3 + 1] = preciseSource[offset + 1];
+        precisePositions[i * 3 + 2] = preciseSource[offset + 2];
+      }
     }
     minX = Math.min(minX, x);
     minY = Math.min(minY, y);
@@ -158,11 +173,13 @@ function buildGeometry(
     const dx = positions[i] - x, dy = positions[i + 1] - y, dz = positions[i + 2] - z;
     radiusSquared = Math.max(radiusSquared, dx * dx + dy * dy + dz * dz);
   }
-  return {
+  const geometry: PointCloudGeometry = {
     positions, point3DIds,
     order: columns.point3DIds && point3DIds ? buildPointIdOrder(point3DIds) : null,
     sphere: { x, y, z, radius: Math.sqrt(radiusSquared) },
   };
+  if (precisePositions) geometry.precisePositions = precisePositions;
+  return geometry;
 }
 
 function colorRows(
@@ -227,16 +244,37 @@ function colorRows(
   return output;
 }
 
+function sceneColorRanges(stats: GlobalStats) {
+  return {
+    errorRange: normalizeEqualRange(Math.fround(stats.minError), Math.fround(stats.maxError)),
+    trackRange: normalizeEqualRange(stats.minTrackLength, stats.maxTrackLength),
+  };
+}
+
+/** Spatial queries already filtered, thinned and linearized the rows. Reuse
+ * the RGB buffer directly; recolors share the kernel's scene-stable scales. */
+export function colorPointPage(
+  page: Omit<PointViewResult, 'selectedIds'>, style: PointCloudStyle, stats: GlobalStats,
+  floor?: FilteredRows['floor'],
+): Float32Array {
+  if (!floor && style.colorMode !== 'error' && style.colorMode !== 'trackLength') return page.colors;
+  const rows = { indices: null, count: page.point3DIds.length, floor, ...sceneColorRanges(stats) };
+  return colorRows({ ...page, fromMap: false }, rows, rows.count, 1, style);
+}
+
 /** Cache only membership and normalization. Frame buffers can be transferred
  * immediately, except for explicit full-identity source positions and IDs. */
-export function createPointCloudKernel(columns: PointCloudColumns): PointCloudKernel {
+export function createPointCloudKernel(
+  columns: PointCloudColumns, preview?: { stats: GlobalStats; precisePositions?: Float64Array },
+): PointCloudKernel {
   let cached: { filters: PointCloudFilterOptions; rows: FilteredRows } | undefined;
   return {
     render({ filters, style, limit }: PointCloudRequest, geometry: boolean): PointCloudFrame {
       if (!cached || cached.filters.minTrackLength !== filters.minTrackLength
         || cached.filters.maxReprojectionError !== filters.maxReprojectionError
         || cached.filters.thinning !== filters.thinning) {
-        const rows = filterRows(columns, filters, cached?.rows.indices);
+        const rows = filterRows(columns, filters, cached?.rows.indices, preview?.stats.totalPoints);
+        if (preview) Object.assign(rows, sceneColorRanges(preview.stats));
         cached = { filters: { ...filters }, rows };
       }
       const { rows } = cached;
@@ -244,7 +282,7 @@ export function createPointCloudKernel(columns: PointCloudColumns): PointCloudKe
       // Sample evenly in filtered rank space, including both ends when possible.
       const step = count > 1 ? (rows.count - 1) / (count - 1) : 1;
       return {
-        geometry: geometry ? buildGeometry(columns, rows, count, step) : null,
+        geometry: geometry ? buildGeometry(columns, rows, count, step, preview?.precisePositions) : null,
         colors: colorRows(columns, rows, count, step, style),
       };
     },

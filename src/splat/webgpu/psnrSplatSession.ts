@@ -6,6 +6,8 @@ import {
 } from '../gaussianCloudLoader';
 import type { LoadedGaussianCloud } from '../gaussianCloud';
 import { cameraModelSupportsSplatMetric } from '../splatMetricCapability';
+import { shouldPageSplat } from '../pagedSplat';
+import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
 import {
   PSNR_METRIC_IMAGE_MISMATCH_MARKER,
   PsnrMetricImageDimensionMismatchError,
@@ -123,6 +125,7 @@ export async function createWebGpuSplatPsnrSession({
   sharedScene,
   deps = {},
 }: WebGpuSplatPsnrSessionOptions): Promise<WebGpuSplatPsnrSession> {
+  if (shouldPageSplat(splatFile)) throw new Error(PAGED_SPLAT_METRIC_REASON);
   const loadGaussianCloudFromFile = deps.loadGaussianCloudFromFile ?? defaultLoadGaussianCloudFromFile;
   const createSceneResourceManager = deps.createSceneResourceManager
     ?? (() => new GaussianSceneResourceManager());

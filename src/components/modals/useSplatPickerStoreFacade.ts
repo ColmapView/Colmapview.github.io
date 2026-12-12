@@ -1,21 +1,12 @@
-import { useReconstructionStore, useSplatBackendStore } from '../../store';
+import { useReconstructionStore } from '../../store';
 import { isDatasetSceneReplacementPending } from '../../store/reconstructionStore';
 import type { SplatFileSource } from '../../types/colmap';
-import type {
-  SplatBackendPreference,
-  WebGpuSplatBackendState,
-} from '../../utils/splatBackendPolicy';
 
 export interface SplatPickerStoreFacade {
   showSplatPicker: boolean;
   splatFileSources: readonly SplatFileSource[];
   /** A splat is on screen, for example one activated with `n` while the picker was open. */
   splatShowing: boolean;
-  /** Backend inputs for the byte-less loader gate (see canUseByteLessSplatLoader). */
-  requestedSplatBackend: SplatBackendPreference;
-  webGpuSplatAvailability: WebGpuSplatBackendState;
-  /** Whether the Spark renderer module is loaded; gates byte-less (auto mode picks Spark once loaded). */
-  sparkSplatAvailable: boolean;
   setShowSplatPicker: (show: boolean) => void;
   selectSplatSource: (sourceId: string) => void;
 }
@@ -30,9 +21,6 @@ export function useSplatPickerStoreFacade(): SplatPickerStoreFacade {
   const splatShowing = useReconstructionStore((state) => Boolean(state.loadedFiles?.splatFile));
   const setShowSplatPicker = useReconstructionStore((state) => state.setShowSplatPicker);
   const selectSplatSourceAction = useReconstructionStore((state) => state.selectSplatSource);
-  const requestedSplatBackend = useSplatBackendStore((state) => state.requestedBackend);
-  const webGpuSplatAvailability = useSplatBackendStore((state) => state.availability.webGpu);
-  const sparkSplatAvailable = useSplatBackendStore((state) => state.availability.spark);
 
   const selectSplatSource = (sourceId: string) => {
     if (isDatasetSceneReplacementPending()) return;
@@ -43,9 +31,6 @@ export function useSplatPickerStoreFacade(): SplatPickerStoreFacade {
     showSplatPicker,
     splatFileSources,
     splatShowing,
-    requestedSplatBackend,
-    webGpuSplatAvailability,
-    sparkSplatAvailable,
     setShowSplatPicker,
     selectSplatSource,
   };

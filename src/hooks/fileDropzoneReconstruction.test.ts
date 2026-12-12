@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildPagedSnapshot } from '../test/builders/pagedSnapshot';
 import {
   buildCamera,
   buildFile,
@@ -6,6 +7,7 @@ import {
   buildImage,
   buildImageStats,
   buildPoint3D,
+  buildReconstruction,
   buildRigData,
   buildWasmReconstructionWrapper,
 } from '../test/builders';
@@ -39,6 +41,18 @@ function createRigData(): RigData {
 }
 
 describe('file dropzone reconstruction builder', () => {
+  it('reports the entire paged scene in the load result, not the accessible render columns', async () => {
+    const reconstruction = buildReconstruction({ globalStats: { totalPoints: 9_000_000_000 } });
+    const source = buildPagedSnapshot(reconstruction);
+    const result = await buildColmapReconstruction({ parseResult: {
+      cameras: reconstruction.cameras, images: reconstruction.images, wasmWrapper: source,
+      usedWasmPath: false, reconstructionSnapshot: source,
+    } });
+    expect(result.pointCount).toBe(9_000_000_000);
+    expect(getColmapPointCount({ wasmWrapper: source })).toBe(9_000_000_000);
+    source.dispose();
+  });
+
   it('builds JS-parser reconstructions with a points3D map and optional rig data', async () => {
     const camera = buildCamera();
     const image = buildImage({ imageId: 7, cameraId: camera.cameraId });

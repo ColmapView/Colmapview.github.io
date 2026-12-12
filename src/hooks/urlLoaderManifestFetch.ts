@@ -1,6 +1,9 @@
 import { type ColmapManifest, type UrlLoadError, type UrlLoadErrorType, type UrlLoadProgress } from '../types/manifest';
 import { validateColmapManifest } from '../utils/manifestValidation';
-import { blobToFile, classifyFetchError, getFilenameFromUrl, readResponseToBlob, type DownloadProgressCallback } from '../utils/urlUtils';
+import { classifyFetchError, getFilenameFromUrl, type DownloadProgressCallback } from '../utils/urlUtils';
+import { readSceneFile, releaseUninstalledSceneFile } from '../utils/sceneFiles';
+import { anySignal } from '../utils/abortSignals';
+import { closeZipArchive } from '../utils/zipArchiveState';
 import { appLogger } from '../utils/logger';
 import { getManifestColmapFileEntries, joinManifestUrlPath } from './urlLoaderPolicy';
 import { isUrlLoadError } from './urlLoaderErrorHandling';
@@ -12,7 +15,7 @@ import { isOpenSfm, isOpenMvg } from '../dataset/importers/sfmFormats';
 import { isGaussianCameraJson } from '../dataset/importers/gaussianCameraJson';
 import { MAX_CAMERA_METADATA_BYTES } from '../dataset/importers/types';
 import { rememberNativeMediaSource } from '../dataset/nativeMedia';
-import { openManifestMediaArchives, rememberManifestMediaArchives } from './urlLoaderMediaArchives';
+import { getManifestMediaArchives, openManifestMediaArchives, rememberManifestMediaArchives } from './urlLoaderMediaArchives';
 import { getDiscoveredManifestMedia } from './urlLoaderColmapDiscovery';
 import { CameraDatasetManifestSchema, type CameraDatasetManifest } from '../types/cameraDatasetManifest';
 import { fetchManifestGeometry } from './urlLoaderGeometryArchives';
@@ -45,6 +48,7 @@ export interface FetchUrlManifestDeps {
 }
 
 export interface FetchManifestFileOptions {
+  signal?: AbortSignal;
   fetchImpl?: FetchUrl;
   onProgress?: DownloadProgressCallback;
 }
@@ -130,9 +134,11 @@ export async function fetchManifestFile(
 ): Promise<File> {
   const fetchImpl = options.fetchImpl ?? defaultFetchUrl;
   const fullUrl = joinManifestUrlPath(baseUrl, relativePath);
-  const response = await fetchImpl(fullUrl);
+  options.signal?.throwIfAborted();
+  const response = options.signal ? await fetchImpl(fullUrl, { signal: options.signal }) : await fetchImpl(fullUrl);
 
   if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     assertStorageReadAccess(response, fullUrl);
     const errorType: UrlLoadErrorType = response.status === 404 ? 'not_found' : 'network';
     const error: UrlLoadError = {
@@ -144,9 +150,7 @@ export async function fetchManifestFile(
     throw error;
   }
 
-  const blob = await readResponseToBlob(response, options.onProgress);
-  const filename = getFilenameFromUrl(fullUrl);
-  return blobToFile(blob, filename);
+  return readSceneFile(response, getFilenameFromUrl(fullUrl), options);
 }
 
 export async function fetchManifestColmapFiles(
@@ -154,9 +158,38 @@ export async function fetchManifestColmapFiles(
   deps: FetchManifestColmapFilesDeps
 ): Promise<Map<string, File>> {
   const files = new Map<string, File>();
-  const fetchFile = deps.fetchFile
-    ?? ((baseUrl, relativePath, onProgress) =>
-      fetchManifestFile(baseUrl, relativePath, { fetchImpl: deps.fetchImpl, onProgress }));
+  const downloads: File[] = [];
+  const controller = new AbortController();
+  const signal = deps.signal ? anySignal([deps.signal, controller.signal]) : controller.signal;
+  const fetchFile: FetchManifestFile = async (...args) => {
+    const [baseUrl, path, onProgress] = args;
+    const file = deps.fetchFile ? await deps.fetchFile(...args)
+      : await fetchManifestFile(baseUrl, path, { fetchImpl: deps.fetchImpl, onProgress, signal });
+    if (signal.aborted) {
+      await releaseUninstalledSceneFile(file);
+      signal.throwIfAborted();
+    }
+    downloads.push(file);
+    return file;
+  };
+  try {
+    await downloadManifestFiles(manifest, deps, files, fetchFile);
+    signal.throwIfAborted();
+    return files;
+  } catch (error) {
+    // A required input failed. Stop sibling downloads, including any not yet in
+    // the ordered result map, without affecting the currently installed scene.
+    controller.abort();
+    const media = getManifestMediaArchives(files);
+    if (media) await closeZipArchive(media.reader).catch(() => {});
+    await Promise.all(downloads.map(releaseUninstalledSceneFile));
+    deps.signal?.throwIfAborted();
+    throw error;
+  }
+}
+
+async function downloadManifestFiles(manifest: ColmapManifest, deps: FetchManifestColmapFilesDeps,
+  files: Map<string, File>, fetchFile: FetchManifestFile): Promise<void> {
   const log = deps.log ?? appLogger.info;
   // The caller discovers and activates splats after viewer settings settle.
   const { baseUrl } = manifest;
@@ -298,5 +331,4 @@ export async function fetchManifestColmapFiles(
     maskPaths,
   });
   rememberManifestVideoImages(files, manifest);
-  return files;
 }

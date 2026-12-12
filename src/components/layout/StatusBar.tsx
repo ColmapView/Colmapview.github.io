@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
 import { statusBarStyles } from '../../theme';
 import { StatWithHistogram } from './StatWithHistogram';
 import { CacheStatsIndicator } from './CacheStatsIndicator';
@@ -85,6 +86,11 @@ export function StatusBar() {
         <CacheStatsIndicator />
         {showHistograms && reconstruction && globalStats && (
           <>
+            {isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged && (
+              <span title="Full model count. Points are loaded into the view on demand.">
+                Points: <span className="text-ds-primary">{globalStats.totalPoints.toLocaleString()}</span>
+              </span>
+            )}
             <StatWithHistogram
               label="Track"
               value={globalStats.avgTrackLength.toFixed(2)}

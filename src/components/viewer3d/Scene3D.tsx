@@ -1,5 +1,7 @@
-import { lazy, Suspense, useCallback, useMemo, useEffect } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
+import { lazy, Suspense, useCallback, useMemo, useEffect, useLayoutEffect } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { shouldPageSplat } from '../../splat/pagedSplat';
+import { createPagedSplatView, type PagedSplatView } from './pagedSplatView';
 import { PointCloud } from './PointCloud/PointCloud';
 import { CameraFrustums, CameraMatches } from './CameraFrustums';
 import { wasFrustumTapRecent } from './frustumTouchGuards';
@@ -39,6 +41,7 @@ import {
 } from '../../utils/splatBackendPolicy';
 import {
   SPLAT_LOADING_PROGRESS_MESSAGE,
+  getSplatSourceFailureNotice,
   isSplatLoadingProgressForFile,
 } from '../../utils/splatLoadingProgressPolicy';
 import type { SplatBackendAvailability } from '../../utils/splatBackendPolicy';
@@ -87,7 +90,7 @@ function SplatRuntimePreloader({
 }) {
   useEffect(() => {
     if (
-      !splatFile ||
+      !splatFile?.size ||
       // START, not NEED: recording the failure below changes availability and
       // re-runs this effect, and preloadSparkModule drops its memo on
       // rejection — a need-only guard would re-download the 5 MB chunk.
@@ -113,7 +116,7 @@ function SplatRuntimePreloader({
   return null;
 }
 
-function SceneContent() {
+function SceneContent({ pages }: { pages?: PagedSplatView }) {
   const {
     data: {
       reconstruction,
@@ -154,7 +157,7 @@ function SceneContent() {
     splatBackendAvailability,
     splatFile
   );
-  const sparkSplatLayerNeeded = splatFile
+  const sparkSplatLayerNeeded = Boolean(splatFile?.size)
     && shouldPreloadSparkSplatRuntime(requestedSplatBackend, splatBackendAvailability);
 
   // Compute transforms for visual preview. The active transform wraps COLMAP
@@ -223,12 +226,24 @@ function SceneContent() {
     webGpuSplatCanvasLoading
   );
 
+  const invalidate = useThree(state => state.invalidate);
+  useEffect(() => {
+    if (pages) invalidate();
+  }, [invalidate, pages, webGpuSplatModelMatrix, splatsVisible, visibleLayers.points]);
+  // TrackballControls updates the pose at -2. Query in exactly the same model
+  // space as the WebGPU bridge and the nested Spark mesh, after that update.
+  useFrame(({ camera }, delta) => {
+    if (pages && pages.file === splatFile) {
+      pages.update(camera, webGpuSplatModelMatrix, splatsVisible && visibleLayers.points, delta);
+    }
+  }, -1);
+
   const transformableContent = (
     <>
       {visibleLayers.points && <PointCloud />}
       {sparkSplatLayerNeeded && (
         <Suspense fallback={null}>
-          <LazySplatLayer modelMatrix={splatTransformMatrix} visible={visibleLayers.points} />
+          <LazySplatLayer modelMatrix={splatTransformMatrix} visible={visibleLayers.points} pages={pages} />
         </Suspense>
       )}
       {visibleLayers.cameras && <CameraFrustums />}
@@ -348,6 +363,7 @@ export function Scene3D() {
       setSelectedImageId,
       setWebGpuBackendState,
       setWebGpuMetricState,
+      dropFailedSplat,
       getUrlProgress,
       setUrlLoading,
       setUrlProgress,
@@ -372,6 +388,22 @@ export function Scene3D() {
     splatFile,
     splatsVisible
   ) && pointsLayerVisible;
+  const canRender = webGpuSplatCanvasMounted
+    || shouldStartSparkSplatRuntimePreload(requestedSplatBackend, splatBackendAvailability);
+  const pages = useMemo(() => {
+    if (!canRender || !splatFile || !shouldPageSplat(splatFile)) return;
+    return createPagedSplatView(splatFile, (file, error) => {
+      addNotification('warning', getSplatSourceFailureNotice(file, error));
+      dropFailedSplat(file);
+    });
+  }, [addNotification, canRender, dropFailedSplat, splatFile]);
+  useLayoutEffect(() => () => pages?.dispose(), [pages]);
+  useEffect(() => {
+    if (splatFile?.size !== 0) return;
+    addNotification('warning', `Cannot load ${splatFile.name}: the splat file is empty.`);
+    dropFailedSplat(splatFile);
+  }, [addNotification, dropFailedSplat, splatFile]);
+
   const sparkPreloadPending = Boolean(splatFile)
     && isSparkSplatRuntimePreloadPending(requestedSplatBackend, splatBackendAvailability);
   // The DropZone load overlay renders urlProgress.message verbatim, so while
@@ -453,12 +485,13 @@ export function Scene3D() {
             mounted={webGpuSplatCanvasMounted}
             visible={webGpuSplatCanvasVisible}
             splatFile={splatFile}
+            pages={pages}
             addNotification={addNotification}
             removeNotification={removeNotification}
             getUrlProgress={getUrlProgress}
             setUrlLoading={setUrlLoading}
             setUrlProgress={setUrlProgress}
-            reportLoadingProgress={webGpuSplatCanvasReportsLoading}
+            reportLoadingProgress={webGpuSplatCanvasReportsLoading || !!pages}
             isDatasetLoadPendingForSplat={isDatasetLoadPendingForSplat}
             isSplatDownloadPending={isSplatDownloadPending}
             onRuntimeReady={handleWebGpuSplatRuntimeReady}
@@ -514,7 +547,7 @@ export function Scene3D() {
           <FpsTracker />
           <ScreenshotCapture />
           <Suspense fallback={<LoadingFallback />}>
-            <SceneContent />
+            <SceneContent pages={pages} />
           </Suspense>
         </Canvas>
       </Scene3DErrorBoundary>

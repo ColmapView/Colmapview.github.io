@@ -1,11 +1,10 @@
-import { downloadBlob } from '../utils/download';
+import { disposeExport, downloadExport } from './exportStorage';
 import { appLogger } from '../utils/logger';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
-import { prepareVideoFrameExport } from '../dataset/video/videoFrameFile';
+import { needsVideoFrameEncoding, prepareVideoFrameExport } from '../dataset/video/videoFrameFile';
 import { compressZip, type ZipFiles } from './zipCompression';
-import {
-  normalizeZipCompressionLevel,
-} from './zipExportPolicy';
+import { stageStreamingZip, type AddZipBlob } from './streamingZipExport';
+import { MAX_BUFFERED_ZIP_INPUT, normalizeZipCompressionLevel, zipEntryOverhead } from './zipExportPolicy';
 import type { ZipCompressionLevel } from './zipExportPolicy';
 
 export interface ZipExportOptions {
@@ -27,11 +26,11 @@ export { normalizeZipCompressionLevel };
 export type { ZipCompressionLevel };
 
 export interface ReconstructionZipFileWriters {
-  writeCameras: () => Uint8Array;
-  writeImages: () => Uint8Array;
-  writePoints3D: () => Uint8Array;
-  writeRigs?: () => Uint8Array;
-  writeFrames?: () => Uint8Array;
+  writeCameras: () => Uint8Array | Blob;
+  writeImages: () => Uint8Array | Blob;
+  writePoints3D: () => Uint8Array | Blob;
+  writeRigs?: () => Uint8Array | Blob;
+  writeFrames?: () => Uint8Array | Blob;
 }
 
 export function normalizeReconstructionZipImagePath(path: string): string {
@@ -47,22 +46,8 @@ function shouldIncludeImagePath(path: string, file: File): boolean {
   return normalized.includes('/') || normalized === file.name;
 }
 
-function toZipBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(data);
-}
-
-async function addImageFilesToZip(
-  files: ZipFiles,
-  imageFiles: Map<string, File>,
-  onProgress?: ZipExportProgressCallback,
-  signal?: AbortSignal,
-): Promise<void> {
-  onProgress?.(25, 'Adding images...');
-
-  let imageCount = 0;
-  const totalImages = imageFiles.size;
+function uniqueImagePaths(imageFiles: Map<string, File>) {
   const uniqueFiles = new Map<File, string>();
-
   for (const [path, file] of imageFiles) {
     const existingPath = uniqueFiles.get(file);
     if (
@@ -73,26 +58,23 @@ async function addImageFilesToZip(
     }
   }
 
-  for (const [file, path] of uniqueFiles) {
+  for (const [file, path] of uniqueFiles) if (!shouldIncludeImagePath(path, file)) uniqueFiles.delete(file);
+  return uniqueFiles;
+}
+
+async function addImageFilesToZip(
+  images: Map<File, string>, add: AddZipBlob,
+  onProgress?: ZipExportProgressCallback, signal?: AbortSignal,
+): Promise<void> {
+  onProgress?.(25, 'Adding images...');
+  let count = 0;
+  for (const [file, path] of images) {
     signal?.throwIfAborted();
-    if (!shouldIncludeImagePath(path, file)) continue;
-
-    const imagePath = normalizeReconstructionZipImagePath(path);
-
-    try {
-      const output = await prepareVideoFrameExport(file, path, signal);
-      const buffer = await awaitWithAbort(output.arrayBuffer(), signal);
-      signal?.throwIfAborted();
-      files[imagePath] = new Uint8Array(buffer);
-      imageCount++;
-
-      if (imageCount % 10 === 0) {
-        const percent = 25 + Math.round((imageCount / totalImages) * 50);
-        onProgress?.(percent, `Adding images (${imageCount}/${totalImages})...`);
-      }
-    } catch (err) {
-      signal?.throwIfAborted();
-      appLogger.warn(`[ZIP Export] Failed to add image: ${path}`, err);
+    const output = await prepareVideoFrameExport(file, path, signal);
+    await add(normalizeReconstructionZipImagePath(path), output);
+    if (++count % 10 === 0) {
+      const percent = 25 + Math.round((count / images.size) * 50);
+      onProgress?.(percent, `Adding images (${count}/${images.size})...`);
     }
   }
 }
@@ -105,34 +87,71 @@ export async function exportReconstructionZipFromWriters(
 ): Promise<Blob> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const files: ZipFiles = {};
+  const files: Record<string, Uint8Array | Blob> = {};
   const extension = options.format === 'binary' ? 'bin' : 'txt';
 
   onProgress?.(5, 'Exporting cameras...');
-  files[`sparse/0/cameras.${extension}`] = toZipBytes(fileWriters.writeCameras());
+  files[`sparse/0/cameras.${extension}`] = fileWriters.writeCameras();
   onProgress?.(10, 'Exporting images...');
-  files[`sparse/0/images.${extension}`] = toZipBytes(fileWriters.writeImages());
+  files[`sparse/0/images.${extension}`] = fileWriters.writeImages();
   onProgress?.(15, 'Exporting points3D...');
-  files[`sparse/0/points3D.${extension}`] = toZipBytes(fileWriters.writePoints3D());
+  files[`sparse/0/points3D.${extension}`] = fileWriters.writePoints3D();
 
   onProgress?.(20, 'Exporting rig data...');
-  if (fileWriters.writeRigs) {
-    files[`sparse/0/rigs.${extension}`] = toZipBytes(fileWriters.writeRigs());
+  if (fileWriters.writeRigs) files[`sparse/0/rigs.${extension}`] = fileWriters.writeRigs();
+  if (fileWriters.writeFrames) files[`sparse/0/frames.${extension}`] = fileWriters.writeFrames();
+
+  const images = options.includeImages && imageFiles?.size ? uniqueImagePaths(imageFiles) : undefined;
+  let stream = false, inputBytes = 0, overhead = 0;
+  for (const [path, file] of Object.entries(files)) {
+    overhead += zipEntryOverhead(path);
+    if (ArrayBuffer.isView(file)) inputBytes += file.byteLength;
+    else { stream = true; inputBytes += file.size; }
   }
-  if (fileWriters.writeFrames) {
-    files[`sparse/0/frames.${extension}`] = toZipBytes(fileWriters.writeFrames());
+  if (images) for (const [file, path] of images) {
+    overhead += zipEntryOverhead(path);
+    // A decoded video's lossless PNG size does not bound its exported JPEG.
+    if (needsVideoFrameEncoding(file, path)) stream = true;
+    else inputBytes += file.size;
   }
 
-  if (options.includeImages && imageFiles && imageFiles.size > 0) {
-    await addImageFilesToZip(files, imageFiles, onProgress, signal);
+  let blob: Blob;
+  if (stream || inputBytes + overhead > MAX_BUFFERED_ZIP_INPUT) {
+    const level = options.compressionLevel === undefined ? 0 : normalizeZipCompressionLevel(options.compressionLevel);
+    const output = await stageStreamingZip(signal ?? new AbortController().signal, async (add, exportSignal) => {
+      for (const [path, file] of Object.entries(files)) {
+        await add(path, ArrayBuffer.isView(file) ? new Blob([file as Uint8Array<ArrayBuffer>]) : file);
+      }
+      if (images) await addImageFilesToZip(images, add, onProgress, exportSignal);
+      onProgress?.(85, 'Finishing ZIP...');
+    }, { level, minimumBytes: level === 0 ? inputBytes : 0 });
+    blob = output.blob;
+  } else {
+    // The compression worker transfers ownership. Never detach the caller's arrays.
+    const bytes: ZipFiles = {};
+    for (const [path, data] of Object.entries(files)) bytes[path] = new Uint8Array(data as Uint8Array);
+    if (images) await addImageFilesToZip(images, async (path, file) => {
+      try {
+        const buffer = await awaitWithAbort(file.arrayBuffer(), signal);
+        signal?.throwIfAborted();
+        bytes[path] = new Uint8Array(buffer);
+      } catch (err) {
+        signal?.throwIfAborted();
+        appLogger.warn(`[ZIP Export] Failed to add image: ${path}`, err);
+      }
+    }, onProgress, signal);
+    onProgress?.(85, 'Compressing...');
+    blob = await compressZip(bytes, { signal, level: options.compressionLevel });
   }
-
-  onProgress?.(85, 'Compressing...');
-  const blob = await compressZip(files, { signal, level: options.compressionLevel });
-  signal?.throwIfAborted();
-
-  onProgress?.(100, 'Done');
-  return blob;
+  try {
+    signal?.throwIfAborted();
+    onProgress?.(100, 'Done');
+    signal?.throwIfAborted();
+    return blob;
+  } catch (error) {
+    await disposeExport(blob);
+    throw error;
+  }
 }
 
 export async function downloadReconstructionZipFromWriters(
@@ -149,6 +168,5 @@ export async function downloadReconstructionZipFromWriters(
     onProgress
   );
 
-  options.signal?.throwIfAborted();
-  downloadBlob(blob, filename);
+  await downloadExport(blob, filename, options.signal);
 }

@@ -18,30 +18,14 @@ vi.mock('../../hooks/useIsTouchDevice', async (importOriginal) => {
 const mockUseIsTouchDevice = vi.mocked(useIsTouchDevice);
 const MEMORY_WARNING = "may exceed this device's memory";
 
-// ~91 MB PLY: over the 50 MB touch auto-load budget but well under the 3M-splat
-// disable threshold, so on touch hardware this is the HINT tier (not disabled).
+// Above the touch download budget, but not large enough to trigger paging.
 function openPickerWithOverBudgetSplat() {
   useReconstructionStore.setState({
     showSplatPicker: true,
     loadedFiles: {
       imageFiles: new Map(),
       hasMasks: false,
-      splatFileSources: [{ id: 'mid', path: 'splats/mid.ply', url: 'u', size: 91_000_000 }],
-    },
-  });
-}
-
-// ~1 GB PLY carrying an explicit 10M splat count: over the 3M disable threshold,
-// so on touch hardware the row is DISABLED (tapping it would crash the tab).
-function openPickerWithDisabledSplat() {
-  useReconstructionStore.setState({
-    showSplatPicker: true,
-    loadedFiles: {
-      imageFiles: new Map(),
-      hasMasks: false,
-      splatFileSources: [
-        { id: 'huge', path: 'splats/huge.ply', url: 'u', size: 1_040_000_634, splatCount: 10_000_000 },
-      ],
+      splatFileSources: [{ id: 'mid', path: 'splats/mid.ply', url: 'u', size: 55_000_000 }],
     },
   });
 }
@@ -251,7 +235,7 @@ describe('SplatPickerModal device-memory hint', () => {
   });
 });
 
-describe('SplatPickerModal disabled tier', () => {
+describe('SplatPickerModal paged sources', () => {
   beforeEach(() => {
     useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
     useUIStore.setState(useUIStore.getInitialState(), true);
@@ -262,134 +246,25 @@ describe('SplatPickerModal disabled tier', () => {
     cleanup();
   });
 
-  it('disables the row and blocks selection for a device-exceeding splat on touch', () => {
+  it.each([
+    { path: 'huge.ply', size: 1_040_000_634, splatCount: 10_000_000 },
+    { path: 'packed.ply', size: 56_000_000, splatCount: 3_500_000 },
+    { path: 'scene.sog', size: 40_000_000 },
+  ])('lets a phone explicitly select $path even above the whole-cloud limit', source => {
     const selectSplatSource = vi.fn();
     mockUseIsTouchDevice.mockReturnValue(true);
-    openPickerWithDisabledSplat();
-    useReconstructionStore.setState({ selectSplatSource });
-
-    render(<SplatPickerModal />);
-
-    const row = screen.getByText('huge.ply').closest('button');
-    expect(row).not.toBeNull();
-    expect(row).toBeDisabled();
-    expect(
-      screen.getByText('Too large for this device (1.0 GB) - open on a desktop to view')
-    ).toBeInTheDocument();
-
-    fireEvent.click(row!);
-    expect(selectSplatSource).not.toHaveBeenCalled();
-  });
-
-  it('lets a phone pick a mid-size SOG, warning that it may exceed the splat limit', () => {
-    const selectSplatSource = vi.fn();
-    mockUseIsTouchDevice.mockReturnValue(true);
-    // 40 MB SOG: ~4M splats by the 10 B/splat estimate, but within the 50 MB touch budget.
     useReconstructionStore.setState({
       showSplatPicker: true,
       loadedFiles: {
         imageFiles: new Map(),
         hasMasks: false,
-        splatFileSources: [{ id: 'mid-sog', path: 'splats/scene.sog', url: 'u', size: 40_000_000 }],
+        splatFileSources: [{ id: 'tile', url: 'u', ...source }],
       },
       selectSplatSource,
     });
-
     render(<SplatPickerModal />);
-
-    const row = screen.getByText('scene.sog').closest('button');
-    expect(row).not.toBeDisabled();
-    expect(screen.getByText("may exceed this device's splat limit")).toBeInTheDocument();
-    fireEvent.click(row!);
-    expect(selectSplatSource).toHaveBeenCalledWith('mid-sog');
-  });
-});
-
-// 364 MB PLY with an explicit 3.5M splat count: over the retaining 3M ceiling,
-// within the byte-less 4M ceiling. The row's tier therefore depends on whether
-// the byte-less WebGPU loader is available on this device.
-function openPickerWithByteLessEligibleSplat() {
-  useReconstructionStore.setState({
-    showSplatPicker: true,
-    loadedFiles: {
-      imageFiles: new Map(),
-      hasMasks: false,
-      splatFileSources: [
-        { id: 'big', path: 'splats/big.ply', url: 'u', size: 364_000_000, splatCount: 3_500_000 },
-      ],
-    },
-  });
-}
-
-describe('SplatPickerModal byte-less ceiling', () => {
-  beforeEach(() => {
-    useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
-    useUIStore.setState(useUIStore.getInitialState(), true);
-    useSplatBackendStore.setState(useSplatBackendStore.getInitialState(), true);
-    mockUseIsTouchDevice.mockReturnValue(false);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
-
-  it('offers a 3-4M splat with a memory hint on touch when the WebGPU byte-less loader is available', () => {
-    mockUseIsTouchDevice.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'ready', webGpuFailureReason: null, spark: false },
-    });
-    openPickerWithByteLessEligibleSplat();
-
-    render(<SplatPickerModal />);
-
-    const row = screen.getByText('big.ply').closest('button');
-    expect(row).not.toBeNull();
-    expect(row).not.toBeDisabled();
-    expect(screen.getByText(MEMORY_WARNING)).toBeInTheDocument();
-  });
-
-  it('keeps the 3M ceiling (disabled row) on Spark-bound touch devices', () => {
-    mockUseIsTouchDevice.mockReturnValue(true);
-    // jsdom has no navigator.gpu, so the initial backend state is
-    // webGpu 'unsupported' -> resolves to the Spark fallback -> no byte-less.
-    openPickerWithByteLessEligibleSplat();
-
-    render(<SplatPickerModal />);
-
-    expect(screen.getByText('big.ply').closest('button')).toBeDisabled();
-  });
-
-  it('keeps the 3M ceiling (disabled row) when Spark is loaded while WebGPU initializes', () => {
-    // Codex-gate P1 at the picker layer: auto mode, WebGPU still 'unavailable'
-    // (initializing) but the Spark module already loaded -> resolveSplatBackend
-    // picks Spark -> byte-less off -> the conservative 3M ceiling disables the row.
-    mockUseIsTouchDevice.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'unavailable', webGpuFailureReason: null, spark: true },
-    });
-    openPickerWithByteLessEligibleSplat();
-
-    render(<SplatPickerModal />);
-
-    expect(screen.getByText('big.ply').closest('button')).toBeDisabled();
-  });
-
-  it('offers the 3-4M splat (raised 4M ceiling) on a fresh load while WebGPU initializes and Spark is not loaded', () => {
-    // Companion invariant: same 'unavailable' state, Spark NOT loaded -> byte-less
-    // stays on -> raised 4M ceiling -> the 3.5M row is offered with a memory hint.
-    mockUseIsTouchDevice.mockReturnValue(true);
-    useSplatBackendStore.setState({
-      requestedBackend: 'auto',
-      availability: { webGpu: 'unavailable', webGpuFailureReason: null, spark: false },
-    });
-    openPickerWithByteLessEligibleSplat();
-
-    render(<SplatPickerModal />);
-
-    const row = screen.getByText('big.ply').closest('button');
-    expect(row).not.toBeDisabled();
-    expect(screen.getByText(MEMORY_WARNING)).toBeInTheDocument();
+    expect(screen.getByText('shown in pages')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(source.path));
+    expect(selectSplatSource).toHaveBeenCalledWith('tile');
   });
 });

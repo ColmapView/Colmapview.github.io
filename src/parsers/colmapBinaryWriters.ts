@@ -10,17 +10,17 @@ import type {
 } from '../types/colmap';
 import type { Frame, FrameId, Rig, RigId } from '../types/rig';
 import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
-import { sortedKeys, toBinaryPoint3DId } from './colmapWriterUtils';
+import { sortedKeys, toBinaryPoint3DId, type MetadataBlock } from './colmapWriterUtils';
 
 /**
  * Write cameras.bin.
  */
-export function writeCamerasBinary(cameras: Map<CameraId, Camera>): ArrayBuffer {
+export function writeCamerasBinary(cameras: Map<CameraId, Camera>, block?: MetadataBlock): ArrayBuffer {
   const writer = new BinaryWriter();
 
-  writer.writeUint64FromNumber(cameras.size);
+  if (!block || block.header) writer.writeUint64FromNumber(cameras.size);
 
-  for (const cameraId of sortedKeys(cameras)) {
+  for (const cameraId of block?.ids ?? sortedKeys(cameras)) {
     const cam = cameras.get(cameraId)!;
     writer.writeUint32(cameraId);
     writer.writeInt32(cam.modelId);
@@ -108,38 +108,30 @@ export function writePoints3DBinary(points3D: Map<Point3DId, Point3D>): ArrayBuf
 /**
  * Write rigs.bin.
  */
-export function writeRigsBinary(rigs: Map<RigId, Rig>): ArrayBuffer {
+export function writeRigsBinary(rigs: Map<RigId, Rig>, block?: MetadataBlock): ArrayBuffer {
   const writer = new BinaryWriter();
 
-  writer.writeUint64FromNumber(rigs.size);
+  if (!block || block.header) writer.writeUint64FromNumber(rigs.size);
 
-  for (const rigId of sortedKeys(rigs)) {
+  for (const rigId of block?.ids ?? sortedKeys(rigs)) {
     const rig = rigs.get(rigId)!;
+    if (!block?.childStart) {
+      writer.writeUint32(rigId);
+      writer.writeUint32(rig.sensors.length);
+      if (rig.sensors.length) {
+        writer.writeInt32(rig.refSensorId?.type ?? 0);
+        writer.writeUint32(rig.refSensorId?.id ?? 0);
+      }
+    }
+    for (let i = Math.max(1, block?.childStart ?? 0); i < (block?.childEnd ?? rig.sensors.length); i++) {
+      const sensor = rig.sensors[i];
+      writer.writeInt32(sensor.sensorId.type);
+      writer.writeUint32(sensor.sensorId.id);
+      writer.writeUint8(sensor.hasPose ? 1 : 0);
 
-    writer.writeUint32(rigId);
-    writer.writeUint32(rig.sensors.length);
-
-    if (rig.sensors.length > 0) {
-      const refSensorType = rig.refSensorId?.type ?? 0;
-      const refSensorId = rig.refSensorId?.id ?? 0;
-      writer.writeInt32(refSensorType);
-      writer.writeUint32(refSensorId);
-
-      for (let i = 1; i < rig.sensors.length; i++) {
-        const sensor = rig.sensors[i];
-        writer.writeInt32(sensor.sensorId.type);
-        writer.writeUint32(sensor.sensorId.id);
-        writer.writeUint8(sensor.hasPose ? 1 : 0);
-
-        if (sensor.hasPose && sensor.pose) {
-          writer.writeFloat64(sensor.pose.qvec[0]);
-          writer.writeFloat64(sensor.pose.qvec[1]);
-          writer.writeFloat64(sensor.pose.qvec[2]);
-          writer.writeFloat64(sensor.pose.qvec[3]);
-          writer.writeFloat64(sensor.pose.tvec[0]);
-          writer.writeFloat64(sensor.pose.tvec[1]);
-          writer.writeFloat64(sensor.pose.tvec[2]);
-        }
+      if (sensor.hasPose && sensor.pose) {
+        for (const value of sensor.pose.qvec) writer.writeFloat64(value);
+        for (const value of sensor.pose.tvec) writer.writeFloat64(value);
       }
     }
   }
@@ -150,26 +142,23 @@ export function writeRigsBinary(rigs: Map<RigId, Rig>): ArrayBuffer {
 /**
  * Write frames.bin.
  */
-export function writeFramesBinary(frames: Map<FrameId, Frame>): ArrayBuffer {
+export function writeFramesBinary(frames: Map<FrameId, Frame>, block?: MetadataBlock): ArrayBuffer {
   const writer = new BinaryWriter();
 
-  writer.writeUint64FromNumber(frames.size);
+  if (!block || block.header) writer.writeUint64FromNumber(frames.size);
 
-  for (const frameId of sortedKeys(frames)) {
+  for (const frameId of block?.ids ?? sortedKeys(frames)) {
     const frame = frames.get(frameId)!;
+    if (!block?.childStart) {
+      writer.writeUint32(frameId);
+      writer.writeUint32(frame.rigId);
+      for (const value of frame.rigFromWorld.qvec) writer.writeFloat64(value);
+      for (const value of frame.rigFromWorld.tvec) writer.writeFloat64(value);
+      writer.writeUint32(frame.dataIds.length);
+    }
 
-    writer.writeUint32(frameId);
-    writer.writeUint32(frame.rigId);
-    writer.writeFloat64(frame.rigFromWorld.qvec[0]);
-    writer.writeFloat64(frame.rigFromWorld.qvec[1]);
-    writer.writeFloat64(frame.rigFromWorld.qvec[2]);
-    writer.writeFloat64(frame.rigFromWorld.qvec[3]);
-    writer.writeFloat64(frame.rigFromWorld.tvec[0]);
-    writer.writeFloat64(frame.rigFromWorld.tvec[1]);
-    writer.writeFloat64(frame.rigFromWorld.tvec[2]);
-    writer.writeUint32(frame.dataIds.length);
-
-    for (const dataMapping of frame.dataIds) {
+    for (let i = block?.childStart ?? 0; i < (block?.childEnd ?? frame.dataIds.length); i++) {
+      const dataMapping = frame.dataIds[i];
       writer.writeInt32(dataMapping.sensorId.type);
       writer.writeUint32(dataMapping.sensorId.id);
       writer.writeUint64FromNumber(dataMapping.dataId);

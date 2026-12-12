@@ -6,12 +6,14 @@ import { MatchImagePair, SingleImageView } from './ImageDetailViews';
 import { isImageDetailMaskInteractionEnabled, TOUCH_IMAGE_DETAIL_FRAME_CLASS } from './imageDetailFrameViewModel';
 import type { MatchViewLayout, SingleImageLayout, Size2D } from './imageDetailLayoutViewModel';
 import type { MaskMode } from './imageDetailMaskViewModel';
+import type { ImageObservationStream } from './imageDetailObservationPages';
 import type {
   ConnectedImageOption,
   MatchLine,
 } from './imageDetailViewModel';
 
 interface TouchImageDetailFrameProps {
+  observationStream?: ImageObservationStream;
   videoPlayer?: ReactNode;
   mediaActions?: ReactNode;
   loadErrors?: ReactNode;
@@ -59,6 +61,7 @@ interface TouchImageDetailFrameProps {
 }
 
 export function TouchImageDetailFrame({
+  observationStream,
   videoPlayer,
   mediaActions,
   loadErrors,
@@ -126,6 +129,7 @@ export function TouchImageDetailFrame({
         {mediaActions}
         {videoPlayer ?? (isMatchViewMode ? (
           <MatchImagePair
+            observationStream={observationStream}
             image={image}
             camera={camera}
             imageSrc={imageSrc}
@@ -139,6 +143,7 @@ export function TouchImageDetailFrame({
           />
         ) : (
           <SingleImageView
+            observationStream={observationStream}
             image={image}
             camera={camera}
             imageSrc={imageSrc}

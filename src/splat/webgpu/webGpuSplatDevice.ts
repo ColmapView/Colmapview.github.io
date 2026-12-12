@@ -22,6 +22,7 @@ export interface WebGpuSplatDeviceHandle {
 }
 
 export interface WebGpuSplatDeviceOptions {
+  signal?: AbortSignal;
   gpu?: WebGpuSplatGpuProvider | null;
   adapter?: Pick<GPUAdapter, 'limits' | 'requestDevice'>;
   adapterOptions?: GPURequestAdapterOptions;
@@ -142,6 +143,7 @@ export async function initializeWebGpuSplatDevice(
     throw new Error(WEBGPU_SPLAT_ADAPTER_UNAVAILABLE_REASON);
   }
 
+  options.signal?.throwIfAborted();
   const deviceDescriptor = createWebGpuRequiredLimitsDescriptor(adapter, options.requiredLimits);
   const device = await requestWebGpuSplatDevice(
     adapter,
@@ -149,6 +151,9 @@ export async function initializeWebGpuSplatDevice(
     options.deviceRequestTimeoutMs
   );
   try {
+    // requestDevice cannot be aborted. A superseded file must never configure
+    // the shared canvas (or unconfigure its replacement during late cleanup).
+    options.signal?.throwIfAborted();
     assertWebGpuDeviceMeetsSplatRequiredLimits(device, options.requiredLimits);
   } catch (error) {
     destroyGpuDevice(device);
@@ -179,26 +184,23 @@ export async function initializeWebGpuSplatDevice(
     });
   }
 
-  return {
-    adapter,
-    device,
-    context,
-    format,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    options.signal?.removeEventListener('abort', dispose);
+    try {
+      context.unconfigure();
+    } finally {
       try {
-        context.unconfigure();
+        destroyGpuDevice(device);
       } finally {
-        try {
-          destroyGpuDevice(device);
-        } finally {
-          releaseCanvasCounter();
-          releaseDeviceCounter();
-        }
+        releaseCanvasCounter();
+        releaseDeviceCounter();
       }
-    },
+    }
   };
+  options.signal?.addEventListener('abort', dispose, { once: true });
+  return { adapter, device, context, format, dispose };
 }
 
 function destroyGpuDevice(device: GPUDevice): void {

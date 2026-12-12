@@ -1,18 +1,11 @@
 import { Inflate } from 'fflate';
-import { archiveFileType, validateByteRange, type ArchiveByteSource } from './byteSource';
-import { archiveError, ARCHIVE_ENTRY_COUNT_LIMIT, ARCHIVE_ENTRY_SIZE_LIMIT, ARCHIVE_INDEX_SIZE_LIMIT, type ArchiveMetadata } from './protocol';
-import type { ArchiveBackend } from './backend';
+import { archiveFileType, validateByteRange } from './byteSource';
+import { archiveError, ARCHIVE_ENTRY_COUNT_LIMIT, ARCHIVE_INDEX_SIZE_LIMIT, type ArchiveMetadata, type ArchiveStream } from './protocol';
+import { canStreamModel, IndexedArchiveBackend, streamEntry } from './indexedEntry';
+import { updateArchiveCrc } from './crc';
 
 interface ZipEntry extends ArchiveMetadata { offset: number; compressedSize: number; method: number; crc: number; flags: number }
 const decoder = new TextDecoder();
-const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
-  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  return value >>> 0;
-});
-export function updateArchiveCrc(crc: number, bytes: Uint8Array): number {
-  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
-  return crc >>> 0;
-}
 function safe64(view: DataView, offset: number): number {
   const value = view.getBigUint64(offset, true);
   if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('ZIP offset exceeds the supported integer range.');
@@ -21,11 +14,8 @@ function safe64(view: DataView, offset: number): number {
 function view(bytes: Uint8Array): DataView { return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); }
 
 /** Central-directory indexing keeps the archive outside the WASM heap. */
-export class IndexedZipBackend implements ArchiveBackend {
-  private entries = new Map<string, ZipEntry>();
-  private source: ArchiveByteSource;
+export class IndexedZipBackend extends IndexedArchiveBackend<ZipEntry> {
   private dataEnd = 0;
-  constructor(source: ArchiveByteSource) { this.source = source; }
 
   async list(signal: AbortSignal): Promise<ArchiveMetadata[]> {
     this.entries.clear();
@@ -111,36 +101,48 @@ export class IndexedZipBackend implements ArchiveBackend {
     return [...this.entries.values()].map(({ path, size, lastModified }) => ({ path, size, lastModified }));
   }
 
-  async extract(path: string, signal: AbortSignal): Promise<File> {
+  async readEntry(path: string, signal: AbortSignal): Promise<File | ArchiveStream> {
     signal.throwIfAborted();
     const entry = this.entries.get(path);
     if (!entry) throw new Error('Archive entry is unavailable.');
-    if (entry.size > ARCHIVE_ENTRY_SIZE_LIMIT) throw new Error('An archive entry exceeds the 2 GiB extraction limit.');
+    const stream = canStreamModel(entry, entry.method !== 0);
+    if (entry.method === 0 && entry.compressedSize !== entry.size) throw new Error('Invalid stored ZIP entry size.');
     const header = view(await this.source.read(entry.offset, 30));
     if (header.getUint32(0, true) !== 0x04034b50 || header.getUint16(8, true) !== entry.method
       || (header.getUint16(6, true) & 1)) throw new Error('Invalid ZIP local header.');
     const start = entry.offset + 30 + header.getUint16(26, true) + header.getUint16(28, true);
     validateByteRange(this.dataEnd, start, entry.compressedSize);
+    signal.throwIfAborted();
+    const original = entry.method === 0 && this.source.slice?.(start, entry.size);
+    const chunks = this.verifiedChunks(entry, start, signal);
+    if (stream && !original) return streamEntry(entry, chunks);
+    // A stored local entry still needs CRC validation, but not a copy.
+    const parts: BlobPart[] = original ? [original] : [];
+    for await (const bytes of chunks) if (!original) parts.push(bytes);
+    return new File(parts, path.split('/').pop() ?? path, { type: archiveFileType(path), lastModified: entry.lastModified });
+  }
+
+  private async *verifiedChunks(entry: ZipEntry, start: number, signal: AbortSignal) {
     let crc = 0xffffffff, loaded = 0;
-    const parts: Uint8Array<ArrayBuffer>[] = [];
-    const append = (bytes: Uint8Array<ArrayBuffer>) => {
+    const pending: Uint8Array<ArrayBuffer>[] = [];
+    const accept = (bytes: Uint8Array<ArrayBuffer>) => {
       loaded += bytes.length;
       if (loaded > entry.size) throw new Error('ZIP entry exceeds its declared uncompressed size.');
       crc = updateArchiveCrc(crc, bytes);
-      if (entry.method !== 0 || !this.source.slice) parts.push(bytes);
+      if (bytes.length) pending.push(bytes);
     };
-    const inflater = entry.method === 8 ? new Inflate(append) : null;
-    const chunkSize = inflater ? 16384 : 1024 * 1024;
-    for (let offset = 0; offset < entry.compressedSize; offset += chunkSize) {
+    const inflater = entry.method === 8 ? new Inflate(accept) : null;
+    // Bound the decoder's synchronous output even for very high compression ratios.
+    const step = inflater ? 16384 : 1024 * 1024;
+    for (let offset = 0; offset < entry.compressedSize; offset += step) {
       signal.throwIfAborted();
-      const bytes = await this.source.read(start + offset, Math.min(chunkSize, entry.compressedSize - offset));
-      if (inflater) inflater.push(bytes, offset + bytes.length === entry.compressedSize); else append(bytes);
+      const bytes = await this.source.read(start + offset, Math.min(step, entry.compressedSize - offset));
+      signal.throwIfAborted();
+      if (inflater) inflater.push(bytes, offset + bytes.length === entry.compressedSize); else accept(bytes);
+      for (const chunk of pending) yield chunk;
+      pending.length = 0;
     }
     signal.throwIfAborted();
     if (loaded !== entry.size || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) throw new Error('ZIP entry failed its size or CRC integrity check.');
-    const original = entry.method === 0 && this.source.slice ? this.source.slice(start, loaded) : new Blob(parts);
-    return new File([original], path.split('/').pop() ?? path, { type: archiveFileType(path), lastModified: entry.lastModified });
   }
-
-  async close(): Promise<void> { this.entries.clear(); }
 }

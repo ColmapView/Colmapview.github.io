@@ -48,14 +48,6 @@ export interface PointCloudDataResult {
 }
 
 /**
- * Result from finding the nearest point via raycasting.
- */
-export interface NearestPointResult {
-  index: number;
-  worldPos: THREE.Vector3;
-}
-
-/**
  * Selected point data for point picking.
  */
 export interface SelectedPointData {

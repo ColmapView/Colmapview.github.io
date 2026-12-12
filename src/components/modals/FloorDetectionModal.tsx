@@ -272,6 +272,9 @@ export const FloorDetectionModal = memo(function FloorDetectionModal({
           {/* Status info */}
           <div className="text-ds-secondary text-sm">
             <div className="mb-1 font-medium">{statusInfo.heading}</div>
+            {isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.paged && (
+              <div>Sample: {pointCount.toLocaleString()} of {wasmReconstruction.reconstruction.globalStats.totalPoints.toLocaleString()} points</div>
+            )}
             {statusInfo.lines.map((line) => (
               <div key={line}>{line}</div>
             ))}

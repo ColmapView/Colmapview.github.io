@@ -19,7 +19,7 @@ import { CAMERA_IMAGE_EXTENSIONS,canonicalImageName,isCameraMetadataPath,isCamer
   normalizeSourcePath,normalizeSourceIndex,parentPath,resolveIndexedImage,indexExtensionlessImages,resolveSourcePath,imageResourceUrl,
   commonSourceRoot,cameraSourceSceneScope,cameraMetadataSceneRoot } from './sourcePaths';
 import { requestCameraDatasetSelection,type SelectCameraDataset,type CameraDatasetCandidate } from './selection';
-import { importError,object,MAX_CAMERA_METADATA_BYTES,MAX_CAMERA_METADATA_CANDIDATES,
+import { importError,object,CAMERA_POINT_CLOUD_PATH,MAX_CAMERA_METADATA_BYTES,MAX_CAMERA_METADATA_CANDIDATES,
   type CameraDatasetSource,type CameraDatasetImportContext,type PreparedCameraDataset,type NormalizedCameraDataset,
   type ImportedImageBinding } from './types';
 
@@ -305,12 +305,9 @@ export async function prepareCameraDataset(source: CameraDatasetSource,options: 
   root=nameRoot;
   signal?.throwIfAborted();
   if (options.pointCloud && normalized.points3D?.size) return importError('INVALID_POINT_CLOUD', 'A companion cannot replace embedded source geometry.');
-  const pointCloud = nerf || options.pointCloud ? await readCompanionPointCloud(source, metadataPath, global, normalized.diagnostics, signal, options.pointCloud) : undefined;
   const modelFiles=new Map<string,File>([
     ['sparse/0/cameras.bin',new File([writeCamerasBinary(normalized.cameras)],'cameras.bin')],
     ['sparse/0/images.bin',new File([writeImagesBinary(normalized.images)],'images.bin')],
-    pointCloud ? ['sparse/0/points3D.ply', pointCloud.file]
-      : ['sparse/0/points3D.bin',new File([writePoints3DBinary(normalized.points3D ?? new Map())],'points3D.bin')],
   ]);
   if (source.kind==='local') {
     for (const [name,binding] of normalized.bindings) {
@@ -323,9 +320,6 @@ export async function prepareCameraDataset(source: CameraDatasetSource,options: 
     }
   }
   const context: CameraDatasetImportContext={ source,bindings:normalized.bindings,diagnostics:normalized.diagnostics,
-    ...(pointCloud ? { pointCloud: { sourcePath: pointCloud.sourcePath } }
-      : normalized.schema==='opensfm' && normalized.points3D?.size
-        ? { pointCloud: { sourcePath: source.kind==='url' ? imageResourceUrl(source.baseUrl,metadataPath) : metadataPath } } : {}),
     metadataFrameCount:normalized.metadataFrameCount,savedWorldMetadata:normalized.savedWorldMetadata,
     selection:{ metadataPath,sceneRoot:root,schema:normalized.schema,split:/transforms_([^/.]+)\.json$/i.exec(metadataPath)?.[1] ?? null,component } };
   const settings=root ? root+'/colmapview.yaml' : 'colmapview.yaml';
@@ -337,6 +331,18 @@ export async function prepareCameraDataset(source: CameraDatasetSource,options: 
       signal?.throwIfAborted();
       if (error instanceof Error && error.name==='AbortError') throw error;
       normalized.diagnostics.push({code:'UNAVAILABLE_SETTINGS',severity:'warning',path:settings,message:'Skipped unavailable or oversized colmapview.yaml settings.'});
+    }
+  }
+  // Hand a staged download directly to the caller after all other preparation has succeeded.
+  const pointCloud = nerf || options.pointCloud ? await readCompanionPointCloud(source, metadataPath, global, normalized.diagnostics, signal, options.pointCloud) : undefined;
+  if (pointCloud) {
+    const { file, ...cloudContext } = pointCloud;
+    modelFiles.set(CAMERA_POINT_CLOUD_PATH, file);
+    context.pointCloud = cloudContext;
+  } else {
+    modelFiles.set('sparse/0/points3D.bin', new File([writePoints3DBinary(normalized.points3D ?? new Map())], 'points3D.bin'));
+    if (normalized.schema === 'opensfm' && normalized.points3D?.size) {
+      context.pointCloud = { sourcePath: source.kind === 'url' ? imageResourceUrl(source.baseUrl, metadataPath) : metadataPath };
     }
   }
   contexts.set(modelFiles,context);

@@ -8,6 +8,7 @@ export interface CameraMatchLinePositionsOptions {
   selectedImageId: ImageId | null;
   showMatches: boolean;
   cameraDisplayMode: CameraDisplayMode;
+  pagedConnections?: ReadonlyMap<ImageId, number>;
 }
 
 export function buildCameraMatchLinePositions({
@@ -15,6 +16,7 @@ export function buildCameraMatchLinePositions({
   selectedImageId,
   showMatches,
   cameraDisplayMode,
+  pagedConnections,
 }: CameraMatchLinePositionsOptions): Float32Array | null {
   if (!reconstruction || selectedImageId === null || !showMatches) {
     return null;
@@ -26,7 +28,7 @@ export function buildCameraMatchLinePositions({
   const selectedImage = reconstruction.images.get(selectedImageId);
   if (!selectedImage) return null;
 
-  const connections = reconstruction.connectedImagesIndex.get(selectedImageId);
+  const connections = pagedConnections ?? reconstruction.connectedImagesIndex.get(selectedImageId);
   if (!connections || connections.size === 0) return null;
 
   const selectedPosition = getImageWorldPosition(selectedImage);

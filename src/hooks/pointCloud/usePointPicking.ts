@@ -9,13 +9,15 @@ import type { PointPickingMode } from '../../store/stores/pointPickingStore';
 import { needsMoreSelectedPoints } from '../../store/pointPickingPolicy';
 import { syncPointRaycasterThreshold } from '../../utils/threeObjectMutations';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
-import type { NearestPointResult, Point3DIdLookup, SelectedPointData, ScreenPosition } from './types';
+import type { Point3DIdLookup, SelectedPointData, ScreenPosition } from './types';
 
 export interface UsePointPickingParams {
   pickingMode: PointPickingMode;
   selectedPointsLength: number;
   pointSize: number;
   targetGeometry: THREE.BufferGeometry | null;
+  /** Local XYZ after baked edits, in the same row order as the installed geometry and IDs. */
+  precisePositions?: Float64Array | null;
   indexToPoint3DIdRef: React.RefObject<Point3DIdLookup>;
   addSelectedPoint: (point: SelectedPointData, screenPosition?: ScreenPosition) => void;
   setHoveredPoint: (position: THREE.Vector3 | null) => void;
@@ -44,6 +46,7 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
     selectedPointsLength,
     pointSize,
     targetGeometry,
+    precisePositions,
     indexToPoint3DIdRef,
     addSelectedPoint,
     setHoveredPoint,
@@ -51,16 +54,21 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
 
   const { camera, gl, raycaster } = useThree();
   const pointsRef = useRef<THREE.Points>(null);
+  const installedTargetRef = useRef<THREE.BufferGeometry | null>(null);
 
   // Manual raycasting state (avoids Three.js auto-raycasting on every pointer move)
   const mouseRef = useRef(new THREE.Vector2());
   const lastHoverTimeRef = useRef(0);
   const hoverDirtyRef = useRef(false);
   const pointerActiveRef = useRef(false);
-  const lastCameraMatrixRef = useRef(new THREE.Matrix4());
+  const lastViewRef = useRef<{
+    camera: THREE.Matrix4;
+    projection: THREE.Matrix4;
+    model: THREE.Matrix4;
+  } | null>(null);
 
-  // Reusable ref for result (avoid allocations in hot path)
-  const resultWorldPosRef = useRef(new THREE.Vector3());
+  // Only copies of this scratch result can escape to the store.
+  const hitRef = useRef<SelectedPointData | null>(null);
   const lastHoverPosRef = useRef<THREE.Vector3 | null>(null);
 
   const needsMorePoints = needsMoreSelectedPoints(selectedPointsLength, pickingMode);
@@ -70,28 +78,35 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
   // Recoloring retains the same geometry, so it never schedules another cast.
   useLayoutEffect(() => {
     if (!target) return;
+    installedTargetRef.current = target;
     if (pointerActiveRef.current) {
       hoverDirtyRef.current = true;
       requestSceneRender();
     }
     return () => {
+      installedTargetRef.current = null;
       hoverDirtyRef.current = false;
       if (lastHoverPosRef.current !== null) {
         lastHoverPosRef.current = null;
         setHoveredPoint(null);
       }
     };
-  }, [target, setHoveredPoint]);
+  }, [target, precisePositions, pickingMode, pointSize, setHoveredPoint]);
 
-  // Find nearest point from intersections using pre-computed distanceToRay
+  const getPickTarget = useCallback(() => {
+    const points = pointsRef.current;
+    // An old handler must not resolve its row against a replacement page's IDs.
+    if (!target || installedTargetRef.current !== target || points?.geometry !== target) return null;
+    // The pending model transform lives on a parent and may not have drawn yet.
+    points.updateWorldMatrix(true, false);
+    return points;
+  }, [target]);
+
   const findNearestPoint = useCallback(
-    (intersections: THREE.Intersection[]): NearestPointResult | null => {
-      const points = pointsRef.current;
-      if (!points || intersections.length === 0) return null;
-
+    (points: THREE.Points, intersections: THREE.Intersection[]): SelectedPointData | null => {
+      if (!intersections.length) return null;
       let closestIdx = -1;
       let closestDist = Infinity;
-      let closestWorldPos: THREE.Vector3 | null = null;
 
       // Must check all intersections - they're sorted by camera distance, not by distanceToRay
       for (let i = 0; i < intersections.length; i++) {
@@ -102,15 +117,27 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
         if (dist < closestDist) {
           closestDist = dist;
           closestIdx = hit.index;
-          closestWorldPos = hit.point;
         }
       }
 
-      if (closestIdx === -1 || !closestWorldPos) return null;
-      resultWorldPosRef.current.copy(closestWorldPos);
-      return { index: closestIdx, worldPos: resultWorldPosRef.current };
+      if (closestIdx < 0) return null;
+      const positions = points.geometry.getAttribute('position');
+      if (closestIdx >= positions.count || (precisePositions && precisePositions.length !== positions.count * 3)) {
+        return null;
+      }
+      const point3DId = indexToPoint3DIdRef.current.get(closestIdx);
+      if (point3DId === undefined) return null;
+
+      // Three's hit.point is on the ray, not the vertex. Read the selected row
+      // before applying the model transform, preserving paged source doubles.
+      const result = hitRef.current ??= { point3DId, position: new THREE.Vector3() };
+      result.point3DId = point3DId;
+      if (precisePositions) result.position.fromArray(precisePositions, closestIdx * 3);
+      else result.position.fromBufferAttribute(positions, closestIdx);
+      result.position.applyMatrix4(points.matrixWorld);
+      return result;
     },
-    []
+    [indexToPoint3DIdRef, precisePositions]
   );
 
   // DOM event listener for mouse tracking (no raycasting - just stores position)
@@ -155,9 +182,19 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
 
   // Manual raycasting in useFrame - only when dirty and throttled
   useFrame(() => {
-    if (!target || !pointsRef.current) return;
-    if (pointerActiveRef.current && !lastCameraMatrixRef.current.equals(camera.matrixWorld)) {
-      lastCameraMatrixRef.current.copy(camera.matrixWorld);
+    if (!pointerActiveRef.current) return;
+    const points = getPickTarget();
+    if (!points) return;
+
+    camera.updateWorldMatrix(true, false);
+    const view = lastViewRef.current ??= {
+      camera: new THREE.Matrix4(), projection: new THREE.Matrix4(), model: new THREE.Matrix4(),
+    };
+    if (!view.camera.equals(camera.matrixWorld) || !view.projection.equals(camera.projectionMatrix)
+      || !view.model.equals(points.matrixWorld)) {
+      view.camera.copy(camera.matrixWorld);
+      view.projection.copy(camera.projectionMatrix);
+      view.model.copy(points.matrixWorld);
       hoverDirtyRef.current = true;
     }
     if (!hoverDirtyRef.current) return;
@@ -173,14 +210,11 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
 
     // Manual raycast - only happens when throttle allows
     raycaster.setFromCamera(mouseRef.current, camera);
-    const intersections = raycaster.intersectObject(pointsRef.current);
-
-    const result = findNearestPoint(intersections);
+    const result = findNearestPoint(points, raycaster.intersectObject(points));
 
     if (result) {
-      const lastPos = lastHoverPosRef.current;
-      if (lastPos && lastPos.distanceToSquared(result.worldPos) < 0.00000001) return;
-      lastHoverPosRef.current = result.worldPos.clone();
+      if (lastHoverPosRef.current?.equals(result.position)) return;
+      lastHoverPosRef.current = result.position.clone();
       setHoveredPoint(lastHoverPosRef.current);
     } else if (lastHoverPosRef.current !== null) {
       lastHoverPosRef.current = null;
@@ -191,30 +225,23 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
   // Handle point picking click
   const handlePointClick = useCallback(
     (event: ThreeEvent<MouseEvent>) => {
-      if (!target || !pointsRef.current) return;
-
-      event.stopPropagation();
-
-      const result = findNearestPoint(event.intersections);
+      const points = getPickTarget();
+      if (!points) return;
+      const result = findNearestPoint(points, event.intersections);
       if (!result) return;
 
-      const point3DId = indexToPoint3DIdRef.current?.get(result.index);
-      if (point3DId === undefined) return;
-
+      event.stopPropagation();
       const nativeEvent = event.nativeEvent;
       addSelectedPoint(
-        {
-          position: result.worldPos.clone(),
-          point3DId,
-        },
+        { position: result.position.clone(), point3DId: result.point3DId },
         { x: nativeEvent.clientX, y: nativeEvent.clientY }
       );
     },
-    [target, addSelectedPoint, findNearestPoint, indexToPoint3DIdRef]
+    [getPickTarget, addSelectedPoint, findNearestPoint]
   );
 
-  // Set raycaster threshold - use tighter threshold for better performance
-  useEffect(() => {
+  // Install the same threshold before either a hover cast or a click can run.
+  useLayoutEffect(() => {
     if (pickingMode !== 'off') {
       // Tighter threshold = fewer points to check = faster raycasting
       syncPointRaycasterThreshold(raycaster, pointSize * 0.3);

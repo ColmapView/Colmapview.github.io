@@ -6,6 +6,7 @@ import type { Point3D, Reconstruction } from '../types/colmap';
 import type { ColmapParseResult } from './fileDropzoneColmapParser';
 import { loadOptionalRigData } from './fileDropzoneRigData';
 import { isReconstructionSnapshot } from '../wasm/reconstructionService';
+import { getModelPointCount } from '../utils/modelPointCount';
 
 export interface ColmapReconstructionStatsComputers {
   computeImageStats: typeof computeImageStats;
@@ -41,7 +42,7 @@ export async function buildColmapReconstruction({
 }: BuildColmapReconstructionOptions): Promise<BuildColmapReconstructionResult> {
   if (parseResult.reconstructionSnapshot) {
     afterStatsComputed?.();
-    return { reconstruction: parseResult.reconstructionSnapshot.reconstruction, pointCount: parseResult.reconstructionSnapshot.pointCount };
+    return { reconstruction: parseResult.reconstructionSnapshot.reconstruction, pointCount: getModelPointCount(parseResult.reconstructionSnapshot) };
   }
   const stats = parseResult.usedWasmPath && parseResult.wasmWrapper && !isReconstructionSnapshot(parseResult.wasmWrapper)
     ? statsComputers.computeImageStatsFromWasm(parseResult.images, parseResult.wasmWrapper)
@@ -74,7 +75,7 @@ export function getColmapPointCount({
   wasmWrapper,
   points3D,
 }: Pick<ColmapParseResult, 'wasmWrapper' | 'points3D'>): number {
-  return wasmWrapper?.pointCount ?? points3D?.size ?? 0;
+  return wasmWrapper ? getModelPointCount(wasmWrapper) : points3D?.size ?? 0;
 }
 
 function requirePoints3D(points3D: Map<bigint, Point3D> | undefined): Map<bigint, Point3D> {

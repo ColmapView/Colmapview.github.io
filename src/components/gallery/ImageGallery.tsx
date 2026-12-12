@@ -51,6 +51,7 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
     setThumbnailDisplayMode,
     setViewMode,
     showMatches,
+    showCovisibleSort,
     showSplatMetricBorder,
     showSplatMetrics,
     sortDirection,
@@ -171,6 +172,7 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
             hasMasks={hasMasks}
             sortDirection={sortDirection}
             sortField={sortField}
+            showCovisibleSort={showCovisibleSort}
             showSplatMetricBorder={showSplatMetricBorder}
             showSplatMetricSort={showSplatMetrics}
             thumbnailDisplayMode={thumbnailDisplayMode}

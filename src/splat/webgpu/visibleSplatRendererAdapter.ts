@@ -40,7 +40,8 @@ export interface VisibleWebGpuSplatCloudOptions {
 }
 
 export interface VisibleWebGpuSplatRendererAdapter {
-  loadCloud: (cloud: GaussianCloud, options: VisibleWebGpuSplatCloudOptions) => Promise<void>;
+  /** Null is a valid empty view, distinct from a renderer that is still loading. */
+  loadCloud: (cloud: GaussianCloud | null, options: VisibleWebGpuSplatCloudOptions) => Promise<void>;
   setFrameSnapshot: (frame: SplatCameraFrame) => void;
   render: () => void;
   captureFrame: () => Promise<HTMLCanvasElement>;
@@ -54,6 +55,7 @@ interface FrameCapture {
 
 export interface VisibleWebGpuSplatRendererAdapterDeps {
   adapter?: WebGpuSplatDeviceOptions['adapter'];
+  signal?: AbortSignal;
   initializeDevice?: (
     canvas: HTMLCanvasElement,
     options?: WebGpuSplatDeviceOptions
@@ -83,7 +85,7 @@ export async function createLoadedVisibleWebGpuSplatRendererAdapter(
       deps
     );
   } catch (error) {
-    if (!shouldRetryWebGpuCloudWithSh0(error, cloud)) {
+    if (deps.signal?.aborted || !shouldRetryWebGpuCloudWithSh0(error, cloud)) {
       throw error;
     }
 
@@ -111,6 +113,7 @@ async function createLoadedVisibleWebGpuSplatRendererAdapterForCloud(
   });
 
   try {
+    deps.signal?.throwIfAborted();
     await adapter.loadCloud(cloud, cloudOptions);
   } catch (error) {
     adapter.dispose();
@@ -128,6 +131,7 @@ export async function createVisibleWebGpuSplatRendererAdapter(
   let adapter: DefaultVisibleWebGpuSplatRendererAdapter | null = null;
   const deviceHandle = await initializeDevice(canvas, {
     adapter: deps.adapter,
+    signal: deps.signal,
     alphaMode: 'opaque',
     requiredLimits: deps.requiredLimits,
     onDeviceLost: (info) => {
@@ -162,7 +166,9 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   private readonly createRenderSession: (options: SplatRenderSessionOptions) => SplatRenderSession;
   private readonly onFirstFrame?: () => void;
   private readonly onError?: (reason: string) => void;
-  private session: SplatRenderSession | null = null;
+  // undefined before a load or after disposal, null for an empty frustum.
+  private session: SplatRenderSession | null | undefined;
+  private emptyFramePending = false;
   private unsubscribeFirstFrame: (() => void) | null = null;
   private frame: SplatCameraFrame | null = null;
   private inFlightRenders = 0;
@@ -190,8 +196,15 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
     this.onError = onError;
   }
 
-  async loadCloud(cloud: GaussianCloud, options: VisibleWebGpuSplatCloudOptions): Promise<void> {
+  async loadCloud(cloud: GaussianCloud | null, options: VisibleWebGpuSplatCloudOptions): Promise<void> {
     this.assertUsable();
+    if (!cloud) {
+      this.disposeRendererResources();
+      this.session = null;
+      this.emptyFramePending = true;
+      if (this.frame) this.render();
+      return;
+    }
 
     const scene = await this.acquireScene(cloud, options);
     if (this.disposed || this.failed) {
@@ -249,9 +262,11 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
       return;
     }
 
-    const frameChanged = !this.frame || !sameSplatCameraFrame(this.frame, frame);
+    const frameChanged = !this.frame || (this.session === null
+      ? !sameViewportSize(this.frame.viewport, frame.viewport)
+      : !sameSplatCameraFrame(this.frame, frame));
     this.frame = frame;
-    if (!this.session || !frameChanged) {
+    if (this.session === undefined || !frameChanged) {
       return;
     }
 
@@ -259,7 +274,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   render(): void {
-    if (this.disposed || this.failed || !this.session || !this.frame) {
+    if (this.disposed || this.failed || this.session === undefined || !this.frame) {
       return;
     }
 
@@ -270,7 +285,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   captureFrame(): Promise<HTMLCanvasElement> {
-    if (this.disposed || this.failed || !this.session || !this.frame) {
+    if (this.disposed || this.failed || this.session === undefined || !this.frame) {
       return Promise.reject(new Error('The splat view is not ready to capture.'));
     }
     return new Promise((resolve, reject) => {
@@ -300,11 +315,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   private replaceSession(session: SplatRenderSession, sceneId: string): void {
-    this.unregisterSharedRuntime?.();
-    this.unregisterSharedRuntime = null;
-    this.unsubscribeFirstFrame?.();
-    this.unsubscribeFirstFrame = null;
-    this.session?.dispose();
+    this.disposeRendererResources();
     this.session = session;
     this.unregisterSharedRuntime = registerVisibleWebGpuSplatSharedRuntime({
       sceneId,
@@ -314,6 +325,24 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
     this.unsubscribeFirstFrame = session.onFirstFrame(() => {
       this.onFirstFrame?.();
     });
+  }
+
+  private renderEmptyFrame(): void {
+    const { device, context } = this.deviceHandle;
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({
+      colorAttachments: [{
+        view: context.getCurrentTexture().createView(),
+        clearValue: getWebGpuSplatDefaultBackgroundColor(),
+        loadOp: 'clear',
+        storeOp: 'store',
+      }],
+    }).end();
+    device.queue.submit([encoder.finish()]);
+    if (this.emptyFramePending) {
+      this.emptyFramePending = false;
+      this.onFirstFrame?.();
+    }
   }
 
   private async flushRenderQueue(): Promise<void> {
@@ -326,7 +355,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
       while (this.renderQueued && !this.disposed && !this.failed) {
         const session = this.session;
         const frame = this.frame;
-        if (!session || !frame) {
+        if (session === undefined || !frame) {
           this.renderQueued = false;
           continue;
         }
@@ -335,11 +364,12 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
         }
 
         this.renderQueued = false;
-        session.setCamera(frame);
+        session?.setCamera(frame);
         this.beginSubmittedFrame(frame);
         const captures = this.pendingCaptures.splice(0);
         try {
-          await session.renderToCanvas({ completion: 'submitted' });
+          if (session) await session.renderToCanvas({ completion: 'submitted' });
+          else this.renderEmptyFrame();
           this.completeFrameCaptures(captures);
         } catch (error) {
           captures.forEach(capture => capture.reject(error));
@@ -362,7 +392,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
     return Boolean(
       !this.disposed
       && !this.failed
-      && this.session
+      && this.session !== undefined
       && this.frame
       && this.canSubmitFrame(this.frame)
     );
@@ -444,7 +474,8 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
     this.unsubscribeFirstFrame?.();
     this.unsubscribeFirstFrame = null;
     this.session?.dispose();
-    this.session = null;
+    this.session = undefined;
+    this.emptyFramePending = false;
   }
 
   private assertUsable(): void {

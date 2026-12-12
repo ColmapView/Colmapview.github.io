@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useThree } from '@react-three/fiber';
+import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
 
 import { BatchedArrowMeshes } from './BatchedArrowMeshes';
 import { BatchedFrustumLines } from './BatchedFrustumLines';
@@ -110,11 +111,11 @@ export function CameraFrustums() {
     return buildImageFrameIndexMap(reconstruction);
   }, [reconstruction]);
 
-  // Compute matched image IDs when matches are shown
-  // Uses pre-computed connectedImagesIndex (avoids iterating points3D Map)
+  const pagedMatches = usePagedImageConnections(reconstruction, showMatches ? selectedImageId : null);
+  const connections = pagedMatches?.connections;
   const matchedImageIds = useMemo(() => {
-    return buildMatchedImageIds(reconstruction, selectedImageId, showMatches);
-  }, [reconstruction, selectedImageId, showMatches]);
+    return buildMatchedImageIds(reconstruction, selectedImageId, showMatches, connections);
+  }, [reconstruction, selectedImageId, showMatches, connections]);
 
   // Get the last navigation target for "back" hint display
   const lastNavigationToImageId = useMemo(() => {
@@ -146,6 +147,7 @@ export function CameraFrustums() {
     imageSource: dataset,
     selectedImageId,
     matchedImageIds,
+    loadingConnections: pagedMatches?.loading,
     controls,
     viewportSize: size,
     cameraFov,

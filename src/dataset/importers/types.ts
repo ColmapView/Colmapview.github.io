@@ -70,7 +70,7 @@ export interface CameraDatasetImportContext {
   metadataFrameCount: number;
   savedWorldMetadata?: Record<string, unknown>;
   /** XYZ geometry requiring an initial zero track filter; source OpenSfM tracks, when present, are retained. */
-  pointCloud?: { sourcePath: string };
+  pointCloud?: { sourcePath: string; plyTransform?: readonly number[] };
 }
 
 export interface NormalizedCameraDataset {
@@ -89,6 +89,7 @@ export interface PreparedCameraDataset {
   context: CameraDatasetImportContext;
 }
 
+export const CAMERA_POINT_CLOUD_PATH = 'sparse/0/points3D.ply';
 export const MAX_CAMERA_METADATA_BYTES = 16 * 1024 * 1024;
 export const MAX_CAMERA_FRAMES = 100_000;
 export const MAX_CAMERA_METADATA_CANDIDATES = 256;

@@ -1,6 +1,6 @@
 import type { PublishedViewerState } from '../../utils/publishedViewerState';
 
-// Splats and ZIPs use native Blob transfers; the exported COLMAP model is already in memory. These are exempt.
+// COLMAP, splats and ZIPs use native Blob transfers rather than the buffered media path.
 export const MAX_BUFFERED_PUBLICATION_FILE_BYTES = 128 * 1024 * 1024;
 export const MAX_PUBLICATION_BATCH_BYTES = 128 * 1024 * 1024;
 export const MAX_PUBLICATION_BATCH_FILES = 49; // Plus one atomic batch receipt.
@@ -12,8 +12,8 @@ export interface PublishAsset {
   /** A size read when the dataset loaded: it plans batches and the ZIP limit, but the source may have changed since, so it is never checked. */
   estimatedSize?: number;
   open: (signal: AbortSignal) => Promise<Blob>;
-  /** Drop preparation-owned buffers after consumption or when ZIP packaging ends. */
-  release?: () => void;
+  /** Drop buffers and storage leases once consumed or when the job is abandoned. */
+  release?: () => void | Promise<void>;
 }
 export type PublicationVisibility = 'private' | 'public';
 export type PublicationFormat = 'folder' | 'zip';

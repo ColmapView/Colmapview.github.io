@@ -6,6 +6,7 @@ import { releasePublicationAssets } from '../datasetPublishing/publicationAssets
 import type { PreparedPublication, PublicationAssetSummary, PublicationImageFormat } from '../datasetPublishing/types';
 import { summarizePublicationAssets } from '../datasetPublishing/publicationSummary';
 import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
+import { disposeExport } from '../../parsers/exportStorage';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { HfError } from '../huggingface/http';
 import { GoogleDrivePublishError } from './upload';
@@ -17,16 +18,21 @@ const archiveTooLarge = () => new GoogleDrivePublishError('The dataset ZIP excee
 /** Drive adds its required checksum to the shared ZIP packager. */
 export async function packageDriveArchive(prepared: PreparedPublication, signal: AbortSignal,
   progress: DriveArchiveProgress, assertCurrent: () => void, sizeLimit = ARCHIVE_SIZE_LIMIT): Promise<DriveArchive> {
+  let archive: Blob | undefined;
   try {
     signal.throwIfAborted(); assertCurrent();
     const md5 = await awaitWithAbort(createMD5(), signal);
     const { blob } = await packagePublicationZip(prepared.assets, signal, progress, assertCurrent,
       { sizeLimit, onChunk: bytes => md5.update(bytes), imageFormat: prepared.imageFormat });
+    archive = blob;
+    signal.throwIfAborted(); assertCurrent();
     return { blob, md5: md5.digest(), viewerBaseUrl: prepared.viewerBaseUrl, assets: summarizePublicationAssets(prepared, 'zip') };
   } catch (error) {
+    if (archive) await disposeExport(archive);
+    await releasePublicationAssets(prepared.assets);
     if (error instanceof HfError) throw new GoogleDrivePublishError(error.message, error.status, error.permanent);
     throw error;
-  } finally { releasePublicationAssets(prepared.assets); }
+  }
 }
 
 export async function prepareDriveArchive(input: PublicationInput, signal: AbortSignal,

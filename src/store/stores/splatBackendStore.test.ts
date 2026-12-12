@@ -107,6 +107,27 @@ describe('splat backend store', () => {
     });
   });
 
+  it('keeps paged views renderable but excludes both metric backends until the complete scene is active', () => {
+    const store = useSplatBackendStore.getState();
+    store.setActiveSplatRenderer('any', true);
+    store.setWebGpuBackendState('ready');
+    store.setWebGpuMetricState('ready');
+    expect(useSplatBackendStore.getState().resolution).toMatchObject({ backend: 'webgpu', gpuPsnr: false });
+    expect(useSplatBackendStore.getState().metricCapability).toMatchObject({
+      status: 'unavailable', gpuPsnr: false, reason: expect.stringMatching(/paged/i),
+    });
+    store.setSparkBackendAvailable(true);
+    store.setRequestedBackend('spark');
+    expect(useSplatBackendStore.getState().resolution).toMatchObject({ backend: 'spark' });
+    expect(useSplatBackendStore.getState().metricCapability).toMatchObject({
+      status: 'unavailable', gpuPsnr: false, reason: expect.stringMatching(/paged/i),
+    });
+    store.setRequestedBackend('auto');
+    store.setActiveSplatRenderer('any');
+    expect(useSplatBackendStore.getState().resolution).toMatchObject({ backend: 'webgpu', gpuPsnr: true });
+    expect(useSplatBackendStore.getState().metricCapability).toMatchObject({ status: 'available', gpuPsnr: true });
+  });
+
   it('keeps forced Spark even when WebGPU is ready', () => {
     useSplatBackendStore.getState().setSparkBackendAvailable(true);
     useSplatBackendStore.getState().setWebGpuBackendState('ready');

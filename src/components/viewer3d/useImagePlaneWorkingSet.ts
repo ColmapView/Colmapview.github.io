@@ -7,7 +7,7 @@ import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import type { ImagePlaneRenderItem } from './cameraFrustumPlaneLayerPolicy';
 import { getFrustumPlaneCullDelay } from './frustumPlaneViewCullingPolicy';
 import { createImagePlaneTexturePrefetch } from './imagePlaneTexturePrefetch';
-import { selectImagePlaneWorkingSet, type ImagePlaneCandidate } from './imagePlaneWorkingSet';
+import { buildImagePlaneIndex, selectImagePlaneWorkingSet, type ImagePlaneCandidate } from './imagePlaneWorkingSet';
 
 const EMPTY: ImagePlaneCandidate[] = [];
 
@@ -20,6 +20,7 @@ export function useImagePlaneWorkingSet(
   hoveredImageId: number | null,
 ) {
   const generation = useFrustumTextureGeneration();
+  const index = useMemo(() => buildImagePlaneIndex(candidates), [candidates]);
   const prefetch = useMemo(() => createImagePlaneTexturePrefetch(dataset), [dataset]);
   const [mounted, setMounted] = useState<{ source: ImagePlaneCandidate[]; planes: ImagePlaneCandidate[] } | null>(null);
   const lastCheck = useRef<number | null>(null);
@@ -69,7 +70,7 @@ export function useImagePlaneWorkingSet(
     pose.previousView.copy(pose.view);
     pose.projection.copy(camera.projectionMatrix);
     pose.height = size.height;
-    const next = selectImagePlaneWorkingSet(candidates, items, pose.view, pose.projection, pose.height, selectedImageId, hoveredImageId);
+    const next = selectImagePlaneWorkingSet(index, items, pose.view, pose.projection, pose.height, selectedImageId, hoveredImageId);
     prefetch.update(next);
     // A priority reorder can change pending work without remounting any planes.
     if (mounted?.source === candidates && mounted.planes.length === next.visible.length

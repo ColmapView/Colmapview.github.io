@@ -68,6 +68,7 @@ interface SceneContainerActionsFacade {
   setSelectedImageId: CameraState['setSelectedImageId'];
   setWebGpuBackendState: SplatBackendState['setWebGpuBackendState'];
   setWebGpuMetricState: SplatBackendState['setWebGpuMetricState'];
+  dropFailedSplat: (file: File) => void;
   getUrlProgress: () => ReturnType<typeof useReconstructionStore.getState>['urlProgress'];
   setUrlLoading: ReturnType<typeof useReconstructionStore.getState>['setUrlLoading'];
   setUrlProgress: ReturnType<typeof useReconstructionStore.getState>['setUrlProgress'];
@@ -151,6 +152,7 @@ export function useSceneContainerStoreFacade(): SceneContainerStoreFacade {
   const splatBackendResolution = useSplatBackendStore((s) => s.resolution);
   const setWebGpuBackendState = useSplatBackendStore((s) => s.setWebGpuBackendState);
   const setWebGpuMetricState = useSplatBackendStore((s) => s.setWebGpuMetricState);
+  const dropFailedSplat = useReconstructionStore((s) => s.dropFailedSplat);
   const setUrlLoading = useReconstructionStore((s) => s.setUrlLoading);
   const setUrlProgress = useReconstructionStore((s) => s.setUrlProgress);
   // Reactive copies (the getter above is for effects only): the notice layer
@@ -185,6 +187,7 @@ export function useSceneContainerStoreFacade(): SceneContainerStoreFacade {
       setSelectedImageId,
       setWebGpuBackendState,
       setWebGpuMetricState,
+      dropFailedSplat,
       getUrlProgress: getCurrentUrlProgress,
       setUrlLoading,
       setUrlProgress,

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
 import { useCamerasNode, useMatchesNode, useSelectionNode } from '../../nodes';
 import { getMatchesDisplayOpacity } from './cameraFrustumStylePolicy';
 import { buildCameraMatchLinePositions } from './cameraMatchesViewModel';
@@ -33,12 +34,14 @@ export function CameraMatches() {
 
   const blinkPhaseRef = useRef(0);
 
+  const pagedConnections = usePagedImageConnections(reconstruction, showMatches ? selectedImageId : null)?.connections;
   const linePositions = useMemo(() => buildCameraMatchLinePositions({
     reconstruction,
     selectedImageId,
     showMatches,
     cameraDisplayMode,
-  }), [reconstruction, selectedImageId, showMatches, cameraDisplayMode]);
+    pagedConnections,
+  }), [reconstruction, selectedImageId, showMatches, cameraDisplayMode, pagedConnections]);
 
   const fatLines = useMemo(() => {
     if (!linePositions) return null;

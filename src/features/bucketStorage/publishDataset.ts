@@ -101,7 +101,7 @@ export function createBucketPublicationController(deps: PublishDeps = {}) {
           await upload(session, prefix + asset.path, blob, signal, loaded => { if (!signal.aborted) set({ bytesDone: bytesDone + loaded }); });
           check();
           bytesDone += blob.size;
-          releasePublicationAsset(asset);
+          await releasePublicationAsset(asset);
           set({ filesDone: index + 1, bytesDone });
         }
         check();
@@ -128,7 +128,7 @@ export function createBucketPublicationController(deps: PublishDeps = {}) {
           ? 'Upload cancelled. Completed objects remain in the new folder.' : 'Upload could not finish. Completed objects remain in the new folder.',
           error: signal.aborted ? undefined : bucketErrorMessage(error) });
       } finally {
-        if (prepared) releasePublicationAssets(prepared.assets);
+        if (prepared) await releasePublicationAssets(prepared.assets);
         session.signal.removeEventListener('abort', disconnected);
         active = null;
       }

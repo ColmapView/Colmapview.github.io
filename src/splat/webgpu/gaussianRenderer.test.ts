@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+import { createWebGpuSplatFrameFromThreeCamera } from './cameraFrames';
 import {
   createSplatDepthRange,
   createSplatOutputUniforms,
@@ -140,6 +142,9 @@ function makeFrame(overrides: Partial<SplatCameraFrame> = {}): SplatCameraFrame 
   viewMatrix[5] = 1;
   viewMatrix[10] = 1;
   viewMatrix[15] = 1;
+  const worldMatrix = viewMatrix.slice();
+  viewMatrix.set([-1, -2, -3], 12);
+  worldMatrix.set([1, 2, 3], 12);
   projectionMatrix[0] = 2;
   projectionMatrix[5] = 3;
   projectionMatrix[10] = -1;
@@ -157,7 +162,7 @@ function makeFrame(overrides: Partial<SplatCameraFrame> = {}): SplatCameraFrame 
       kind: 'perspective',
       viewMatrix,
       projectionMatrix,
-      worldMatrix: viewMatrix,
+      worldMatrix,
       position: [1, 2, 3],
       near: 0.2,
       far: 200,
@@ -299,8 +304,8 @@ describe('gaussian renderer session', () => {
       focalY: 900,
       camPos: [1, 2, 3],
       shDegree: 2,
-      nearPlane: Math.sqrt(8.75) - 1,
-      farPlane: Math.sqrt(8.75) + 1,
+      nearPlane: expect.closeTo(2),
+      farPlane: expect.closeTo(3),
       cameraModel: 'pinhole',
       numGaussians: 7,
       linearOutput: false,
@@ -312,8 +317,8 @@ describe('gaussian renderer session', () => {
     expect(createSplatRasterUniforms(frame, scene)).toMatchObject({
       viewportWidth: 800,
       viewportHeight: 600,
-      nearPlane: Math.sqrt(8.75) - 1,
-      farPlane: Math.sqrt(8.75) + 1,
+      nearPlane: expect.closeTo(2),
+      farPlane: expect.closeTo(3),
       numGaussians: 7,
       renderMode: 'rgb',
       antialiasing: true,
@@ -326,30 +331,45 @@ describe('gaussian renderer session', () => {
     });
   });
 
-  it('uses scene bounds for sort depth instead of the viewer clip range', () => {
-    const frame = makeFrame({
-      camera: {
-        ...makeFrame().camera,
-        position: [10, 0, 0],
-        near: 0.001,
-        far: 10000,
+  it('projects scene bounds through camera rotation and model scale instead of using viewer clip planes', () => {
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.001, 10000);
+    camera.position.set(10, 0, 0);
+    camera.lookAt(0, 0, 0);
+    const frame = createWebGpuSplatFrameFromThreeCamera({
+      camera, width: 800, height: 800, dpr: 1,
+      modelMatrix: new THREE.Matrix4().makeScale(2, 2, 2),
+    });
+
+    const range = createSplatDepthRange(frame, {
+      min: [1, -4, -1],
+      max: [3, 4, 1],
+      center: [2, 0, 0],
+      size: 8,
+    });
+    expect(range.nearPlane).toBeCloseTo(4);
+    expect(range.farPlane).toBeCloseTo(8);
+  });
+
+  it('keeps overlapping off-axis page centers distinct in the 16-bit depth sort', () => {
+    const frame = createWebGpuSplatFrameFromThreeCamera({
+      camera: new THREE.PerspectiveCamera(60, 1), width: 800, height: 800, dpr: 1,
+    });
+    // (4, 0, -10) and (4.04, 0, -10.1) project to the same pixel.
+    const scene = makeScene({
+      count: 2,
+      bounds: {
+        min: [4, 0, -10.1],
+        max: [4.04, 0, -10],
+        center: [4.02, 0, -10.05],
+        size: 0.1,
       },
     });
-    const bounds = {
-      min: [-1, -1, -1] as [number, number, number],
-      max: [1, 1, 1] as [number, number, number],
-      center: [0, 0, 0] as [number, number, number],
-      size: 2,
-    };
+    const { nearPlane, farPlane } = createSplatProjectionUniforms(frame, scene);
+    const sortKey = (depth: number) =>
+      Math.floor(Math.max(0, Math.min(1, (depth - nearPlane) / (farPlane - nearPlane))) * 65535);
 
-    expect(createSplatDepthRange(frame, bounds)).toEqual({
-      nearPlane: 8,
-      farPlane: 12,
-    });
-    expect(createSplatProjectionUniforms(frame, makeScene({ bounds }))).toMatchObject({
-      nearPlane: 8,
-      farPlane: 12,
-    });
+    expect(sortKey(10)).toBeLessThan(sortKey(10.1));
+    expect(createSplatRasterUniforms(frame, scene)).toMatchObject({ nearPlane, farPlane });
   });
 
   it('falls back to camera clip planes when scene bounds are invalid', () => {

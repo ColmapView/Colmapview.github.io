@@ -3,14 +3,11 @@ import { modalStyles, floatingPanelStyles, panelStyles } from '../../theme';
 import { CloseIcon } from '../../icons';
 import { ModalDialogShell } from '../ui/ModalDialogShell';
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice';
-import { canUseByteLessSplatLoader } from '../../splat/loadingPolicy';
 import {
   getSplatPickerDescription,
   getSplatPickerItems,
   getSplatPickerOverlayStyle,
   getSplatPickerPanelStyle,
-  SPLAT_PICKER_DISABLED_REASON_CLASS,
-  SPLAT_PICKER_DISABLED_ROW_CLASS,
   SPLAT_PICKER_NONE_ROW_CLASS,
   SPLAT_PICKER_ROW_CLASS,
   SPLAT_PICKER_SIZE_CLASS,
@@ -38,9 +35,6 @@ export function SplatPickerModal() {
     showSplatPicker,
     splatFileSources,
     splatShowing,
-    requestedSplatBackend,
-    webGpuSplatAvailability,
-    sparkSplatAvailable,
     setShowSplatPicker,
     selectSplatSource,
   } = useSplatPickerStoreFacade();
@@ -48,17 +42,9 @@ export function SplatPickerModal() {
   // UI touchMode flag: a phone-width desktop window is touchMode=true but keeps the
   // 150MB desktop budget, so a touchMode-keyed hint would warn against the wrong budget.
   const isTouchDevice = useIsTouchDevice();
-  // The raised 4M disable ceiling only applies where the byte-less WebGPU decode
-  // path will serve the render; Spark-bound devices keep the conservative 3M gate.
-  const byteLessLoaderAvailable = canUseByteLessSplatLoader({
-    isTouchDevice,
-    requestedBackend: requestedSplatBackend,
-    webGpuAvailability: webGpuSplatAvailability,
-    sparkBackendAvailable: sparkSplatAvailable,
-  });
 
   const isOpen = showSplatPicker && splatFileSources.length >= 1;
-  const items = getSplatPickerItems(splatFileSources, { isTouchDevice, byteLessLoaderAvailable });
+  const items = getSplatPickerItems(splatFileSources, { isTouchDevice });
 
   const handleSelect = (sourceId: string) => {
     setShowSplatPicker(false);
@@ -102,16 +88,12 @@ export function SplatPickerModal() {
         {items.map((item) => (
           <button
             key={item.id}
-            onClick={item.tier === 'disabled' ? undefined : () => handleSelect(item.id)}
-            disabled={item.tier === 'disabled'}
-            className={item.tier === 'disabled' ? SPLAT_PICKER_DISABLED_ROW_CLASS : SPLAT_PICKER_ROW_CLASS}
+            onClick={() => handleSelect(item.id)}
+            className={SPLAT_PICKER_ROW_CLASS}
           >
             <span className="truncate" title={item.name}>{item.name}</span>
             {item.sizeLabel && <span className={SPLAT_PICKER_SIZE_CLASS}>{item.sizeLabel}</span>}
             {item.warning && <span className={SPLAT_PICKER_WARNING_CLASS}>{item.warning}</span>}
-            {item.disabledReason && (
-              <span className={SPLAT_PICKER_DISABLED_REASON_CLASS}>{item.disabledReason}</span>
-            )}
           </button>
         ))}
       </div>

@@ -6,6 +6,15 @@ import { UNMATCHED_POINT3D_ID, type Point3DId } from '../types/colmap';
  */
 export const COLMAP_INVALID_POINT3D_ID = BigInt('18446744073709551615');
 
+/** A portion of a metadata table. Only its first block emits the file header.
+ * A single very large rig/frame can span blocks of child records. */
+export interface MetadataBlock {
+  ids: readonly number[];
+  header: boolean;
+  childStart?: number;
+  childEnd?: number;
+}
+
 /**
  * Format number with 17 significant digits (matches COLMAP's stream.precision(17)).
  *

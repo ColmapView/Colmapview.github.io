@@ -3,6 +3,8 @@ import { useThree } from '@react-three/fiber';
 import type { Matrix4 } from 'three';
 import { detectTouchDevice } from '../../../hooks/useIsTouchDevice';
 import { TOUCH_SPLAT_DISABLE_MIN_SPLATS } from '../../../splat/loadingPolicy';
+import { shouldPageSplat } from '../../../splat/pagedSplat';
+import type { SplatPageDisplay } from '../pagedSplatView';
 import { SogBundleError, validateSogBundle } from '../../../splat/sogBundle';
 import { appLogger } from '../../../utils/logger';
 import {
@@ -18,10 +20,12 @@ import { isSogSplatPath } from '../../../utils/splatFilePolicy';
 import { SPARK_SPLAT_RENDER_ORDER } from './pointCloudRenderPolicy';
 import { useSplatLayerStoreFacade } from './SplatLayerStoreFacade';
 import {
+  getSplatLoadedNotice,
   getSplatLoadedProgress,
   getSplatLoadingProgress,
   getSplatPhaseProgress,
   getSplatProgressStartPercent,
+  getSplatSourceFailureNotice,
   isSplatLoadingProgressForFile,
   isSplatLoadingProgressForRenderer,
   splatYieldsLoadingState,
@@ -184,9 +188,11 @@ function SparkRendererBridge({
 export function SplatLayer({
   modelMatrix = null,
   visible = true,
+  pages,
 }: {
   modelMatrix?: Matrix4 | null;
   visible?: boolean;
+  pages?: SplatPageDisplay;
 }): JSX.Element | null {
   const {
     data: {
@@ -327,7 +333,7 @@ export function SplatLayer({
       setUrlProgress(getSplatLoadedProgress(file, { renderer: 'spark' }));
       setUrlLoading(false);
     }
-    addNotification('info', `Loaded splat: ${file.name}`, 3000);
+    addNotification('info', ...getSplatLoadedNotice(file));
   }, [
     addNotification,
     clearSplatLoadingNotification,
@@ -377,7 +383,7 @@ export function SplatLayer({
   }, [clearSplatLoadingNotification]);
 
   useEffect(() => {
-    if (!splatFile || !shouldUseSparkBackend) {
+    if (!splatFile?.size || !shouldUseSparkBackend) {
       clearSplatLoadingNotification();
       return;
     }
@@ -398,7 +404,7 @@ export function SplatLayer({
 
   useEffect(() => {
     if (
-      !splatFile ||
+      !splatFile?.size ||
       // START, not NEED: this effect depends on the whole availability object,
       // so recording the failure below re-runs it. preloadSparkModule drops
       // its memo on rejection, so a need-only guard would fire a second real
@@ -446,7 +452,7 @@ export function SplatLayer({
   ]);
 
   useEffect(() => {
-    if (!splatFile) {
+    if (!splatFile?.size) {
       let cancelled = false;
       queueMicrotask(() => {
         if (!cancelled) {
@@ -465,10 +471,13 @@ export function SplatLayer({
     }
 
     const sourceFile = splatFile;
+    const paged = shouldPageSplat(sourceFile);
+    // The store can advance before the new Canvas props arrive. Never hand
+    // Spark the original compressed/oversized file in that interval.
+    if (paged && pages?.file !== sourceFile) return;
     const { SplatMesh } = sparkModule;
     let cancelled = false;
-    let mesh: SplatMeshInstance | null = null;
-    let committed = false;
+    let ready = false;
 
     startSplatLoadingNotification(sourceFile);
     setSplatPhaseProgress(sourceFile, 'readingFile');
@@ -481,11 +490,25 @@ export function SplatLayer({
       });
     }
 
-    async function loadSplat(): Promise<void> {
-      let decodeFile = sourceFile;
-      if (isSogSplatPath(sourceFile.name)) {
+    function commit(mesh: SplatMeshInstance | null) {
+      replaceLoadedSplat(mesh ? { file: sourceFile, mesh } : null);
+      if (!ready) {
+        ready = true;
+        setSplatPhaseProgress(sourceFile, 'renderingFirstFrame');
+        finishSplatLoading(sourceFile);
+      }
+      invalidate();
+    }
+
+    async function loadSplat(page: File | null): Promise<void> {
+      if (!page) {
+        commit(null);
+        return;
+      }
+      let decodeFile = page;
+      if (isSogSplatPath(page.name)) {
         // A malformed or oversized SOG must be refused before Spark decodes it onto the GPU.
-        const { info, bundle } = await validateSogBundle(sourceFile, {
+        const { info, bundle } = await validateSogBundle(page, {
           maxSplats: detectTouchDevice() ? TOUCH_SPLAT_DISABLE_MIN_SPLATS : undefined,
         });
         if (cancelled) {
@@ -508,52 +531,56 @@ export function SplatLayer({
         return;
       }
 
-      setSplatPhaseProgress(sourceFile, 'initializingSpark');
-      mesh = new SplatMesh({
+      if (!ready) setSplatPhaseProgress(sourceFile, 'initializingSpark');
+      const mesh = new SplatMesh({
         ...sourceOptions,
-        fileName: sourceFile.name,
+        fileName: decodeFile.name,
         raycastable: false,
       });
 
-      await mesh.initialized;
-
-      if (cancelled) {
+      // Spark creates resources asynchronously. Dispose a superseded mesh
+      // after initialization, not before it can allocate its textures.
+      try {
+        await mesh.initialized;
+      } catch (error) {
         mesh.dispose();
-        return;
+        throw error;
       }
-
-      committed = true;
-      replaceLoadedSplat({ file: sourceFile, mesh });
-      setSplatPhaseProgress(sourceFile, 'renderingFirstFrame');
-      finishSplatLoading(sourceFile);
-      invalidate();
+      if (cancelled) mesh.dispose();
+      else commit(mesh);
     }
 
-    void loadSplat().catch((error: unknown) => {
-      mesh?.dispose();
-      mesh = null;
-      if (!cancelled) {
-        failSplatLoading(
-          sourceFile,
-          error instanceof SogBundleError ? `This SOG file can't be opened: ${error.message}` : undefined
-        );
-        appLogger.warn(
-          `[Splats] Failed to load ${sourceFile.name}: ${error instanceof Error ? error.message : String(error)}`
-        );
+    function fail(error: unknown) {
+      if (cancelled) return;
+      const reason = error instanceof Error ? error.message : String(error);
+      const message = `Failed to load ${sourceFile.name}: ${reason}`;
+      if (ready) {
+        // A refinement no longer owns the initial load indicator.
+        addNotification('warning', message);
+        dropFailedSplat(sourceFile);
+      } else {
+        failSplatLoading(sourceFile, paged ? message
+          : error instanceof SogBundleError ? getSplatSourceFailureNotice(sourceFile, error) : undefined);
       }
-    });
+      appLogger.warn(`[Splats] ${message}`);
+    }
+
+    let disconnect: (() => void) | undefined;
+    if (paged && pages) disconnect = pages.connect(loadSplat, fail);
+    else void loadSplat(sourceFile).catch(fail);
 
     return () => {
       cancelled = true;
+      disconnect?.();
       clearSplatLoadingNotification(sourceFile);
-      if (!committed) {
-        mesh?.dispose();
-      }
     };
   }, [
+    addNotification,
     clearSplatLoadingNotification,
+    dropFailedSplat,
     failSplatLoading,
     finishSplatLoading,
+    pages,
     splatFile,
     sparkModule,
     shouldUseSparkBackend,

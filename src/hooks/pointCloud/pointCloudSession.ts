@@ -19,6 +19,7 @@ import {
 } from './pointCloudWorkerProtocol';
 
 const WORKER_STARTUP_TIMEOUT_MS = 15_000;
+const MAX_LOCAL_PREVIEW_POINTS = 32_768;
 
 export interface PointCloudInput {
   wasmReconstruction: ReconstructionPointSource | null;
@@ -122,6 +123,17 @@ interface RenderJob {
   reject: (reason: unknown) => void;
 }
 
+// Only this combination gathers sampled rows without scanning membership or
+// normalizing a color channel over the whole cloud. Leave dense jobs to the worker.
+function canPreviewLocally(columns: PointCloudColumns, { request, geometry }: RenderJob): boolean {
+  const { filters, style, limit } = request;
+  const total = columns.positions.length / 3;
+  return geometry && !columns.fromMap && total > MAX_LOCAL_PREVIEW_POINTS
+    && limit <= MAX_LOCAL_PREVIEW_POINTS && limit * 3 <= total
+    && style.colorMode === 'rgb' && style.floorColorMode === 'off'
+    && shouldUsePointCloudFastPath(filters);
+}
+
 /** One source, one in-flight worker operation, and only the newest consumer. */
 export function createPointCloudSession(input: PointCloudInput): PointCloudSession {
   let source: PointCloudColumnSource | null = preparePointCloudColumns(input);
@@ -218,8 +230,9 @@ export function createPointCloudSession(input: PointCloudInput): PointCloudSessi
       local = null;
       columns = next;
     }
-    if (worker === null) {
-      // Re-select columns if filters change while the local render is deferred.
+    if (worker === null || canPreviewLocally(next, pending)) {
+      // Preview directly from the retained views. Refinement can start or
+      // resume the upload later. Re-select columns if superseded at the yield.
       const job = pending;
       void yieldToMain().then(() => pending === job ? renderLocal() : dispatch(), fail);
       return;

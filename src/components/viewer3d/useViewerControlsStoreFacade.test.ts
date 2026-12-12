@@ -103,6 +103,32 @@ describe('useViewerControlsStoreFacade', () => {
     expect(result.current.reconstruction).toBe(reconstruction);
   });
 
+  it('clears the previous PSNR frame and metrics when switching to a paged splat', () => {
+    const small = buildFile('small.ply');
+    const paged = buildFile('large.ply');
+    Object.defineProperty(paged, 'size', { value: 96 * 1024 * 1024 });
+    useReconstructionStore.setState({
+      reconstruction: buildReconstruction(), loadedFiles: buildLoadedFiles({ splatFile: small }),
+    });
+    useSplatBackendStore.getState().setWebGpuBackendState('ready');
+    useSplatBackendStore.getState().setWebGpuMetricState('ready');
+    useImageMetricsStore.setState({ splatPsnrFrameReady: true });
+    useImageMetricsStore.getState().setSplatPsnrMetric({
+      imageId: 1, psnr: 32, mse: 41, validPixelCount: 64, width: 32, height: 24, computedAt: 1,
+    });
+    const { result } = renderHook(() => useViewerControlsStoreFacade());
+    expect(result.current.metrics.splatPsnrReadyCount).toBe(1);
+    act(() => useReconstructionStore.setState({ loadedFiles: buildLoadedFiles({ splatFile: paged }) }));
+    expect(result.current.metrics).toMatchObject({
+      splatPsnrFrameReady: false, splatPsnrReadyCount: 0,
+      splatPsnrUnavailableReason: expect.stringMatching(/paged/i),
+      splatMetricVisualizationsAvailable: false,
+    });
+    act(() => useReconstructionStore.setState({ loadedFiles: buildLoadedFiles({ splatFile: small }) }));
+    expect(useSplatBackendStore.getState().resolution.gpuPsnr).toBe(true);
+    expect(result.current.metrics.splatPsnrReadyCount).toBe(0);
+  });
+
   it('hides PSNR while only Spark CPU metrics are available', () => {
     const activeSplatFile = buildFile('model.spz');
     useReconstructionStore.setState({

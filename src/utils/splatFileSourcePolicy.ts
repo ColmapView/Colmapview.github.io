@@ -63,80 +63,6 @@ export function applyActiveSplatFile(
 }
 
 /**
- * Byte-less activation (oversized tile on WebGPU-capable touch): make
- * `sourceId` the active splat via a zero-byte placeholder File. Unlike
- * applyActiveSplatFile, the activated source keeps `file` undefined - its bytes
- * were handed straight to the decoder and are NOT retained, so the source stays
- * re-fetchable/offloadable. The previously active tile is offloaded exactly
- * like applyActiveSplatFile does, and the placeholder is not listed in
- * `splatFiles` (it carries no bytes).
- */
-export function applyActiveSplatPlaceholder(
-  loadedFiles: LoadedFiles,
-  sourceId: string,
-  placeholder: File
-): LoadedFiles {
-  const previousActiveFile = loadedFiles.splatFile;
-  const sources = (loadedFiles.splatFileSources ?? []).map((source) => {
-    if (source.id === sourceId) {
-      // Byte-less activation targets a lazy (file-less) source; drop any stale
-      // bytes defensively so the invariant "active byte-less source holds no
-      // file" holds regardless of the caller.
-      return source.file ? { ...source, file: undefined } : source;
-    }
-    if (source.file && source.file === previousActiveFile && source.url) {
-      return { ...source, file: undefined };
-    }
-    return source;
-  });
-  const splatFiles = sources
-    .map((source) => source.file)
-    .filter((candidate): candidate is File => Boolean(candidate));
-
-  return { ...loadedFiles, splatFileSources: sources, splatFile: placeholder, splatFiles };
-}
-
-function getSplatSourceFileName(path: string): string {
-  const normalized = normalizeSplatSourceId(path);
-  return normalized.split('/').pop() ?? normalized;
-}
-
-/**
- * Find the re-fetchable source a byte-less placeholder stands for. A byte-less
- * active splat is a zero-byte File held by NO source (the retained-bytes path
- * always attaches the file to its source); the placeholder is named after the
- * source's downloaded filename, so match by filename among the file-less,
- * url-bearing sources.
- */
-function findByteLessActiveSplatSource(loadedFiles: LoadedFiles): SplatFileSource | undefined {
-  const activeFile = loadedFiles.splatFile;
-  if (!activeFile || activeFile.size !== 0) {
-    return undefined;
-  }
-  const sources = loadedFiles.splatFileSources ?? [];
-  if (sources.some((source) => source.file === activeFile)) {
-    return undefined;
-  }
-  return sources.find((source) =>
-    !source.file
-    && Boolean(source.url)
-    && getSplatSourceFileName(source.path) === activeFile.name
-  );
-}
-
-/**
- * Whether the active splat is a byte-less placeholder: its bytes were not
- * retained on this device (only the decoded cloud exists), so byte consumers
- * (e.g. splat export) have nothing to read and must fall back to a notice.
- */
-export function isByteLessActiveSplatFile(loadedFiles: LoadedFiles | null): boolean {
-  if (!loadedFiles) {
-    return false;
-  }
-  return Boolean(findByteLessActiveSplatSource(loadedFiles));
-}
-
-/**
  * Merge a discovered remote splat catalog into the loaded files so every tile is
  * listed as a source. Tiles already downloaded (by path) keep their `file`;
  * the rest become lazy sources with a `url` for on-demand fetching. Catalog
@@ -245,10 +171,7 @@ export function getActiveSplatSourceId(loadedFiles: LoadedFiles | null): string 
     return null;
   }
 
-  // A byte-less placeholder is held by no source; resolve it by filename so the
-  // active-source selection (panel select, share links) still finds its id.
-  const source = loadedFiles.splatFileSources?.find((candidate) => candidate.file === loadedFiles.splatFile)
-    ?? findByteLessActiveSplatSource(loadedFiles);
+  const source = loadedFiles.splatFileSources?.find((candidate) => candidate.file === loadedFiles.splatFile);
   return source?.id ?? loadedFiles.splatFile.name;
 }
 
@@ -266,7 +189,7 @@ export function getShareActiveSplatSourceId(loadedFiles: LoadedFiles | null, non
  * A reload re-reads the dataset's own files, which never contain remote (url-bearing) splat tiles,
  * and keeps the splat state on screen. Remote tiles carry over with any downloaded bytes. The splat
  * that was showing stays: a reloaded local source with its id or path (local files of the same path
- * win over a remote copy), or a carried remote tile (byte-less placeholders included). Nothing
+ * win over a remote copy), or a carried remote tile. Nothing
  * showing stays nothing, even when the files contain splats; a splat that is no longer listed gives
  * way to the files' default.
  */

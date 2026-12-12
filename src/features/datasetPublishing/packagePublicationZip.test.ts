@@ -44,6 +44,23 @@ describe('shared publication ZIP', () => {
     expect(result.files.find(file => file.path === first.path)?.size).toBe(4);
     releases.forEach(release => expect(release).toHaveBeenCalledOnce());
   });
+  it('does not consume assets twice on disk setup failure, and hashes exactly the delivered ZIP', async () => {
+    const source = asset('sparse/0/points3D.bin', 'colmap', 'original');
+    const open = source.open;
+    const release = source.release!;
+    const createWritable = vi.fn().mockRejectedValue(new DOMException('Blocked', 'NotAllowedError'));
+    const directory = { getFileHandle: async () => ({ createWritable }), removeEntry: async () => {} };
+    vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) } });
+    const checksum = createHash('sha256');
+    const { blob } = await packagePublicationZip([source], signal(), () => {}, () => {}, { onChunk: chunk => checksum.update(chunk) });
+    expect(createWritable).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    expect(checksum.digest('hex')).toBe(createHash('sha256').update(bytes).digest('hex'));
+    expect(strFromU8(unzipSync(bytes)[source.path])).toBe('original');
+  });
+
   it('never starts an encoder when original-byte output is selected', async () => {
     const encode = vi.fn(), close = vi.fn(async () => {}), createImageEncoder = vi.fn(() => ({ encode, close }));
     const result = await packagePublicationZip([asset('images/photo.jpg', 'image', 'original')], signal(), () => {}, () => {}, { createImageEncoder });
@@ -112,7 +129,7 @@ describe('shared publication ZIP', () => {
     assets.forEach(item => expect(item.open).not.toHaveBeenCalled());
   });
 
-  it('flushes multiple Blob parts while preserving a large original file', async () => {
+  it('preserves the complete payload across multiple ZIP source windows', async () => {
     const bytes = new Uint8Array(9 * 1024 * 1024); bytes[0] = 255; bytes[bytes.length - 1] = 128;
     const result = await packagePublicationZip([asset('scene.sog', 'splat', bytes)], signal(), () => {}, () => {});
     const files = unzipSync(new Uint8Array(await result.blob.arrayBuffer()));

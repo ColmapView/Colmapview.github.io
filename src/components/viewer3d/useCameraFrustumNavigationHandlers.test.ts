@@ -139,6 +139,22 @@ describe('useCameraFrustumNavigationHandlers', () => {
     expect(selectionActions.setSelectedImageId).toHaveBeenCalledWith(20);
   });
 
+  it.each(['handleArrowContextMenu', 'handleCameraTouchTap'] as const)(
+    '%s does not replace a selection while its match row is still loading', handler => {
+      const { options, navActions, selectionActions } = createOptions({ loadingConnections: true });
+      const { result, rerender } = renderHook(useCameraFrustumNavigationHandlers, { initialProps: options });
+      act(() => result.current[handler](20));
+      expect(navActions.flyToImage).not.toHaveBeenCalled();
+      expect(selectionActions.setSelectedImageId).not.toHaveBeenCalled();
+      expect(options.openImageDetail).not.toHaveBeenCalled();
+
+      rerender({ ...options, loadingConnections: false, matchedImageIds: new Set([20]) });
+      act(() => result.current[handler](20));
+      expect(options.openImageDetail).toHaveBeenCalledWith(10);
+      expect(options.setMatchedImageId).toHaveBeenCalledWith(20);
+    }
+  );
+
   it('opens matched-image detail instead of navigating', () => {
     const { options, navActions } = createOptions({
       matchedImageIds: new Set([20]),

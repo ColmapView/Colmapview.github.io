@@ -31,11 +31,16 @@ export function getPointFilterWarning({
     return null;
   }
 
-  const percentage = ((filteredCount / pointCount) * 100).toFixed(1);
+  // Both URL restoration and local loads can supply a bounded render preview.
+  // Report the observed fraction, never a preview count divided by the whole model.
+  const sampleCount = wasmTrackLengths?.length ?? pointCount;
+  const prefix = sampleCount < pointCount
+    ? `Preview sample (${sampleCount.toLocaleString()} of ${pointCount.toLocaleString()} points): ` : '';
+  const percentage = ((filteredCount / sampleCount) * 100).toFixed(1);
   return {
     filteredCount,
     percentage,
-    message: `${filteredCount.toLocaleString()} points (${percentage}%) hidden due to min track length filter (${minTrackLength}). Adjust in Point Cloud settings.`,
+    message: `${prefix}${filteredCount.toLocaleString()} points (${percentage}%) hidden due to min track length filter (${minTrackLength}). Adjust in Point Cloud settings.`,
   };
 }
 
