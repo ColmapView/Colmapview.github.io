@@ -40,22 +40,24 @@ Baseline identity: commit `79cd5477f122177c8e4924aba8a2a7d0b4a135ce`, pre-existi
 
 ## Reproduce
 
-Install repository dependencies and Playwright Chromium if missing (`npm install`, `npx playwright install chromium`). No public dataset service is used. `npm run build` creates the current production build. The harness refuses missing production output, does not reuse an existing server, uses one worker, and disables traces/retries. Ports 4173 and 4174 must be free.
+Install repository dependencies and Playwright Chromium if missing (`npm ci`, `npx playwright install chromium`). No public dataset service is used. `npm run build` creates the current production build. The harness refuses missing production output, does not reuse an existing server, uses one worker, and disables traces/retries. Ports 4173 and 4174 must be free. Use the **same current harness for both builds**, even when timing a retained pre-progressive build.
 
 PowerShell:
 
 ```powershell
-node scripts/performance/generate.mjs small
-node scripts/performance/generate.mjs million
-$env:PERF_DIST='.tmp/performance/baseline-dist' # use dist for current production build
-$env:PERF_FIXTURE='million'                   # small or million
-$env:PERF_RUN='baseline-million-new'          # unique directory; existing results are protected
+node scripts/performance/generate.mjs scaled
+$env:PERF_FIXTURE='scaled'                   # small, scaled, million or large
 $env:PERF_REPETITIONS='5'
 $env:PERF_FILTERED='0'
+$env:PERF_DIST='.tmp/performance/reference-dist' # retained production output
+$env:PERF_RUN='baseline-scaled'              # unique names; existing samples are protected
 npx playwright test -c playwright.performance.config.ts baseline.perf.ts --workers=1
-node scripts/performance/summarize.mjs baseline-million-new
-# After an equivalent current run:
-node scripts/performance/compare.mjs baseline-million-new current-million-new
+$env:PERF_DIST='dist'
+$env:PERF_RUN='current-scaled'
+npx playwright test -c playwright.performance.config.ts baseline.perf.ts --workers=1
+node scripts/performance/summarize.mjs current-scaled
+node scripts/performance/compare.mjs baseline-scaled current-scaled
+npm run perf:budget -- baseline-scaled current-scaled
 ```
 
 Set `PERF_FILTERED=1` for thinning=50 (one point in 51, approximately 1.96% retained) using the application's persisted point-cloud setting. This exercises filtered membership without changing selection IDs. Set `PERF_FORMAT=txt` and `PERF_RIGS=1` with the small fixture for text and rig/frame validation. Set `PERF_FORMAT=bin` and `PERF_RIGS=0` for the representative baseline. Optional `PERF_BROWSER_CHANNEL=chrome` selects installed Chrome; check the reported renderer before drawing hardware conclusions. Do not run baseline and current browser measurements concurrently. CPU activity from unrelated builds/tests is a source of noise; use a quiet machine for a release decision.
@@ -66,6 +68,39 @@ Set `PERF_FILTERED=1` for thinning=50 (one point in 51, approximately 1.96% reta
 | --- | --- | --- |
 | small | 10,000 / 20 / 2 | `cbf0d2f822b9fde8eef1d8c5f9d8377c67ecfe201d6b496d5f19860d3ea00f2f` |
 | million | 1,000,000 / 1,000 / 2 | `92a9c8f577cf7806dbf9ec6ef86566072af72c810aa53e95a713e0dbbd08ecf1` |
+
+### Regression budgets
+
+`scaled` uses 120,000 points and 120 images, enough for progressive rendering without a million-point fixture. Run it unfiltered for preview → full, then with `PERF_FILTERED=1` and fresh run names for 2,353 surviving rows. Use `PERF_REPETITIONS=1` only for a smoke test. To retain a reference, copy the entire production `dist/` tree to a fresh `.tmp/performance/reference-dist/` before building the candidate.
+
+`compare.mjs` is descriptive: even a regression prints JSON and exits successfully. `npm run perf:budget -- BEFORE AFTER` adds per-metric limits and exits nonzero on a regression or invalid input. Both take run directories under `.tmp/performance/runs/`. Compare complete quiet groups of equal size with unique consecutive repetition IDs, ten selections per load, one build hash per group, and matching fixture, settings, browser, renderer, machine and viewport. The gate requires **all planned repetitions** (at least five per build) with a verified full point draw in every sample. Historical gallery-only groups are comparable to each other for descriptive reporting only, regardless of size. Traces, process-memory diagnostics, missing measurements or inconsistent heap support are not comparable. If heap is explicitly unavailable throughout, the report marks it unsupported and still gates initial JS.
+
+A regression must exceed **both** 10% of the baseline and the absolute floor below. The report distinguishes increases within the noise floor. Zero baseline blocking uses the absolute floor. These floors cover small scheduling and coarse measurement changes; they are not statistical confidence bounds.
+
+| Metric | Statistic | Minimum increase |
+| --- | --- | ---: |
+| Full-scene readiness proxy | median | 16 ms |
+| Load blocking | median | 10 ms |
+| Selection scheduling | pooled p95 | 2 ms |
+| Coarse main-page JS heap at readiness, if available | median | 4 MiB |
+| Initial cold compressed JS bodies | median | 4 KiB |
+
+Investigate a failure on the same quiet machine. Confirm repeatability with fresh groups in reverse order (A, B, B, A), retain all samples, and do not average away or discard an adverse block. CI does **not** gate shared-runner wall time. `npm run check` runs CLI pass/fail tests (`npm run test:perf:budget`) and deterministic point work and buffer budgets (`npm run test:run -- src/hooks/pointCloud/pointCloudBudget.test.ts`): bounded preview storage, no full geometry copies on identity/refinement or recolor, no repeated filter scan, and selection work proportional to selected IDs rather than scene size.
+
+### Image-plane retention
+
+With a current `dist/` build and the browser prerequisites above, run the smallest supported retention fixture locally (PowerShell):
+
+```powershell
+node scripts/performance/generate.mjs small
+$env:PERF_DIST='dist'
+$env:PERF_MEMORY_RETENTION='1'
+$env:PERF_MEMORY_IMAGES='1025'
+$env:PERF_RUN="retention-$(Get-Date -Format yyyyMMdd-HHmmss)"
+npx playwright test -c playwright.performance.config.ts memory-retention.perf.ts --workers=1
+```
+
+The test generates its own image set and uses `small` for same-page replacement. The Source tooltip shows how much of each preview cache is active, included in the total size. Each of three visits must lease the full preview set and release it on hide, even when the cache retains those textures. The report under `.tmp/performance/memory-runs/` records estimated leased bytes, not GPU presentation or exact VRAM usage.
 
 ## Initial baseline
 
@@ -144,7 +179,9 @@ P8's twelve focused unit tests cover import deferral, state retention across clo
 
 ## Metric definitions and limitations
 
-Scene readiness is drop-event dispatch to the first gallery image label becoming visible plus two animation callbacks. It includes Playwright observation overhead and is a useful-scene **proxy**, not a GPU upload/presentation fence. Empty startup is navigation start to visible drop zone plus two animation callbacks. Selection uses an actual DOM click on a gallery image label, measured in-page until two animation callbacks; it includes React scheduling and software rendering and does not isolate selection-array work. It must not be reported as exact selection-to-present latency. P95 pools 50 selections using nearest rank; summary medians use the middle sample. Raw samples retain the full distribution.
+The current readiness proxy runs from drop dispatch until **both** the first gallery label is visible **and** WebGL has returned from a scene `POINTS` draw of the exact nonzero post-filter count, then waits two animation callbacks. This includes Playwright observation overhead, not GPU completion or presentation. `pointFullDrawMs` measures drop to draw return; `pointPreviewCommitMs` and `pointFullCommitMs` measure drop to the separate application marks when available. A small or already exact result need not have a preview. Older builds need no marks: the same draw check applies. Historical results on this page used gallery visibility plus two callbacks only; compare those samples to each other, never to new draw-verified samples.
+
+Empty startup is navigation start to visible drop zone plus two animation callbacks. Selection uses an actual DOM click on a gallery image label, measured in-page until two animation callbacks; it includes React scheduling and software rendering and does not isolate selection-array work. It must not be reported as exact selection-to-present latency. P95 pools all selections (50 for five repetitions) using nearest rank; medians use the upper middle sample. Raw samples retain the full distribution.
 
 Long tasks are browser PerformanceObserver `longtask` entries starting after drop dispatch. Blocking duration is the sum of `max(duration - 50, 0)`. They are not attributed specifically to parse, statistics, conversion, or upload. `performance.memory.usedJSHeapSize` is a coarse, browser-specific snapshot, not peak process memory, cache ownership, or total WASM memory. Measured rAF intervals are scheduling intervals, **not rendered-frame counts or draw calls**. They are retained in JSON but excluded from hardware performance claims.
 

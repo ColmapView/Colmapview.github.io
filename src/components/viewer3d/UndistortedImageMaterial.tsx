@@ -1,4 +1,4 @@
-import { useMemo, useRef, useEffect } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import {
   undistortionVertexShader,
@@ -72,7 +72,7 @@ export function UndistortedImageMaterial({
 
     // Common uniforms for both modes
     const uniforms: Record<string, { value: unknown }> = {
-      map: { value: map },
+      map: { value: null },
       opacity: { value: opacity },
       color: { value: new THREE.Vector3(colorVec.r, colorVec.g, colorVec.b) },
       modelId: { value: camera.modelId },
@@ -128,62 +128,19 @@ export function UndistortedImageMaterial({
       // Control visibility - hide when opacity is effectively 0
       visible: isMaterialVisible(opacity, visible),
     });
-  }, [camera, intrinsics, side, visible, opacity, isFullFrame, undistortionEnabled, planeWidth, planeHeight, depthTest, forceTransparent, forceDepthWrite, color, map]);
+  }, [camera, intrinsics, side, visible, opacity, isFullFrame, undistortionEnabled, planeWidth, planeHeight, depthTest, forceTransparent, forceDepthWrite, color]);
 
-  // Update uniforms when props change (without recreating material)
-  useEffect(() => {
-    const mat = materialRef.current;
-    if (!mat) return;
+  // Swapping a preview for the selected photo needs only a new sampler
+  // binding. Unbind before a retired bitmap can close; the cache owns the map.
+  useLayoutEffect(() => {
+    const material = materialRef.current;
+    if (!material) return;
+    material.uniforms.map.value = map;
+    return () => { material.uniforms.map.value = null; };
+  }, [map, shaderMaterial]);
 
-    // Update texture and visual props
-    mat.uniforms.map.value = map;
-    mat.uniforms.opacity.value = opacity;
-    const colorVec = new THREE.Color(color);
-    mat.uniforms.color.value.set(colorVec.r, colorVec.g, colorVec.b);
-
-    // Mode-specific uniforms
-    if (isFullFrame) {
-      if (mat.uniforms.planeWidth) mat.uniforms.planeWidth.value = planeWidth;
-      if (mat.uniforms.planeHeight) mat.uniforms.planeHeight.value = planeHeight;
-    } else {
-      if (mat.uniforms.undistortionEnabled) {
-        mat.uniforms.undistortionEnabled.value = undistortionEnabled;
-      }
-    }
-
-    // Update camera intrinsics
-    mat.uniforms.modelId.value = camera.modelId;
-    mat.uniforms.imageWidth.value = camera.width;
-    mat.uniforms.imageHeight.value = camera.height;
-    mat.uniforms.fx.value = intrinsics.fx;
-    mat.uniforms.fy.value = intrinsics.fy;
-    mat.uniforms.cx.value = intrinsics.cx;
-    mat.uniforms.cy.value = intrinsics.cy;
-    mat.uniforms.k1.value = intrinsics.k1;
-    mat.uniforms.k2.value = intrinsics.k2;
-    mat.uniforms.k3.value = intrinsics.k3;
-    mat.uniforms.k4.value = intrinsics.k4;
-    mat.uniforms.k5.value = intrinsics.k5;
-    mat.uniforms.k6.value = intrinsics.k6;
-    mat.uniforms.p1.value = intrinsics.p1;
-    mat.uniforms.p2.value = intrinsics.p2;
-    mat.uniforms.omega.value = intrinsics.omega;
-    mat.uniforms.sx1.value = intrinsics.sx1;
-    mat.uniforms.sy1.value = intrinsics.sy1;
-    mat.uniforms.sx2.value = intrinsics.sx2;
-    mat.uniforms.sy2.value = intrinsics.sy2;
-    mat.uniforms.kDiv.value = intrinsics.kDiv;
-    mat.uniforms.alpha.value = intrinsics.alpha;
-    mat.uniforms.beta.value = intrinsics.beta;
-
-    // Update material properties using centralized transparency logic, with overrides
-    const { transparent, depthWrite } = getMaterialTransparency(opacity);
-    mat.visible = isMaterialVisible(opacity, visible);
-    mat.transparent = forceTransparent || transparent;
-    mat.depthWrite = forceDepthWrite !== undefined ? forceDepthWrite : depthWrite;
-    mat.depthTest = depthTest;
-    mat.needsUpdate = true;
-  }, [map, opacity, color, undistortionEnabled, visible, camera, intrinsics, isFullFrame, planeWidth, planeHeight, depthTest, forceTransparent, forceDepthWrite]);
+  // R3F does not dispose materials supplied as primitives.
+  useEffect(() => () => shaderMaterial.dispose(), [shaderMaterial]);
 
   return <primitive ref={materialRef} object={shaderMaterial} attach="material" />;
 }

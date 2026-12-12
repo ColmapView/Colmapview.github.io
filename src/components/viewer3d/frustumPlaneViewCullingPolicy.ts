@@ -24,12 +24,3 @@ export function getFrustumPlaneViewAngleOk({
   return dotProduct >= cullAngleThreshold;
 }
 
-export function shouldUpdateFrustumPlaneViewAngle({
-  current,
-  next,
-}: {
-  current: boolean;
-  next: boolean;
-}): boolean {
-  return current !== next;
-}

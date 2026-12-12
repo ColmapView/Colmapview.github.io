@@ -12,7 +12,6 @@ vi.mock('../../hooks/useFrustumTexture', () => ({
 interface HookProps {
   isSelected: boolean;
   showImagePlane: boolean;
-  viewAngleOk: boolean;
 }
 
 const useFrustumTextureMock = useFrustumTexture as MockedFunction<typeof useFrustumTexture>;
@@ -24,14 +23,12 @@ let highResTexture: THREE.Texture | null;
 function renderDisplayTexture(props: HookProps = {
   isSelected: false,
   showImagePlane: true,
-  viewAngleOk: true,
 }) {
   return renderHook(
     (hookProps: HookProps) => useFrustumPlaneDisplayTexture({
       imageName: 'image.jpg',
       isSelected: hookProps.isSelected,
       showImagePlane: hookProps.showImagePlane,
-      viewAngleOk: hookProps.viewAngleOk,
     }),
     { initialProps: props }
   );
@@ -56,7 +53,6 @@ describe('useFrustumPlaneDisplayTexture', () => {
     rerender({
       isSelected: false,
       showImagePlane: true,
-      viewAngleOk: true,
     });
 
     expect(result.current.displayTexture).toBeNull();
@@ -66,7 +62,7 @@ describe('useFrustumPlaneDisplayTexture', () => {
   it('uses the selected high-res texture as the latest display texture', () => {
     lowResTexture = createRenderableTexture();
     highResTexture = createRenderableTexture();
-    const { result } = renderDisplayTexture({ isSelected: true, showImagePlane: true, viewAngleOk: true });
+    const { result } = renderDisplayTexture({ isSelected: true, showImagePlane: true });
 
     expect(result.current.displayTexture).toBe(highResTexture);
     expect(result.current.shouldShowTexture).toBe(true);
@@ -79,25 +75,10 @@ describe('useFrustumPlaneDisplayTexture', () => {
     rerender({
       isSelected: false,
       showImagePlane: false,
-      viewAngleOk: true,
     });
 
     expect(result.current.displayTexture).toBe(lowResTexture);
     expect(result.current.shouldShowTexture).toBe(false);
-    expect(result.current.textureHiddenByViewAngle).toBe(false);
-  });
-
-  it('keeps a renderable texture available when it is hidden by view-angle culling', () => {
-    lowResTexture = createRenderableTexture();
-    const { result } = renderDisplayTexture({
-      isSelected: false,
-      showImagePlane: true,
-      viewAngleOk: false,
-    });
-
-    expect(result.current.displayTexture).toBe(lowResTexture);
-    expect(result.current.shouldShowTexture).toBe(false);
-    expect(result.current.textureHiddenByViewAngle).toBe(true);
   });
 
   it('does not show an invalid texture object as an image-plane preview', () => {
@@ -106,7 +87,6 @@ describe('useFrustumPlaneDisplayTexture', () => {
 
     expect(result.current.displayTexture).toBe(lowResTexture);
     expect(result.current.shouldShowTexture).toBe(false);
-    expect(result.current.textureHiddenByViewAngle).toBe(false);
   });
 });
 

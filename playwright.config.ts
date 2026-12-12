@@ -45,10 +45,6 @@ export default defineConfig({
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'on-first-retry',
-    // WebGL requires specific browser flags for headless testing
-    launchOptions: {
-      args: defaultLaunchArgs,
-    },
   },
 
   projects: [
@@ -58,6 +54,7 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1280, height: 720 },
+        launchOptions: { args: defaultLaunchArgs },
       },
     },
     {
@@ -65,6 +62,15 @@ export default defineConfig({
       testIgnore: webGpuSpec,
       use: {
         ...devices['Desktop Firefox'],
+        viewport: { width: 1280, height: 720 },
+        launchOptions: { firefoxUserPrefs: { 'webgl.force-enabled': true } },
+      },
+    },
+    {
+      name: 'webkit',
+      testIgnore: webGpuSpec,
+      use: {
+        ...devices['Desktop Safari'],
         viewport: { width: 1280, height: 720 },
       },
     },

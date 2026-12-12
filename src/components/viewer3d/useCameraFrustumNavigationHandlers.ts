@@ -1,5 +1,6 @@
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Camera, ImageId } from '../../types/colmap';
+import type { DatasetManager } from '../../dataset';
 import type { CameraViewState } from '../../store/types';
 import type { NavigationNodeActions, SelectionNodeActions } from '../../nodes';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
@@ -22,6 +23,7 @@ interface CameraFrustumNavigationControls {
 
 interface CameraFrustumNavigationHandlersOptions {
   frustums: CameraFrustumItem[];
+  imageSource: Pick<DatasetManager, 'getImageSync'>;
   selectedImageId: ImageId | null;
   matchedImageIds: Set<ImageId>;
   controls?: CameraFrustumNavigationControls | null;
@@ -87,6 +89,7 @@ function showUndistortionTipForCamera(camera: Camera): void {
 
 export function useCameraFrustumNavigationHandlers({
   frustums,
+  imageSource,
   selectedImageId,
   matchedImageIds,
   controls,
@@ -123,10 +126,10 @@ export function useCameraFrustumNavigationHandlers({
 
   const prioritizeTextureForImage = useCallback((imageId: ImageId) => {
     const frustum = frustums.find(f => f.image.imageId === imageId);
-    if (frustum?.imageFile) {
-      prioritizeTexture(frustum.imageFile, frustum.image.name);
-    }
-  }, [frustums, prioritizeTexture]);
+    if (!frustum) return;
+    const file = imageSource.getImageSync(frustum.image.name);
+    if (file) prioritizeTexture(file, frustum.image.name);
+  }, [frustums, imageSource, prioritizeTexture]);
 
   const handleArrowClick = useCallback((imageId: ImageId) => {
     setContextMenu(null);

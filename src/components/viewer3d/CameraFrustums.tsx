@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useMemo, useState } from 'react';
 import { useThree } from '@react-three/fiber';
 
 import { BatchedArrowMeshes } from './BatchedArrowMeshes';
@@ -8,11 +8,9 @@ import { CameraFrustumContextMenuOverlay } from './CameraFrustumContextMenuOverl
 import { ImagePlaneFrustumPlanes, SelectedCameraFrustumPlane } from './CameraFrustumPlaneLayer';
 export { CameraMatches } from './CameraMatches';
 import { useFrustumTextureCachePause } from './useFrustumTextureCachePause';
-import { useSelectedFrustumImageCacheRefresh } from './useSelectedFrustumImageCacheRefresh';
 import { useCameraFrustumNavigationHandlers } from './useCameraFrustumNavigationHandlers';
 import { useCameraFrustumsStoreFacade } from './useCameraFrustumsStoreFacade';
 import { useTrackballControlsApi } from './trackballControlsApi';
-import { appLogger } from '../../utils/logger';
 import {
   buildCameraFrustumItems,
   buildCameraIdToIndex,
@@ -21,7 +19,6 @@ import {
   getCameraScaleValue,
   getLastNavigationToImageId,
 } from './cameraFrustumViewModel';
-import { prefetchImagePlaneTexturesForReconstruction } from './imagePlaneTexturePrefetch';
 import { partitionFrustumsByFamily } from './cameraFamilyPartition';
 import { SphericalCameraLines } from './SphericalCameraLines';
 import { SphericalCameraHitTargets } from './SphericalCameraHitTargets';
@@ -124,63 +121,16 @@ export function CameraFrustums() {
     return getLastNavigationToImageId(navigationHistory);
   }, [navigationHistory]);
 
-  const [imageCacheVersion, setImageCacheVersion] = useState(0);
-
-  const frustums = useMemo(() => {
-    // Cache version intentionally triggers a recompute when lazy image loads finish.
-    void imageCacheVersion;
-
-    return buildCameraFrustumItems({
-      reconstruction,
-      imageSource: dataset,
-      cameraIdToIndex,
-      pendingDeletions,
-    });
-  }, [reconstruction, dataset, cameraIdToIndex, imageCacheVersion, pendingDeletions]);
+  const frustums = useMemo(() => buildCameraFrustumItems({
+    reconstruction,
+    cameraIdToIndex,
+    pendingDeletions,
+  }), [reconstruction, cameraIdToIndex, pendingDeletions]);
 
   const { spherical: sphericalFrustums, nonSpherical: pinholeFrustums } = useMemo(
     () => partitionFrustumsByFamily(frustums),
     [frustums]
   );
-
-  const handleSelectedImageLoaded = useCallback(() => {
-    setImageCacheVersion(v => v + 1);
-  }, []);
-
-  useSelectedFrustumImageCacheRefresh({
-    imageSource: dataset,
-    reconstruction,
-    selectedImageId,
-    onImageLoaded: handleSelectedImageLoaded,
-  });
-
-  useEffect(() => {
-    if (!showImagePlanes || !reconstruction || reconstruction.images.size === 0) {
-      return;
-    }
-
-    const controller = new AbortController();
-    void prefetchImagePlaneTexturesForReconstruction({
-      reconstruction,
-      dataset,
-      shouldCancel: () => controller.signal.aborted,
-      signal: controller.signal,
-      onBatchPrefetched: handleSelectedImageLoaded,
-    }).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      const message = error instanceof Error ? error.message : String(error);
-      appLogger.warn(`[Image Plane] Background texture prefetch failed: ${message}`);
-    });
-
-    return () => {
-      controller.abort();
-    };
-  }, [
-    dataset,
-    handleSelectedImageLoaded,
-    reconstruction,
-    showImagePlanes,
-  ]);
 
   const {
     contextMenu,
@@ -193,6 +143,7 @@ export function CameraFrustums() {
     handleContextMenuClose,
   } = useCameraFrustumNavigationHandlers({
     frustums,
+    imageSource: dataset,
     selectedImageId,
     matchedImageIds,
     controls,
@@ -334,8 +285,8 @@ export function CameraFrustums() {
           lastNavigationToImageId={lastNavigationToImageId}
           touchMode={touchMode}
         />
-        {/* Per-frustum planes for texture rendering (non-selected only, interaction handled by BatchedPlaneHitTargets) */}
         <ImagePlaneFrustumPlanes
+          dataset={dataset}
           frustums={pinholeFrustums}
           selectedImageId={selectedImageId}
           matchedImageIds={matchedImageIds}

@@ -15,11 +15,6 @@ export interface FrustumTextureCacheEntry {
 export type FrustumBitmapCache = Map<string, FrustumBitmapCacheEntry>;
 export type FrustumTextureCache = Map<string, FrustumTextureCacheEntry>;
 
-// Image-plane textures are also held by mounted Three materials. Evicting an
-// active texture can leave a material pointing at a disposed texture for a frame,
-// which causes Three to render a white plane and warn about missing image data.
-export const MAX_ACTIVE_FRUSTUM_TEXTURES = Number.POSITIVE_INFINITY;
-
 interface BlobResponse {
   blob(): Promise<Blob>;
 }
@@ -36,7 +31,6 @@ export interface GetOrCreateFrustumTextureOptions {
   bitmapCache: FrustumBitmapCache;
   activeTextures: FrustumTextureCache;
   loadBitmap: (url: string, imageName: string) => Promise<ImageBitmap | null>;
-  maxActiveTextures?: number;
   now?: () => number;
 }
 
@@ -102,7 +96,6 @@ export function createFrustumTextureFromBitmap(
   bitmap: ImageBitmap,
   imageName: string,
   activeTextures: FrustumTextureCache,
-  maxActiveTextures = MAX_ACTIVE_FRUSTUM_TEXTURES,
   now = Date.now
 ): THREE.Texture | null {
   if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) {
@@ -115,8 +108,8 @@ export function createFrustumTextureFromBitmap(
   texture.flipY = false;
   texture.needsUpdate = true;
 
+  // Admission is bounded before mounting. Only lease-aware retention may evict.
   activeTextures.set(imageName, { texture, lastUsed: now() });
-  evictOldestFrustumTextures(activeTextures, maxActiveTextures);
 
   return texture;
 }
@@ -127,7 +120,6 @@ export function getOrCreateFrustumTexture({
   bitmapCache,
   activeTextures,
   loadBitmap,
-  maxActiveTextures = MAX_ACTIVE_FRUSTUM_TEXTURES,
   now = Date.now,
 }: GetOrCreateFrustumTextureOptions): THREE.Texture | null {
   const existing = getActiveFrustumTexture(activeTextures, imageName, now);
@@ -135,31 +127,11 @@ export function getOrCreateFrustumTexture({
 
   const cachedBitmap = getCachedFrustumBitmap(bitmapCache, imageName, now);
   if (cachedBitmap) {
-    return createFrustumTextureFromBitmap(cachedBitmap, imageName, activeTextures, maxActiveTextures, now);
+    return createFrustumTextureFromBitmap(cachedBitmap, imageName, activeTextures, now);
   }
 
   void loadBitmap(url, imageName);
   return null;
-}
-
-export function evictOldestFrustumTextures(
-  activeTextures: FrustumTextureCache,
-  maxActiveTextures = MAX_ACTIVE_FRUSTUM_TEXTURES
-): number {
-  if (!Number.isFinite(maxActiveTextures)) return 0;
-  if (activeTextures.size <= maxActiveTextures) return 0;
-
-  const entries = Array.from(activeTextures.entries());
-  entries.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-
-  const removeCount = Math.floor(entries.length / 2);
-  for (let i = 0; i < removeCount; i++) {
-    const [key, { texture }] = entries[i];
-    disposeDetachedFrustumTexture(texture);
-    activeTextures.delete(key);
-  }
-
-  return removeCount;
 }
 
 export function disposeDetachedFrustumTexture(texture: THREE.Texture): void {

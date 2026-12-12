@@ -11,7 +11,6 @@ describe('frustum plane material policy', () => {
       isSelected: true,
       isTransparent: false,
       shouldShowTexture: true,
-      textureHiddenByViewAngle: false,
       selectionPlaneOpacity: 0.8,
       displayColor: '#ff0000',
     })).toEqual({
@@ -28,7 +27,6 @@ describe('frustum plane material policy', () => {
       isSelected: false,
       isTransparent: true,
       shouldShowTexture: true,
-      textureHiddenByViewAngle: false,
       selectionPlaneOpacity: 0.8,
       displayColor: '#ff0000',
     });
@@ -40,12 +38,11 @@ describe('frustum plane material policy', () => {
     expect(props.transparent).toBe(true);
   });
 
-  it('uses a colored no-texture plane for view-angle-pruned planes', () => {
+  it('uses muted camera colors for pending planes', () => {
     const props = getFrustumPlaneBasicMaterialProps({
       isSelected: false,
       isTransparent: false,
       shouldShowTexture: false,
-      textureHiddenByViewAngle: true,
       selectionPlaneOpacity: 0.8,
       displayColor: '#123456',
     });
@@ -57,12 +54,11 @@ describe('frustum plane material policy', () => {
     expect(props.transparent).toBe(true);
   });
 
-  it('uses hover no-texture opacity for transparent view-angle-pruned planes', () => {
+  it('uses hover opacity while a preview is pending', () => {
     expect(getFrustumPlaneBasicMaterialProps({
       isSelected: false,
       isTransparent: true,
       shouldShowTexture: false,
-      textureHiddenByViewAngle: true,
       selectionPlaneOpacity: 0.8,
       displayColor: '#123456',
     })).toEqual({
@@ -74,35 +70,33 @@ describe('frustum plane material policy', () => {
     });
   });
 
-  it('hides unloaded untextured planes even when hover or touch transparency is active', () => {
+  it('hides an unloaded selected plane even when hover or touch transparency is active', () => {
     expect(getFrustumPlaneBasicMaterialProps({
-      isSelected: false,
+      isSelected: true,
       isTransparent: true,
       shouldShowTexture: false,
-      textureHiddenByViewAngle: false,
       selectionPlaneOpacity: 0.8,
       displayColor: '#123456',
     })).toEqual({
       color: '#123456',
-      depthTest: true,
+      depthTest: false,
       depthWrite: false,
       opacity: 0,
       transparent: true,
     });
   });
 
-  it('hides unloaded untextured planes without hover transparency', () => {
+  it('keeps the muted geometry visible while a non-selected preview is loading or missing', () => {
     const props = getFrustumPlaneBasicMaterialProps({
       isSelected: false,
       isTransparent: false,
       shouldShowTexture: false,
-      textureHiddenByViewAngle: false,
       selectionPlaneOpacity: 0.8,
       displayColor: '#123456',
     });
 
     expect(props.color).toBe('#123456');
-    expect(props.opacity).toBe(0);
+    expect(props.opacity).toBeCloseTo(0.16);
     expect(props.depthTest).toBe(true);
     expect(props.depthWrite).toBe(false);
     expect(props.transparent).toBe(true);

@@ -27,7 +27,6 @@ const {
   createWebGpuSplatPsnrSessionMock,
   ensureSplatPsnrWebGpuDeviceMock,
   loadGaussianCloudFromFileMock,
-  prefetchFrustumTexturesInBackgroundMock,
   subscribeSplatPsnrWebGpuDeviceLossMock,
   useSplatPsnrEvaluatorStoreFacadeMock,
 } = vi.hoisted(() => ({
@@ -37,7 +36,6 @@ const {
   createWebGpuSplatPsnrSessionMock: vi.fn(),
   ensureSplatPsnrWebGpuDeviceMock: vi.fn(),
   loadGaussianCloudFromFileMock: vi.fn(),
-  prefetchFrustumTexturesInBackgroundMock: vi.fn(),
   subscribeSplatPsnrWebGpuDeviceLossMock: vi.fn(),
   useSplatPsnrEvaluatorStoreFacadeMock: vi.fn<() => SplatPsnrEvaluatorStoreFacade>(),
 }));
@@ -52,10 +50,6 @@ vi.mock('../../splat/webgpu/psnrSplatSession', () => ({
 
 vi.mock('../../splat/gaussianCloudLoader', () => ({
   loadGaussianCloudFromFile: loadGaussianCloudFromFileMock,
-}));
-
-vi.mock('../../hooks/useFrustumTexture', () => ({
-  prefetchFrustumTexturesInBackground: prefetchFrustumTexturesInBackgroundMock,
 }));
 
 vi.mock('./splatPsnrRuntime', async (importOriginal) => {
@@ -203,7 +197,6 @@ describe('SplatPsnrEvaluator', () => {
       },
     });
     ensureSplatPsnrWebGpuDeviceMock.mockResolvedValue({ label: 'metric-device' });
-    prefetchFrustumTexturesInBackgroundMock.mockResolvedValue(undefined);
     subscribeSplatPsnrWebGpuDeviceLossMock.mockImplementation((listener) => {
       deviceLossListenerRef.current = listener;
       return () => {
@@ -327,7 +320,6 @@ describe('SplatPsnrEvaluator', () => {
     });
 
     expect(actions.requestSplatPsnrCompute).not.toHaveBeenCalled();
-    expect(prefetchFrustumTexturesInBackgroundMock).not.toHaveBeenCalled();
   });
 
   it('does not probe the PSNR WebGPU device before the visible WebGPU renderer is ready', async () => {
@@ -358,7 +350,6 @@ describe('SplatPsnrEvaluator', () => {
     expect(ensureSplatPsnrWebGpuDeviceMock).not.toHaveBeenCalled();
     expect(loadGaussianCloudFromFileMock).not.toHaveBeenCalled();
     expect(createWebGpuSplatPsnrSessionMock).not.toHaveBeenCalled();
-    expect(prefetchFrustumTexturesInBackgroundMock).not.toHaveBeenCalled();
   });
 
   it('does not request background metrics for splat-only scenes without ground truth images', async () => {
@@ -382,29 +373,23 @@ describe('SplatPsnrEvaluator', () => {
     });
 
     expect(actions.requestSplatPsnrCompute).not.toHaveBeenCalled();
-    expect(prefetchFrustumTexturesInBackgroundMock).not.toHaveBeenCalled();
   });
 
-  it('starts gentle image-plane texture prefetch for the loaded scene', async () => {
-    const { facade, image, imageFile } = createFacade({
+  it('does not fetch unrelated photos when a splat scene is loaded', () => {
+    const { facade } = createFacade({
       splatPsnrFrameReady: false,
       splatPsnrComputeRequest: null,
     });
+    vi.mocked(facade.data.dataset.getImageSync).mockReturnValue(undefined);
     useSplatPsnrEvaluatorStoreFacadeMock.mockImplementation(() => facade);
 
     render(<SplatPsnrEvaluator />);
 
-    await waitFor(() => {
-      expect(prefetchFrustumTexturesInBackgroundMock).toHaveBeenCalledWith(
-        [{ file: imageFile, name: image.name }],
-        expect.objectContaining({
-          shouldCancel: expect.any(Function),
-        })
-      );
-    });
+    expect(facade.data.dataset.getImage).not.toHaveBeenCalled();
+    expect(facade.data.dataset.getMetricImage).not.toHaveBeenCalled();
   });
 
-  it('warms image-plane textures from metric files while preparing PSNR images', async () => {
+  it('uses original metric files without also fetching display previews', async () => {
     const deferredMetric = createDeferredMetric();
     const computeImageMetric = vi.fn(() => deferredMetric.promise);
     createWebGpuSplatPsnrSessionMock.mockResolvedValue({
@@ -443,15 +428,8 @@ describe('SplatPsnrEvaluator', () => {
         imageFile: metricFile,
       }));
     });
-    await waitFor(() => {
-      expect(prefetchFrustumTexturesInBackgroundMock).toHaveBeenCalledWith(
-        [{ file: metricFile, name: image.name }],
-        expect.objectContaining({
-          batchSize: 1,
-          shouldCancel: expect.any(Function),
-        })
-      );
-    });
+    expect(facade.data.dataset.getImage).not.toHaveBeenCalled();
+    expect(facade.data.dataset.getMetricImage).toHaveBeenCalledOnce();
   });
 
   it('passes dataset masks into masked PSNR and SSIM image metrics', async () => {

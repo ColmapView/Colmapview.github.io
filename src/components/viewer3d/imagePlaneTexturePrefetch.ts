@@ -1,87 +1,82 @@
-import type { DatasetAccessOptions, DatasetManager } from '../../dataset';
-import type { Reconstruction } from '../../types/colmap';
-import { prefetchFrustumTexturesInBackground } from '../../hooks/useFrustumTexture';
+import type { DatasetManager } from '../../dataset';
+import { hasFrustumBitmap, loadFrustumBitmapFromFile } from '../../hooks/useFrustumTexture';
+import type { ImagePlaneWorkingSet } from './imagePlaneWorkingSet';
 
-export const IMAGE_PLANE_TEXTURE_PREFETCH_COLLECT_BATCH_SIZE = 32;
-
-type ImagePlaneTexturePrefetch = (
-  images: Array<{ file: File; name: string }>,
-  options: { shouldCancel?: () => boolean }
-) => Promise<void>;
-
-export type ImagePlaneTextureDataset =
-  Partial<Pick<DatasetManager, 'getImage' | 'getImageSync' | 'getMetricImage'>>;
-
-interface ImagePlaneTexturePrefetchOptions {
-  reconstruction: Reconstruction;
-  dataset: ImagePlaneTextureDataset;
-  shouldCancel: () => boolean;
-  signal?: AbortSignal;
-  onBatchPrefetched?: () => void;
-  prefetch?: ImagePlaneTexturePrefetch;
+const MAX_PENDING_READS = 4;
+type Priority = 'visible' | 'prefetch';
+type ImageSource = Pick<DatasetManager, 'getImageSync' | 'getImage' | 'getMetricImage'>;
+interface Request {
+  priority: Priority;
+  controller?: AbortController;
+  // An active visible read can outlive a demotion into the margin.
+  status: 'queued' | Priority | 'done';
 }
 
-export async function getImagePlaneTextureSourceFile(
-  dataset: ImagePlaneTextureDataset,
-  imageName: string,
-  options?: DatasetAccessOptions
-): Promise<File | null> {
-  const cachedImageFile = dataset.getImageSync?.(imageName);
-  if (cachedImageFile) return cachedImageFile;
+/** Keep overlapping requests across pose changes. Only the current working set
+ * can start reads; completion never advances a cursor through the dataset. */
+export function createImagePlaneTexturePrefetch(dataset: ImageSource) {
+  let requests = new Map<string, Request>();
+  let active = 0;
+  let speculative = 0;
 
-  if (options?.signal?.aborted) return null;
-  const displayImageFile = await ((options ? dataset.getImage?.(imageName, options) : dataset.getImage?.(imageName)) ?? Promise.resolve(null));
-  if (displayImageFile) return displayImageFile;
+  async function load(name: string, priority: Priority, signal: AbortSignal) {
+    const cached = dataset.getImageSync(name);
+    if (!cached && hasFrustumBitmap(name)) return;
+    const options = { priority, signal };
+    let file = cached ?? await dataset.getImage(name, options);
+    if (!file && !signal.aborted) file = await dataset.getMetricImage(name, options);
+    if (file && !signal.aborted) await loadFrustumBitmapFromFile(file, name, priority, signal);
+  }
 
-  if (options?.signal?.aborted) return null;
-  const metricImageFile = await ((options ? dataset.getMetricImage?.(imageName, options) : dataset.getMetricImage?.(imageName)) ?? Promise.resolve(null));
-  if (metricImageFile) return metricImageFile;
-
-  return null;
-}
-
-export async function prefetchImagePlaneTexturesForReconstruction({
-  reconstruction,
-  dataset,
-  shouldCancel,
-  signal,
-  onBatchPrefetched,
-  prefetch = prefetchFrustumTexturesInBackground,
-}: ImagePlaneTexturePrefetchOptions): Promise<void> {
-  let batch: Array<{ file: File; name: string }> = [];
-
-  const flushBatch = async () => {
-    if (batch.length === 0 || shouldCancel()) {
-      batch = [];
-      return;
-    }
-
-    const nextBatch = batch;
-    batch = [];
-    await prefetch(nextBatch, { shouldCancel });
-    if (!shouldCancel()) {
-      onBatchPrefetched?.();
-    }
-  };
-
-  for (const image of reconstruction.images.values()) {
-    if (shouldCancel()) {
-      return;
-    }
-
-    const imageFile = await getImagePlaneTextureSourceFile(dataset, image.name, { signal, priority: 'prefetch' });
-    if (shouldCancel()) {
-      return;
-    }
-    if (!imageFile) {
-      continue;
-    }
-
-    batch.push({ file: imageFile, name: image.name });
-    if (batch.length >= IMAGE_PLANE_TEXTURE_PREFETCH_COLLECT_BATCH_SIZE) {
-      await flushBatch();
+  function pump() {
+    for (const [name, request] of requests) {
+      if (active >= MAX_PENDING_READS) break;
+      if (request.status !== 'queued') continue;
+      const { priority } = request;
+      // A paused speculative decode must not block all visible slots.
+      if (priority === 'prefetch' && speculative > 0) break;
+      if (priority === 'prefetch') speculative++;
+      active++;
+      request.status = priority;
+      request.controller = new AbortController();
+      void load(name, priority, request.controller.signal).finally(() => {
+        request.status = 'done';
+        request.controller = undefined;
+        active--;
+        if (priority === 'prefetch') speculative--;
+        pump();
+      });
     }
   }
 
-  await flushBatch();
+  return {
+    update({ visible, nearby }: ImagePlaneWorkingSet) {
+      const next = new Map<string, Request>();
+      const admit = (name: string, priority: Priority) => {
+        if (next.has(name)) return;
+        const previous = requests.get(name);
+        // Retry once on promotion, not on every pose update. A settled read may
+        // have failed, or its unleased bitmap may have since been evicted.
+        const promote = previous?.priority === 'prefetch' && priority === 'visible';
+        if (!previous || (promote && (previous.status === 'prefetch'
+          || (previous.status === 'done' && !hasFrustumBitmap(name))))) {
+          next.set(name, { priority, status: 'queued' });
+        } else {
+          previous.priority = priority;
+          next.set(name, previous);
+        }
+      };
+      for (const plane of visible) admit(plane.frustum.image.name, 'visible');
+      for (const plane of nearby) admit(plane.frustum.image.name, 'prefetch');
+      for (const [name, request] of requests) {
+        if (request !== next.get(name)) request.controller?.abort();
+      }
+      requests = next;
+      pump();
+    },
+    cancel() {
+      for (const request of requests.values()) request.controller?.abort();
+      requests.clear();
+    },
+  };
 }

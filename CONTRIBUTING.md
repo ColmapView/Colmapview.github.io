@@ -23,8 +23,8 @@ The app uses Vite, React, TypeScript, Three.js and Zustand. Start with the [arch
 | `npm test -- src/hooks/urlLoaderManifestFetch.test.ts` | Watch one Vitest file; omit the path to watch the full suite |
 | `npm run test:run -- src/hooks/urlLoaderManifestFetch.test.ts` | Run one Vitest file once |
 | `npm run typecheck:tests` | Check unit tests and their imports without lint or a build |
-| `npm run check` | Code checks, unit tests and production build; the same core check as CI |
-| `npm run test:deployment:config` | Hosting configuration and artifact policy tests without browsers |
+| `npm run check` | Code checks, WASM integrity, unit and performance budget tests, and production build; the same core check as CI |
+| `npm run test:deployment:config` | Hosting configuration, artifact policy and offline release recovery tests |
 
 Run a focused command while editing, then `npm run check` before handoff. Type checking happens before the full unit suite so type errors surface early. `npm run build` also checks types when run independently. For coverage, use `npm run test:coverage`.
 
@@ -39,18 +39,30 @@ npm run test:e2e -- e2e/drop-zone.spec.ts
 
 `npm run test:e2e` runs the Chromium project with one worker, matching the normal CI project. Add a spec path or `--grep` to focus a run. The suite starts an isolated Vite server at `http://localhost:5187`; set `COLMAP_WEBVIEW_E2E_PORT` to change that port. Install browsers again after upgrading Playwright.
 
-Use `npm run test:e2e:ui`, `npm run test:e2e:headed`, or `npm run test:e2e:debug` for interactive debugging of the same project. Other browser/GPU projects stay available explicitly:
+Use `npm run test:e2e:ui`, `npm run test:e2e:headed`, or `npm run test:e2e:debug` for interactive debugging of the same project. Production artifact checks use `npm run test:deployment` and build synthetic hosting profiles without account credentials.
+
+The separate [Browser matrix](.github/workflows/browser-matrix.yml) runs weekly and from **Actions → Run workflow**, not on PRs or as a deployment gate. Firefox and WebKit load the committed reconstruction, exercise the gallery and pick cameras in the scene. Chromium renders synthetic Gaussians and checks pixel and PSNR results with SwiftShader. To reproduce (POSIX shell; use `xvfb-run -a` for headed tests on Linux without a display):
 
 ```sh
-npx playwright install firefox
-npx playwright test --project=firefox --workers=1 e2e/drop-zone.spec.ts
+npx playwright install firefox webkit chromium
+npx playwright test --project=firefox --project=webkit --headed --workers=1 e2e/gallery.spec.ts e2e/object-context-menu.spec.ts
+COLMAP_WEBVIEW_REQUIRE_WEBGPU=1 npx playwright test --project=chromium-webgpu --workers=1 e2e/webgpu-render.spec.ts e2e/webgpu-psnr.spec.ts
 ```
 
-See `playwright.config.ts` for the WebGPU projects. Hardware and bicycle tests require their documented GPU or local dataset fixtures. Production artifact checks use `npm run test:deployment` and build synthetic hosting profiles without account credentials.
+`COLMAP_WEBVIEW_REQUIRE_WEBGPU=1` makes an unavailable or wrong render adapter a failure instead of a local skip. Matrix jobs also reject empty or skipped runs. Inspect the job's `test-results` artifact for the JSON report and failure traces. Neither GPU job uses the external dataset required by `chromium-webgpu-bicycle`.
+
+**Optional physical GPU:** provision an isolated, ephemeral Windows x64 runner with an interactive desktop, current GPU drivers and installed Chrome. Restrict the private `colmapview-webgpu` runner group to **only** `ColmapView/colmapview.github.io/.github/workflows/browser-matrix.yml@refs/heads/main` on protected `main`, and label the runner `webgpu-windows-x64`. Do not give it production credentials or access to private services. Leave hardware disabled if the group cannot enforce that workflow/ref restriction. Set the repository Actions variable `COLMAPVIEW_WEBGPU_HARDWARE_ENABLED=true` to enable the weekly hardware job; for a manual run on `main` also select **hardware**. To reproduce locally in PowerShell:
+
+```powershell
+$env:COLMAP_WEBVIEW_WEBGPU_CHANNEL = 'chrome'
+$env:COLMAP_WEBVIEW_REQUIRE_WEBGPU = '1'
+npx playwright test --project=chromium-webgpu-hardware --headed --workers=1 e2e/webgpu-render.spec.ts
+```
 
 ## Optional tools and troubleshooting
 
-- **WASM:** normal development uses `public/wasm/`. `npm run build:wasm` requires the separate local `colmap-wasm/` source and Emscripten/CMake toolchain.
+- **WASM:** `npm run check:wasm` verifies the shipped JS/WASM pair without a compiler. With the separate private `colmap-wasm/` checkout, Emscripten 4.0.23, CMake 3.31.4 and Ninja, `npm run build:wasm` compares two clean offline builds with the shipped files. For an intentional parser update only, use `npm run build:wasm -- --refresh`, review the lock and both assets together, then rerun the ordinary build verification. Keep the private sources and SDK out of this repository.
+- **Hub short links:** build the viewer with the default `/` base and run `npm run build:assets` and `npm run test:viewer` in the [Hub checkout](https://github.com/ColmapView/colmapview_hub). Set `HUB_VIEWER_DIST` to the absolute path of this checkout's `dist` if it is not the Hub's sibling `../colmap-webview/dist`. This exercises the compiled viewer with the local Worker rather than a fixture shell.
 - **COLMAP round trips:** `npm run test:pycolmap` needs `uv`. Synthetic importer checks run without external data; the bicycle cases use the optional dataset described in the [pycolmap test guide](tests/pycolmap/README.md).
 - **Local providers:** follow the relevant [Drive](docs/google-drive-loading.md), [Hugging Face](docs/hugging-face-loading.md), or [bucket](docs/bucket-storage.md) guide. The [Hub development guide](https://github.com/ColmapView/colmapview_hub/blob/main/docs/development.md) covers the separate service.
 - **Worktrees:** install dependencies in each checkout. A shared or junctioned `node_modules` can cause Vite to report font assets outside its serving allow list; use checkout-local dependencies to resolve that error.
@@ -58,7 +70,7 @@ See `playwright.config.ts` for the WebGPU projects. Hardware and bicycle tests r
 
 ## Releases
 
-Update `CHANGELOG.md` and set both package versions with `npm version X.Y.Z --no-git-tag-version`. Run the checks, commit the release, then create a matching `vX.Y.Z` tag. The [dual-host deployment guide](docs/dual-hosting.md) owns host configuration, publication and verification details.
+Update `CHANGELOG.md` and set both package versions with `npm version X.Y.Z --no-git-tag-version`. Run the checks and commit the release. Before tagging a change to share startup or dataset loading, run the Hub's `viewer-integration.yml` workflow with `viewer_ref` set to the published candidate commit SHA. It also tests the minimum catalog viewer, `v0.25.0`. Create a matching `vX.Y.Z` tag after validation. The [dual-host deployment guide](docs/dual-hosting.md) owns host configuration, publication and verification details.
 
 Production builds emit `licenses/dependencies.md` using Vite's module inventory.
 `viteLicenseNotices.ts` completes missing notices from reviewed upstream copies in

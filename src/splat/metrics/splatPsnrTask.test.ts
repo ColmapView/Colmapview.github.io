@@ -42,7 +42,6 @@ function createTask(session: SplatPsnrRenderSession, imageCount = 3) {
   };
   const snapshot: SplatPsnrTaskSnapshot = {
     imageIds: images.map((image) => image.imageId),
-    onImageReady: vi.fn(),
     reconstruction,
     dataset: new DatasetManager(() => datasetState),
     splatFile,
@@ -135,7 +134,6 @@ describe('PSNR task lifecycle without React or a GPU', () => {
     expect(records).toEqual([1, 2, 3].map((imageId) => expect.objectContaining({
       imageId, psnr: metric.psnr, width: 4, height: 3,
     })));
-    expect(snapshot.onImageReady).toHaveBeenCalledTimes(3);
     expect(disposeSubmission).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
     expect(finish).toHaveBeenCalledExactlyOnceWith(task);

@@ -4,6 +4,7 @@ import { defineConfig } from '@playwright/test';
 // No software fallback: an unavailable adapter is reported by the suite, not
 // counted as a hardware pass. Set BROWSER=none to suppress Vite's browser opener.
 export default defineConfig({
+  name: 'chromium-webgpu-hardware',
   testDir: './e2e',
   testMatch: 'webgpu-render.spec.ts',
   workers: 1,

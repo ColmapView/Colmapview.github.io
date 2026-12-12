@@ -25,6 +25,21 @@ Compact reverse membership adds 8 bytes per unique image/point membership, 12 by
 
 For WASM data, statistics skip boxed reverse-membership Sets and point-ID reads. Numeric statistics and exact covisibility retain the same loops and counting semantics, including duplicate or unknown image references. Two CSR passes count and fill compact membership, with per-image point markers deduplicating repeated image references in one track. Strictly increasing point IDs prove uniqueness without another index. Unsorted IDs use a temporary native uint64 sorted copy (8 bytes per point) to check uniqueness; their original iteration order is retained. Duplicate point records accepted by the old binary parser use the original Set-based dedup policy as a compatibility fallback. JavaScript/text data and edited full records continue using the established Set builder before packing.
 
+## Progressive display and memory
+
+The point renderer is a separate consumer, not a second reconstruction authority.
+For large clouds it sends display columns to a rendering worker in chunks of at
+most 4 MiB, one in flight. The original snapshot stays usable for picking, editing
+and export. Disabling the consumer or replacing its source releases the session.
+
+Budget for **additional** worker storage: 32 bytes per point for unfiltered RGB
+with IDs, up to 40 with error and track columns, plus 4 for active floor distances.
+Replacing distances can temporarily retain both versions. Map input uses up to 44
+bytes per point with double-precision errors. Unlike immutable snapshots, mutable
+WASM and Map inputs also need stable main-thread columns for fallback. These figures
+exclude filtered rows, ID indexes, generated colors, overlapping preview and full
+frames, and GPU buffers. Preview size is not a limit on final scene memory.
+
 ## Editing, exports and consumers
 
 Transforms and committed image deletion materialize point records and observations only inside the authority, release the old WASM owner, apply the existing pure policies and publish a new snapshot revision. Point IDs, camera/rig metadata and observation remapping use the existing serializers and transformation/filtering helpers. Camera conversion updates the authority before installing its new metadata. Export with a pending transform produces a temporary transformed reconstruction inside the authority and does not mutate the installed dataset. This preserves pending deletion/transform undo behavior; committed edits retain the existing undo limits.

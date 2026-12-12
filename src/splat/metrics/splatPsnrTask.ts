@@ -66,7 +66,6 @@ export interface SplatPsnrTaskActions {
 
 export interface SplatPsnrTaskSnapshot {
   imageIds: ImageId[];
-  onImageReady: (image: Image, file: File, shouldCancel: () => boolean) => void;
   reconstruction: Reconstruction;
   dataset: DatasetManager;
   splatFile: File;
@@ -295,7 +294,6 @@ async function prepareSplatPsnrImage(
     setSplatPsnrImageError(imageId, `Mask unavailable: ${maskFailure}`);
     return null;
   }
-  snapshot.onImageReady(image, imageFile, () => task.cancelled);
 
   const size = getSplatPsnrRenderSize(camera);
   if (size.width <= 0 || size.height <= 0) {

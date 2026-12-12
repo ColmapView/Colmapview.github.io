@@ -4,7 +4,10 @@ import * as THREE from 'three';
 import { VIZ_COLORS } from '../../theme';
 import type { ImageId } from '../../types/colmap';
 import type { SelectionColorMode } from '../../store/types';
-import { COS_90_DEG } from './cameraFrustumConstants';
+import type { DatasetManager } from '../../dataset';
+import { buildImagePlaneCandidates } from './imagePlaneWorkingSet';
+import { useImagePlaneWorkingSet } from './useImagePlaneWorkingSet';
+import { ImagePlaneFallbacks } from './ImagePlaneFallbacks';
 import type { CameraFrustumItem, FrustumPsnrMetricSource } from './cameraFrustumViewModel';
 import { buildImagePlaneRenderItems, type BuildImagePlaneRenderItemsOptions } from './cameraFrustumPlaneLayerPolicy';
 import { FrustumPlane } from './FrustumPlane';
@@ -70,7 +73,6 @@ function SelectedSphericalPhotosphere({
   const imageFile = useSelectedFrustumImageFile({
     dataset,
     imageName: frustum.image.name,
-    imageFile: frustum.imageFile,
     isSelected: true,
     showImagePlane: true,
   });
@@ -79,7 +81,6 @@ function SelectedSphericalPhotosphere({
     imageName: frustum.image.name,
     isSelected: true,
     showImagePlane: true,
-    viewAngleOk: true,
     selectedTextureDelayMs: 0,
   });
 
@@ -160,7 +161,6 @@ export function SelectedCameraFrustumPlane({
       camera={frustum.camera}
       image={frustum.image}
       scale={cameraScale}
-      imageFile={frustum.imageFile}
       showImagePlane={true}
       isSelected={true}
       isMatched={false}
@@ -184,10 +184,12 @@ interface ImagePlaneFrustumPlanesProps
   extends SharedPlaneLayerProps,
     Omit<BuildImagePlaneRenderItemsOptions, 'splatPsnrByImage'> {
   splatPsnrByImage: FrustumPsnrMetricSource;
+  dataset: DatasetManager;
   onLongPress?: (imageId: ImageId) => void;
 }
 
 export function ImagePlaneFrustumPlanes({
+  dataset,
   cameraScale,
   hoveredImageId,
   onHover,
@@ -212,7 +214,11 @@ export function ImagePlaneFrustumPlanes({
   deletedColor,
   onLongPress: _onLongPress,
 }: ImagePlaneFrustumPlanesProps) {
-  const items = useMemo(() => buildImagePlaneRenderItems({
+  const candidates = useMemo(
+    () => buildImagePlaneCandidates(frustums, cameraScale, dataset, selectedImageId),
+    [frustums, cameraScale, dataset, selectedImageId],
+  );
+  const items = useMemo(() => buildImagePlaneRenderItems(candidates, {
     frustums,
     selectedImageId,
     matchedImageIds,
@@ -228,6 +234,7 @@ export function ImagePlaneFrustumPlanes({
     matchesColor,
     deletedColor,
   }), [
+    candidates,
     frustums,
     selectedImageId,
     matchedImageIds,
@@ -244,24 +251,27 @@ export function ImagePlaneFrustumPlanes({
     deletedColor,
   ]);
 
+  const groupRef = useRef<THREE.Group>(null);
+  const mounted = useImagePlaneWorkingSet(groupRef, candidates, items, dataset, selectedImageId, hoveredImageId);
+
   return (
-    <>
-      {items.map(({ frustum, isMatched, style, wouldGoBack }) => (
-        <FrustumPlane
+    <group ref={groupRef}>
+      <ImagePlaneFallbacks candidates={candidates} items={items} mounted={mounted} />
+      {mounted.map(({ index }) => {
+        const { frustum, isMatched, style, wouldGoBack } = items[index];
+        return <FrustumPlane
           key={frustum.image.imageId}
           position={frustum.position}
           quaternion={frustum.quaternion}
           camera={frustum.camera}
           image={frustum.image}
           scale={cameraScale}
-          imageFile={frustum.imageFile}
           showImagePlane={true}
           isSelected={false}
           isMatched={isMatched}
           wouldGoBack={wouldGoBack}
           selectionPlaneOpacity={style.opacity}
           color={style.color}
-          cullAngleThreshold={COS_90_DEG}
           undistortionEnabled={undistortionEnabled}
           undistortionMode={undistortionMode}
           numPoints3D={frustum.numPoints3D}
@@ -271,8 +281,8 @@ export function ImagePlaneFrustumPlanes({
           onContextMenu={onContextMenu}
           disableInteraction={true}
           touchMode={touchMode}
-        />
-      ))}
-    </>
+        />;
+      })}
+    </group>
   );
 }

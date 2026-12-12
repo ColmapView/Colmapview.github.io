@@ -20,16 +20,11 @@ export function isSplatMetricColorMode(mode: FrustumColorMode): boolean {
   return mode === 'splatPsnr' || mode === 'splatSsim';
 }
 
-export interface FrustumImageSource {
-  getImageSync(name: string): File | null | undefined;
-}
-
 export interface CameraFrustumItem {
   image: Image;
   camera: Camera;
   position: THREE.Vector3;
   quaternion: THREE.Quaternion;
-  imageFile?: File;
   cameraIndex: number;
   numPoints3D: number;
 }
@@ -189,12 +184,10 @@ export function getFrustumPlaneSize(camera: Camera, scale: number): FrustumPlane
 
 export function buildCameraFrustumItems({
   reconstruction,
-  imageSource,
   cameraIdToIndex,
   pendingDeletions,
 }: {
   reconstruction: Reconstruction | null;
-  imageSource: FrustumImageSource;
   cameraIdToIndex: Map<number, number>;
   pendingDeletions: Set<ImageId>;
 }): CameraFrustumItem[] {
@@ -218,7 +211,6 @@ export function buildCameraFrustumItems({
       camera,
       position,
       quaternion,
-      imageFile: imageSource.getImageSync(image.name) ?? undefined,
       cameraIndex: cameraIdToIndex.get(image.cameraId) ?? 0,
       numPoints3D: reconstruction.imageStats.get(image.imageId)?.numPoints3D ?? 0,
     });

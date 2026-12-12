@@ -1,10 +1,11 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Request } from '@playwright/test';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { cpus, platform, release } from 'node:os';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { encodeShareData } from '../../src/utils/shareDataCodec';
+import { MAX_IMAGE_PLANE_TEXTURES, MAX_NEARBY_IMAGE_PLANE_BITMAPS } from '../../src/components/viewer3d/cameraFrustumConstants';
 import { generateMemoryFixture } from '../../scripts/performance/memory-fixture';
 import { sampleMemoryProcesses } from '../../scripts/performance/memory-processes';
 
@@ -16,12 +17,19 @@ async function cacheRows(page: Page) {
   if (!await source.isVisible()) await page.keyboard.press('Tab');
   await source.hover();
   await expect(page.getByRole('columnheader', { name: 'Resource', exact: true })).toBeVisible();
-  const result: Record<string, { count: number; formattedBytes: string } | null> = {};
+  const result: Record<string, { count: number; formattedBytes: string; pinnedBytes?: number } | null> = {};
   for (const label of labels) {
     const row = page.getByRole('row').filter({ has: page.getByText(label, { exact: true }) });
     if (await row.count()) {
-      const cells = await row.getByRole('cell').allTextContents();
-      result[label] = { count: Number(cells[1].replaceAll(',', '')), formattedBytes: cells[2] };
+      result[label] = await row.evaluate(element => {
+        const cells = element.querySelectorAll('td');
+        const active = element.querySelector('data');
+        return {
+          count: Number(cells[1].textContent.replaceAll(',', '')),
+          formattedBytes: cells[2].textContent,
+          pinnedBytes: active ? Number(active.value) : undefined,
+        };
+      });
     } else result[label] = null;
   }
   await page.mouse.move(1, 1);
@@ -40,14 +48,57 @@ async function setPlaneMode(page: Page, enabled: boolean) {
   await expect(page.getByRole('button', { name: desired, exact: true })).toBeAttached();
 }
 
-async function settleResources(page: Page) {
-  await expect.poll(() => page.evaluate(() => {
-    const probe = (window as any).__memoryRetention;
-    return probe.bitmaps.pending === 0 && probe.transfers.active === 0 ? performance.now() - probe.lastActivity : 0;
-  }), { intervals: [250, 500], timeout: 120000 }).toBeGreaterThan(2000);
+// Fields read by the runner from the probe installed before navigation.
+type ProbeWindow = typeof window & {
+  __memoryRetention: {
+    lastActivity: number;
+    bitmaps: { pending: number; liveRgbaBytes: number };
+    textures: { contextLosses: number };
+  };
+};
+
+function monitorResources(page: Page, encodedBytesPerImage: number) {
+  // Track requests by identity, including overlapping reads of the same URL.
+  // A 200 response identifies a full fixture PNG, but its stream can still fail.
+  const pending = new Map<Request, string | null>();
+  const uniqueUrls: Record<string, number> = {};
+  let completed = 0;
+  let lastTransfer = performance.now();
+  page.on('request', request => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname.startsWith('/fixtures/memory/images/')) {
+      pending.set(request, null);
+    }
+  });
+  page.on('response', response => {
+    const request = response.request();
+    if (pending.has(request) && response.status() === 200) pending.set(request, new URL(response.url()).pathname);
+  });
+  const settle = (request: Request, finished: boolean) => {
+    const path = pending.get(request);
+    if (!pending.delete(request)) return;
+    lastTransfer = performance.now();
+    if (!finished || !path) return;
+    completed++;
+    uniqueUrls[path] = (uniqueUrls[path] ?? 0) + 1;
+  };
+  page.on('requestfinished', request => settle(request, true));
+  page.on('requestfailed', request => settle(request, false));
+
+  return {
+    snapshotTransfers: () => ({ active: pending.size, completed, bytes: completed * encodedBytesPerImage, uniqueUrls: { ...uniqueUrls } }),
+    async settleResources() {
+      await expect.poll(async () => {
+        const pageQuietMs = await page.evaluate(() => {
+          const probe = (window as ProbeWindow).__memoryRetention;
+          return probe.bitmaps.pending === 0 ? performance.now() - probe.lastActivity : 0;
+        });
+        return pending.size === 0 ? Math.min(pageQuietMs, performance.now() - lastTransfer) : 0;
+      }, { intervals: [250, 500], timeout: 120000 }).toBeGreaterThan(2000);
+    },
+  };
 }
 
-test('three equivalent image-plane revisit cycles exceed decoded retention budget and release on replacement', async ({ page, browser }) => {
+test('three image-plane revisits bound active previews and release on replacement', async ({ page, browser }) => {
   test.skip(process.env.PERF_MEMORY_RETENTION !== '1', 'Opt-in memory stress: 1100 distinct 128px images and three revisit cycles');
   test.setTimeout(600000);
   const fixture = generateMemoryFixture(Number(process.env.PERF_MEMORY_IMAGES || 1100));
@@ -57,17 +108,14 @@ test('three equivalent image-plane revisit cycles exceed decoded retention budge
   for (const name of readdirSync('dist', { recursive: true }).map(String).sort()) {
     if (/\.(js|html|css|wasm)$/.test(name)) hash.update(name).update(readFileSync(resolve('dist', name)));
   }
-  await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({ state: {
-    cameraDisplayMode: 'frustum', showCameras: true, selectionColorMode: 'static', autoRotateMode: 'off',
-  }, version: 3 })), STORAGE_KEYS.camera);
+  const { snapshotTransfers, settleResources } = monitorResources(page, fixture.encodedBytesPerImage);
   await page.addInitScript(() => {
     const probe = { lastActivity: performance.now(),
       thumbnail: { loadStartedAt: null as number | null, firstReadyAt: null as number | null, elapsedMs: null as number | null,
         naturalWidth: null as number | null, naturalHeight: null as number | null, alt: null as string | null },
       bitmaps: { created: 0, closed: 0, duplicateCloseCalls: 0, pending: 0, live: 0, liveRgbaBytes: 0, peakRgbaBytes: 0, createdRgbaBytes: 0, closedRgbaBytes: 0, decodedNames: {} as Record<string, number> },
-      textures: { created: 0, deleted: 0, liveHandles: 0, peakHandles: 0, uploads: 0, contextLosses: 0 },
-      transfers: { active: 0, completed: 0, bytes: 0, uniqueUrls: {} as Record<string, number> } };
-    (window as any).__memoryRetention = probe;
+      textures: { created: 0, deleted: 0, liveHandles: 0, peakHandles: 0, uploads: 0, contextLosses: 0 } };
+    (window as ProbeWindow).__memoryRetention = probe;
     document.addEventListener('load', event => {
       const image = event.target;
       if (!(image instanceof HTMLImageElement) || !image.closest('[data-testid="image-gallery"]')
@@ -126,29 +174,10 @@ test('three equivalent image-plane revisit cycles exceed decoded retention budge
     }
     document.addEventListener('webglcontextlost', () => probe.textures.contextLosses++, true);
     const nativeFetch = window.fetch.bind(window);
-    window.fetch = async (input, options) => {
+    window.fetch = (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
       if (url.pathname === '/fixtures/memory/manifest.json') probe.thumbnail.loadStartedAt ??= performance.now();
-      if (!url.pathname.startsWith('/fixtures/memory/images/')) return nativeFetch(input, options);
-      probe.transfers.active++;
-      let finished = false;
-      const finish = () => { if (!finished) { finished = true; probe.transfers.active--; probe.lastActivity = performance.now(); } };
-      try {
-        const response = await nativeFetch(input, options);
-        const blob = response.blob.bind(response);
-        response.blob = async () => {
-          try {
-            const body = await blob(); probe.transfers.completed++; probe.transfers.bytes += body.size;
-            probe.transfers.uniqueUrls[url.pathname] = (probe.transfers.uniqueUrls[url.pathname] ?? 0) + 1;
-            return body;
-          } finally { finish(); }
-        };
-        if (response.body) {
-          const cancel = response.body.cancel.bind(response.body);
-          response.body.cancel = async reason => { try { return await cancel(reason); } finally { finish(); } };
-        }
-        return response;
-      } catch (error) { finish(); throw error; }
+      return nativeFetch(input, options);
     };
   });
   const errors: string[] = [];
@@ -162,32 +191,52 @@ test('three equivalent image-plane revisit cycles exceed decoded retention budge
     // Finish UI/cache and native-resource reads before slow OS counter collection.
     const rows = await cacheRows(page);
     const at = new Date().toISOString();
-    const probe = await page.evaluate(() => ({ ...structuredClone((window as any).__memoryRetention), sampledAtPerformanceMs: performance.now() }));
+    const pageProbe = await page.evaluate(() => ({ ...(window as ProbeWindow).__memoryRetention, sampledAtPerformanceMs: performance.now() }));
+    const probe = { ...pageProbe, transfers: snapshotTransfers() };
     const result = { phase, at, probe, cacheRows: rows,
       jsHeap: await session.send('Runtime.getHeapUsage'), processMemory: await sampleMemoryProcesses(browser) };
     samples.push(result);
     writeFileSync(resolve(output, 'samples.json'), JSON.stringify(samples, null, 2));
     return result;
   };
-  await page.goto(`/?url=${encodeURIComponent('http://127.0.0.1:4173/fixtures/memory/manifest.json')}`);
+  // The fixture cameras lie on a ring at z=-8 facing +Z. The default orbit
+  // looks at the points from the opposite side and culls every image plane.
+  const view = encodeShareData('http://127.0.0.1:4173/fixtures/memory/manifest.json', {
+    position: [0, 0, -15], quaternion: [0, 1, 0, 0], target: [0, 0, -8], distance: 7,
+  }, { camera: {
+    cameraDisplayMode: 'frustum', showCameras: true, selectionColorMode: 'static', autoRotateMode: 'off',
+    cameraScaleFactor: '1', cameraScale: 0.36, cameraFov: 60, autoFovEnabled: false, flyTransitionDuration: 0,
+  } });
+  await page.goto(`/#${view}`);
   await expect(page.getByText('image-00001.png', { exact: true }).first()).toBeVisible({ timeout: 120000 });
   await sample('loaded-before-plane-prefetch');
+  // Each square preview owns an RGBA bitmap and a texture with mip levels down to 1x1.
+  const activeBitmapBytes = MAX_IMAGE_PLANE_TEXTURES * fixture.imageWidth * fixture.imageHeight * 4;
+  let activeTextureBytes = 0;
+  for (let side = fixture.imageWidth; side >= 1; side /= 2) activeTextureBytes += MAX_IMAGE_PLANE_TEXTURES * side * side * 4;
   for (let cycle = 1; cycle <= 3; cycle++) {
     await setPlaneMode(page, true);
-    await expect.poll(() => page.evaluate(() => Object.keys((window as any).__memoryRetention.transfers.uniqueUrls).length), { timeout: 180000 }).toBe(fixture.imageCount);
-    // Unique URL transfers are warm after cycle one; explicitly await full plane
-    // cache population on every revisit instead of mistaking a quiet gap for completion.
-    await expect.poll(async () => (await cacheRows(page))['Decoded Bitmaps']?.count, { intervals: [500, 1000], timeout: 180000 }).toBe(fixture.imageCount);
-    await settleResources(page);
+    // Inactive textures survive between visits. Only leases prove the slots refilled.
+    await expect.poll(async () => (await cacheRows(page))['Frustum Textures']?.pinnedBytes,
+      { intervals: [500, 1000], timeout: 30000 }).toBe(activeTextureBytes);
+    await settleResources();
     const active = await sample(`cycle-${cycle}-active-planes`);
-    expect(active.probe.bitmaps.createdRgbaBytes).toBeGreaterThan(64 * 1024 * 1024);
+    const urlCount = Object.keys(active.probe.transfers.uniqueUrls).length;
+    expect(urlCount).toBeGreaterThan(0);
+    expect(urlCount).toBeGreaterThanOrEqual(active.cacheRows['URL Images']?.count ?? 0);
+    expect(urlCount).toBeLessThan(fixture.imageCount);
+    expect(active.cacheRows['Frustum Textures']?.pinnedBytes).toBe(activeTextureBytes);
+    expect(active.cacheRows['Decoded Bitmaps']?.pinnedBytes).toBe(activeBitmapBytes);
+    expect(active.cacheRows['Decoded Bitmaps']?.count).toBeLessThanOrEqual(MAX_IMAGE_PLANE_TEXTURES + MAX_NEARBY_IMAGE_PLANE_BITMAPS);
     await page.getByTestId('scene-3d').locator('canvas').first().screenshot({ path: resolve(output, `cycle-${cycle}-planes.png`) });
     await setPlaneMode(page, false);
-    await expect.poll(async () => (await cacheRows(page))['Decoded Bitmaps']?.count, { intervals: [250, 500], timeout: 30000 }).toBeLessThanOrEqual(1024);
-    await settleResources(page);
+    await expect.poll(async () => (await cacheRows(page))['Frustum Textures']?.pinnedBytes,
+      { intervals: [250, 500], timeout: 30000 }).toBe(0);
+    await settleResources();
     const inactive = await sample(`cycle-${cycle}-released-planes`);
-    // Existing UI diagnostics expose exact entry counts but formatted bytes. Since
-    // every fixture image is 128x128 RGBA, 1024 inactive entries are exactly 64 MiB.
+    expect(inactive.cacheRows['Frustum Textures']?.pinnedBytes).toBe(0);
+    expect(inactive.cacheRows['Decoded Bitmaps']?.pinnedBytes).toBe(0);
+    // Every fixture image is 128x128 RGBA, so 1024 inactive entries are exactly 64 MiB.
     expect(inactive.cacheRows['Decoded Bitmaps']?.count).toBeGreaterThan(0);
     expect(inactive.cacheRows['Decoded Bitmaps']?.count).toBeLessThanOrEqual(1024);
     expect(inactive.probe.textures.contextLosses).toBe(0);
@@ -203,8 +252,9 @@ test('three equivalent image-plane revisit cycles exceed decoded retention budge
     document.querySelector('[data-testid="drop-zone"]')!.dispatchEvent(event);
   });
   await expect(page.getByText('Source:', { exact: true }).locator('..')).toContainText('Local');
-  await settleResources(page);
+  await settleResources();
   const cleared = await sample('same-page-replaced-with-local-small');
+  expect(cleared.cacheRows['Frustum Textures']).toBeNull();
   expect(cleared.cacheRows['Decoded Bitmaps']).toBeNull();
   expect(cleared.cacheRows['URL Images']).toBeNull();
   expect(cleared.probe.bitmaps.liveRgbaBytes).toBeLessThan(beforeSwitch.probe.bitmaps.liveRgbaBytes);
@@ -221,9 +271,10 @@ test('three equivalent image-plane revisit cycles exceed decoded retention budge
     environment: { cpu: cpus()[0]?.model, os: `${platform()} ${release()}`, gpuMode: process.env.PERF_GPU || 'default' },
     definitions: { firstThumbnail: 'Diagnostic only: elapsed from application manifest fetch start to the first captured load event on an ordinary HTMLImageElement inside data-testid=image-gallery with naturalWidth>0. Readiness does not prove first paint; null means unobserved. No timing gate.', bitmapBytes: 'Sum width*height*4 for instrumented main-thread createImageBitmap results minus explicit close calls; not process memory. Probe keeps only WeakMap references.',
       textureHandles: 'Native WebGL create/delete handles and upload call counts on the scene canvas; not THREE texture object counts or exact GPU bytes.',
-      cacheRows: 'Existing Source tooltip entry counts and rounded byte strings. No private app cache API or debug build was injected.',
+      transfers: 'Finished HTTP 200 fixture image GETs, including repeats. Bytes count encoded PNG payloads, not wire traffic. Failed requests settle without adding coverage or bytes.',
+      cacheRows: 'Source tooltip cache counts, rounded total sizes and exact pinned byte estimates for leased previews. Texture estimates include mipmaps; leases do not prove GPU presentation.',
       jsHeap: 'CDP Runtime.getHeapUsage for the page isolate; not worker heaps or total WASM resident memory.' },
-    limitations: ['Pinned image planes may exceed inactive retention budgets by design; budget assertions occur only after hiding all cameras.',
+    limitations: ['This static pose exercises a full active plane set and revisits, not inactive-budget overflow or arbitrary navigation.',
       'Encoded File cache workload does not exceed 128 MiB; this scenario cannot establish URL File budget pressure behavior.',
       'ImageBitmaps created solely in workers and implicit GC reclamation without close are not directly observable. OS GPU counters are allocation estimates, not exact physical VRAM residency.',
       'Main+worker WASM capacity is included in process private commit but cannot be separately and exactly attributed.',

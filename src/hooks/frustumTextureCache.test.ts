@@ -5,7 +5,6 @@ import {
   clearActiveFrustumTextures,
   clearFrustumBitmapCache,
   createFrustumTextureFromBitmap,
-  evictOldestFrustumTextures,
   getActiveFrustumTexture,
   getCachedFrustumBitmap,
   getOrCreateFrustumTexture,
@@ -47,7 +46,7 @@ describe('frustum texture cache helpers', () => {
     const cache: FrustumTextureCache = new Map();
     const bitmap = createBitmap();
 
-    const texture = createFrustumTextureFromBitmap(bitmap, 'image.jpg', cache, 50, () => 12);
+    const texture = createFrustumTextureFromBitmap(bitmap, 'image.jpg', cache, () => 12);
 
     expect(texture).toBeInstanceOf(THREE.Texture);
     expect(texture?.image).toBe(bitmap);
@@ -103,30 +102,6 @@ describe('frustum texture cache helpers', () => {
       loadBitmap,
     })).toBeNull();
     expect(loadBitmap).toHaveBeenCalledWith('blob:missing', 'missing.jpg');
-  });
-
-  it('evicts the oldest half of active textures when over the active limit', () => {
-    const cache: FrustumTextureCache = new Map([
-      ['a.jpg', { texture: createTexture(), lastUsed: 1 }],
-      ['b.jpg', { texture: createTexture(), lastUsed: 2 }],
-      ['c.jpg', { texture: createTexture(), lastUsed: 3 }],
-      ['d.jpg', { texture: createTexture(), lastUsed: 4 }],
-    ]);
-
-    expect(evictOldestFrustumTextures(cache, 3)).toBe(2);
-    expect(Array.from(cache.keys())).toEqual(['c.jpg', 'd.jpg']);
-  });
-
-  it('keeps active textures by default so mounted image planes keep valid texture data', () => {
-    const cache: FrustumTextureCache = new Map([
-      ['a.jpg', { texture: createTexture(), lastUsed: 1 }],
-      ['b.jpg', { texture: createTexture(), lastUsed: 2 }],
-      ['c.jpg', { texture: createTexture(), lastUsed: 3 }],
-      ['d.jpg', { texture: createTexture(), lastUsed: 4 }],
-    ]);
-
-    expect(evictOldestFrustumTextures(cache)).toBe(0);
-    expect(Array.from(cache.keys())).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
   });
 
   it('clears active textures and bitmap caches with resource cleanup', () => {

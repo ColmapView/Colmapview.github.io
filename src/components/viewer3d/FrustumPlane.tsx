@@ -1,6 +1,5 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Html } from '@react-three/drei';
-import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Camera, Image } from '../../types/colmap';
 import {
@@ -16,13 +15,10 @@ import { useFrustumPlaneClickInteractions } from './useFrustumPlaneClickInteract
 import { useFrustumPlaneDisplayTexture } from './useFrustumPlaneDisplayTexture';
 import { useFrustumPlaneHoverInteractions } from './useFrustumPlaneHoverInteractions';
 import { useFrustumPlaneTouchInteractions } from './useFrustumPlaneTouchInteractions';
-import { useFrustumPlaneViewAngleCulling } from './useFrustumPlaneViewAngleCulling';
 import { useSelectedFrustumFovWheel } from './useSelectedFrustumFovWheel';
 import { useSelectedFrustumImageFile } from './useSelectedFrustumImageFile';
 import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './htmlOverlayStylePolicy';
 import { useFrustumPlaneStoreFacade } from './useFrustumPlaneStoreFacade';
-
-const COS_45_DEG = Math.cos(Math.PI / 4);
 
 interface FrustumPlaneProps {
   position: THREE.Vector3;
@@ -30,14 +26,12 @@ interface FrustumPlaneProps {
   camera: Camera;
   image: Image;
   scale: number;
-  imageFile?: File;
   showImagePlane: boolean;
   isSelected: boolean;
   isMatched?: boolean;
   wouldGoBack?: boolean;
   selectionPlaneOpacity: number;
   color: string;
-  cullAngleThreshold?: number;
   undistortionEnabled?: boolean;
   undistortionMode?: 'cropped' | 'fullFrame';
   numPoints3D: number;
@@ -56,14 +50,12 @@ export const FrustumPlane = memo(function FrustumPlane({
   camera,
   image,
   scale,
-  imageFile: imageFileProp,
   showImagePlane,
   isSelected,
   isMatched = false,
   wouldGoBack = false,
   selectionPlaneOpacity,
   color,
-  cullAngleThreshold = COS_45_DEG,
   undistortionEnabled = false,
   undistortionMode = 'fullFrame',
   numPoints3D,
@@ -90,22 +82,18 @@ export const FrustumPlane = memo(function FrustumPlane({
     },
   } = useFrustumPlaneStoreFacade();
   const [hovered, setHovered] = useState(false);
-  const [viewAngleOk, setViewAngleOk] = useState(true);
   const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
   const [touchTransparent, setTouchTransparent] = useState(false);
 
   const imageFile = useSelectedFrustumImageFile({
     dataset,
     imageName: image.name,
-    imageFile: imageFileProp,
     isSelected,
     showImagePlane,
   });
 
-  const { camera: threeCamera } = useThree();
   const controls = useTrackballControlsApi();
   const isDragging = useTrackballDraggingReader();
-  const groupRef = useRef<THREE.Group>(null);
 
   useSelectedFrustumFovWheel({
     enabled: isSelected && hovered,
@@ -115,30 +103,17 @@ export const FrustumPlane = memo(function FrustumPlane({
     controls,
   });
 
-  const { displayTexture, shouldShowTexture, textureHiddenByViewAngle } = useFrustumPlaneDisplayTexture({
+  const { displayTexture, shouldShowTexture } = useFrustumPlaneDisplayTexture({
     imageFile,
     imageName: image.name,
     isSelected,
     showImagePlane,
-    viewAngleOk,
     selectedTextureDelayMs: isSelected ? flyTransitionDuration : 0,
   });
 
   const planeSize = useMemo(() => {
     return getFrustumPlaneSize(camera, scale);
   }, [camera, scale]);
-
-  useFrustumPlaneViewAngleCulling({
-    enabled: showImagePlane,
-    isSelected,
-    groupRef,
-    camera: threeCamera,
-    scale,
-    cullAngleThreshold,
-    viewAngleOk,
-    setViewAngleOk,
-    frameSeed: image.imageId,
-  });
 
   const displayColor = hovered ? VIZ_COLORS.frustum.hover : color;
   const isTransparent = hovered || touchTransparent;
@@ -172,7 +147,7 @@ export const FrustumPlane = memo(function FrustumPlane({
   });
 
   return (
-    <group ref={groupRef} position={position} quaternion={quaternion}>
+    <group position={position} quaternion={quaternion}>
       <mesh
         position={[planeSize.offsetX, planeSize.offsetY, planeSize.depth]}
         renderOrder={isSelected ? 100 : 0}
@@ -181,9 +156,7 @@ export const FrustumPlane = memo(function FrustumPlane({
           isSelectedPlane: isSelected,
           imageId: image.imageId,
           imageName: image.name,
-          viewAngleOk,
           shouldShowTexture,
-          textureHiddenByViewAngle,
           hasDisplayTexture: displayTexture !== null,
           displayTextureUuid: displayTexture?.uuid ?? null,
         }}
@@ -205,7 +178,6 @@ export const FrustumPlane = memo(function FrustumPlane({
           planeSize={planeSize}
           selectionPlaneOpacity={selectionPlaneOpacity}
           shouldShowTexture={shouldShowTexture}
-          textureHiddenByViewAngle={textureHiddenByViewAngle}
           undistortionEnabled={undistortionEnabled}
           undistortionMode={undistortionMode}
         />

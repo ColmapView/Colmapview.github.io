@@ -5,7 +5,9 @@ import { buildImageBitmap } from '../test/builders';
 import {
   clearFrustumTextureCache,
   clearSelectedImageTexture,
-  prefetchFrustumTexturesInBackground,
+  loadFrustumBitmapFromFile,
+  pauseFrustumTextureCache,
+  prioritizeFrustumTexture,
   useFrustumTexture,
   useSelectedImageTexture,
   getFrustumTextureCacheStats,
@@ -63,20 +65,85 @@ describe('useFrustumTexture', () => {
     const newDecode = createBitmapDeferred();
     const createBitmap = vi.fn().mockReturnValueOnce(oldDecode.promise).mockReturnValueOnce(newDecode.promise);
     vi.stubGlobal('createImageBitmap', createBitmap);
-    const first = prefetchFrustumTexturesInBackground([{ file: createFile(), name: 'same.jpg' }]);
+    const first = loadFrustumBitmapFromFile(createFile(), 'same.jpg', 'prefetch');
     await waitFor(() => expect(createBitmap).toHaveBeenCalledTimes(1));
     clearFrustumTextureCache();
     const replacementFile = createFile();
-    const second = prefetchFrustumTexturesInBackground([{ file: replacementFile, name: 'same.jpg' }]);
+    const second = loadFrustumBitmapFromFile(replacementFile, 'same.jpg', 'prefetch');
     await waitFor(() => expect(createBitmap).toHaveBeenCalledTimes(2));
     const oldBitmap = createBitmapStub();
     oldDecode.resolve(oldBitmap);
     await first;
     expect(oldBitmap.close).toHaveBeenCalledOnce();
-    const third = prefetchFrustumTexturesInBackground([{ file: replacementFile, name: 'same.jpg' }]);
+    const third = loadFrustumBitmapFromFile(replacementFile, 'same.jpg', 'prefetch');
     newDecode.resolve(createBitmapStub());
     await Promise.all([second, third]);
     expect(createBitmap).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops obsolete queued and active previews without cancelling a promoted selection', async () => {
+    const decode = createBitmapDeferred();
+    const createBitmap = vi.fn(() => decode.promise);
+    vi.stubGlobal('createImageBitmap', createBitmap);
+    pauseFrustumTextureCache();
+    const cancelQueued = new AbortController();
+    const queued = loadFrustumBitmapFromFile(createFile(), 'queued.jpg', 'prefetch', cancelQueued.signal);
+    cancelQueued.abort();
+    await expect(queued).resolves.toBeNull();
+    expect(getFrustumTextureCacheStats().decodeQueue.queued).toBe(0);
+    expect(createBitmap).not.toHaveBeenCalled();
+
+    const cancelActive = new AbortController();
+    const active = loadFrustumBitmapFromFile(createFile(), 'active.jpg', 'visible', cancelActive.signal);
+    await waitFor(() => expect(createBitmap).toHaveBeenCalledOnce());
+    cancelActive.abort();
+    const stale = createBitmapStub();
+    decode.resolve(stale);
+    await expect(active).resolves.toBeNull();
+    expect(stale.close).toHaveBeenCalledOnce();
+    expect(getFrustumTextureCacheStats().bitmaps).toBe(0);
+
+    const current = createBitmapStub();
+    createBitmap.mockResolvedValue(current);
+    const file = createFile();
+    const cancelPrefetch = new AbortController();
+    const background = loadFrustumBitmapFromFile(file, 'promoted.jpg', 'prefetch', cancelPrefetch.signal);
+    const selected = prioritizeFrustumTexture(file, 'promoted.jpg');
+    cancelPrefetch.abort();
+    await expect(background).resolves.toBe(current);
+    expect((await selected)?.image).toBe(current);
+    expect(current.close).not.toHaveBeenCalled();
+  });
+
+  it('does not retain the full-size original when preview resizing fails', async () => {
+    const bitmap = createBitmapStub({ width: 8000, height: 4000 });
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValueOnce(bitmap).mockRejectedValueOnce(new Error('resize failed')));
+    await expect(loadFrustumBitmapFromFile(createFile(), 'large.jpg', 'visible')).resolves.toBeNull();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+    expect(getFrustumTextureCacheStats().retention.bitmapBytes).toBe(0);
+  });
+
+  it('releases leases only after the material commit and keeps shared previews alive until final detach', async () => {
+    const file = createFile();
+    const bitmap = createBitmapStub();
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => bitmap));
+    const a = renderHook(() => useFrustumTexture(file, file.name, true));
+    const b = renderHook(() => useFrustumTexture(file, file.name, true));
+    await waitFor(() => {
+      expect(a.result.current?.image).toBe(bitmap);
+      expect(b.result.current).toBe(a.result.current);
+    });
+    const dispose = vi.spyOn(a.result.current!, 'dispose');
+    a.unmount();
+    expect(dispose).not.toHaveBeenCalled();
+    await waitFor(() => expect(getFrustumTextureCacheStats().retention.pinnedTextureBytes).toBeGreaterThan(0));
+    b.unmount();
+    clearFrustumTextureCache();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(bitmap.close).not.toHaveBeenCalled();
+    await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    expect(bitmap.close).toHaveBeenCalledOnce();
+    expect(getFrustumTextureCacheStats().retention.retiredBytes).toBe(0);
   });
 
   it('returns null without decoding when disabled', () => {
@@ -117,7 +184,7 @@ describe('useFrustumTexture', () => {
       .mockResolvedValueOnce(textureBitmap);
     vi.stubGlobal('createImageBitmap', createBitmap);
 
-    await prefetchFrustumTexturesInBackground([{ file: createFile(), name: 'image.jpg' }]);
+    await loadFrustumBitmapFromFile(createFile(), 'image.jpg', 'prefetch');
 
     const { result } = renderHook(() => useFrustumTexture(undefined, 'image.jpg', true));
 
@@ -142,7 +209,7 @@ describe('useFrustumTexture', () => {
     expect(result.current).toBeNull();
 
     await act(async () => {
-      await prefetchFrustumTexturesInBackground([{ file: createFile(), name: 'image.jpg' }]);
+      await loadFrustumBitmapFromFile(createFile(), 'image.jpg', 'prefetch');
     });
 
     await waitFor(() => {

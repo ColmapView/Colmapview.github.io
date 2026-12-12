@@ -1,13 +1,8 @@
 name: E2E (chromium)
 
 # Runs the app checks and the `chromium` Playwright project.
-# The other projects in playwright.config.ts stay local-only:
-#   - firefox: runs the same specs as chromium, so gating it too would roughly
-#     double the job for no extra signal.
-#   - chromium-webgpu-hardware / chromium-webgpu-bicycle: need a real GPU, and
-#     the bicycle spec also needs the 360_v2 fixture that lives outside the repo.
-#   - chromium-webgpu: software WebGPU via SwiftShader; not gated here to keep
-#     this job fast — revisit if WebGPU regressions start slipping through.
+# browser-matrix.yml runs Firefox, WebKit and WebGPU separately on a schedule
+# or by dispatch. The bicycle project still needs an external local fixture.
 # Playwright starts the dev server itself (webServer block in playwright.config.ts),
 # so there is no build/preview step: object-context-menu.spec.ts needs the DEV-only
 # scene probe that `import.meta.env.DEV` gates in Scene3D.tsx.

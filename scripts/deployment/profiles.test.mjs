@@ -74,11 +74,12 @@ test('root releases merge the public Hub only after read-only verification and b
   assert.match(deploy[merge].run, /--preserve-published/);
 });
 
-test('GitHub root routing is built before smoke checks and publishes the tested artifact', t => {
+test('GitHub root routing is built before smoke checks and uses the local share handler', t => {
   const steps = yaml.load(readFileSync('.github/workflows/deploy.yml', 'utf8')).jobs.deploy.steps;
   const build = steps.findIndex(step => step.name === 'Create root redirect');
   assert.ok(build >= 0 && build < steps.findIndex(step => step.name === 'Smoke prepared artifacts'));
   assert.equal(steps[build].run, 'node scripts/deployment/build-github-root.mjs');
+  mkdirSync('.tmp', { recursive: true });
   const output = mkdtempSync('.tmp/deployment-root-test-');
   t.after(() => rmSync(output, { recursive: true, force: true }));
   const result = spawnSync(process.execPath, ['scripts/deployment/build-github-root.mjs', `--out=${output}`]);
@@ -89,7 +90,6 @@ test('GitHub root routing is built before smoke checks and publishes the tested 
   assert.match(readFileSync(`${output}/404.html`, 'utf8'), /src="\/share-redirect.js\?v=[a-f0-9]{12}"/);
   assert.equal(readdirSync(output).includes('hub'), false, 'The base root build waits for the separately verified Hub artifact.');
   assert.equal(readFileSync(`${output}/share-redirect.js`, 'utf8'), readFileSync('scripts/deployment/github-share-redirect.mjs', 'utf8'));
-  assert.equal(steps.find(step => step.name === 'Deploy root').with.publish_dir, './.tmp/deployment/root');
 });
 
 const release = {
@@ -202,7 +202,7 @@ const runsAfterFailure = step => {
 function assertGatesPrecedePublication(workflow) {
   const steps = workflow.jobs.deploy.steps;
   const mutations = steps.flatMap((step, index) =>
-    step.uses?.startsWith('peaceiris/actions-gh-pages@') || /\bwrangler\b/.test(step.run ?? '') ? [index] : []);
+    step.uses?.startsWith('peaceiris/actions-gh-pages@') || /\bwrangler\b|release-recovery\.mjs publish\b/.test(step.run ?? '') ? [index] : []);
   assert.ok(mutations.length > 0, 'deploy.yml must publish through gh-pages or Wrangler');
   const firstMutation = Math.min(...mutations);
   for (const index of mutations) assert.ok(!runsAfterFailure(steps[index]), `${stepLabel(steps[index])} must not publish after a failure`);
@@ -246,9 +246,9 @@ test('publication gate check rejects renamed, removed, moved, conditional or byp
     [steps => { named(steps, 'Preflight deployment configuration')['continue-on-error'] = "${{ github.ref_type != 'tag' }}"; }, /Preflight deployment configuration must stop the job/],
     [steps => { steps[smoke(steps)].if = 'always()'; }, /Smoke prepared artifacts must not run after a failure/],
     [steps => { const gate = named(steps, 'Build latest'); gate.if = `always() && ${gate.if}`; }, /Build latest must not run after a failure/],
-    [steps => { named(steps, 'Deploy to version directory').if = '${{ !cancelled() }}'; }, /Deploy to version directory must not publish after a failure/],
+    [steps => { named(steps, 'Deploy to dev').if = '${{ !cancelled() }}'; }, /Deploy to dev must not publish after a failure/],
     [steps => { const step = named(steps, 'Deploy custom production'); step.if = `always() && ${step.if}`; }, /Deploy custom production must not publish after a failure/],
-    [steps => { named(steps, 'Deploy to latest').if = "success() || github.event_name == 'workflow_dispatch'"; }, /Deploy to latest must not publish after a failure/],
+    [steps => { named(steps, 'Deploy GitHub release').if = "success() || github.event_name == 'workflow_dispatch'"; }, /Deploy GitHub release must not publish after a failure/],
   ];
   for (const [mutate, error] of [...variants, ...bypasses]) {
     const copy = structuredClone(workflow);
@@ -318,11 +318,16 @@ test('deployment smoke report and traces land in the uploaded .tmp/deployment-sm
   }
 });
 
-test('Cloudflare deployment token is scoped only to trusted upload steps', () => {
+test('Cloudflare deployment token is scoped only to trusted uploads and production recovery operations', () => {
   const releaseWorkflow = yaml.load(readFileSync('.github/workflows/deploy.yml', 'utf8'));
   assert.equal(releaseWorkflow.jobs.deploy.env.CLOUDFLARE_API_TOKEN, undefined);
-  for (const step of releaseWorkflow.jobs.deploy.steps) {
-    if (step.env?.CLOUDFLARE_API_TOKEN) assert.equal(step.name, 'Deploy custom production');
+  const production = releaseWorkflow.jobs.deploy.steps.filter(step => step.env?.CLOUDFLARE_API_TOKEN);
+  const [capture, ownership, uploadProduction, verify, recover] = production;
+  assert.deepEqual(production.map(step => step.name), ['Capture production recovery point', 'Check production ownership before upload',
+    'Deploy custom production', 'Verify production deployment identities', 'Recover failed dual-host release']);
+  for (const step of production) assert.match(step.if, /steps\.config\.outputs\.custom_enabled == 'true'/);
+  for (const [step, command] of [[capture, 'capture'], [ownership, 'check-custom'], [verify, 'verify'], [recover, 'recover']]) {
+    assert.equal(step.run, `node scripts/deployment/release-recovery.mjs ${command}`);
   }
   const preview = yaml.load(readFileSync('.github/workflows/deploy-preview.yml', 'utf8'));
   assert.equal(preview.jobs.build.env?.CLOUDFLARE_API_TOKEN, undefined);
@@ -355,9 +360,7 @@ test('Cloudflare deployment token is scoped only to trusted upload steps', () =>
   assert.equal(buildSetup.with['package-manager-cache'], false);
   assert.ok(!preview.jobs.build.steps.some(step => step.uses?.startsWith('actions/cache')));
   // Steps holding the token resolve the pinned Wrangler from a fresh job-local npm cache, never a restored ~/.npm.
-  const tokenSteps = [...releaseWorkflow.jobs.deploy.steps, ...preview.jobs.publish.steps].filter(step => step.env?.CLOUDFLARE_API_TOKEN);
-  assert.deepEqual(tokenSteps.map(step => step.name), ['Deploy custom production', 'Upload preview only']);
-  for (const step of tokenSteps) {
+  for (const step of [uploadProduction, upload]) {
     assert.ok(step.run.startsWith(`npx --yes wrangler@${WRANGLER_VERSION} pages deploy `), step.name);
     assert.equal(step.env.npm_config_cache, '${{ runner.temp }}/wrangler-npm-cache', step.name);
   }

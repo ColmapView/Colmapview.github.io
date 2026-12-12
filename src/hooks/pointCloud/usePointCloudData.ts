@@ -1,27 +1,29 @@
-/**
- * Hook for computing point cloud positions and colors.
- * Handles both WASM fast path and Map fallback path.
- */
 // @refresh reset
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Reconstruction } from '../../types/colmap';
 import type { ColorMode } from '../../store/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
 import { appLogger } from '../../utils/logger';
+import { detectTouchDevice } from '../useIsTouchDevice';
 import type { Point3DIdLookup, PointCloudDataResult } from './types';
+import type { PointCloudFilterOptions } from './pointCloudDataPolicy';
 import {
-  computeColorsForFastPath,
-  applyFloorColoring,
-} from '../../utils/pointCloudColors';
+  createGeometryLookup,
+  createPointCloudKernel,
+  type PointCloudColumns,
+  type PointCloudGeometry,
+  type PointCloudKernel,
+  type PointCloudStyle,
+} from './pointCloudKernel';
 import {
-  shouldUsePointCloudFastPath,
-} from './pointCloudDataPolicy';
+  createPointCloudSession,
+  preparePointCloudColumns,
+  type PointCloudInput,
+  type PointCloudSession,
+} from './pointCloudSession';
 import { computeSelectedPointOverlay } from './pointCloudSelectionOverlay';
-import { computeSlowPathMap } from './pointCloudMapData';
-import { computeSlowPathWasm } from './pointCloudWasmData';
-import { createIndexedPointIdLookup } from './pointCloudIdIndex';
 
 export interface UsePointCloudDataParams {
   enabled: boolean;
@@ -43,253 +45,174 @@ export interface UsePointCloudDataResult extends PointCloudDataResult {
   indexToPoint3DIdRef: React.RefObject<Point3DIdLookup>;
 }
 
-interface FastPathPositionCache {
-  source: Float32Array;
-  copy: Float32Array;
-  count: number;
-}
-
-interface FastPathPositionCacheStore {
-  value: FastPathPositionCache | null;
-}
-
+const PROGRESSIVE_THRESHOLD = 100_000;
 const EMPTY_POINT_ID_LOOKUP = new Map<number, bigint>();
 const EMPTY_SELECTION = new Set<bigint>();
 const UNUSED_HIGHLIGHT: [number, number, number] = [0, 0, 0];
 
-function createPoint3DIdLookup(count: number, sourceIds: BigUint64Array | null, immutable = false): Point3DIdLookup {
-  // WASM memory growth can detach views; the picking/selection lookup owns its IDs.
-  const ids = sourceIds ? (immutable ? sourceIds : new BigUint64Array(sourceIds)) : null;
-  return {
-    get(index: number) {
-      return index >= 0 && index < count ? ids?.[index] ?? BigInt(index + 1) : undefined;
-    },
+// Small clouds are available on the first render. Keep only the last geometry;
+// changing style needs new colors but not a new ordering, lookup or GPU buffer.
+function createImmediateRenderer(input: PointCloudInput) {
+  const source = preparePointCloudColumns(input);
+  let cached: {
+    columns: PointCloudColumns;
+    kernel: PointCloudKernel;
+    filters: PointCloudFilterOptions;
+    geometry: PointCloudGeometry;
+  } | null = null;
+  return (filters: PointCloudFilterOptions, style: PointCloudStyle) => {
+    const columns = source.read(filters);
+    const kernel = cached?.columns === columns ? cached.kernel : createPointCloudKernel(columns);
+    const previous = cached?.filters === filters ? cached.geometry : null;
+    const { geometry, colors } = kernel.render({ filters, style, limit: Infinity }, !previous);
+    if (geometry) cached = { columns, kernel, filters, geometry };
+    return { geometry: geometry ?? previous!, colors };
   };
 }
 
-/**
- * Hook that computes point cloud positions and colors.
- *
- * This hook implements two rendering paths:
- * 1. Fast path: Uses WASM arrays directly when no filters are active
- * 2. Slow path: Iterates over points for filtering or when WASM is unavailable
- *
- * @param params - Configuration parameters
- * @returns Computed positions, colors, and index-to-point3DId mapping
- */
+interface InstalledFrame {
+  input: PointCloudInput;
+  filters: PointCloudFilterOptions;
+  style: PointCloudStyle;
+  limit: number;
+  stage: 'preview' | 'ready';
+  geometry: PointCloudGeometry;
+  colors: Float32Array;
+}
+
+function useProgressiveFrame(
+  input: PointCloudInput | null,
+  filters: PointCloudFilterOptions,
+  style: PointCloudStyle
+): InstalledFrame | null {
+  const sessionRef = useRef<PointCloudSession | null>(null);
+  const [installed, setInstalled] = useState<InstalledFrame | null>(null);
+
+  // Drop both the old scene and its picking IDs in the render that changes
+  // sources or filters, not in a later effect. Recoloring keeps the same rows.
+  const frame = installed?.input === input && installed.filters === filters ? installed : null;
+  if (installed && !frame) setInstalled(null);
+
+  useLayoutEffect(() => {
+    if (!input) return;
+    const session = createPointCloudSession(input);
+    sessionRef.current = session;
+    return () => {
+      sessionRef.current = null;
+      session.dispose();
+    };
+  }, [input]);
+
+  useLayoutEffect(() => {
+    const session = sessionRef.current;
+    if (!input || !session || (frame?.stage === 'ready' && frame.style === style)) return;
+
+    const refine = frame?.stage === 'preview';
+    const previous = frame?.stage === 'ready' ? frame.geometry : null;
+    const limit = refine ? Infinity : frame?.limit ?? (detectTouchDevice() ? 16_384 : 32_768);
+    let cancelled = false;
+    let pending = false;
+    let animationFrame: number | undefined;
+
+    const render = () => {
+      animationFrame = undefined;
+      pending = true;
+      session.render({ filters, style, limit }, !previous).then(({ geometry, colors }) => {
+        pending = false;
+        if (cancelled) return;
+        // Fewer rows than requested proves the filtered cloud is already exact.
+        const rows = geometry ?? previous!;
+        setInstalled({
+          input, filters, style, limit, geometry: rows, colors,
+          stage: rows.positions.length / 3 < limit ? 'ready' : 'preview',
+        });
+      }, (error: unknown) => {
+        pending = false;
+        if (!cancelled) appLogger.error('[PointCloud] Rendering failed', error);
+      });
+    };
+
+    if (refine) {
+      // The first frame draws the committed preview on the demand canvas.
+      // Do not start even a synchronous fallback until it has had a paint.
+      animationFrame = requestAnimationFrame(() => {
+        animationFrame = requestAnimationFrame(render);
+      });
+    } else {
+      render();
+    }
+    return () => {
+      cancelled = true;
+      if (animationFrame !== undefined) cancelAnimationFrame(animationFrame);
+      if (pending) session.cancel();
+    };
+  }, [input, filters, style, frame]);
+
+  return frame;
+}
+
 export function usePointCloudData(params: UsePointCloudDataParams): UsePointCloudDataResult {
   const {
-    enabled,
-    reconstruction,
-    wasmReconstruction,
-    colorMode,
-    minTrackLength,
-    maxReprojectionError,
-    thinning,
-    selectedImageId,
-    showSelectionHighlight,
-    floorColorMode,
-    pointDistances,
-    distanceThreshold,
+    enabled, reconstruction, wasmReconstruction, colorMode,
+    minTrackLength, maxReprojectionError, thinning,
+    selectedImageId, showSelectionHighlight,
+    floorColorMode, pointDistances, distanceThreshold,
   } = params;
+  const points3D = reconstruction?.points3D;
+  const count = !enabled || !reconstruction ? 0
+    : wasmReconstruction?.hasPoints() ? wasmReconstruction.pointCount : points3D?.size ?? 0;
+  const input = useMemo<PointCloudInput | null>(() => (
+    count > 0 ? { wasmReconstruction, points3D } : null
+  ), [count, wasmReconstruction, points3D]);
+  const filters = useMemo(() => ({
+    minTrackLength, maxReprojectionError, thinning,
+  }), [minTrackLength, maxReprojectionError, thinning]);
+  const distances = floorColorMode === 'off' ? null : pointDistances;
+  const threshold = distances ? distanceThreshold : 0;
+  const style = useMemo<PointCloudStyle>(() => ({
+    colorMode, floorColorMode, pointDistances: distances, distanceThreshold: threshold,
+  }), [colorMode, floorColorMode, distances, threshold]);
 
+  const large = count >= PROGRESSIVE_THRESHOLD;
+  const immediate = useMemo(() => (
+    input && !large ? createImmediateRenderer(input) : null
+  ), [input, large]);
+  const smallFrame = useMemo(() => immediate?.(filters, style), [immediate, filters, style]);
+  const progressiveFrame = useProgressiveFrame(large ? input : null, filters, style);
+  const frame = smallFrame ?? progressiveFrame;
+  const geometry = frame?.geometry;
+  const positions = geometry?.positions ?? null;
+  const indexToPoint3DId = useMemo(() => (
+    geometry ? createGeometryLookup(geometry) : EMPTY_POINT_ID_LOOKUP
+  ), [geometry]);
   const indexToPoint3DIdRef = useRef<Point3DIdLookup>(EMPTY_POINT_ID_LOOKUP);
-  const fastPathPositionCache = useMemo<FastPathPositionCacheStore>(() => ({ value: null }), []);
+  useLayoutEffect(() => {
+    indexToPoint3DIdRef.current = indexToPoint3DId;
+    return () => { indexToPoint3DIdRef.current = EMPTY_POINT_ID_LOOKUP; };
+  }, [indexToPoint3DId]);
 
-  const pointCloudData = useMemo((): PointCloudDataResult => {
-    if (!enabled || !reconstruction) {
-      return {
-        positions: null,
-        colors: null,
-        selectedPositions: null,
-        selectedColors: null,
-        indexToPoint3DId: EMPTY_POINT_ID_LOOKUP,
-      };
-    }
-
-    // FAST PATH: Use WASM arrays directly when no filters are active
-    const noFilters = shouldUsePointCloudFastPath({
-      minTrackLength,
-      maxReprojectionError,
-      thinning,
-    });
-
-    if (wasmReconstruction?.hasPoints() && noFilters) {
-      const result = computeFastPath(
-        wasmReconstruction,
-        colorMode,
-        floorColorMode,
-        pointDistances,
-        distanceThreshold,
-        fastPathPositionCache
-      );
-      if (result) return result;
-    }
-
-    // SLOW PATH: Filtered iteration
-    const result = computeSlowPath(
-      reconstruction,
-      wasmReconstruction,
-      colorMode,
-      minTrackLength,
-      maxReprojectionError,
-      thinning,
-      floorColorMode,
-      pointDistances,
-      distanceThreshold
-    );
-
-    return result;
-  }, [
-    enabled,
-    reconstruction,
-    wasmReconstruction,
-    colorMode,
-    minTrackLength,
-    maxReprojectionError,
-    thinning,
-    pointDistances,
-    distanceThreshold,
-    floorColorMode,
-    fastPathPositionCache,
-  ]);
-
-  const selectionPointIds = useMemo(() => createIndexedPointIdLookup(
-    pointCloudData.indexToPoint3DId, (pointCloudData.positions?.length ?? 0) / 3,
-  ), [pointCloudData.indexToPoint3DId, pointCloudData.positions]);
-
-  // Selection is independent of the base cloud: changing the selected image must
-  // not rebuild filtered positions or allocate/upload a full RGB attribute.
   const selectionOverlay = useMemo(() => {
-    if (!showSelectionHighlight || selectedImageId === null || !pointCloudData.positions) {
+    if (!showSelectionHighlight || selectedImageId === null || !positions?.length) {
       return { selectedPositions: null, selectedColors: null };
     }
     return computeSelectedPointOverlay({
-      pointCount: pointCloudData.positions.length / 3,
-      positions: pointCloudData.positions,
+      pointCount: positions.length / 3,
+      positions,
       point3DIds: null,
-      pointIdLookup: selectionPointIds,
+      pointIdLookup: indexToPoint3DId,
       selectedPointIds: reconstruction?.imageToPoint3DIds.get(selectedImageId) ?? EMPTY_SELECTION,
       highlightColor: UNUSED_HIGHLIGHT,
       includeColors: false,
     });
-  }, [showSelectionHighlight, selectedImageId, pointCloudData.positions, selectionPointIds, reconstruction]);
-
-  useEffect(() => {
-    indexToPoint3DIdRef.current = pointCloudData.indexToPoint3DId;
-  }, [pointCloudData.indexToPoint3DId]);
+  }, [showSelectionHighlight, selectedImageId, positions, indexToPoint3DId, reconstruction]);
 
   return {
-    ...pointCloudData,
+    positions,
+    colors: frame?.colors ?? null,
+    sphere: geometry?.sphere ?? null,
+    renderStage: progressiveFrame?.stage ?? null,
     ...selectionOverlay,
+    indexToPoint3DId,
     indexToPoint3DIdRef,
   };
-}
-
-/**
- * Compute point cloud data using WASM fast path (no filtering).
- */
-function computeFastPath(
-  wasmReconstruction: ReconstructionPointSource,
-  colorMode: ColorMode,
-  floorColorMode: FloorColorMode,
-  pointDistances: Float32Array | null,
-  distanceThreshold: number,
-  fastPathPositionCache: FastPathPositionCacheStore
-): PointCloudDataResult | null {
-  const count = wasmReconstruction.pointCount;
-  // Get WASM arrays directly (zero-copy views)
-  const wasmPositions = wasmReconstruction.getPositions();
-  if (!wasmPositions || wasmPositions.length === 0) {
-    appLogger.warn('[PointCloud] WASM positions not available or empty, falling back to slow path');
-    return null;
-  }
-  // Check for detached/invalid array (first value would be NaN)
-  if (!Number.isFinite(wasmPositions[0])) {
-    appLogger.warn('[PointCloud] WASM positions array is invalid (NaN), falling back to slow path');
-    return null;
-  }
-
-  // Compute colors based on mode
-  const wasmColors = wasmReconstruction.getColors();
-  const wasmErrors = wasmReconstruction.getErrors();
-  const wasmTrackLengths = wasmReconstruction.getTrackLengths();
-
-  const finalColors = computeColorsForFastPath(
-    count,
-    colorMode,
-    wasmColors,
-    wasmErrors,
-    wasmTrackLengths
-  );
-
-  // Apply floor coloring if active (overrides colorMode)
-  if (floorColorMode !== 'off' && pointDistances && pointDistances.length === count) {
-    applyFloorColoring(finalColors, count, floorColorMode, pointDistances, distanceThreshold);
-  }
-
-  let positionsCopy = fastPathPositionCache.value?.copy ?? null;
-  const cache = fastPathPositionCache.value;
-  if (!cache || cache.source !== wasmPositions || cache.count !== count || cache.copy.length !== wasmPositions.length) {
-    // Copy WASM positions to prevent view invalidation when WASM memory is reallocated.
-    positionsCopy = wasmReconstruction.immutableBuffers ? wasmPositions : new Float32Array(wasmPositions);
-    fastPathPositionCache.value = {
-      source: wasmPositions,
-      copy: positionsCopy,
-      count,
-    };
-  }
-
-  return {
-    positions: positionsCopy,
-    colors: finalColors,
-    selectedPositions: null,
-    selectedColors: null,
-    indexToPoint3DId: createPoint3DIdLookup(count, wasmReconstruction.getPoint3DIds(), wasmReconstruction.immutableBuffers),
-  };
-}
-
-/**
- * Compute point cloud data using slow path (with filtering).
- */
-function computeSlowPath(
-  reconstruction: Reconstruction,
-  wasmReconstruction: ReconstructionPointSource | null,
-  colorMode: ColorMode,
-  minTrackLength: number,
-  maxReprojectionError: number,
-  thinning: number,
-  floorColorMode: FloorColorMode,
-  pointDistances: Float32Array | null,
-  distanceThreshold: number
-): PointCloudDataResult {
-  // Try WASM path first (even for filtered case)
-  if (wasmReconstruction?.hasPoints()) {
-    const result = computeSlowPathWasm({
-      wasmReconstruction,
-      colorMode,
-      minTrackLength,
-      maxReprojectionError,
-      thinning,
-      selectedImagePointIds: EMPTY_SELECTION,
-      showSelectionHighlight: false,
-      highlightColor: UNUSED_HIGHLIGHT,
-      floorColorMode,
-      pointDistances,
-      distanceThreshold,
-    });
-    if (result) return result;
-  }
-
-  // FALLBACK: Iterate over points3D Map
-  return computeSlowPathMap({
-    points3D: reconstruction.points3D,
-    colorMode,
-    minTrackLength,
-    maxReprojectionError,
-    thinning,
-    selectedImagePointIds: EMPTY_SELECTION,
-    showSelectionHighlight: false,
-    highlightColor: UNUSED_HIGHLIGHT,
-  });
 }

@@ -1,51 +1,53 @@
-import type { Point3DIdLookup } from './types';
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
-/** Binary-search IDs without a per-point JS Map. Sorted sources need no index buffer. */
-export function createIndexedPointIdLookup(source: Point3DIdLookup, count: number): Point3DIdLookup {
-  let ordered = true;
-  for (let index = 1; index < count; index++) {
-    const previous = source.get(index - 1);
-    const current = source.get(index);
-    // Accepted binary input can contain repeated IDs. Preserve selection of
-    // every matching row through the scan path on this exceptional input.
-    if (previous !== undefined && previous === current) return { get: (index) => source.get(index) };
-    if (previous === undefined || current === undefined || previous >= current) {
-      ordered = false;
-      break;
-    }
+/** Sorted IDs need no index. Duplicate IDs must select every matching row. */
+export function buildPointIdOrder(ids: BigUint64Array): Uint32Array | null | 'duplicates' {
+  let previous = ids[0];
+  for (let i = 1; i < ids.length; i++) {
+    const id = ids[i];
+    if (id === previous) return 'duplicates';
+    if (id < previous) return sortPointIds(ids);
+    previous = id;
   }
-  let order: Uint32Array | null = null;
-  if (!ordered) {
-    order = Uint32Array.from({ length: count }, (_, index) => index);
-    order.sort((a, b) => {
-      const left = source.get(a);
-      const right = source.get(b);
-      if (left === right) return 0;
-      if (left === undefined) return 1;
-      if (right === undefined) return -1;
-      return left < right ? -1 : 1;
-    });
-    for (let index = 1; index < count; index++) {
-      const previous = source.get(order[index - 1]);
-      if (previous !== undefined && previous === source.get(order[index])) {
-        return { get: (index) => source.get(index) };
-      }
+  return null;
+}
+
+// Stable byte-wise radix sort of row indices, not the source IDs. Avoid
+// O(N log N) bigint comparisons and boxing a JS array of millions of rows.
+function sortPointIds(ids: BigUint64Array): Uint32Array | 'duplicates' {
+  const bytes = new Uint8Array(ids.buffer, ids.byteOffset, ids.byteLength);
+  const stride = ids.BYTES_PER_ELEMENT;
+  let order = new Uint32Array(ids.length);
+  let scratch = new Uint32Array(ids.length);
+  const counts = new Uint32Array(256);
+  for (let i = 0; i < ids.length; i++) order[i] = i;
+
+  for (let pass = 0; pass < stride; pass++) {
+    const byte = littleEndian ? pass : stride - 1 - pass;
+    counts.fill(0);
+    for (let i = byte; i < bytes.length; i += stride) counts[bytes[i]]++;
+    if (counts[bytes[byte]] === ids.length) continue;
+
+    let offset = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const size = counts[i];
+      counts[i] = offset;
+      offset += size;
     }
+    for (let i = 0; i < order.length; i++) {
+      const row = order[i];
+      scratch[counts[bytes[row * stride + byte]]++] = row;
+    }
+    const swap = order;
+    order = scratch;
+    scratch = swap;
   }
-  return {
-    get: (index) => source.get(index),
-    findIndex(pointId) {
-      let low = 0;
-      let high = count;
-      while (low < high) {
-        const mid = low + Math.floor((high - low) / 2);
-        const index = order ? order[mid] : mid;
-        const candidate = source.get(index);
-        if (candidate === pointId) return index;
-        if (candidate === undefined || candidate > pointId) high = mid;
-        else low = mid + 1;
-      }
-      return -1;
-    },
-  };
+
+  let previous = ids[order[0]];
+  for (let i = 1; i < order.length; i++) {
+    const id = ids[order[i]];
+    if (id === previous) return 'duplicates';
+    previous = id;
+  }
+  return order;
 }

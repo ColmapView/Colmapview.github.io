@@ -59,7 +59,7 @@ function buildViewState(offset: number): CameraViewState {
   };
 }
 
-function buildFrustum(imageId: number, imageFile?: File): CameraFrustumItem {
+function buildFrustum(imageId: number): CameraFrustumItem {
   const camera = buildCamera({
     width: 800,
     height: 400,
@@ -72,7 +72,6 @@ function buildFrustum(imageId: number, imageFile?: File): CameraFrustumItem {
     camera,
     position: new THREE.Vector3(),
     quaternion: new THREE.Quaternion(),
-    imageFile,
     cameraIndex: 0,
     numPoints3D: 0,
   };
@@ -95,11 +94,12 @@ function createOptions(overrides: Partial<Parameters<typeof useCameraFrustumNavi
   const navActions = createNavigationActions();
   const selectionActions = createSelectionActions();
   const targetFile = buildFile('image-20.jpg');
-  const targetFrustum = buildFrustum(20, targetFile);
+  const targetFrustum = buildFrustum(20);
 
   return {
     options: {
       frustums: [targetFrustum],
+      imageSource: { getImageSync: (name: string) => name === targetFile.name ? targetFile : undefined },
       selectedImageId: 10,
       matchedImageIds: new Set<number>(),
       controls: { getCurrentViewState: vi.fn(() => buildViewState(0)) },

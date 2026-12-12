@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   getFrustumPlaneSourceTexture,
   isRenderableFrustumPlaneTexture,
-  shouldShowFrustumPlaneTexture,
 } from './frustumPlaneTexturePolicy';
 
 describe('frustum plane texture policy', () => {
@@ -28,29 +27,6 @@ describe('frustum plane texture policy', () => {
       highResTexture: 'high',
       lowResTexture: 'low',
     })).toBe('low');
-  });
-
-  it('shows plane textures only when enabled, available, and viewable', () => {
-    expect(shouldShowFrustumPlaneTexture({
-      showImagePlane: true,
-      hasDisplayTexture: true,
-      viewAngleOk: true,
-    })).toBe(true);
-    expect(shouldShowFrustumPlaneTexture({
-      showImagePlane: false,
-      hasDisplayTexture: true,
-      viewAngleOk: true,
-    })).toBe(false);
-    expect(shouldShowFrustumPlaneTexture({
-      showImagePlane: true,
-      hasDisplayTexture: false,
-      viewAngleOk: true,
-    })).toBe(false);
-    expect(shouldShowFrustumPlaneTexture({
-      showImagePlane: true,
-      hasDisplayTexture: true,
-      viewAngleOk: false,
-    })).toBe(false);
   });
 
   it('requires image dimensions before treating a texture as renderable', () => {

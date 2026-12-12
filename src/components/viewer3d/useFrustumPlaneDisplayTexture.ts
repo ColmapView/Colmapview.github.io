@@ -2,7 +2,6 @@ import { useFrustumTexture, useSelectedImageTexture } from '../../hooks/useFrust
 import {
   getFrustumPlaneSourceTexture,
   isRenderableFrustumPlaneTexture,
-  shouldShowFrustumPlaneTexture,
 } from './frustumPlaneTexturePolicy';
 
 interface FrustumPlaneDisplayTextureOptions {
@@ -10,7 +9,6 @@ interface FrustumPlaneDisplayTextureOptions {
   imageName: string;
   isSelected: boolean;
   showImagePlane: boolean;
-  viewAngleOk: boolean;
   selectedTextureDelayMs?: number;
 }
 
@@ -19,10 +17,9 @@ export function useFrustumPlaneDisplayTexture({
   imageName,
   isSelected,
   showImagePlane,
-  viewAngleOk,
   selectedTextureDelayMs = 0,
 }: FrustumPlaneDisplayTextureOptions) {
-  const lowResTexture = useFrustumTexture(imageFile, imageName, showImagePlane);
+  const lowResTexture = useFrustumTexture(imageFile, imageName, showImagePlane, isSelected ? 'selected' : 'visible');
   const highResTexture = useSelectedImageTexture(
     imageFile,
     imageName,
@@ -34,17 +31,8 @@ export function useFrustumPlaneDisplayTexture({
     highResTexture,
     lowResTexture,
   });
-  const hasDisplayTexture = isRenderableFrustumPlaneTexture(sourceTexture);
-
-  const shouldShowTexture = shouldShowFrustumPlaneTexture({
-    showImagePlane,
-    hasDisplayTexture,
-    viewAngleOk,
-  });
-
   return {
     displayTexture: sourceTexture,
-    shouldShowTexture,
-    textureHiddenByViewAngle: showImagePlane && hasDisplayTexture && !viewAngleOk,
+    shouldShowTexture: showImagePlane && isRenderableFrustumPlaneTexture(sourceTexture),
   };
 }

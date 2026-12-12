@@ -5,7 +5,6 @@ export interface FrustumPlaneBasicMaterialOptions {
   isSelected: boolean;
   isTransparent: boolean;
   shouldShowTexture: boolean;
-  textureHiddenByViewAngle: boolean;
   selectionPlaneOpacity: number;
   displayColor: ColorRepresentation;
 }
@@ -27,31 +26,16 @@ export function getFrustumPlaneBasicMaterialProps({
   isSelected,
   isTransparent,
   shouldShowTexture,
-  textureHiddenByViewAngle,
   selectionPlaneOpacity,
   displayColor,
 }: FrustumPlaneBasicMaterialOptions): FrustumPlaneBasicMaterialProps {
   if (!shouldShowTexture) {
-    if (textureHiddenByViewAngle) {
-      const opacity = isTransparent
-        ? OPACITY.frustum.hoveredNoTexture
-        : selectionPlaneOpacity * 0.2;
-      const { transparent, depthWrite } = getMaterialTransparency(opacity);
-
-      return {
-        color: displayColor,
-        depthTest: !isSelected,
-        depthWrite: isSelected ? false : depthWrite,
-        opacity,
-        transparent: isSelected ? true : transparent,
-      };
-    }
-
+    // Match the batched fallback until the admitted plane has a valid bitmap.
     return {
       color: displayColor,
       depthTest: !isSelected,
       depthWrite: false,
-      opacity: 0,
+      opacity: isSelected ? 0 : isTransparent ? OPACITY.frustum.hoveredNoTexture : selectionPlaneOpacity * 0.2,
       transparent: true,
     };
   }

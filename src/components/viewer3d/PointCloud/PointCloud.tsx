@@ -20,6 +20,18 @@ import {
   shouldRenderPointGeometry,
 } from './pointCloudRenderPolicy';
 
+function installColors(geometry: THREE.BufferGeometry, colors: Float32Array): void {
+  const attribute = geometry.getAttribute('color');
+  if (attribute instanceof THREE.BufferAttribute) {
+    // A color-only frame always has the same rows. Reuse the GPU allocation
+    // without copying the worker's buffer or mutating a previous frame.
+    attribute.array = colors;
+    attribute.needsUpdate = true;
+  } else {
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+}
+
 /**
  * Main point cloud component.
  *
@@ -97,7 +109,7 @@ export function PointCloud(): React.JSX.Element | null {
   });
 
   // Compute point cloud data (positions, colors, selection)
-  const { positions, colors, selectedPositions, indexToPoint3DIdRef } =
+  const { positions, colors, sphere, renderStage, selectedPositions, indexToPoint3DIdRef } =
     usePointCloudData({
       enabled: computePointCloudData,
       reconstruction,
@@ -114,37 +126,37 @@ export function PointCloud(): React.JSX.Element | null {
       distanceThreshold: floor.distanceThreshold,
     });
 
-  // Set up point picking
+  // Create geometry for main point cloud
+  const geometry = useMemo(() => {
+    if (!positions?.length || !sphere) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(sphere.x, sphere.y, sphere.z), sphere.radius);
+    return geo;
+  }, [positions, sphere]);
+
   const { pointsRef, handlePointClick, needsMorePoints } = usePointPicking({
     pickingMode: pointPicking.pickingMode,
     selectedPointsLength: pointPicking.selectedPointsLength,
     pointSize,
+    targetGeometry: showPointGeometry ? geometry : null,
     indexToPoint3DIdRef,
     addSelectedPoint,
     setHoveredPoint,
   });
 
-  // Create geometry for main point cloud
-  const geometry = useMemo(() => {
-    if (!positions || positions.length === 0) return null;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.computeBoundingSphere();
-    return geo;
-  }, [positions]);
-
   useLayoutEffect(() => {
-    if (!geometry || !colors) return;
-    const existing = geometry.getAttribute('color');
-    if (existing instanceof THREE.BufferAttribute && existing.array instanceof Float32Array && existing.array.length === colors.length) {
-      existing.array.set(colors);
-      existing.needsUpdate = true;
-      requestSceneRender();
-      return;
-    }
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (geometry && colors) installColors(geometry, colors);
     requestSceneRender();
   }, [geometry, colors]);
+
+  // Only committed geometry advances readiness; recolors reuse its positions.
+  useLayoutEffect(() => {
+    if (!renderStage || !positions) return;
+    const name = `point-cloud-${renderStage}`;
+    performance.clearMarks?.(name);
+    performance.mark?.(name, { detail: { count: positions.length / 3 } });
+  }, [renderStage, positions]);
 
   // Dispose geometry when it changes to prevent GPU memory leaks
   useEffect(() => {

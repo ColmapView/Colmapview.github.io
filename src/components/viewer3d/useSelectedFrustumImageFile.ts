@@ -5,7 +5,6 @@ import { shouldFetchSelectedFrustumImageFile } from './cameraFrustumViewModel';
 interface SelectedFrustumImageFileOptions {
   dataset: DatasetManager;
   imageName: string;
-  imageFile?: File;
   isSelected: boolean;
   showImagePlane: boolean;
 }
@@ -13,11 +12,11 @@ interface SelectedFrustumImageFileOptions {
 export function useSelectedFrustumImageFile({
   dataset,
   imageName,
-  imageFile,
   isSelected,
   showImagePlane,
 }: SelectedFrustumImageFileOptions): File | undefined {
   const [fetchedImageFile, setFetchedImageFile] = useState<{ dataset: DatasetManager; imageName: string; file: File } | null>(null);
+  const imageFile = isSelected && showImagePlane ? dataset.getImageSync(imageName) : undefined;
   const shouldFetch = shouldFetchSelectedFrustumImageFile({
     isSelected,
     showImagePlane,

@@ -1,0 +1,106 @@
+name: Browser matrix
+
+on:
+  schedule:
+    - cron: '37 5 * * 2'
+  workflow_dispatch:
+    inputs:
+      hardware:
+        description: Also run physical WebGPU on the enabled private runner (protected main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BROWSER: none
+  COLMAP_WEBVIEW_REQUIRE_WEBGPU: '1'
+  PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/matrix.json
+
+jobs:
+  hosted:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: firefox
+            browser: firefox
+          - project: webkit
+            browser: webkit
+          - project: chromium-webgpu
+            browser: chromium
+    env:
+      PROJECT: ${{ matrix.project }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Load a reconstruction and exercise the gallery and 3D camera picking
+        if: matrix.browser != 'chromium'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+        run: >-
+          xvfb-run -a npx playwright test --project=${{ matrix.project }} --headed
+          --workers=1 --retries=0 --trace=retain-on-failure --reporter=list,json
+          e2e/gallery.spec.ts e2e/object-context-menu.spec.ts
+      - name: Render synthetic Gaussians and validate texture metrics on SwiftShader
+        if: matrix.browser == 'chromium'
+        run: >-
+          npx playwright test --project=chromium-webgpu
+          --workers=1 --retries=0 --trace=retain-on-failure --reporter=list,json
+          e2e/webgpu-render.spec.ts e2e/webgpu-psnr.spec.ts
+      - &require-tests
+        name: Reject empty or skipped runs
+        run: >-
+          node -e "const { stats } = require('./test-results/matrix.json');
+          if (!stats.expected || stats.skipped) throw new Error('Expected passing tests without skips: ' + JSON.stringify(stats))"
+      - &report
+        name: Preserve results and failure traces
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results-${{ env.PROJECT }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  hardware:
+    # The runner group must allow only this workflow at refs/heads/main. Do not
+    # attach a general-purpose runner or accept a checkout ref from dispatch.
+    if: >-
+      github.repository == 'ColmapView/colmapview.github.io' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.COLMAPVIEW_WEBGPU_HARDWARE_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.hardware))
+    runs-on:
+      group: colmapview-webgpu
+      labels: webgpu-windows-x64
+    timeout-minutes: 15
+    env:
+      PROJECT: chromium-webgpu-hardware
+      COLMAP_WEBVIEW_WEBGPU_CHANNEL: chrome
+    steps:
+      - *checkout
+      - *node
+      - run: npm ci
+      - name: Render and validate on the physical GPU in installed Chrome
+        run: >-
+          npx playwright test --project=chromium-webgpu-hardware --headed
+          --workers=1 --retries=0 --trace=retain-on-failure --reporter="list,json"
+          e2e/webgpu-render.spec.ts
+      - *require-tests
+      - *report

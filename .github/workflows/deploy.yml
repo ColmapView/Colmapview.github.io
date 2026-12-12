@@ -31,13 +31,13 @@ jobs:
       queue: max
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Keep time for recovery even if an upload or live check times out.
+    timeout-minutes: 60
     env:
       # Enabled but incomplete custom releases fail before either upload.
       CLOUDFLARE_PAGES_ENABLED: ${{ vars.CLOUDFLARE_PAGES_ENABLED }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
-      CUSTOM_GOOGLE_DRIVE_API_KEY: ${{ secrets.CUSTOM_GOOGLE_DRIVE_API_KEY }}
       CUSTOM_GOOGLE_DRIVE_CLIENT_ID: ${{ vars.CUSTOM_GOOGLE_DRIVE_CLIENT_ID }}
       CUSTOM_GOOGLE_DRIVE_APP_ID: ${{ vars.CUSTOM_GOOGLE_DRIVE_APP_ID }}
       CUSTOM_HF_AUTH_ENABLED: ${{ vars.CUSTOM_HF_AUTH_ENABLED }}
@@ -55,6 +55,8 @@ jobs:
       DEPLOYMENT_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -69,17 +71,16 @@ jobs:
         run: node scripts/deployment/preflight.mjs
         env:
           CLOUDFLARE_API_TOKEN_CONFIGURED: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          CUSTOM_GOOGLE_DRIVE_API_KEY: ${{ github.ref_type == 'tag' && vars.CLOUDFLARE_PAGES_ENABLED == 'true' && secrets.CUSTOM_GOOGLE_DRIVE_API_KEY || '' }}
       - name: Determine deployment target
         id: target
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid release tag'; exit 1; }
             echo 'is_release=true' >> "$GITHUB_OUTPUT"
-            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "base_path=/$GITHUB_REF_NAME/" >> "$GITHUB_OUTPUT"
           else
             echo 'is_release=false' >> "$GITHUB_OUTPUT"
-            echo 'version=dev' >> "$GITHUB_OUTPUT"
             echo 'base_path=/dev/' >> "$GITHUB_OUTPUT"
           fi
       - name: Build version or dev
@@ -92,6 +93,8 @@ jobs:
       - name: Build custom production
         if: steps.config.outputs.custom_enabled == 'true'
         run: node scripts/deployment/build-profile.mjs custom --skip-typecheck --out=.tmp/deployment/custom
+        env:
+          CUSTOM_GOOGLE_DRIVE_API_KEY: ${{ secrets.CUSTOM_GOOGLE_DRIVE_API_KEY }}
       - name: Create root redirect
         if: steps.target.outputs.is_release == 'true'
         run: node scripts/deployment/build-github-root.mjs
@@ -105,6 +108,7 @@ jobs:
         if: steps.target.outputs.is_release == 'true'
         run: node scripts/deployment/hub-site.mjs --verify --merge-root=.tmp/deployment/root --preserve-published
       - name: Prepare archived pages without Google analytics or font requests
+        id: archives
         if: steps.target.outputs.is_release == 'true'
         run: node scripts/deployment/prepare-archived-pages.mjs
       - name: Smoke prepared artifacts
@@ -113,50 +117,80 @@ jobs:
           DEPLOYMENT_SMOKE_ROOT: .tmp/deployment
           DEPLOYMENT_SMOKE_PROFILES: ${{ steps.config.outputs.custom_enabled == 'true' && 'version,github,custom' || steps.target.outputs.is_release == 'true' && 'version,github' || 'version' }}
       # Both builds and offline checks pass before the first external mutation.
-      - name: Deploy to version directory
+      - name: Deploy to dev
+        if: steps.target.outputs.is_release == 'false'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./.tmp/deployment/version
-          destination_dir: ${{ steps.target.outputs.version }}
+          destination_dir: dev
           keep_files: true
-          commit_message: Deploy ${{ steps.target.outputs.version }}
-      - name: Deploy to latest
+          commit_message: Deploy dev
+      - name: Prepare GitHub release
         if: steps.target.outputs.is_release == 'true'
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./.tmp/deployment/github
-          destination_dir: latest
-          keep_files: true
-          commit_message: Update latest to ${{ steps.target.outputs.version }}
-      - name: Deploy root
-        if: steps.target.outputs.is_release == 'true'
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./.tmp/deployment/root
-          keep_files: true
-          commit_message: Update root redirect
-      - name: Deploy custom production
+        run: node scripts/deployment/release-recovery.mjs prepare
+        env:
+          ARCHIVE_SHA: ${{ steps.archives.outputs.commit }}
+      - name: Capture production recovery point
+        id: capture
         if: steps.config.outputs.custom_enabled == 'true'
-        # Project production branch is main; only tag runs can reach this step.
-        run: npx --yes wrangler@4.147.0 pages deploy .tmp/deployment/custom --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch main --commit-hash "$DEPLOYMENT_SHA" --commit-message "$DEPLOYMENT_RELEASE" --commit-dirty=false
+        run: node scripts/deployment/release-recovery.mjs capture
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: Deploy GitHub release
+        id: github_release
+        if: steps.target.outputs.is_release == 'true'
+        timeout-minutes: 5
+        run: node scripts/deployment/release-recovery.mjs publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check production ownership before upload
+        id: ownership
+        if: steps.config.outputs.custom_enabled == 'true'
+        run: node scripts/deployment/release-recovery.mjs check-custom
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: Deploy custom production
+        id: custom_upload
+        if: steps.config.outputs.custom_enabled == 'true'
+        timeout-minutes: 7
+        # Project production branch is main; only tag runs can reach this step.
+        run: npx --yes wrangler@4.147.0 pages deploy .tmp/deployment/custom --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch main --commit-hash "$DEPLOYMENT_SHA" --commit-message "$PAGES_COMMIT_MESSAGE" --commit-dirty=false
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PAGES_COMMIT_MESSAGE: ${{ steps.ownership.outputs.marker }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-release.ndjson
           # Fresh job-local cache: never run a restored ~/.npm (_npx install or registry metadata) with the token.
           npm_config_cache: ${{ runner.temp }}/wrangler-npm-cache
       - name: Check live GitHub artifact
+        timeout-minutes: 10
         run: node scripts/deployment/check-live.mjs "$LIVE_BASE" github --manifest="$EXPECTED_MANIFEST"
         env:
           LIVE_BASE: ${{ steps.target.outputs.is_release == 'true' && 'https://colmapview.github.io/latest/' || 'https://colmapview.github.io/dev/' }}
           EXPECTED_MANIFEST: ${{ steps.target.outputs.is_release == 'true' && '.tmp/deployment/github/deployment.json' || '.tmp/deployment/version/deployment.json' }}
       - name: Check live custom artifact
+        timeout-minutes: 7
         if: steps.config.outputs.custom_enabled == 'true'
         run: node scripts/deployment/check-live.mjs https://colmapview.opsiclear.com/ custom --manifest=.tmp/deployment/custom/deployment.json
       - name: Check live Hub artifact
         if: steps.target.outputs.is_release == 'true'
         run: node scripts/deployment/hub-site.mjs --verify --live
+      - name: Verify production deployment identities
+        if: steps.config.outputs.custom_enabled == 'true'
+        run: node scripts/deployment/release-recovery.mjs verify
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # A push or upload can have reached the provider even if its response was lost.
+      - name: Recover failed dual-host release
+        if: >-
+          failure() && steps.config.outputs.custom_enabled == 'true' && steps.capture.outcome == 'success'
+          && (steps.github_release.outcome == 'success' || steps.github_release.outcome == 'failure')
+        timeout-minutes: 12
+        run: node scripts/deployment/release-recovery.mjs recover
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          UPLOAD_OUTCOME: ${{ steps.custom_upload.outcome }}
       - name: Record successful deployment
         run: |
           if [[ "$CUSTOM_ENABLED" == "true" ]]; then

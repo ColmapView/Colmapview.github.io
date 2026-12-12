@@ -3,6 +3,9 @@ import * as THREE from 'three';
 import { buildCamera, buildImage } from '../../test/builders';
 import type { CameraFrustumItem } from './cameraFrustumViewModel';
 import { buildImagePlaneRenderItems } from './cameraFrustumPlaneLayerPolicy';
+import { buildImagePlaneCandidates } from './imagePlaneWorkingSet';
+
+const dataset = { isImageKnownMissing: () => false };
 
 function frustumItem(imageId: number, cameraIndex = 0): CameraFrustumItem {
   return {
@@ -17,8 +20,9 @@ function frustumItem(imageId: number, cameraIndex = 0): CameraFrustumItem {
 
 describe('camera frustum plane layer policy', () => {
   it('builds non-selected image-plane render items with matched and deleted styling', () => {
-    const items = buildImagePlaneRenderItems({
-      frustums: [frustumItem(1), frustumItem(2), frustumItem(3), frustumItem(4)],
+    const frustums = [frustumItem(1), frustumItem(2), frustumItem(3), frustumItem(4)];
+    const items = buildImagePlaneRenderItems(buildImagePlaneCandidates(frustums, 1, dataset, 1), {
+      frustums,
       selectedImageId: 1,
       matchedImageIds: new Set([2]),
       pendingDeletions: new Set([3]),
@@ -52,8 +56,9 @@ describe('camera frustum plane layer policy', () => {
   });
 
   it('uses selected-plane opacity for all image planes when no image is selected', () => {
-    const items = buildImagePlaneRenderItems({
-      frustums: [frustumItem(1), frustumItem(2)],
+    const frustums = [frustumItem(1), frustumItem(2)];
+    const items = buildImagePlaneRenderItems(buildImagePlaneCandidates(frustums, 1, dataset, null), {
+      frustums,
       selectedImageId: null,
       matchedImageIds: new Set(),
       pendingDeletions: new Set(),

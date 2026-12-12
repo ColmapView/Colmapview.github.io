@@ -3,7 +3,6 @@ import {
   FRUSTUM_PLANE_CULL_INTERVAL_MS,
   getFrustumPlaneCullDelay,
   getFrustumPlaneViewAngleOk,
-  shouldUpdateFrustumPlaneViewAngle,
 } from './frustumPlaneViewCullingPolicy';
 
 describe('frustum plane view culling policy', () => {
@@ -50,8 +49,4 @@ describe('frustum plane view culling policy', () => {
     })).toBe(false);
   });
 
-  it('updates state only when visibility changes', () => {
-    expect(shouldUpdateFrustumPlaneViewAngle({ current: true, next: false })).toBe(true);
-    expect(shouldUpdateFrustumPlaneViewAngle({ current: true, next: true })).toBe(false);
-  });
 });

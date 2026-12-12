@@ -70,6 +70,18 @@ The boundary regression test in `src/components/componentStoreBoundary.test.ts` 
 - Every production store facade must have a colocated test.
 - Direct store hook calls outside component facades must stay in the documented boundary caller list.
 
+## Point-cloud rendering
+
+Point-cloud filtering, geometry, and color calculation belong in the pure `pointCloudKernel.ts`; it does not depend on React or workers. `pointCloudSession.ts` prepares source columns and owns large-scene worker sessions, while `usePointCloudData` owns React lifecycle and chooses synchronous rendering for smaller inputs or a progressive preview followed by exact filtered geometry for large inputs. A separate point-cloud rendering worker handles this work when available; the reconstruction worker remains responsible for reconstruction processing. If rendering workers are unavailable, the session falls back to the local kernel.
+
+Recoloring reuses geometry. The displayed preview is only a rendering step: selection IDs correspond to the displayed points, thinning remains in effect, and exports continue to use the full dataset.
+
+## Image planes
+
+Image Plane mode reserves one of 64 textured camera slots for the selection when present. The selected camera can also show one full-resolution image. Other slots favor hovered, visible, larger and more central photos. Distant, back-facing, very small or excess cameras retain lightweight, clickable geometry. A narrow margin can warm up to eight additional previews without creating textures. Only four background plane reads/decodes can be in flight, including at most one margin read. Gallery thumbnails, explicit image requests and metric computations have their own lifetimes.
+
+Camera motion reprioritizes the list, preserving overlapping work and cancelling departed requests. Previews are at most 128 pixels on their longest side (at most 4 MiB of active RGBA previews before mipmaps). This is a working-set limit, not a limit on transient decoder storage or total GPU memory. Images and textures are released after materials detach; the separate inactive cache budgets apply only to resources no longer in use. Changing datasets retires the old cache and drops late results.
+
 ## Popup Layering
 
 Popup z-index behavior is centralized in `theme/zIndex.ts`, CSS variables, and the popup inventory tests. New modal, context-menu, hover-card, or tooltip surfaces should use the existing layer constants and update `components/ui/popupLayerInventory.ts` when ownership paths move. Do not change z-index values as part of organization-only refactors.

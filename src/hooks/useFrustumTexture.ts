@@ -39,12 +39,13 @@ import {
 import { createFrustumCacheRetention } from './frustumCacheRetention';
 import { createFrustumDecodeQueue, type FrustumDecodePriority } from './frustumDecodeQueue';
 
-const BACKGROUND_FRUSTUM_TEXTURE_PREFETCH_BATCH_SIZE = 4;
 const FRUSTUM_BITMAP_DECODE_TIMEOUT = 3000;
-let frustumTextureCacheVersion = 0;
 let frustumBitmapCacheGeneration = 0;
 const frustumTextureCacheListeners = new Set<() => void>();
-const frustumBitmapLoads = new Map<string, Promise<ImageBitmap | null>>();
+const frustumBitmapLoads = new Map<string, {
+  promise: Promise<ImageBitmap | null>;
+  keepForSelection: boolean;
+}>();
 const fileResourceIds = new WeakMap<File, number>();
 const prefetchedResourceKeys = new Map<string, string>();
 let nextFileResourceId = 0;
@@ -56,7 +57,6 @@ function fileResourceKey(file: File | undefined, name: string): string {
 }
 
 function notifyFrustumTextureCacheChanged(): void {
-  frustumTextureCacheVersion++;
   for (const listener of frustumTextureCacheListeners) {
     listener();
   }
@@ -71,7 +71,10 @@ export function subscribeFrustumTextureCacheChanges(listener: () => void): () =>
 
 const bitmapCache: FrustumBitmapCache = new Map();
 const activeTextures: FrustumTextureCache = new Map();
-const retention = createFrustumCacheRetention(bitmapCache, activeTextures);
+const retention = createFrustumCacheRetention(bitmapCache, activeTextures, undefined, key => {
+  const name = key.slice(key.indexOf('\n') + 1);
+  if (prefetchedResourceKeys.get(name) === key) prefetchedResourceKeys.delete(name);
+});
 const decodeQueue = createFrustumDecodeQueue();
 let trimTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -83,8 +86,16 @@ function scheduleRetentionTrim(): void {
   }, 0);
 }
 
-export function getFrustumTextureCacheVersion(): number {
-  return frustumTextureCacheVersion;
+function getGeneration() {
+  return frustumBitmapCacheGeneration;
+}
+
+export function useFrustumTextureGeneration(): number {
+  return useSyncExternalStore(subscribeFrustumTextureCacheChanges, getGeneration, getGeneration);
+}
+
+export function hasFrustumBitmap(name: string): boolean {
+  return bitmapCache.has(fileResourceKey(undefined, name));
 }
 
 function getCachedFrustumTexture(imageName: string): THREE.Texture | null {
@@ -95,47 +106,66 @@ function getCachedFrustumTexture(imageName: string): THREE.Texture | null {
   return cachedBitmap ? createTextureFromBitmap(cachedBitmap, imageName) : null;
 }
 
-async function loadFrustumBitmapFromFile(
+export async function loadFrustumBitmapFromFile(
   imageFile: File,
   sourceImageName: string,
-  priority: FrustumDecodePriority = 'visible',
+  priority: FrustumDecodePriority,
+  signal?: AbortSignal,
 ): Promise<ImageBitmap | null> {
+  if (signal?.aborted) return null;
   const imageName = fileResourceKey(imageFile, sourceImageName);
-  prefetchedResourceKeys.set(sourceImageName, imageName);
   const cached = getCachedFrustumBitmap(bitmapCache, imageName);
-  if (cached) return cached;
+  if (cached) {
+    if (prefetchedResourceKeys.get(sourceImageName) !== imageName) {
+      prefetchedResourceKeys.set(sourceImageName, imageName);
+      notifyFrustumTextureCacheChanged();
+    }
+    return cached;
+  }
 
   const existingLoad = frustumBitmapLoads.get(imageName);
   if (existingLoad) {
+    if (priority === 'selected') existingLoad.keepForSelection = true;
     decodeQueue.promote(imageName, priority);
-    return existingLoad;
+    return existingLoad.promise;
   }
 
-  const loadGeneration = frustumBitmapCacheGeneration;
-  const load = decodeQueue.run(imageName, priority, () => createImageBitmapWithTimeout(imageFile, FRUSTUM_BITMAP_DECODE_TIMEOUT)
-    .then((decodedBitmap) => resizeImageBitmapToMaxSizeWithTimeout(
-      decodedBitmap,
-      SIZE.frustumMaxSize,
-      FRUSTUM_BITMAP_DECODE_TIMEOUT
-    )))
-    .then((bitmap) => {
-      if (!bitmap) return null;
-      if (loadGeneration !== frustumBitmapCacheGeneration) {
-        bitmap.close();
-        return null;
-      }
+  // The decoder itself cannot be stopped. Invalidating its identity also
+  // protects a replacement request for the same file after a clear or abort.
+  const isCurrent = () => frustumBitmapLoads.get(imageName)?.promise === load;
+  const cancel = () => {
+    if (!isCurrent() || frustumBitmapLoads.get(imageName)?.keepForSelection) return;
+    frustumBitmapLoads.delete(imageName);
+    decodeQueue.cancel(imageName);
+  };
+  const load: Promise<ImageBitmap | null> = decodeQueue.run(imageName, priority, async () => {
+    if (!isCurrent()) return null;
+    const decoded = await createImageBitmapWithTimeout(imageFile, FRUSTUM_BITMAP_DECODE_TIMEOUT);
+    if (!isCurrent()) {
+      decoded.close();
+      return null;
+    }
+    return resizeImageBitmapToMaxSizeWithTimeout(decoded, SIZE.frustumMaxSize, FRUSTUM_BITMAP_DECODE_TIMEOUT);
+  }).then(bitmap => {
+    if (!bitmap) return null;
+    // A failed resize can return the original. Never admit full-size originals
+    // into the preview budget; the selected-image path owns those separately.
+    if (!isCurrent() || bitmap.width > SIZE.frustumMaxSize || bitmap.height > SIZE.frustumMaxSize) {
+      bitmap.close();
+      return null;
+    }
+    retention.storeBitmap(imageName, bitmap);
+    prefetchedResourceKeys.set(sourceImageName, imageName);
+    notifyFrustumTextureCacheChanged();
+    scheduleRetentionTrim();
+    return bitmap;
+  }).finally(() => {
+    signal?.removeEventListener('abort', cancel);
+    if (isCurrent()) frustumBitmapLoads.delete(imageName);
+  });
 
-      retention.storeBitmap(imageName, bitmap);
-      notifyFrustumTextureCacheChanged();
-      scheduleRetentionTrim();
-      return bitmap;
-    })
-    .catch(() => null)
-    .finally(() => {
-      if (frustumBitmapLoads.get(imageName) === load) frustumBitmapLoads.delete(imageName);
-    });
-
-  frustumBitmapLoads.set(imageName, load);
+  frustumBitmapLoads.set(imageName, { promise: load, keepForSelection: priority === 'selected' });
+  signal?.addEventListener('abort', cancel, { once: true });
   return load;
 }
 
@@ -221,55 +251,6 @@ export function getFrustumTextureCacheStats(): {
 }
 
 /**
- * Prefetch frustum textures for a list of images.
- * This caches resized bitmaps, not actual GPU textures.
- */
-export async function prefetchFrustumTextures(
-  images: Array<{ file: File; name: string }>,
-  onProgress?: (progress: number) => void
-): Promise<void> {
-  if (images.length === 0) {
-    onProgress?.(1);
-    return;
-  }
-
-  let completed = 0;
-  for (const { file, name } of images) {
-    await loadFrustumBitmapFromFile(file, name, 'prefetch');
-    completed++;
-    onProgress?.(completed / images.length);
-  }
-  notifyFrustumTextureCacheChanged();
-}
-
-export interface BackgroundFrustumTexturePrefetchOptions {
-  batchSize?: number;
-  shouldCancel?: () => boolean;
-}
-
-/**
- * Gently prefetch the low-resolution bitmap cache used by image-plane display.
- */
-export async function prefetchFrustumTexturesInBackground(
-  images: Array<{ file: File; name: string }>,
-  options: BackgroundFrustumTexturePrefetchOptions = {}
-): Promise<void> {
-  const batchSize = Math.max(1, Math.floor(options.batchSize ?? BACKGROUND_FRUSTUM_TEXTURE_PREFETCH_BATCH_SIZE));
-  for (let i = 0; i < images.length; i += batchSize) {
-    if (options.shouldCancel?.()) {
-      return;
-    }
-
-    const batch = images.slice(i, i + batchSize);
-    await Promise.all(batch.map(({ file, name }) => loadFrustumBitmapFromFile(file, name, 'prefetch')));
-    notifyFrustumTextureCacheChanged();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
-    });
-  }
-}
-
-/**
  * Prioritize loading of a specific frustum texture.
  * Useful when user selects or navigates to an image.
  */
@@ -279,7 +260,7 @@ export async function prioritizeFrustumTexture(
 ): Promise<THREE.Texture | null> {
   const imageName = fileResourceKey(imageFile, sourceImageName);
   const bitmap = await loadFrustumBitmapFromFile(imageFile, sourceImageName, 'selected');
-  if (!bitmap) return null;
+  if (!bitmap || bitmapCache.get(imageName)?.bitmap !== bitmap) return null;
 
   // Check if texture already exists
   const existing = activeTextures.get(imageName);
@@ -306,16 +287,17 @@ export async function prioritizeFrustumTexture(
 export function useFrustumTexture(
   imageFile: File | undefined,
   sourceImageName: string,
-  enabled: boolean
+  enabled: boolean,
+  priority: 'selected' | 'visible' = 'visible',
 ): THREE.Texture | null {
+  const cacheGeneration = useFrustumTextureGeneration();
+  // The cache publishes one wake signal for the scene. React consumers only
+  // need to rerender for their own bitmap, not every other plane's completion.
+  const getBitmap = () => enabled
+    ? bitmapCache.get(fileResourceKey(imageFile, sourceImageName))?.bitmap ?? null
+    : null;
+  const cachedBitmap = useSyncExternalStore(subscribeFrustumTextureCacheChanges, getBitmap, getBitmap);
   const imageName = fileResourceKey(imageFile, sourceImageName);
-  const cacheVersion = useSyncExternalStore(
-    subscribeFrustumTextureCacheChanges,
-    getFrustumTextureCacheVersion,
-    getFrustumTextureCacheVersion
-  );
-  void cacheVersion;
-  const cacheGeneration = frustumBitmapCacheGeneration;
 
   useLayoutEffect(() => {
     if (!enabled) return;
@@ -328,10 +310,9 @@ export function useFrustumTexture(
   useEffect(() => {
     if (!enabled || !imageFile) return;
     if (getCachedFrustumBitmap(bitmapCache, imageName)) return;
-    void loadFrustumBitmapFromFile(imageFile, sourceImageName);
-  }, [enabled, imageFile, imageName, sourceImageName, cacheGeneration]);
+    void loadFrustumBitmapFromFile(imageFile, sourceImageName, priority);
+  }, [enabled, imageFile, imageName, sourceImageName, cacheGeneration, priority]);
 
-  const cachedBitmap = enabled ? getCachedFrustumBitmap(bitmapCache, imageName) : null;
   const cacheToken = cachedBitmap ? `bitmap:${cacheGeneration}:${imageName}` : null;
   const resourceRef = useRef<FrustumTextureResource | null>(null);
   resourceRef.current ??= createFrustumTextureResource({
@@ -385,8 +366,7 @@ export function useSelectedImageTexture(
   delayMs = 0
 ): THREE.Texture | null {
   const imageName = fileResourceKey(imageFile, sourceImageName);
-  useSyncExternalStore(subscribeFrustumTextureCacheChanges, getFrustumTextureCacheVersion, getFrustumTextureCacheVersion);
-  const cacheGeneration = frustumBitmapCacheGeneration;
+  const cacheGeneration = useFrustumTextureGeneration();
   const resourceRef = useRef<SelectedImageTextureResource | null>(null);
   resourceRef.current ??= createSelectedImageTextureResource({
     getCachedTexture: getSelectedImageTexture,

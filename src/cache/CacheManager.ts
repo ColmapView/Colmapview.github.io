@@ -40,6 +40,8 @@ export interface CacheMemoryStats {
   count: number;
   /** Estimated memory in bytes */
   sizeBytes: number;
+  /** Portion of sizeBytes held by active leases, when tracked. */
+  pinnedBytes?: number;
 }
 
 /** Loading strategy for display purposes */

@@ -19,7 +19,6 @@ export {
   type CameraFrustumItem,
   type FrustumColorMode,
   type FrustumGeometryItem,
-  type FrustumImageSource,
   type FrustumLineGeometryData,
   type FrustumPsnrMetricSource,
   type FrustumPlaneSize,

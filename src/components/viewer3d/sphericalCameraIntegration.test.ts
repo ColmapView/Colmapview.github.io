@@ -13,7 +13,6 @@ import {
   buildCameraFrustumItems,
   buildCameraIdToIndex,
   getFrustumPlaneSize,
-  type FrustumImageSource,
 } from './cameraFrustumGeometry';
 import { partitionFrustumsByFamily } from './cameraFamilyPartition';
 import { getRequestedSplatPsnrImageIds } from './splatPsnrImageIds';
@@ -60,10 +59,6 @@ const reconstruction = buildReconstruction({
   images: [pinholeImage, sphericalImage],
 });
 
-const imageSource: FrustumImageSource = {
-  getImageSync: () => null,
-};
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -73,7 +68,6 @@ describe('mixed pinhole + spherical reconstruction — integration seams', () =>
     const cameraIdToIndex = buildCameraIdToIndex(reconstruction);
     const items = buildCameraFrustumItems({
       reconstruction,
-      imageSource,
       cameraIdToIndex,
       pendingDeletions: new Set(),
     });

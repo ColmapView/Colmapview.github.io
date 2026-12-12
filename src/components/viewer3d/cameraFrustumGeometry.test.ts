@@ -13,7 +13,6 @@ import {
 } from './cameraFrustumGeometry';
 import {
   buildCamera,
-  buildFile,
   buildImage,
   buildImageStats,
   buildReconstruction,
@@ -167,7 +166,6 @@ describe('camera frustum geometry helpers', () => {
     const invalidPose = buildImage({ imageId: 3, cameraId: camera1.cameraId, name: 'invalid.jpg', tvec: [Number.NaN, 0, 0] });
     const missingCamera = buildImage({ imageId: 4, cameraId: 999, name: 'missing-camera.jpg' });
     const otherCamera = buildImage({ imageId: 5, cameraId: camera2.cameraId, name: 'other.jpg' });
-    const imageFile = buildFile(visible.name);
     const reconstruction = buildReconstruction({
       cameras: [camera1, camera2],
       images: [visible, deleted, invalidPose, missingCamera, otherCamera],
@@ -176,9 +174,6 @@ describe('camera frustum geometry helpers', () => {
 
     const frustums = buildCameraFrustumItems({
       reconstruction,
-      imageSource: {
-        getImageSync: (name) => name === visible.name ? imageFile : undefined,
-      },
       cameraIdToIndex: buildCameraIdToIndex(reconstruction),
       pendingDeletions: new Set([deleted.imageId]),
     });
@@ -187,7 +182,6 @@ describe('camera frustum geometry helpers', () => {
     expect(frustums[0]).toMatchObject({
       image: visible,
       camera: camera1,
-      imageFile,
       cameraIndex: 0,
       numPoints3D: 42,
     });
@@ -205,7 +199,6 @@ describe('camera frustum geometry helpers', () => {
     const reconstruction = buildReconstruction({ cameras: [camera], images: [image] });
     const [frustum] = buildCameraFrustumItems({
       reconstruction,
-      imageSource: { getImageSync: () => undefined },
       cameraIdToIndex: buildCameraIdToIndex(reconstruction),
       pendingDeletions: new Set(),
     });
@@ -247,7 +240,6 @@ describe('camera frustum geometry helpers', () => {
     const reconstruction = buildReconstruction({ cameras: [camera], images: [image] });
     const [frustum] = buildCameraFrustumItems({
       reconstruction,
-      imageSource: { getImageSync: () => undefined },
       cameraIdToIndex: buildCameraIdToIndex(reconstruction),
       pendingDeletions: new Set(),
     });

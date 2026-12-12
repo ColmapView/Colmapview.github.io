@@ -60,10 +60,19 @@ interface BrowserGpuDevice {
     usage: number;
   }): BrowserGpuTexture;
   queue: BrowserGpuQueue;
+  pushErrorScope(filter: 'validation'): void;
+  popErrorScope(): Promise<{ message: string } | null>;
   destroy(): void;
 }
 
 interface BrowserGpuAdapter {
+  info?: {
+    vendor: string;
+    architecture: string;
+    description: string;
+    isFallbackAdapter?: boolean;
+  };
+  isFallbackAdapter?: boolean;
   requestDevice(): Promise<BrowserGpuDevice>;
 }
 
@@ -109,6 +118,7 @@ interface BrowserTextureCentroid {
 interface WebGpuRenderBrowserResult {
   status: 'ok' | 'unavailable' | 'error';
   reason?: string;
+  adapter?: string;
   readyState?: string;
   selfMetric?: BrowserPsnrMetric;
   blackMetric?: BrowserPsnrMetric;
@@ -205,21 +215,34 @@ interface BrowserPsnrModule {
 }
 
 test.describe('WebGPU splat render validation', () => {
-  test('renders a synthetic Gaussian to an offscreen texture', async ({ page }) => {
+  test('renders a synthetic Gaussian to an offscreen texture', async ({ page }, testInfo) => {
     await page.goto('/e2e-webgpu-harness.html', { waitUntil: 'domcontentloaded' });
 
-    const result = await page.evaluate<WebGpuRenderBrowserResult>(async () => {
+    const hardware = testInfo.project.name === 'chromium-webgpu-hardware';
+    const result = await page.evaluate<WebGpuRenderBrowserResult, boolean>(async hardware => {
       const webGpuNavigator = navigator as BrowserNavigatorWithWebGpu;
       if (!webGpuNavigator.gpu) {
         return { status: 'unavailable', reason: 'navigator.gpu is unavailable' };
       }
 
-      let adapter: BrowserGpuAdapter | null = null;
+      let adapterLabel: string;
       let device: BrowserGpuDevice | null = null;
       try {
-        adapter = await webGpuNavigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        const adapter = await webGpuNavigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
         if (!adapter) {
-          return { status: 'unavailable', reason: 'hardware WebGPU adapter is unavailable' };
+          return { status: 'unavailable', reason: 'WebGPU adapter is unavailable' };
+        }
+        // Check the adapter that will actually draw, not a separate WebGL or WebGPU probe.
+        const info = adapter.info;
+        const fallback = info?.isFallbackAdapter ?? adapter.isFallbackAdapter;
+        adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ');
+        const physical = fallback === false && /^(amd|intel|nvidia|apple|qualcomm)$/i.test(info?.vendor ?? '')
+          && !/swiftshader|software|llvmpipe|lavapipe|warp/i.test(adapterLabel);
+        if (hardware ? !physical : !/swiftshader/i.test(adapterLabel)) {
+          return {
+            status: 'unavailable',
+            reason: `Expected ${hardware ? 'physical GPU' : 'SwiftShader'}, got ${adapterLabel || 'unknown adapter'} (fallback: ${fallback})`,
+          };
         }
         device = await adapter.requestDevice();
       } catch (error) {
@@ -446,6 +469,7 @@ fn main(
 }
 `;
 
+      device.pushErrorScope('validation');
       const centroidComparePipeline = device.createComputePipeline({
         layout: 'auto',
         compute: {
@@ -770,9 +794,12 @@ fn main(
           height,
         });
         await device.queue.onSubmittedWorkDone();
+        const validationError = await device.popErrorScope();
+        if (validationError) throw new Error(validationError.message);
 
         return {
           status: 'ok',
+          adapter: adapterLabel,
           readyState: centered.readyState,
           selfMetric,
           blackMetric,
@@ -815,11 +842,13 @@ fn main(
         resourceManager.dispose();
         device.destroy();
       }
-    });
+    }, hardware);
 
-    test.skip(result.status === 'unavailable', result.reason ?? 'hardware WebGPU is unavailable');
-
+    if (process.env.COLMAP_WEBVIEW_REQUIRE_WEBGPU !== '1') {
+      test.skip(result.status === 'unavailable', result.reason ?? 'WebGPU is unavailable');
+    }
     expect(result.status, result.reason).toBe('ok');
+    testInfo.annotations.push({ type: 'WebGPU adapter', description: result.adapter });
     expect(result.readyState).toBe('ready');
     expect(result.selfMetric).toMatchObject({
       psnr: Infinity,

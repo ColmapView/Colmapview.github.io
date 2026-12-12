@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { Camera } from '../../types/colmap';
 import { VIZ_COLORS } from '../../theme';
@@ -21,7 +21,6 @@ interface FrustumPlaneSurfaceProps {
   planeSize: FrustumPlaneSize;
   selectionPlaneOpacity: number;
   shouldShowTexture: boolean;
-  textureHiddenByViewAngle: boolean;
   undistortionEnabled: boolean;
   undistortionMode: 'cropped' | 'fullFrame';
 }
@@ -35,7 +34,6 @@ export function FrustumPlaneSurface({
   planeSize,
   selectionPlaneOpacity,
   shouldShowTexture,
-  textureHiddenByViewAngle,
   undistortionEnabled,
   undistortionMode,
 }: FrustumPlaneSurfaceProps) {
@@ -43,14 +41,17 @@ export function FrustumPlaneSurface({
   const previousMaterialTextureRef = useRef<THREE.Texture | null | undefined>(undefined);
   const materialTexture = shouldShowTexture ? displayTexture : null;
 
-  useEffect(() => {
-    syncFrustumPlaneMaterialMap(
-      materialRef.current,
-      materialTexture,
-      previousMaterialTextureRef.current
-    );
+  useLayoutEffect(() => {
+    const material = materialRef.current;
+    if (!material) return;
+    syncFrustumPlaneMaterialMap(material, materialTexture, previousMaterialTextureRef.current);
     previousMaterialTextureRef.current = materialTexture;
-  }, [materialTexture]);
+    return () => {
+      // Drop our binding during the commit, before the cache can reclaim a
+      // retired preview. R3F may already have attached its replacement.
+      if (material.map === materialTexture) material.map = null;
+    };
+  }, [materialTexture, undistortionEnabled]);
 
   // Fisheye cameras can exceed 180° FOV, which cannot be represented in
   // fullFrame mode (the fisheye→pinhole map folds past θ=90°). Resolve to the
@@ -87,7 +88,6 @@ export function FrustumPlaneSurface({
     isSelected,
     isTransparent,
     shouldShowTexture,
-    textureHiddenByViewAngle,
     selectionPlaneOpacity,
     displayColor,
   });

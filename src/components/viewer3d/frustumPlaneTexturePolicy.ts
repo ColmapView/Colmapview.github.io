@@ -10,18 +10,6 @@ export function getFrustumPlaneSourceTexture<T>({
   return isSelected ? (highResTexture ?? lowResTexture) : lowResTexture;
 }
 
-export function shouldShowFrustumPlaneTexture({
-  showImagePlane,
-  hasDisplayTexture,
-  viewAngleOk,
-}: {
-  showImagePlane: boolean;
-  hasDisplayTexture: boolean;
-  viewAngleOk: boolean;
-}): boolean {
-  return showImagePlane && hasDisplayTexture && viewAngleOk;
-}
-
 export function isRenderableFrustumPlaneTexture<T extends { image?: unknown } | null>(
   texture: T
 ): boolean {

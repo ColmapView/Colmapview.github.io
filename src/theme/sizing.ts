@@ -27,7 +27,7 @@ export const SIZE = {
   thumbnailMaxSize: 512,    // Max dimension for thumbnails (smaller = faster load)
   frustumMaxSize: 128,      // Max dimension for frustum textures (small for memory, adequate for 3D view)
   maxConcurrentLoads: 12,   // Concurrent texture loads (12 works well on modern browsers)
-  minImagePlanePixels: 50,  // Min screen height in pixels to show image plane texture
+  minImagePlanePixels: 2,   // Smaller projected diagonals use only the batched plane
 
   // Data limits
   galleryImageLimit: 100,   // Max images to display in gallery (virtualized)

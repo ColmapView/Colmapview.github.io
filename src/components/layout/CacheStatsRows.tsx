@@ -55,6 +55,11 @@ export function CacheRow({ entry }: { entry: CacheStatsEntry }) {
         <div className={cacheStatsStyles.tableCellLabelInner}>
           <StatusDot strategy={entry.strategy} memoryType={entry.memoryType} />
           <span className={cacheStatsStyles.tableCellLabelText}>{entry.label}</span>
+          {entry.stats.pinnedBytes !== undefined && (
+            <data className={cacheStatsStyles.legendText} value={entry.stats.pinnedBytes}>
+              {formatCacheBytes(entry.stats.pinnedBytes)} active
+            </data>
+          )}
         </div>
       </td>
       <td className={cacheStatsStyles.tableCellCount}>

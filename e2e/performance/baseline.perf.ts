@@ -8,12 +8,31 @@ import { STORAGE_KEYS } from '../../src/store/migration';
 import { sampleMemoryProcesses } from '../../scripts/performance/memory-processes';
 import { installSelectionProbe } from '../../scripts/performance/selection-probe';
 
+declare global {
+  interface Window {
+    __pointBenchmark: {
+      longTasks: PerformanceEntry[];
+      observer: PerformanceObserver;
+      context?: WebGL2RenderingContext;
+      fullDraw?: { count: number; ms: number };
+    };
+  }
+}
+
 const fixture = process.env.PERF_FIXTURE || 'small';
 const repetitions = Number(process.env.PERF_REPETITIONS || 5);
 const run = process.env.PERF_RUN || `run-${Date.now()}`;
 const output = resolve('.tmp/performance/runs', run);
 const metadata = JSON.parse(readFileSync(resolve('.tmp/performance/fixtures', fixture, 'metadata.json'), 'utf8'));
 const filtered = process.env.PERF_FILTERED === '1';
+const thinning = 50;
+// The generator assigns every row the same track length, errors below one
+// and no duplicate IDs. Thinning starts with row zero.
+const expectedPoints = filtered ? Math.ceil(metadata.count / (thinning + 1)) : metadata.count;
+if (!Number.isSafeInteger(repetitions) || repetitions < 1) throw new Error('PERF_REPETITIONS must be a positive integer');
+if (!Number.isSafeInteger(expectedPoints) || expectedPoints < 1 || (filtered && metadata.trackLength < 2)) {
+  throw new Error('The point-cloud benchmark requires a nonempty fixture after filtering');
+}
 const format = process.env.PERF_FORMAT || 'bin';
 const withRigs = process.env.PERF_RIGS === '1';
 const buildRoot = resolve(process.env.PERF_DIST || 'dist');
@@ -56,7 +75,7 @@ test.afterEach(async ({ browser }, info) => {
 });
 
 for (let repetition = 0; repetition < repetitions; repetition++) {
-  test(`production ${fixture} repetition ${repetition + 1}`, async ({ page, browser }) => {
+  test(`production ${fixture} repetition ${repetition + 1}`, async ({ page, browser, headless }) => {
     mkdirSync(output, { recursive: true });
     const resultPath = resolve(output, `${fixture}-${repetition}.json`);
     if (existsSync(resultPath)) throw new Error(`Run already exists: ${resultPath}. Choose a new PERF_RUN.`);
@@ -96,12 +115,14 @@ for (let repetition = 0; repetition < repetitions; repetition++) {
         }
       };
     });
-    if (filtered) await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({ state: { thinning: 50, minTrackLength: 2 }, version: 0 })), STORAGE_KEYS.pointCloud);
+    if (filtered) await page.addInitScript(({ key, thinning }) => {
+      localStorage.setItem(key, JSON.stringify({ state: { thinning, minTrackLength: 2 }, version: 0 }));
+    }, { key: STORAGE_KEYS.pointCloud, thinning });
     await page.addInitScript(() => {
-      (window as any).__perf = { longTasks: [] };
-      new PerformanceObserver(list => {
-        (window as any).__perf.longTasks.push(...list.getEntries().map(e => ({ start: e.startTime, duration: e.duration })));
-      }).observe({ type: 'longtask', buffered: true });
+      const longTasks: PerformanceEntry[] = [];
+      const observer = new PerformanceObserver(list => longTasks.push(...list.getEntries()));
+      observer.observe({ type: 'longtask', buffered: true });
+      window.__pointBenchmark = { longTasks, observer };
     });
     const startup = [];
     for (const cache of ['cold', 'warm']) {
@@ -139,7 +160,8 @@ for (let repetition = 0; repetition < repetitions; repetition++) {
         return new File([await response.arrayBuffer()], name);
       }));
     }, { fixture, format, withRigs });
-    const start = await page.evaluate(() => {
+    const start = await page.evaluate(expectedPoints => {
+      if (!PerformanceObserver.supportedEntryTypes.includes('longtask')) throw new Error('Long task timing unavailable');
       const files = (window as any).__files as File[];
       const dataTransfer = new DataTransfer();
       files.forEach(file => dataTransfer.items.add(file));
@@ -148,24 +170,56 @@ for (let repetition = 0; repetition < repetitions; repetition++) {
         types: ['Files'], files: dataTransfer.files,
         items: files.map(file => ({ kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => ({ isFile: true, isDirectory: false, name: file.name, file: (callback: (f: File) => void) => callback(file) }) })),
       } });
+      // Gallery readiness can precede even the preview. Observe the exact
+      // non-indexed point draw on both retained and progressive builds, then
+      // restore the original method before timing any selections.
+      const proto = WebGL2RenderingContext.prototype;
+      const draw = proto.drawArrays;
+      proto.drawArrays = function (this: WebGL2RenderingContext, mode, first, count) {
+        draw.call(this, mode, first, count);
+        if (mode === this.POINTS && count === expectedPoints && this.canvas instanceof HTMLCanvasElement
+          && this.canvas.closest('[data-testid="scene-3d"]')) {
+          window.__pointBenchmark.fullDraw = { count, ms: performance.now() - start };
+          window.__pointBenchmark.context = this;
+          proto.drawArrays = draw;
+        }
+      };
       const start = performance.now();
       document.querySelector('[data-testid="drop-zone"]')!.dispatchEvent(event);
       delete (window as any).__files;
       return start;
-    });
-    await expect(page.getByText('image-00001.png', { exact: true }).first()).toBeVisible({ timeout: 120000 });
+    }, expectedPoints);
+    await Promise.all([
+      expect(page.getByText('image-00001.png', { exact: true }).first()).toBeVisible({ timeout: 120000 }),
+      page.waitForFunction(() => Boolean(window.__pointBenchmark.fullDraw), undefined, { timeout: 120000 }),
+    ]);
     const scene = await page.evaluate(async start => {
-      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
-      const canvas = document.querySelector('canvas');
-      const gl = canvas?.getContext('webgl2');
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      await promise;
+      const usefulSceneProxyMs = performance.now() - start;
+      const { longTasks, observer, fullDraw, context: gl } = window.__pointBenchmark;
+      longTasks.push(...observer.takeRecords());
+      observer.disconnect();
+      const commit = (name: string) => {
+        const mark = performance.getEntriesByName(name, 'mark').at(-1) as PerformanceMark | undefined;
+        return mark && mark.startTime >= start ? { count: mark.detail.count as number, ms: mark.startTime - start } : null;
+      };
       const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+      // Chromium's nonstandard heap snapshot is absent from lib.dom.
+      const { memory } = performance as Performance & { memory?: { usedJSHeapSize: number } };
       return {
-        usefulSceneProxyMs: performance.now() - start,
+        usefulSceneProxyMs,
+        points: { fullDraw, previewCommit: commit('point-cloud-preview'), fullCommit: commit('point-cloud-ready') },
         renderer: debug ? gl!.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'unavailable',
-        longTasks: (window as any).__perf.longTasks.filter((e: { start: number }) => e.start >= start),
-        heapAtReady: (performance as any).memory?.usedJSHeapSize ?? null,
+        longTasks: longTasks.filter(e => e.startTime >= start).map(e => ({ start: e.startTime, duration: e.duration })),
+        heapAtReady: memory?.usedJSHeapSize ?? null,
       };
     }, start);
+    expect(scene.points.fullDraw?.count).toBe(expectedPoints);
+    if (scene.points.previewCommit || scene.points.fullCommit) {
+      expect(scene.points.fullCommit?.count).toBe(expectedPoints);
+    }
     if (process.env.PERF_GPU === 'hardware') {
       expect(scene.renderer).not.toMatch(/swiftshader|llvmpipe|software|unavailable/i);
       expect(scene.renderer).toMatch(/NVIDIA|AMD|Intel|Apple/i);
@@ -230,15 +284,15 @@ for (let repetition = 0; repetition < repetitions; repetition++) {
       writeFileSync(resolve(output, `${fixture}-${repetition}.trace`), chunks.join(''));
     }
     const result = {
-      repetition, fixture: metadata, filtered, format, withRigs, nativeFiles, buildSha256, startup, scene, selections, frameIntervals, workerDiagnostic,
+      repetition, repetitions, fixture: metadata, filtered, format, withRigs, nativeFiles, buildSha256, startup, scene, selections, frameIntervals, workerDiagnostic,
       instrumentation: { trace: diagnostic, processMemory: process.env.PERF_PROCESS_MEMORY === '1' },
       identity: resolve(process.env.PERF_DIST || 'dist') === resolve('.tmp/performance/baseline-dist')
         ? JSON.parse(readFileSync('.tmp/performance/baseline-identity.json', 'utf8').replace(/^\uFEFF/, ''))
         : resolve(process.env.PERF_DIST || 'dist') !== resolve('dist')
           ? { retainedBuildDirectory: process.env.PERF_DIST, buildSha256 }
         : { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), dirtyPatchSha256: createHash('sha256').update(execFileSync('git', ['diff', '--binary', 'HEAD'], { stdio: ['ignore', 'pipe', 'pipe'] })).digest('hex') },
-      environment: { browser: browser.version(), cpu: cpus()[0]?.model, cpuCount: cpus().length, os: `${platform()} ${release()}`, ramBytes: totalmem(), viewport: page.viewportSize(), dpr: 1, backend: 'WebGL point cloud', headless: true },
-      unavailable: ['GPU presentation timestamps', 'phase parse/conversion/upload boundaries', 'owned File/bitmap/GPU bytes', 'peak process/worker/WASM memory', 'draw calls and rendered idle frames', 'optional splat/recording/hardware WebGPU', 'floor colors'],
+      environment: { browser: browser.version(), cpu: cpus()[0]?.model, cpuCount: cpus().length, os: `${platform()} ${release()}`, ramBytes: totalmem(), viewport: page.viewportSize(), dpr: await page.evaluate(() => window.devicePixelRatio), backend: 'WebGL point cloud', headless },
+      unavailable: ['GPU presentation timestamps', 'phase parse/conversion/upload boundaries', 'owned File/bitmap/GPU bytes', 'peak process/worker/WASM memory', 'total draw calls and rendered idle frames', 'optional splat/recording/hardware WebGPU', 'floor colors'],
     };
     writeFileSync(resultPath, JSON.stringify(result, null, 2));
   });

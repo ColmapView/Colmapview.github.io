@@ -35,6 +35,7 @@ export function createFrustumCacheRetention(
   bitmaps: FrustumBitmapCache,
   textures: FrustumTextureCache,
   budgets: FrustumRetentionBudgets = FRUSTUM_RETENTION_BUDGETS,
+  onBitmapEvicted?: (name: string) => void,
 ) {
   let generation = 0;
   let bitmapBytes = 0;
@@ -75,6 +76,7 @@ export function createFrustumCacheRetention(
         bitmapBytes -= estimateBitmapBytes(bitmap);
         bitmap.close();
         bitmaps.delete(name);
+        onBitmapEvicted?.(name);
         evictions++;
       }
     }

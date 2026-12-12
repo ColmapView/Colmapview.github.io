@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useDataset } from '../../dataset';
 import { useUrlLoadActions } from '../../hooks/useUrlLoader';
 import type { CameraDisplayMode } from '../../store/types';
 import type { ColmapManifest } from '../../types/manifest';
@@ -58,9 +57,7 @@ interface FrustumPlaneTextureDebug {
   imageId: number | null;
   imageName: string | null;
   isSelectedPlane: boolean;
-  viewAngleOk: boolean | null;
   shouldShowTexture: boolean | null;
-  textureHiddenByViewAngle: boolean | null;
   hasDisplayTexture: boolean | null;
   displayTextureUuid: string | null;
   objectVisible: boolean;
@@ -289,11 +286,7 @@ function getFrustumPlaneTextureDebug(object: THREE.Object3D): FrustumPlaneTextur
     imageId: getRecordNumber(userData, 'imageId'),
     imageName: getRecordString(userData, 'imageName'),
     isSelectedPlane: userData.isSelectedPlane === true,
-    viewAngleOk: typeof userData.viewAngleOk === 'boolean' ? userData.viewAngleOk : null,
     shouldShowTexture: typeof userData.shouldShowTexture === 'boolean' ? userData.shouldShowTexture : null,
-    textureHiddenByViewAngle: typeof userData.textureHiddenByViewAngle === 'boolean'
-      ? userData.textureHiddenByViewAngle
-      : null,
     hasDisplayTexture: typeof userData.hasDisplayTexture === 'boolean' ? userData.hasDisplayTexture : null,
     displayTextureUuid: getRecordString(userData, 'displayTextureUuid'),
     objectVisible: object.visible,
@@ -390,7 +383,6 @@ function getFrustumTargetWorldPoint(
 
 export function Scene3DE2EProbe() {
   const { camera, gl, scene } = useThree();
-  const dataset = useDataset();
   const { loadFromManifest } = useUrlLoadActions();
   const {
     data: {
@@ -438,11 +430,10 @@ export function Scene3DE2EProbe() {
   const frustums = useMemo(() => {
     return buildCameraFrustumItems({
       reconstruction,
-      imageSource: dataset,
       cameraIdToIndex: buildCameraIdToIndex(reconstruction),
       pendingDeletions,
     });
-  }, [dataset, pendingDeletions, reconstruction]);
+  }, [pendingDeletions, reconstruction]);
 
   const getSceneObjectTarget = useCallback((name: SceneObjectTargetName): SceneObjectTarget | null => {
     if (!camerasVisible) return null;

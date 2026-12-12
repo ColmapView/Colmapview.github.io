@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Paired releases can restore the previous viewer on both hosts after a failed rollout without removing published version directories.
+- Verify the shipped WASM files during normal checks and reproduce them with two clean private builds before replacing them.
+- Large point clouds show a preview before the exact filtered display is ready; recoloring reuses the displayed geometry.
+- Image Plane mode now loads a limited set of photos near your current view instead of the entire reconstruction. The selected photo stays in focus, and other cameras remain clickable as muted planes while you navigate.
+
 ## [0.25.19] - 2026-11-27
 
 ### Added

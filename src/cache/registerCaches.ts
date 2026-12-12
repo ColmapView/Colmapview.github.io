@@ -65,6 +65,7 @@ export function registerAllCaches(): void {
       return {
         count: stats.textures,
         sizeBytes: stats.retention.textureBytes,
+        pinnedBytes: stats.retention.pinnedTextureBytes,
       };
     },
     strategy: 'lazy',
@@ -82,6 +83,7 @@ export function registerAllCaches(): void {
       return {
         count: stats.bitmaps,
         sizeBytes: stats.retention.bitmapBytes,
+        pinnedBytes: stats.retention.pinnedBitmapBytes,
       };
     },
     strategy: 'lazy',

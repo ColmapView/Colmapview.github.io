@@ -1,6 +1,7 @@
 import { VIZ_COLORS } from '../../theme';
 import type { ImageId } from '../../types/colmap';
 import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
+import { isSplatMetricColorMode } from './cameraFrustumGeometry';
 import {
   getFrustumBaseColor,
   getFrustumMetricColorScale,
@@ -37,7 +38,7 @@ export interface BuildImagePlaneRenderItemsOptions {
   deletedColor?: string;
 }
 
-export function buildImagePlaneRenderItems({
+export function buildImagePlaneRenderItems(candidates: Pick<ImagePlaneRenderItem, 'frustum'>[], {
   frustums,
   selectedImageId,
   matchedImageIds,
@@ -53,16 +54,14 @@ export function buildImagePlaneRenderItems({
   matchesColor,
   deletedColor = VIZ_COLORS.frustum.deleted ?? '#ff4444',
 }: BuildImagePlaneRenderItemsOptions): ImagePlaneRenderItem[] {
-  const metricColorScale = getFrustumMetricColorScale(
-    frustumColorMode,
-    frustums.map((frustum) => frustum.image.imageId),
-    splatPsnrByImage
-  );
+  const metricColorScale = isSplatMetricColorMode(frustumColorMode)
+    ? getFrustumMetricColorScale(frustumColorMode, frustums.map(frustum => frustum.image.imageId), splatPsnrByImage)
+    : null;
 
-  return frustums.flatMap((frustum) => {
+  // The scale includes the selected camera, but render indices belong to the
+  // non-selected candidates shared by the textured and fallback layers.
+  return candidates.map(({ frustum }) => {
     const imageId = frustum.image.imageId;
-    if (imageId === selectedImageId) return [];
-
     const isMatched = matchedImageIds.has(imageId);
     const baseColor = getFrustumBaseColor(
       frustumColorMode,
@@ -75,7 +74,7 @@ export function buildImagePlaneRenderItems({
       metricColorScale
     );
 
-    return [{
+    return {
       frustum,
       isMatched,
       wouldGoBack: imageId === lastNavigationToImageId,
@@ -90,6 +89,6 @@ export function buildImagePlaneRenderItems({
         matchesColor,
         deletedColor,
       }),
-    }];
+    };
   });
 }

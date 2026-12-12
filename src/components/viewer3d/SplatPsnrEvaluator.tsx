@@ -11,12 +11,11 @@ import {
   type SplatPsnrTaskSnapshot,
 } from '../../splat/metrics/splatPsnrTask';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { Image, Reconstruction } from '../../types/colmap';
+import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
 import type { DatasetManager } from '../../dataset';
 import type { SplatPsnrComputeRequest } from '../../store';
 import type { LoadedGaussianCloud } from '../../splat/gaussianCloud';
-import { prefetchFrustumTexturesInBackground } from '../../hooks/useFrustumTexture';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { appLogger } from '../../utils/logger';
 import {
@@ -37,7 +36,6 @@ import {
   createVisibleWebGpuSplatSceneId,
   getVisibleWebGpuSplatSharedRuntime,
 } from '../../splat/webgpu/visibleSplatRuntimeRegistry';
-import { getImagePlaneTextureSourceFile } from './imagePlaneTexturePrefetch';
 import {
   getSplatPsnrExclusionNotice,
   getSplatPsnrImageSelection,
@@ -62,7 +60,6 @@ interface SplatPsnrRenderSessionCache {
   renderSession: SplatPsnrRenderSession;
 }
 const BACKGROUND_PSNR_START_DELAY_MS = 1500;
-const BACKGROUND_IMAGE_PLANE_TEXTURE_COLLECT_BATCH_SIZE = 32;
 const WEBGPU_METRIC_ADAPTER_RETRY_DELAY_MS = 5000;
 
 function getWebGpuDeviceLostMessage(info: GPUDeviceLostInfo): string {
@@ -139,68 +136,6 @@ async function createSplatPsnrRenderSessionForLoadedCloud({
   return createWebGpuSplatPsnrSession({ device, splatFile, loadedCloud });
 }
 
-function warmSplatPsnrImagePlaneTexture({
-  image,
-  imageFile,
-  shouldCancel,
-}: {
-  image: Image;
-  imageFile: File;
-  shouldCancel: () => boolean;
-}): void {
-  void prefetchFrustumTexturesInBackground(
-    [{ file: imageFile, name: image.name }],
-    { batchSize: 1, shouldCancel }
-  ).catch((error: unknown) => {
-    if (shouldCancel()) return;
-    const message = error instanceof Error ? error.message : String(error);
-    appLogger.warn(`[PSNR] Failed to warm image-plane texture for ${image.name}: ${message}`);
-  });
-}
-
-async function prefetchSplatPsnrImagePlaneTextures({
-  reconstruction,
-  dataset,
-  shouldCancel,
-}: {
-  reconstruction: Reconstruction;
-  dataset: DatasetManager;
-  shouldCancel: () => boolean;
-}): Promise<void> {
-  let batch: Array<{ file: File; name: string }> = [];
-
-  const flushBatch = async () => {
-    if (batch.length === 0 || shouldCancel()) {
-      batch = [];
-      return;
-    }
-    const nextBatch = batch;
-    batch = [];
-    await prefetchFrustumTexturesInBackground(nextBatch, { shouldCancel });
-  };
-
-  for (const image of reconstruction.images.values()) {
-    if (shouldCancel()) {
-      return;
-    }
-
-    const imageFile = await getImagePlaneTextureSourceFile(dataset, image.name);
-    if (shouldCancel()) {
-      return;
-    }
-    if (!imageFile) {
-      continue;
-    }
-
-    batch.push({ file: imageFile, name: image.name });
-    if (batch.length >= BACKGROUND_IMAGE_PLANE_TEXTURE_COLLECT_BATCH_SIZE) {
-      await flushBatch();
-    }
-  }
-
-  await flushBatch();
-}
-
 export function SplatPsnrEvaluator() {
   const {
     data: {
@@ -232,8 +167,6 @@ export function SplatPsnrEvaluator() {
   const activeTaskRef = useRef<SplatPsnrTaskControl | null>(null);
   const cachedRenderSessionRef = useRef<SplatPsnrRenderSessionCache | null>(null);
   const autoPsnrDataIdentityRef = useRef<SplatPsnrDataIdentity | null>(null);
-  const imagePlaneTexturePrefetchIdentityRef = useRef<SplatPsnrDataIdentity | null>(null);
-  const imagePlaneTexturePrefetchRunRef = useRef(0);
   const visibleWebGpuSplatReady = splatBackendResolution.status === 'resolved'
     && splatBackendResolution.backend === 'webgpu';
   const gpuPsnrAvailable = visibleWebGpuSplatReady && splatMetricCapability.gpuPsnr;
@@ -403,7 +336,6 @@ export function SplatPsnrEvaluator() {
 
   useEffect(() => {
     return () => {
-      imagePlaneTexturePrefetchRunRef.current += 1;
       const task = activeTaskRef.current;
       if (task) {
         task.cancelled = true;
@@ -489,50 +421,6 @@ export function SplatPsnrEvaluator() {
     gpuPsnrAvailable,
     reconstruction,
     releaseCachedRenderSession,
-    splatFile,
-  ]);
-
-  useEffect(() => {
-    if (!reconstruction || !splatFile || !gpuPsnrAvailable || reconstruction.images.size === 0) {
-      imagePlaneTexturePrefetchIdentityRef.current = null;
-      return;
-    }
-
-    const dataIdentity = getSplatPsnrDataIdentity({
-      reconstruction,
-      datasetIdentity,
-      splatFile,
-    });
-    if (hasSameSplatPsnrDataIdentity(imagePlaneTexturePrefetchIdentityRef.current, dataIdentity)) {
-      return;
-    }
-
-    imagePlaneTexturePrefetchIdentityRef.current = dataIdentity;
-    const runId = imagePlaneTexturePrefetchRunRef.current + 1;
-    imagePlaneTexturePrefetchRunRef.current = runId;
-
-    void prefetchSplatPsnrImagePlaneTextures({
-      reconstruction,
-      dataset,
-      shouldCancel: () => imagePlaneTexturePrefetchRunRef.current !== runId,
-    }).catch((error: unknown) => {
-      if (imagePlaneTexturePrefetchRunRef.current !== runId) {
-        return;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      appLogger.warn(`[PSNR] Background image-plane texture prefetch failed: ${message}`);
-    });
-
-    return () => {
-      if (imagePlaneTexturePrefetchRunRef.current === runId) {
-        imagePlaneTexturePrefetchRunRef.current += 1;
-      }
-    };
-  }, [
-    dataset,
-    datasetIdentity,
-    gpuPsnrAvailable,
-    reconstruction,
     splatFile,
   ]);
 
@@ -665,9 +553,6 @@ export function SplatPsnrEvaluator() {
     };
     const taskSnapshot: SplatPsnrTaskSnapshot = {
       imageIds: selection.imageIds,
-      onImageReady: (image, imageFile, shouldCancel) => {
-        warmSplatPsnrImagePlaneTexture({ image, imageFile, shouldCancel });
-      },
       reconstruction: snapshot.reconstruction,
       dataset: snapshot.dataset,
       splatFile: snapshot.splatFile,

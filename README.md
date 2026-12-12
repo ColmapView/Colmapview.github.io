@@ -63,6 +63,7 @@ The toolbar's **Align** button holds everything that works out *where the scene 
 - **Keyboard Shortcuts** - Full hotkey support for all major actions, listed in the in-app Help panel.
 
 ### Performance
+- **Large point clouds** - For inputs with 100,000 or more points, ColmapView uses a separate rendering worker when available. It first displays a preview of up to 32,768 rows on desktop (fewer on mobile), then replaces it with the exact filtered result in source order. Smaller scenes and strongly filtered results can appear directly without a separate preview. The preview shows the selected displayed points; point thinning still applies. This affects display only, not dataset exports.
 - **WASM Acceleration** - Memory-efficient parsing for large reconstructions (1M+ points).
 - **Lazy Loading** - 2D points loaded on-demand to handle 1.9GB+ images.bin files.
 - **GPU Instancing** - Efficient rendering of thousands of cameras.

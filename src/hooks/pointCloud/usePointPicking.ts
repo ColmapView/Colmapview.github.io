@@ -2,14 +2,11 @@
  * Hook for point cloud picking (raycasting and click handling).
  */
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import type { PointPickingMode } from '../../store/stores/pointPickingStore';
-import {
-  getRequiredPointCount,
-  needsMoreSelectedPoints,
-} from '../../store/pointPickingPolicy';
+import { needsMoreSelectedPoints } from '../../store/pointPickingPolicy';
 import { syncPointRaycasterThreshold } from '../../utils/threeObjectMutations';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import type { NearestPointResult, Point3DIdLookup, SelectedPointData, ScreenPosition } from './types';
@@ -18,6 +15,7 @@ export interface UsePointPickingParams {
   pickingMode: PointPickingMode;
   selectedPointsLength: number;
   pointSize: number;
+  targetGeometry: THREE.BufferGeometry | null;
   indexToPoint3DIdRef: React.RefObject<Point3DIdLookup>;
   addSelectedPoint: (point: SelectedPointData, screenPosition?: ScreenPosition) => void;
   setHoveredPoint: (position: THREE.Vector3 | null) => void;
@@ -45,6 +43,7 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
     pickingMode,
     selectedPointsLength,
     pointSize,
+    targetGeometry,
     indexToPoint3DIdRef,
     addSelectedPoint,
     setHoveredPoint,
@@ -64,9 +63,25 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
   const resultWorldPosRef = useRef(new THREE.Vector3());
   const lastHoverPosRef = useRef<THREE.Vector3 | null>(null);
 
-  // Calculate max points based on picking mode
-  const maxPoints = getRequiredPointCount(pickingMode);
   const needsMorePoints = needsMoreSelectedPoints(selectedPointsLength, pickingMode);
+  const target = needsMorePoints ? targetGeometry : null;
+
+  // A stationary pointer can hit a different row when the preview is refined.
+  // Recoloring retains the same geometry, so it never schedules another cast.
+  useLayoutEffect(() => {
+    if (!target) return;
+    if (pointerActiveRef.current) {
+      hoverDirtyRef.current = true;
+      requestSceneRender();
+    }
+    return () => {
+      hoverDirtyRef.current = false;
+      if (lastHoverPosRef.current !== null) {
+        lastHoverPosRef.current = null;
+        setHoveredPoint(null);
+      }
+    };
+  }, [target, setHoveredPoint]);
 
   // Find nearest point from intersections using pre-computed distanceToRay
   const findNearestPoint = useCallback(
@@ -100,7 +115,10 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
 
   // DOM event listener for mouse tracking (no raycasting - just stores position)
   useEffect(() => {
-    if (pickingMode === 'off') return;
+    if (!needsMorePoints) {
+      pointerActiveRef.current = false;
+      return;
+    }
 
     const canvas = gl.domElement;
 
@@ -109,9 +127,11 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
       // Convert to NDC and mark dirty
       mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouseRef.current.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      hoverDirtyRef.current = true;
       pointerActiveRef.current = true;
-      requestSceneRender();
+      if (pointsRef.current) {
+        hoverDirtyRef.current = true;
+        requestSceneRender();
+      }
     }
 
     function onMouseLeave(): void {
@@ -131,18 +151,16 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
       canvas.removeEventListener('mousemove', onMouseMove);
       canvas.removeEventListener('mouseleave', onMouseLeave);
     };
-  }, [pickingMode, gl, setHoveredPoint]);
+  }, [needsMorePoints, gl, setHoveredPoint]);
 
   // Manual raycasting in useFrame - only when dirty and throttled
   useFrame(() => {
+    if (!target || !pointsRef.current) return;
     if (pointerActiveRef.current && !lastCameraMatrixRef.current.equals(camera.matrixWorld)) {
       lastCameraMatrixRef.current.copy(camera.matrixWorld);
       hoverDirtyRef.current = true;
     }
-    if (pickingMode === 'off' || !hoverDirtyRef.current || !pointsRef.current) return;
-
-    // Check if we need more points
-    if (selectedPointsLength >= maxPoints) return;
+    if (!hoverDirtyRef.current) return;
 
     // Throttle to ~12fps (80ms) - manual raycasting is expensive
     const now = performance.now();
@@ -173,10 +191,7 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
   // Handle point picking click
   const handlePointClick = useCallback(
     (event: ThreeEvent<MouseEvent>) => {
-      if (pickingMode === 'off') return;
-      if (!pointsRef.current) return;
-
-      if (selectedPointsLength >= maxPoints) return;
+      if (!target || !pointsRef.current) return;
 
       event.stopPropagation();
 
@@ -195,7 +210,7 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
         { x: nativeEvent.clientX, y: nativeEvent.clientY }
       );
     },
-    [pickingMode, selectedPointsLength, maxPoints, addSelectedPoint, findNearestPoint, indexToPoint3DIdRef]
+    [target, addSelectedPoint, findNearestPoint, indexToPoint3DIdRef]
   );
 
   // Set raycaster threshold - use tighter threshold for better performance
@@ -205,13 +220,6 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
       syncPointRaycasterThreshold(raycaster, pointSize * 0.3);
     }
   }, [pickingMode, pointSize, raycaster]);
-
-  // Clear hovered point when picking mode turns off
-  useEffect(() => {
-    if (pickingMode === 'off') {
-      setHoveredPoint(null);
-    }
-  }, [pickingMode, setHoveredPoint]);
 
   return {
     pointsRef,
