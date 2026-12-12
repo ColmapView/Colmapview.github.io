@@ -52,7 +52,7 @@ describe('scene render store facade', () => {
     expect(result.current.frameloop).toBe('demand');
   });
 
-  it('keeps all loaded splat backends continuous even when the layer is hidden', () => {
+  it('keeps ordinary splats continuous even when the layer is hidden', () => {
     const { result } = renderHook(useSceneRenderStoreFacade);
     act(() => useReconstructionStore.setState({ loadedFiles: buildLoadedFiles({ splatFile: buildFile('test.ply') }) }));
     expect(result.current.frameloop).toBe('always');

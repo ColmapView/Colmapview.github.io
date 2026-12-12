@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
 import { PerspectiveCamera } from 'three';
 import {
-  useCameraStore, useExportStore, useFloorPlaneStore, useReconstructionStore,
-  useRigStore, useUIStore,
+  useCameraStore, useExportStore, useFloorPlaneStore, usePointCloudStore, useReconstructionStore,
+  useRigStore, useSplatBackendStore, useUIStore,
 } from '../../store';
+import { PAGED_SPLAT_BYTES } from '../../splat/pagedSplatLimits';
 import { buildFile, buildLoadedFiles, buildReconstruction } from '../../test/builders';
 import { SceneRenderWakeups } from './SceneRenderWakeups';
 
@@ -27,14 +28,22 @@ function createSceneState() {
   }));
 }
 
+function pagedFiles(name: string) {
+  const splatFile = buildFile(name);
+  Object.defineProperty(splatFile, 'size', { value: PAGED_SPLAT_BYTES });
+  return buildLoadedFiles({ splatFile });
+}
+
 let scene = createSceneState();
 
 beforeEach(() => {
   useCameraStore.setState(useCameraStore.getInitialState(), true);
   useExportStore.setState(useExportStore.getInitialState(), true);
   useFloorPlaneStore.setState(useFloorPlaneStore.getInitialState(), true);
+  usePointCloudStore.setState(usePointCloudStore.getInitialState(), true);
   useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
   useRigStore.setState(useRigStore.getInitialState(), true);
+  useSplatBackendStore.setState(useSplatBackendStore.getInitialState(), true);
   useUIStore.setState(useUIStore.getInitialState(), true);
   scene = createSceneState();
   scene.getState().setFrameloop.mockImplementation((frameloop) => scene.setState({ frameloop }));
@@ -106,6 +115,57 @@ describe('scene frame mode inside the canvas', () => {
 
     act(() => useReconstructionStore.setState({ loadedFiles: null }));
     expect(scene.getState().frameloop).toBe('demand');
+  });
+
+  it('rests only after paged Spark resolves and wakes on source and backend changes', () => {
+    const backend = useSplatBackendStore.getState();
+    backend.setRequestedBackend('auto');
+    backend.setWebGpuBackendState('unsupported');
+    useReconstructionStore.setState({ loadedFiles: pagedFiles('first.ply') });
+    render(<SceneRenderWakeups />);
+    const { invalidate } = scene.getState();
+    expect(scene.getState().frameloop).toBe('always');
+
+    invalidate.mockClear();
+    act(() => backend.setSparkBackendAvailable(true));
+    expect(scene.getState().frameloop).toBe('demand');
+    expect(invalidate).toHaveBeenCalled();
+
+    invalidate.mockClear();
+    act(() => useReconstructionStore.setState({ loadedFiles: pagedFiles('next.ply') }));
+    expect(scene.getState().frameloop).toBe('demand');
+    expect(invalidate).toHaveBeenCalled();
+
+    act(() => backend.setWebGpuBackendState('ready'));
+    expect(scene.getState().frameloop).toBe('always');
+    act(() => backend.setRequestedBackend('spark'));
+    expect(scene.getState().frameloop).toBe('demand');
+    act(() => useReconstructionStore.setState({ loadedFiles: buildLoadedFiles({ splatFile: buildFile('small.ply') }) }));
+    expect(scene.getState().frameloop).toBe('always');
+  });
+
+  it('keeps paged Spark running for animated point overlays, orbit and recording', () => {
+    const backend = useSplatBackendStore.getState();
+    backend.setRequestedBackend('spark');
+    backend.setSparkBackendAvailable(true);
+    useCameraStore.setState({ cameraMode: 'orbit', selectionColorMode: 'static' });
+    useReconstructionStore.setState({ reconstruction: buildReconstruction(), loadedFiles: pagedFiles('scene.ply') });
+    usePointCloudStore.setState({ showPointCloud: true, colorMode: 'splats' });
+    render(<SceneRenderWakeups />);
+    expect(scene.getState().frameloop).toBe('demand');
+
+    for (const colorMode of ['splatPoints', 'splatRainbowPoints'] as const) {
+      act(() => usePointCloudStore.setState({ colorMode }));
+      expect(scene.getState().frameloop).toBe('always');
+      act(() => usePointCloudStore.setState({ colorMode: 'splats' }));
+      expect(scene.getState().frameloop).toBe('demand');
+    }
+    act(() => useCameraStore.setState({ autoRotateMode: 'cw' }));
+    expect(scene.getState().frameloop).toBe('always');
+    act(() => useCameraStore.setState({ autoRotateMode: 'off' }));
+    expect(scene.getState().frameloop).toBe('demand');
+    act(() => useExportStore.setState({ isRecordingGif: true }));
+    expect(scene.getState().frameloop).toBe('always');
   });
 
   it('keeps recording continuous when selection animation is disabled and settles only after recording ends', () => {

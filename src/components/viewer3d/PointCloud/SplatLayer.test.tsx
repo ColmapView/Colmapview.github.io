@@ -750,7 +750,9 @@ describe('SplatLayer', () => {
       const [display] = connect.mock.calls[0];
       const preview = new File(['preview'], 'preview.ply');
       const page = new File(['visible'], 'view.ply');
+      threeContextMock.invalidate.mockClear();
       await act(async () => { await display(preview); });
+      expect(threeContextMock.invalidate).toHaveBeenCalled();
       expect(SplatMesh).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'preview.ply' }));
       expect(facade.actions.addNotification).toHaveBeenCalledWith(
         'info', expect.stringMatching(/model\.sog.*PSNR.*paged/), expect.any(Number)
@@ -758,10 +760,12 @@ describe('SplatLayer', () => {
       const next = display(page);
       await waitFor(() => expect(SplatMesh).toHaveBeenCalledTimes(2));
       expect(first.dispose).not.toHaveBeenCalled();
+      threeContextMock.invalidate.mockClear();
       await act(async () => {
         pending.resolve();
         await next;
       });
+      expect(threeContextMock.invalidate).toHaveBeenCalled();
       expect(first.dispose).toHaveBeenCalledTimes(1);
       expect(second.dispose).not.toHaveBeenCalled();
       expect(SparkRenderer).toHaveBeenCalledTimes(1);

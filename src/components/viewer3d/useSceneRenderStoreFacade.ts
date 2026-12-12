@@ -1,4 +1,5 @@
 import {
+  isSplatPointOverlayColorMode,
   useCameraStore,
   useDeletionStore,
   useExportStore,
@@ -8,14 +9,21 @@ import {
   usePointPickingStore,
   useReconstructionStore,
   useRigStore,
+  useSplatBackendStore,
   useTransformStore,
   useUIStore,
 } from '../../store';
 import { getSceneFrameloop, hasSceneStateChange, needsContinuousSelectionFrames } from './sceneRenderActivityPolicy';
 
 export function useSceneRenderStoreFacade(): { frameloop: 'always' | 'demand' } {
-  // Backend progressive work and all recording implementations retain continuous frames.
-  const splat = useReconstructionStore((s) => Boolean(s.loadedFiles?.splatFile));
+  const hasSplat = useReconstructionStore((s) => Boolean(s.loadedFiles?.splatFile));
+  // Page commits wake the canvas, and Spark's onDirty wakes it again after sorting.
+  const pagedSpark = useSplatBackendStore((s) =>
+    s.availability.activeSplatPaged === true && s.resolution.backend === 'spark'
+  );
+  const animatedSplatPoints = usePointCloudStore((s) =>
+    s.showPointCloud && isSplatPointOverlayColorMode(s.colorMode)
+  );
   const recording = useExportStore((s) => s.isRecordingGif);
   const autoRotate = useCameraStore((s) => s.cameraMode === 'orbit' && s.autoRotateMode !== 'off');
   const selected = useCameraStore((s) => s.selectedImageId !== null);
@@ -28,7 +36,8 @@ export function useSceneRenderStoreFacade(): { frameloop: 'always' | 'demand' } 
   const floorPulse = useFloorPlaneStore((s) => s.detectedPlane !== null);
 
   const frameloop = getSceneFrameloop({
-    splat, recording, autoRotate,
+    splat: hasSplat && (!pagedSpark || animatedSplatPoints),
+    recording, autoRotate,
     animatedSelection: needsContinuousSelectionFrames(hasSelectableImages, selectionColorMode),
     animatedMatches: selected && animatedMatches,
     animatedRigs, floorPulse,
