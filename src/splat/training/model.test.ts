@@ -1,0 +1,173 @@
+import { loadPLYFromBuffer, SH_C0 } from 'gs-toolbox';
+import { describe, expect, it } from 'vitest';
+import { readBlobAsArrayBuffer } from '../../parsers/plyPointCloud';
+import { field, readGaussianPlyHeader } from '../readGaussianPlyHeader';
+import { createGaussianPlyWriter, encodeGaussianPly, seedGaussians, seedGaussiansAsync } from './model';
+import { CORE_FLOATS, GAUSSIAN_FLOATS, interleaveGaussians, SH_FLOATS } from './seed';
+
+function line(...xs: number[]) {
+  return new Float32Array(xs.flatMap(x => [x, 0, 0, 0.25, 0.5, 1]));
+}
+
+describe('sparse Gaussian initialization', () => {
+  it('finds the exact three neighbors across spatial partitions without reordering the cloud', () => {
+    const points = Array.from({ length: 83 }, (_, i) => [
+      (i * 17 % 71) / 16 - 2, (i * 13 % 41) / 8, (i % 7) / 8,
+    ]);
+    const seeds = new Float32Array(points.flatMap(([x, y, z]) => [x, y, z, z, 0.5, 1]));
+    const params = seedGaussians(seeds, 100);
+    expect(params).toHaveLength(points.length * CORE_FLOATS);
+    points.forEach(([x, y, z], i) => {
+      const distances = points.map(([a, b, c], j) => j === i ? Infinity : (x - a) ** 2 + (y - b) ** 2 + (z - c) ** 2);
+      distances.sort((a, b) => a - b);
+      const rms = Math.sqrt((distances[0] + distances[1] + distances[2]) / 3);
+      const p = i * CORE_FLOATS;
+      expect([...params.subarray(p, p + 3)]).toEqual([x, y, z]);
+      expect(1 / (1 + Math.exp(-params[p + 3]))).toBeCloseTo(0.1, 7);
+      for (let c = 4; c < 7; c++) expect(Math.exp(params[p + c])).toBeCloseTo(rms, 6);
+      expect([...params.subarray(p + 8, p + 12)]).toEqual([1, 0, 0, 0]);
+      expect([...params.subarray(p + 12, p + 15)]).toEqual([z, 0.5, 1]);
+    });
+  });
+
+  it('uses only available neighbors and a scene-relative scale for a singleton', () => {
+    const one = Math.exp(seedGaussians(line(2), 10)[4]);
+    expect(one).toBeGreaterThan(0);
+    expect(Math.exp(seedGaussians(line(2), 20)[4])).toBeCloseTo(one * 2, 6);
+    expect(Math.exp(seedGaussians(line(-2, 1), 100)[4])).toBeCloseTo(3, 6);
+    expect(Math.exp(seedGaussians(line(0, 3, 4), 100)[4])).toBeCloseTo(Math.sqrt(12.5), 6);
+  });
+
+  it('keeps stereo footprints independent of sparse kNN even for coincident seeds', async () => {
+    const radii = new Float32Array([0.025, 0.75]);
+    const params = await seedGaussiansAsync(line(0, 2, 4, 6, 0, 0), 10, new AbortController().signal, radii);
+    expect(Math.exp(params[4])).toBeCloseTo(Math.sqrt(56 / 3), 6);
+    for (const [i, radius] of radii.entries()) {
+      const p = (4 + i) * CORE_FLOATS;
+      for (let c = 4; c < 7; c++) expect(Math.exp(params[p + c])).toBeCloseTo(radius, 6);
+    }
+  });
+
+  it('keeps coincident splats and isolated outliers within the optimizer scale range', () => {
+    const seeds = new Float32Array(256 * 6);
+    seeds[0] = 1e30;
+    const params = seedGaussians(seeds, 10);
+    expect(Math.exp(params[4])).toBeLessThanOrEqual(160.001);
+    for (let p = CORE_FLOATS; p < params.length; p += CORE_FLOATS) {
+      expect(Math.exp(params[p + 4])).toBeGreaterThan(0);
+      expect(Math.exp(params[p + 4])).toBeLessThan(0.01);
+    }
+  });
+
+  it('rejects malformed input before partitioning and respects cancellation', async () => {
+    expect(() => seedGaussians(line(NaN), 10)).toThrow(/non-finite/i);
+    expect(() => seedGaussians(line(0), 0)).toThrow(/extent/i);
+    expect(() => seedGaussians(line(0), 1, new Float32Array([0]))).toThrow(/radius/i);
+    expect(() => seedGaussians(line(0), 1, new Float32Array([1, 1]))).toThrow(/radii/i);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(seedGaussiansAsync(line(1), 10, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+describe('trained Gaussian PLY', () => {
+  it('round-trips anisotropy, scalar-first rotation, unclipped DC and every SH2 channel through the viewer', async () => {
+    const params = interleaveGaussians(seedGaussians(line(-2, 5), 100));
+    params.set([Math.log(3), Math.log(0.25), Math.log(0.5), Math.log(2)], 3);
+    params.set([1, -2, 3, -4].map(x => x / Math.sqrt(30)), 8);
+    params.set([-0.25, 0.375, 1.25], 12);
+    const coefficients = Array.from({ length: 24 }, (_, i) => i - 9);
+    for (let k = 0; k < 8; k++) {
+      params.set(coefficients.slice(k * 3, k * 3 + 3), 16 + k * 4);
+      params[19 + k * 4] = 99; // padding must not leak into the PLY
+    }
+    params[GAUSSIAN_FLOATS + 3] = 40; // sigmoid rounds to 1; preserve the original logit
+    const file = encodeGaussianPly(params);
+    expect(file.name).toMatch(/^trained-.+\.ply$/);
+    const buffer = await readBlobAsArrayBuffer(file);
+    const { vertex } = await readGaussianPlyHeader(file);
+    expect(vertex.stride).toBe(152);
+    const logit = vertex.offset + vertex.stride + field(vertex, 'opacity').offset;
+    expect(new DataView(buffer).getFloat32(logit, true)).toBe(40);
+    const cloud = loadPLYFromBuffer(buffer);
+    expect([...cloud.positions]).toEqual([-2, 0, 0, 5, 0, 0]);
+    expect(cloud.opacities[0]).toBeCloseTo(0.75, 6);
+    [0.25, 0.5, 2].forEach((scale, i) => expect(cloud.scales[i]).toBeCloseTo(scale, 6));
+    for (let i = 0; i < 4; i++) expect(cloud.rotations[i]).toBeCloseTo(params[8 + i], 6);
+    [-0.25, 0.375, 1.25, 0.25, 0.5, 1].forEach((rgb, i) => {
+      expect(cloud.sh0[i] * SH_C0 + 0.5).toBeCloseTo(rgb, 6);
+    });
+    expect(cloud.shDegree).toBe(2);
+    expect([...cloud.shN!]).toEqual([...coefficients, ...Array(24).fill(0)]);
+  });
+
+  it('bakes mip smoothing into the three scales without changing integrated opacity', async () => {
+    const params = interleaveGaussians(seedGaussians(line(0, 1), 10));
+    params.set([Math.log(3), Math.log(0.25), Math.log(0.5), Math.log(2), 0.5], 3);
+    params.set([100, 0, 0, 0, 1e-9], GAUSSIAN_FLOATS + 3);
+    const file = encodeGaussianPly(params);
+    const buffer = await readBlobAsArrayBuffer(file);
+    const cloud = loadPLYFromBuffer(buffer);
+    const [x, y, z] = cloud.scales;
+    expect(x).toBeCloseTo(Math.hypot(0.25, 0.5), 6);
+    expect(y).toBeCloseTo(Math.hypot(0.5, 0.5), 6);
+    expect(z).toBeCloseTo(Math.hypot(2, 0.5), 6);
+    expect(cloud.opacities[0] * x * y * z).toBeCloseTo(0.75 * 0.25 * 0.5 * 2, 6);
+    // A tiny relative volume change is lost if sigmoid is materialized first.
+    const { vertex } = await readGaussianPlyHeader(file);
+    const offset = vertex.offset + vertex.stride + field(vertex, 'opacity').offset;
+    expect(new DataView(buffer).getFloat32(offset, true)).toBeCloseTo(-Math.log(1.5e-18), 4);
+  });
+
+  it('preserves exact record order and bytes across reused chunks and a short filtered tail', async () => {
+    const core = seedGaussians(line(-4, -3, -2, -1, 0), 10);
+    const bands = Float32Array.from({ length: 5 * SH_FLOATS }, (_, i) => i + 1);
+    core.set([0, 1, -2, 0, 0, 0, 0, 1, -0, 2, -3, 4, -0.25, 0.5, 1.25], 4 * CORE_FLOATS);
+    for (let k = 0; k < 8; k++) bands.set([k, k + 8, k + 16, NaN], 4 * SH_FLOATS + k * 4);
+    const params = interleaveGaussians(core, bands);
+
+    const writer = createGaussianPlyWriter('planar');
+    const chunk = new Float32Array(2 * GAUSSIAN_FLOATS);
+    function read(start: number, rows: number) {
+      chunk.fill(NaN);
+      chunk.set(core.subarray(start * CORE_FLOATS, (start + rows) * CORE_FLOATS));
+      chunk.set(bands.subarray(start * SH_FLOATS, (start + rows) * SH_FLOATS), rows * CORE_FLOATS);
+      return chunk.subarray(0, rows * GAUSSIAN_FLOATS);
+    }
+    writer.append(read(0, 2));
+    writer.append(read(2, 2));
+    const file = writer.finish(read(4, 1));
+    const bytes = await readBlobAsArrayBuffer(file);
+    const { vertex } = await readGaussianPlyHeader(file);
+    expect(vertex.count).toBe(5);
+    expect(new Uint8Array(bytes)).toEqual(new Uint8Array(await readBlobAsArrayBuffer(encodeGaussianPly(params))));
+
+    // Unit variance and unit filter give sqrt(2) scales, alpha = 1/(4*sqrt(2)).
+    const scale = Math.log(Math.SQRT2);
+    const fields = [
+      0, 1, -2, -0.75 / SH_C0, 0, 0.75 / SH_C0, ...Array.from({ length: 24 }, (_, k) => k),
+      -Math.log(4 * Math.SQRT2 - 1), scale, scale, scale, -0, 2, -3, 4,
+    ];
+    const expected = new DataView(new ArrayBuffer(fields.length * 4));
+    fields.forEach((value, i) => expected.setFloat32(i * 4, value, true));
+    expect(new Uint8Array(bytes, vertex.offset + 4 * vertex.stride)).toEqual(new Uint8Array(expected.buffer));
+  });
+
+  it('rejects an invalid final record rather than returning a partial PLY', () => {
+    const params = interleaveGaussians(seedGaussians(line(0), 5));
+    const writer = createGaussianPlyWriter();
+    writer.append(params);
+    params.fill(0, 8, 12);
+    expect(() => writer.finish(params)).toThrow(/zero Gaussian quaternion/);
+  });
+
+  it('refuses incomplete records or non-finite trained coefficients instead of exporting a broken model', () => {
+    const params = interleaveGaussians(seedGaussians(line(0), 5));
+    expect(() => encodeGaussianPly(params.subarray(0, -1))).toThrow(/complete/i);
+    params[7] = NaN;
+    expect(() => encodeGaussianPly(params)).toThrow(/non-finite/i);
+    params[7] = 0;
+    params[46] = NaN;
+    expect(() => encodeGaussianPly(params)).toThrow(/non-finite/i);
+  });
+});

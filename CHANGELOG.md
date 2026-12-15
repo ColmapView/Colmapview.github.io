@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-23
+
+### Added
+
+- Open **3DGS training** above **Save screenshot** to train a splat from COLMAP points and matching registered photos. Watch it update live in the scene or cancel at any time. Choose **Export** → **Download PLY** to keep it beyond the session.
+  Inspired by Stefano Scolari’s [PERF-GS](https://github.com/electronicarts/perf-gs), the independent WebGPU trainer runs locally in your browser over HTTPS or `localhost`. Remote photos may download first. Undistorted `PINHOLE` or `SIMPLE_PINHOLE` photos are recommended.
+
 ### Changed
 
+- Compute PSNR and SSIM faster on the GPU for fully loaded splats.
+- Improve paging for large splats as you navigate the scene.
 - Paired releases can restore the previous viewer on both hosts after a failed rollout without removing published version directories.
 - Verify the shipped WASM files during normal checks and reproduce them with two clean private builds before replacing them.
 - Large point clouds show a preview before the exact filtered display is ready; recoloring reuses the displayed geometry.
@@ -1260,7 +1269,8 @@ Prepared and superseded by 0.23.4 before deployment.
 - TypeScript for type safety
 - Deno native test runner for testing
 
-[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.25.19...v0.26.0
 [0.20.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.19.11...v0.20.1
 [0.17.2]: https://github.com/ColmapView/colmapview.github.io/compare/v0.17.1...v0.17.2
 [0.16.4]: https://github.com/ColmapView/colmapview.github.io/compare/v0.16.3...v0.16.4

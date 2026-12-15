@@ -235,7 +235,7 @@ export const ExportPanel = memo(function ExportPanel({
             onDownload={handleExportFormat}
             onSaveToFile={canSaveZipToFile() ? handleSaveToFile : undefined}
             onDownloadSplat={handleDownloadSplat}
-            hasSplatFile={Boolean(loadedFiles?.splatFile)}
+            splatFileName={loadedFiles?.splatFile?.name}
           />
           <ExportMediaSection
             onCancelImages={cancelImages}

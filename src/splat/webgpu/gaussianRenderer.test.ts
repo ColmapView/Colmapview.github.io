@@ -469,6 +469,19 @@ describe('gaussian renderer session', () => {
       }));
   });
 
+  it('rebuilds depth order for an in-place model update at a fixed camera pose', async () => {
+    const canvasContext = { getCurrentTexture: () => makeTexture('canvas-current') } as unknown as GPUCanvasContext;
+    const { session, modules, order } = createHarness({ canvasContext });
+    session.setCamera(makeFrame());
+    await session.renderToCanvas();
+    order.length = 0;
+
+    await session.renderToCanvas({ positionsChanged: true });
+
+    expect(order).toEqual(['projection', 'sort', 'raster', 'output']);
+    expect(modules.projection.setUniforms).toHaveBeenLastCalledWith(expect.objectContaining({ writeIndices: true }));
+  });
+
   it('sorts again when the camera depth axis changes', async () => {
     const target = makeTexture('target');
     const { session, modules, order } = createHarness();

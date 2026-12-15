@@ -43,7 +43,8 @@ interface WebGpuPsnrTexturePipelines {
   reduce: GPUComputePipeline;
 }
 
-const WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE = 64;
+const COMPARE_TILE_SIZE = 8;
+const WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE = COMPARE_TILE_SIZE * COMPARE_TILE_SIZE;
 const WEBGPU_BUFFER_USAGE_MAP_READ = 0x0001;
 const WEBGPU_BUFFER_USAGE_COPY_SRC = 0x0004;
 const WEBGPU_BUFFER_USAGE_COPY_DST = 0x0008;
@@ -107,18 +108,29 @@ export async function computePsnrTextureReductionFromRgbaTexturesWebGpu({
     throw new Error('Invalid WebGPU PSNR texture size: pixel count exceeds safe integer range');
   }
 
+  const tileColumns = Math.ceil(safeWidth / COMPARE_TILE_SIZE);
+  const tileRows = Math.ceil(safeHeight / COMPARE_TILE_SIZE);
+  const compareWorkgroupCount = tileColumns * tileRows;
+  const compareDispatch = createPsnrDispatchGrid(device, tileColumns, tileRows);
+  const partialByteLength = compareWorkgroupCount * FINAL_READBACK_BYTES;
+  if (partialByteLength > device.limits?.maxStorageBufferBindingSize ||
+      partialByteLength > device.limits?.maxBufferSize) {
+    throw new Error('Invalid WebGPU PSNR dispatch: partials exceed the device storage buffer limit');
+  }
+  validateTextureRegion(renderedTexture, renderedOrigin, safeWidth, safeHeight, 'renderedOrigin');
+  validateTextureRegion(groundTruthTexture, groundTruthOrigin, safeWidth, safeHeight, 'groundTruthOrigin');
+  validateTextureRegion(maskTexture, maskOrigin, safeWidth, safeHeight, 'maskOrigin');
+
   const pipelines = getWebGpuPsnrTexturePipelines(device);
   const telemetryStart = nowWebGpuSplatTelemetryMs();
-  const compareWorkgroupCount = Math.ceil(pixelCount / WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE);
-  const compareDispatch = createPsnrDispatchGrid(device, compareWorkgroupCount);
-  const partialByteLength = compareWorkgroupCount * FINAL_READBACK_BYTES;
   let partialA: GPUBuffer | null = null;
   let partialB: GPUBuffer | null = null;
   let readbackBuffer: GPUBuffer | null = null;
+  let paramsBuffer: GPUBuffer | null = null;
   let releasePartialACounter = noopWebGpuSplatDebugCounterRelease;
   let releasePartialBCounter = noopWebGpuSplatDebugCounterRelease;
   let releaseReadbackCounter = noopWebGpuSplatDebugCounterRelease;
-  const paramsBuffers: Array<{ buffer: GPUBuffer; releaseCounter: () => void }> = [];
+  let releaseParamsCounter = noopWebGpuSplatDebugCounterRelease;
 
   try {
     partialA = device.createBuffer({
@@ -126,83 +138,78 @@ export async function computePsnrTextureReductionFromRgbaTexturesWebGpu({
       usage: WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_SRC,
     });
     releasePartialACounter = trackWebGpuSplatDebugCounter('buffers');
-    partialB = device.createBuffer({
-      size: partialByteLength,
-      usage: WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_SRC,
-    });
-    releasePartialBCounter = trackWebGpuSplatDebugCounter('buffers');
     readbackBuffer = device.createBuffer({
       size: FINAL_READBACK_BYTES,
       usage: WEBGPU_BUFFER_USAGE_MAP_READ | WEBGPU_BUFFER_USAGE_COPY_DST,
     });
     releaseReadbackCounter = trackWebGpuSplatDebugCounter('buffers');
 
-    const commandEncoder = device.createCommandEncoder();
-    const compareParams = createAndWriteUniformBuffer(device, new Uint32Array([
-      safeWidth,
-      safeHeight,
-      requireNonNegativeInteger(renderedOrigin.x, 'renderedOrigin.x'),
-      requireNonNegativeInteger(renderedOrigin.y, 'renderedOrigin.y'),
-      requireNonNegativeInteger(groundTruthOrigin.x, 'groundTruthOrigin.x'),
-      requireNonNegativeInteger(groundTruthOrigin.y, 'groundTruthOrigin.y'),
-      requireNonNegativeInteger(maskOrigin.x, 'maskOrigin.x'),
-      requireNonNegativeInteger(maskOrigin.y, 'maskOrigin.y'),
+    const compareParams = new Uint32Array([
+      safeWidth, safeHeight,
+      renderedOrigin.x, renderedOrigin.y,
+      groundTruthOrigin.x, groundTruthOrigin.y,
+      maskOrigin.x, maskOrigin.y,
       maskTexture ? 1 : 0,
       compareDispatch.x,
       compareWorkgroupCount,
-      0,
-    ]));
-    paramsBuffers.push(compareParams);
+      tileColumns,
+    ]);
+    paramsBuffer = device.createBuffer({
+      size: compareParams.byteLength,
+      usage: WEBGPU_BUFFER_USAGE_UNIFORM | WEBGPU_BUFFER_USAGE_COPY_DST,
+    });
+    releaseParamsCounter = trackWebGpuSplatDebugCounter('buffers');
+    device.queue.writeBuffer(paramsBuffer, 0, compareParams);
 
+    const groundTruthView = groundTruthTexture.createView();
     const compareBindGroup = device.createBindGroup({
       layout: pipelines.compare.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: renderedTexture.createView() },
-        { binding: 1, resource: groundTruthTexture.createView() },
-        { binding: 2, resource: (maskTexture ?? groundTruthTexture).createView() },
+        { binding: 1, resource: groundTruthView },
+        { binding: 2, resource: maskTexture?.createView() ?? groundTruthView },
         { binding: 3, resource: { buffer: partialA } },
-        { binding: 4, resource: { buffer: compareParams.buffer } },
+        { binding: 4, resource: { buffer: paramsBuffer } },
       ],
     });
 
-    const comparePass = commandEncoder.beginComputePass();
-    comparePass.setPipeline(pipelines.compare);
-    comparePass.setBindGroup(0, compareBindGroup);
-    comparePass.dispatchWorkgroups(compareDispatch.x, compareDispatch.y);
-    comparePass.end();
+    const commandEncoder = device.createCommandEncoder();
+    const pass = commandEncoder.beginComputePass();
+    pass.setPipeline(pipelines.compare);
+    pass.setBindGroup(0, compareBindGroup);
+    pass.dispatchWorkgroups(compareDispatch.x, compareDispatch.y);
 
     let inputBuffer = partialA;
-    let outputBuffer = partialB;
     let inputCount = compareWorkgroupCount;
-    while (inputCount > 1) {
-      const outputCount = Math.ceil(inputCount / WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE);
-      const reduceDispatch = createPsnrDispatchGrid(device, outputCount);
-      const reduceParams = createAndWriteUniformBuffer(device, new Uint32Array([
-        inputCount,
-        reduceDispatch.x,
-        outputCount,
-        0,
-      ]));
-      paramsBuffers.push(reduceParams);
-      const reduceBindGroup = device.createBindGroup({
-        layout: pipelines.reduce.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: inputBuffer } },
-          { binding: 1, resource: { buffer: outputBuffer } },
-          { binding: 2, resource: { buffer: reduceParams.buffer } },
-        ],
+    if (inputCount > 1) {
+      partialB = device.createBuffer({
+        size: Math.ceil(inputCount / WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE) * FINAL_READBACK_BYTES,
+        usage: WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_SRC,
       });
-      const reducePass = commandEncoder.beginComputePass();
-      reducePass.setPipeline(pipelines.reduce);
-      reducePass.setBindGroup(0, reduceBindGroup);
-      reducePass.dispatchWorkgroups(reduceDispatch.x, reduceDispatch.y);
-      reducePass.end();
-
-      inputCount = outputCount;
-      const nextInput = outputBuffer;
-      outputBuffer = inputBuffer;
-      inputBuffer = nextInput;
+      releasePartialBCounter = trackWebGpuSplatDebugCounter('buffers');
+      let outputBuffer = partialB;
+      const layout = pipelines.reduce.getBindGroupLayout(0);
+      pass.setPipeline(pipelines.reduce);
+      while (inputCount > 1) {
+        const outputCount = Math.ceil(inputCount / WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE);
+        const dispatch = createPsnrDispatchGrid(device, outputCount);
+        // Bind only the active prefixes: arrayLength excludes stale partials on reuse.
+        const bindGroup = device.createBindGroup({
+          layout,
+          entries: [
+            { binding: 0, resource: { buffer: inputBuffer, size: inputCount * FINAL_READBACK_BYTES } },
+            { binding: 1, resource: { buffer: outputBuffer, size: outputCount * FINAL_READBACK_BYTES } },
+          ],
+        });
+        pass.setBindGroup(0, bindGroup);
+        pass.dispatchWorkgroups(dispatch.x, dispatch.y);
+        inputCount = outputCount;
+        const nextInput = outputBuffer;
+        outputBuffer = inputBuffer;
+        inputBuffer = nextInput;
+      }
     }
+    pass.end();
 
     commandEncoder.copyBufferToBuffer(inputBuffer, 0, readbackBuffer, 0, FINAL_READBACK_BYTES);
     device.queue.submit([commandEncoder.finish()]);
@@ -210,7 +217,13 @@ export async function computePsnrTextureReductionFromRgbaTexturesWebGpu({
     const readbackStart = nowWebGpuSplatTelemetryMs();
     await readbackBuffer.mapAsync(WEBGPU_MAP_MODE_READ);
     const readbackDurationMs = getWebGpuSplatTelemetryElapsedMs(readbackStart);
-    const result = new Uint32Array(readbackBuffer.getMappedRange().slice(0, FINAL_READBACK_BYTES));
+    const result = new Uint32Array(readbackBuffer.getMappedRange());
+    const reduction = {
+      sumSquaredError: uint32PairToNumber(result[0], result[1], 'squared error'),
+      validPixelCount: uint32PairToNumber(result[2], result[3], 'valid pixel count'),
+      ssimScaledSum: uint32PairToNumber(result[4], result[5], 'SSIM scaled sum'),
+      ssimWindowCount: uint32PairToNumber(result[6], result[7], 'SSIM window count'),
+    };
     readbackBuffer.unmap();
     recordWebGpuSplatTelemetryEvent({
       name: 'psnr-reduction',
@@ -227,12 +240,7 @@ export async function computePsnrTextureReductionFromRgbaTexturesWebGpu({
         compareDispatchY: compareDispatch.y,
       },
     });
-    return {
-      sumSquaredError: uint32PairToNumber(result[0], result[1], 'squared error'),
-      validPixelCount: uint32PairToNumber(result[2], result[3], 'valid pixel count'),
-      ssimScaledSum: uint32PairToNumber(result[4], result[5], 'SSIM scaled sum'),
-      ssimWindowCount: uint32PairToNumber(result[6], result[7], 'SSIM window count'),
-    };
+    return reduction;
   } finally {
     partialA?.destroy();
     releasePartialACounter();
@@ -240,10 +248,8 @@ export async function computePsnrTextureReductionFromRgbaTexturesWebGpu({
     releasePartialBCounter();
     readbackBuffer?.destroy();
     releaseReadbackCounter();
-    for (const { buffer, releaseCounter } of paramsBuffers) {
-      buffer.destroy();
-      releaseCounter();
-    }
+    paramsBuffer?.destroy();
+    releaseParamsCounter();
   }
 }
 
@@ -394,38 +400,17 @@ function withOptionalSsimReduction(
   };
 }
 
-function createAndWriteUniformBuffer(
-  device: GPUDevice,
-  data: Uint32Array
-): { buffer: GPUBuffer; releaseCounter: () => void } {
-  const buffer = device.createBuffer({
-    size: Math.max(16, data.byteLength),
-    usage: WEBGPU_BUFFER_USAGE_UNIFORM | WEBGPU_BUFFER_USAGE_COPY_DST,
-  });
-  const releaseCounter = trackWebGpuSplatDebugCounter('buffers');
-  try {
-    const upload = new Uint8Array(data.byteLength);
-    upload.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-    device.queue.writeBuffer(buffer, 0, upload);
-    return { buffer, releaseCounter };
-  } catch (error) {
-    buffer.destroy();
-    releaseCounter();
-    throw error;
-  }
-}
+function createPsnrDispatchGrid(device: GPUDevice, columns: number, rows = 1): WebGpuPsnrDispatchGrid {
+  const limit = getMaxComputeWorkgroupsPerDimension(device);
+  if (columns <= limit && rows <= limit) return { x: columns, y: rows };
 
-function createPsnrDispatchGrid(device: GPUDevice, workgroupCount: number): WebGpuPsnrDispatchGrid {
-  const safeWorkgroupCount = requirePositiveInteger(workgroupCount, 'workgroup count');
-  const maxWorkgroupsPerDimension = getMaxComputeWorkgroupsPerDimension(device);
-  const x = Math.min(safeWorkgroupCount, maxWorkgroupsPerDimension);
-  const y = Math.ceil(safeWorkgroupCount / x);
-  if (y > maxWorkgroupsPerDimension) {
-    throw new Error(
-      `Invalid WebGPU PSNR dispatch: ${safeWorkgroupCount} workgroups exceeds ${maxWorkgroupsPerDimension}x${maxWorkgroupsPerDimension} grid`
-    );
+  // Flatten and repack only if one axis is too long for the native grid.
+  const count = columns * rows;
+  const y = Math.ceil(count / limit);
+  if (y > limit) {
+    throw new Error(`Invalid WebGPU PSNR dispatch: ${count} workgroups exceeds ${limit}x${limit} grid`);
   }
-  return { x, y };
+  return { x: Math.ceil(count / y), y };
 }
 
 function getMaxComputeWorkgroupsPerDimension(device: GPUDevice): number {
@@ -462,266 +447,201 @@ function getWebGpuPsnrTexturePipelines(device: GPUDevice): WebGpuPsnrTexturePipe
   return pipelines;
 }
 
-function createTextureCompareShader(): string {
-  return `
-struct CompareParams {
-  width: u32,
-  height: u32,
-  renderedOriginX: u32,
-  renderedOriginY: u32,
-  groundTruthOriginX: u32,
-  groundTruthOriginY: u32,
-  maskOriginX: u32,
-  maskOriginY: u32,
-  hasMask: u32,
-  dispatchX: u32,
-  workgroupCount: u32,
-}
-
-@group(0) @binding(0) var renderedTexture: texture_2d<f32>;
-@group(0) @binding(1) var groundTruthTexture: texture_2d<f32>;
-@group(0) @binding(2) var maskTexture: texture_2d<f32>;
+const METRIC_PARTIAL_WGSL = `
 struct MetricPartial {
   sumSquaredError: vec2<u32>,
   validPixelCount: vec2<u32>,
   ssimScaledSum: vec2<u32>,
   ssimWindowCount: vec2<u32>,
 }
+`;
 
+function createTextureCompareShader(): string {
+  return `
+${METRIC_PARTIAL_WGSL}
+
+struct CompareParams {
+  size: vec2<i32>,
+  renderedOrigin: vec2<i32>,
+  groundTruthOrigin: vec2<i32>,
+  maskOrigin: vec2<i32>,
+  hasMask: u32,
+  dispatchX: u32,
+  workgroupCount: u32,
+  tileColumns: u32,
+}
+
+@group(0) @binding(0) var renderedTexture: texture_2d<f32>;
+@group(0) @binding(1) var groundTruthTexture: texture_2d<f32>;
+@group(0) @binding(2) var maskTexture: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read_write> partials: array<MetricPartial>;
 @group(0) @binding(4) var<uniform> params: CompareParams;
 
-var<workgroup> partialSums: array<MetricPartial, ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE}>;
+const TILE = ${COMPARE_TILE_SIZE}u;
+const LANES = TILE * TILE;
+const RADIUS = 5u;
+const APRON = TILE + 2u * RADIUS;
+const ROWS = TILE * APRON;
+const GAUSSIAN = array<f32, 11>(
+  0.00102838008448, 0.00759875813524, 0.0360007721284, 0.109360689510, 0.213005537711,
+  0.266011724862,
+  0.213005537711, 0.109360689510, 0.0360007721284, 0.00759875813524, 0.00102838008448
+);
 
-fn rgbaToByte(value: f32) -> i32 {
-  return i32(round(clamp(value, 0.0, 1.0) * 255.0));
+// Keep adjacent lanes' rows contiguous. The four w components hold weight and RGB cross moments.
+struct HorizontalMoments {
+  rendered: array<vec4<f32>, ROWS>,
+  groundTruth: array<vec4<f32>, ROWS>,
+  renderedSquared: array<vec4<f32>, ROWS>,
+  groundTruthSquared: array<vec4<f32>, ROWS>,
 }
 
-fn rgbaToByteF32(value: f32) -> f32 {
-  return round(clamp(value, 0.0, 1.0) * 255.0);
+// 324 packed pairs + 144 rows of 16 floats + 64 padded triples = 12,832 bytes.
+var<workgroup> samples: array<vec2<u32>, APRON * APRON>;
+var<workgroup> rows: HorizontalMoments;
+var<workgroup> partialSums: array<vec3<u32>, LANES>;
+
+fn packRgb(value: vec3<f32>) -> u32 {
+  let bytes = vec3<u32>(round(clamp(value, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
+  return bytes.r | (bytes.g << 8u) | (bytes.b << 16u);
 }
 
-fn gaussianWindowWeight(offset: i32) -> f32 {
-  let absOffset = select(-offset, offset, offset >= 0);
-  if (absOffset == 0) {
-    return 0.266011724862;
-  }
-  if (absOffset == 1) {
-    return 0.213005537711;
-  }
-  if (absOffset == 2) {
-    return 0.109360689510;
-  }
-  if (absOffset == 3) {
-    return 0.0360007721284;
-  }
-  if (absOffset == 4) {
-    return 0.00759875813524;
-  }
-  if (absOffset == 5) {
-    return 0.00102838008448;
-  }
-  return 0.0;
+fn rgbBytes(value: u32) -> vec3<f32> {
+  return vec3<f32>((vec3<u32>(value) >> vec3<u32>(0u, 8u, 16u)) & vec3<u32>(255u));
 }
 
-fn textureRgbBytes(textureValue: vec4<f32>) -> vec3<f32> {
-  return vec3<f32>(
-    rgbaToByteF32(textureValue.r),
-    rgbaToByteF32(textureValue.g),
-    rgbaToByteF32(textureValue.b)
-  );
-}
-
-fn isMaskValueValid(maskValue: vec4<f32>) -> bool {
-  let maskBrightness = max(maskValue.r, max(maskValue.g, maskValue.b));
-  return maskValue.a > 0.0 && maskBrightness > 0.5;
-}
-
-fn isSampleValid(x: u32, y: u32, groundTruthValue: vec4<f32>) -> bool {
-  if (groundTruthValue.a <= 0.0) {
-    return false;
+fn loadPair(position: vec2<i32>) -> vec2<u32> {
+  if (any(position < vec2<i32>(0)) || any(position >= params.size)) {
+    return vec2<u32>(0u);
   }
-  if (params.hasMask == 0u) {
-    return true;
+  let truth = textureLoad(groundTruthTexture, position + params.groundTruthOrigin, 0);
+  if (truth.a <= 0.0) {
+    return vec2<u32>(0u);
   }
-  let maskValue = textureLoad(
-    maskTexture,
-    vec2<i32>(
-      i32(x + params.maskOriginX),
-      i32(y + params.maskOriginY)
-    ),
-    0
-  );
-  return isMaskValueValid(maskValue);
+  if (params.hasMask != 0u) {
+    let mask = textureLoad(maskTexture, position + params.maskOrigin, 0);
+    if (mask.a <= 0.0 || max(mask.r, max(mask.g, mask.b)) <= 0.5) {
+      return vec2<u32>(0u);
+    }
+  }
+  let rendered = textureLoad(renderedTexture, position + params.renderedOrigin, 0);
+  // Mark valid black separately from out-of-bounds, masked and transparent pixels.
+  return vec2<u32>(packRgb(rendered.rgb), packRgb(truth.rgb) | 0x01000000u);
 }
 
-fn computeWindowSsim(x: u32, y: u32) -> f32 {
+fn filterRow(row: u32, renderedBase: vec3<f32>, truthBase: vec3<f32>) {
+  let first = (row / TILE) * APRON + row % TILE;
   var weightSum = 0.0;
   var renderedSum = vec3<f32>(0.0);
-  var groundTruthSum = vec3<f32>(0.0);
-  var renderedSquaredSum = vec3<f32>(0.0);
-  var groundTruthSquaredSum = vec3<f32>(0.0);
-  var productSum = vec3<f32>(0.0);
-  let baseX = i32(x);
-  let baseY = i32(y);
-  let width = i32(params.width);
-  let height = i32(params.height);
+  var truthSum = vec3<f32>(0.0);
+  var renderedSquared = vec3<f32>(0.0);
+  var truthSquared = vec3<f32>(0.0);
+  var product = vec3<f32>(0.0);
+  for (var tap = 0u; tap < 11u; tap++) {
+    let pair = samples[first + tap];
+    let weight = select(0.0, GAUSSIAN[tap], pair.y != 0u);
+    let r = rgbBytes(pair.x) - renderedBase;
+    let t = rgbBytes(pair.y) - truthBase;
+    let rw = r * weight;
+    let tw = t * weight;
+    weightSum += weight;
+    renderedSum += rw;
+    truthSum += tw;
+    renderedSquared += r * rw;
+    truthSquared += t * tw;
+    product += r * tw;
+  }
+  rows.rendered[row] = vec4<f32>(renderedSum, weightSum);
+  rows.groundTruth[row] = vec4<f32>(truthSum, product.r);
+  rows.renderedSquared[row] = vec4<f32>(renderedSquared, product.g);
+  rows.groundTruthSquared[row] = vec4<f32>(truthSquared, product.b);
+}
 
-  var dy: i32 = -5;
-  loop {
-    if (dy > 5) {
-      break;
-    }
-    let sampleY = baseY + dy;
-    if (sampleY >= 0 && sampleY < height) {
-      let yWeight = gaussianWindowWeight(dy);
-      var dx: i32 = -5;
-      loop {
-        if (dx > 5) {
-          break;
-        }
-        let sampleX = baseX + dx;
-        if (sampleX >= 0 && sampleX < width) {
-          let sampleGroundTruth = textureLoad(
-            groundTruthTexture,
-            vec2<i32>(
-              sampleX + i32(params.groundTruthOriginX),
-              sampleY + i32(params.groundTruthOriginY)
-            ),
-            0
-          );
-          if (isSampleValid(u32(sampleX), u32(sampleY), sampleGroundTruth)) {
-            let sampleRendered = textureLoad(
-              renderedTexture,
-              vec2<i32>(
-                sampleX + i32(params.renderedOriginX),
-                sampleY + i32(params.renderedOriginY)
-              ),
-              0
-            );
-            let weight = gaussianWindowWeight(dx) * yWeight;
-            let renderedRgb = textureRgbBytes(sampleRendered);
-            let groundTruthRgb = textureRgbBytes(sampleGroundTruth);
-            weightSum = weightSum + weight;
-            renderedSum = renderedSum + renderedRgb * weight;
-            groundTruthSum = groundTruthSum + groundTruthRgb * weight;
-            renderedSquaredSum = renderedSquaredSum + renderedRgb * renderedRgb * weight;
-            groundTruthSquaredSum = groundTruthSquaredSum + groundTruthRgb * groundTruthRgb * weight;
-            productSum = productSum + renderedRgb * groundTruthRgb * weight;
-          }
-        }
-        dx = dx + 1;
-      }
-    }
-    dy = dy + 1;
+fn windowSsim(first: u32, renderedBase: vec3<f32>, truthBase: vec3<f32>) -> f32 {
+  var r = vec4<f32>(0.0);
+  var t = vec4<f32>(0.0);
+  var rr = vec4<f32>(0.0);
+  var tt = vec4<f32>(0.0);
+  for (var tap = 0u; tap < 11u; tap++) {
+    let row = first + tap * TILE;
+    let weight = GAUSSIAN[tap];
+    r += rows.rendered[row] * weight;
+    t += rows.groundTruth[row] * weight;
+    rr += rows.renderedSquared[row] * weight;
+    tt += rows.groundTruthSquared[row] * weight;
   }
 
-  if (weightSum <= 0.0) {
-    return 0.0;
-  }
-
-  let renderedMean = renderedSum / weightSum;
-  let groundTruthMean = groundTruthSum / weightSum;
-  let renderedVariance = max(vec3<f32>(0.0), renderedSquaredSum / weightSum - renderedMean * renderedMean);
-  let groundTruthVariance = max(vec3<f32>(0.0), groundTruthSquaredSum / weightSum - groundTruthMean * groundTruthMean);
-  let covariance = productSum / weightSum - renderedMean * groundTruthMean;
-  let c1 = 6.5025;
-  let c2 = 58.5225;
-  let numerator = (2.0 * renderedMean * groundTruthMean + vec3<f32>(c1)) * (2.0 * covariance + vec3<f32>(c2));
-  let denominator = (renderedMean * renderedMean + groundTruthMean * groundTruthMean + vec3<f32>(c1))
-    * (renderedVariance + groundTruthVariance + vec3<f32>(c2));
-  let channelSsim = numerator / denominator;
-  return clamp((channelSsim.x + channelSsim.y + channelSsim.z) / 3.0, -1.0, 1.0);
+  // Normalize only after both axes. A valid center always contributes positive weight.
+  let invWeight = 1.0 / r.w;
+  let dr = r.xyz * invWeight;
+  let dt = t.xyz * invWeight;
+  let renderedVariance = max(vec3<f32>(0.0), rr.xyz * invWeight - dr * dr);
+  let truthVariance = max(vec3<f32>(0.0), tt.xyz * invWeight - dt * dt);
+  let covariance = vec3<f32>(t.w, rr.w, tt.w) * invWeight - dr * dt;
+  let renderedMean = dr + renderedBase;
+  let truthMean = dt + truthBase;
+  let c1 = vec3<f32>(6.5025);
+  let c2 = vec3<f32>(58.5225);
+  let numerator = (2.0 * renderedMean * truthMean + c1) * (2.0 * covariance + c2);
+  let denominator = (renderedMean * renderedMean + truthMean * truthMean + c1)
+    * (renderedVariance + truthVariance + c2);
+  let ssim = numerator / denominator;
+  return clamp((ssim.x + ssim.y + ssim.z) / 3.0, -1.0, 1.0);
 }
 
-fn addU64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
-  let lo = a.x + b.x;
-  let carry = select(0u, 1u, lo < a.x);
-  return vec2<u32>(lo, a.y + b.y + carry);
-}
-
-fn emptyPartial() -> MetricPartial {
-  return MetricPartial(
-    vec2<u32>(0u, 0u),
-    vec2<u32>(0u, 0u),
-    vec2<u32>(0u, 0u),
-    vec2<u32>(0u, 0u)
-  );
-}
-
-fn addPartial(a: MetricPartial, b: MetricPartial) -> MetricPartial {
-  return MetricPartial(
-    addU64(a.sumSquaredError, b.sumSquaredError),
-    addU64(a.validPixelCount, b.validPixelCount),
-    addU64(a.ssimScaledSum, b.ssimScaledSum),
-    addU64(a.ssimWindowCount, b.ssimWindowCount)
-  );
-}
-
-@compute @workgroup_size(${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE})
+@compute @workgroup_size(TILE, TILE)
 fn main(
-  @builtin(local_invocation_id) localId: vec3<u32>,
-  @builtin(workgroup_id) workgroupId: vec3<u32>
+  @builtin(local_invocation_index) lane: u32,
+  @builtin(workgroup_id) groupId: vec3<u32>
 ) {
-  let workgroupIndex = workgroupId.y * params.dispatchX + workgroupId.x;
-  let pixelIndex = workgroupIndex * ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE}u + localId.x;
-  let localIndex = localId.x;
-  let pixelCount = params.width * params.height;
-  var partial = emptyPartial();
-
-  if (pixelIndex < pixelCount) {
-    let x = pixelIndex % params.width;
-    let y = pixelIndex / params.width;
-    let rendered = textureLoad(
-      renderedTexture,
-      vec2<i32>(i32(x + params.renderedOriginX), i32(y + params.renderedOriginY)),
-      0
-    );
-    let groundTruth = textureLoad(
-      groundTruthTexture,
-      vec2<i32>(i32(x + params.groundTruthOriginX), i32(y + params.groundTruthOriginY)),
-      0
-    );
-
-    if (isSampleValid(x, y, groundTruth)) {
-      let renderedR = rgbaToByte(rendered.r);
-      let renderedG = rgbaToByte(rendered.g);
-      let renderedB = rgbaToByte(rendered.b);
-      let groundTruthR = rgbaToByte(groundTruth.r);
-      let groundTruthG = rgbaToByte(groundTruth.g);
-      let groundTruthB = rgbaToByte(groundTruth.b);
-      let dr = renderedR - groundTruthR;
-      let dg = renderedG - groundTruthG;
-      let db = renderedB - groundTruthB;
-      let windowSsim = computeWindowSsim(x, y);
-      let shiftedScaledSsim = u32(round((windowSsim + 1.0) * ${SSIM_SHIFTED_SCALE}.0));
-      partial = MetricPartial(
-        vec2<u32>(u32(dr * dr + dg * dg + db * db), 0u),
-        vec2<u32>(1u, 0u),
-        vec2<u32>(shiftedScaledSsim, 0u),
-        vec2<u32>(1u, 0u)
-      );
-    }
+  let groupIndex = groupId.y * params.dispatchX + groupId.x;
+  if (groupIndex >= params.workgroupCount) {
+    return;
   }
-
-  partialSums[localIndex] = partial;
+  var tile = groupId.xy;
+  if (params.dispatchX != params.tileColumns) {
+    tile = vec2<u32>(groupIndex % params.tileColumns, groupIndex / params.tileColumns);
+  }
+  let origin = tile * TILE;
+  for (var i = lane; i < APRON * APRON; i += LANES) {
+    let offset = vec2<u32>(i % APRON, i / APRON);
+    samples[i] = loadPair(vec2<i32>(origin + offset) - vec2<i32>(i32(RADIUS)));
+  }
   workgroupBarrier();
 
-  var stride = ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE / 2}u;
-  loop {
-    if (localIndex < stride) {
-      partialSums[localIndex] = addPartial(partialSums[localIndex], partialSums[localIndex + stride]);
-    }
-    workgroupBarrier();
+  // Use one shift per column across both axes to avoid cancellation in bright, flat windows.
+  let column = lane % TILE + RADIUS;
+  let baseY = min(TILE / 2u, u32(params.size.y) - origin.y - 1u);
+  let anchor = samples[(baseY + RADIUS) * APRON + column];
+  let base = select(vec2<u32>(0x00808080u), anchor, anchor.y != 0u);
+  let renderedBase = rgbBytes(base.x);
+  let truthBase = rgbBytes(base.y);
+  for (var row = lane; row < ROWS; row += LANES) {
+    filterRow(row, renderedBase, truthBase);
+  }
+  workgroupBarrier();
 
-    if (stride == 1u) {
-      break;
-    }
-    stride = stride / 2u;
+  let center = samples[(lane / TILE + RADIUS) * APRON + column];
+  var partial = vec3<u32>(0u);
+  if (center.y != 0u) {
+    let diff = rgbBytes(center.x) - rgbBytes(center.y);
+    let ssim = windowSsim(lane, renderedBase, truthBase);
+    let shifted = u32(round((ssim + 1.0) * ${SSIM_SHIFTED_SCALE}.0));
+    partial = vec3<u32>(u32(dot(diff, diff)), 1u, shifted);
   }
 
-  if (localIndex == 0u && workgroupIndex < params.workgroupCount) {
-    partials[workgroupIndex] = partialSums[0];
+  // 64 RGB errors and 64 shifted scores each fit in u32; widen at the tile boundary.
+  partialSums[lane] = partial;
+  for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {
+    workgroupBarrier();
+    if (lane < stride) {
+      partialSums[lane] += partialSums[lane + stride];
+    }
+  }
+  if (lane == 0u) {
+    let sums = partialSums[0];
+    let count = vec2<u32>(sums.y, 0u);
+    partials[groupIndex] = MetricPartial(vec2<u32>(sums.x, 0u), count, vec2<u32>(sums.z, 0u), count);
   }
 }
 `;
@@ -729,22 +649,10 @@ fn main(
 
 function createTextureReduceShader(): string {
   return `
-struct ReduceParams {
-  inputCount: u32,
-  dispatchX: u32,
-  outputCount: u32,
-}
-
-struct MetricPartial {
-  sumSquaredError: vec2<u32>,
-  validPixelCount: vec2<u32>,
-  ssimScaledSum: vec2<u32>,
-  ssimWindowCount: vec2<u32>,
-}
+${METRIC_PARTIAL_WGSL}
 
 @group(0) @binding(0) var<storage, read> inputPartials: array<MetricPartial>;
 @group(0) @binding(1) var<storage, read_write> outputPartials: array<MetricPartial>;
-@group(0) @binding(2) var<uniform> params: ReduceParams;
 
 var<workgroup> partialSums: array<MetricPartial, ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE}>;
 
@@ -752,15 +660,6 @@ fn addU64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
   let lo = a.x + b.x;
   let carry = select(0u, 1u, lo < a.x);
   return vec2<u32>(lo, a.y + b.y + carry);
-}
-
-fn emptyPartial() -> MetricPartial {
-  return MetricPartial(
-    vec2<u32>(0u, 0u),
-    vec2<u32>(0u, 0u),
-    vec2<u32>(0u, 0u),
-    vec2<u32>(0u, 0u)
-  );
 }
 
 fn addPartial(a: MetricPartial, b: MetricPartial) -> MetricPartial {
@@ -774,36 +673,26 @@ fn addPartial(a: MetricPartial, b: MetricPartial) -> MetricPartial {
 
 @compute @workgroup_size(${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE})
 fn main(
-  @builtin(local_invocation_id) localId: vec3<u32>,
-  @builtin(workgroup_id) workgroupId: vec3<u32>
+  @builtin(local_invocation_index) lane: u32,
+  @builtin(workgroup_id) groupId: vec3<u32>,
+  @builtin(num_workgroups) grid: vec3<u32>
 ) {
-  let workgroupIndex = workgroupId.y * params.dispatchX + workgroupId.x;
-  let index = workgroupIndex * ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE}u + localId.x;
-  let localIndex = localId.x;
-  var partial = emptyPartial();
-
-  if (index < params.inputCount) {
+  let groupIndex = groupId.y * grid.x + groupId.x;
+  let index = groupIndex * ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE}u + lane;
+  var partial: MetricPartial;
+  if (index < arrayLength(&inputPartials)) {
     partial = inputPartials[index];
   }
 
-  partialSums[localIndex] = partial;
-  workgroupBarrier();
-
-  var stride = ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE / 2}u;
-  loop {
-    if (localIndex < stride) {
-      partialSums[localIndex] = addPartial(partialSums[localIndex], partialSums[localIndex + stride]);
-    }
+  partialSums[lane] = partial;
+  for (var stride = ${WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE / 2}u; stride > 0u; stride /= 2u) {
     workgroupBarrier();
-
-    if (stride == 1u) {
-      break;
+    if (lane < stride) {
+      partialSums[lane] = addPartial(partialSums[lane], partialSums[lane + stride]);
     }
-    stride = stride / 2u;
   }
-
-  if (localIndex == 0u && workgroupIndex < params.outputCount) {
-    outputPartials[workgroupIndex] = partialSums[0];
+  if (lane == 0u && groupIndex < arrayLength(&outputPartials)) {
+    outputPartials[groupIndex] = partialSums[0];
   }
 }
 `;
@@ -831,9 +720,17 @@ function requirePositiveInteger(value: number, name: string): number {
   return value;
 }
 
-function requireNonNegativeInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new Error(`Invalid WebGPU PSNR texture ${name}: expected a non-negative integer`);
+function validateTextureRegion(
+  texture: GPUTexture | undefined,
+  origin: WebGpuPsnrTextureOrigin,
+  width: number,
+  height: number,
+  name: string
+): void {
+  if (!Number.isInteger(origin.x) || origin.x < 0 || (texture && origin.x + width > texture.width)) {
+    throw new Error(`Invalid WebGPU PSNR texture ${name}.x: expected an in-bounds integer offset`);
   }
-  return value;
+  if (!Number.isInteger(origin.y) || origin.y < 0 || (texture && origin.y + height > texture.height)) {
+    throw new Error(`Invalid WebGPU PSNR texture ${name}.y: expected an in-bounds integer offset`);
+  }
 }

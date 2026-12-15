@@ -1,7 +1,9 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { loadPLYFromBuffer, SH_C0 } from 'gs-toolbox';
-import { describe, expect, it, vi } from 'vitest';
-import { classifyPagedSplat, PagedSplatSource, shouldPageSplat } from './pagedSplat';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { classifyPlyFile } from '../parsers/plyPointCloud';
+import { gaussianPlyLayout } from './gaussianPlyBatch';
+import { classifyPagedSplat, classifyTrainedPly, PagedSplatSource, shouldPageSplat } from './pagedSplat';
 import { openPlySplat } from './pagedSplatPly';
 import { readGaussianPlyHeader } from './readGaussianPlyHeader';
 
@@ -46,6 +48,121 @@ function virtualPly(header: string, bodyBytes: number) {
   } as unknown as File;
   return { file, reads };
 }
+
+describe('resident desktop Gaussian PLY', () => {
+  const limits = { maxBufferSize: 512 * 1024 * 1024, maxStorageBufferBindingSize: 512 * 1024 * 1024 };
+  function desktop(adapter: unknown = { limits }, hints = {}) {
+    const requestAdapter = vi.fn().mockResolvedValue(adapter);
+    vi.stubGlobal('navigator', { platform: 'Win32', deviceMemory: 8, hardwareConcurrency: 16, gpu: { requestAdapter }, ...hints });
+    return requestAdapter;
+  }
+  function sh2(count: number) {
+    const layout = gaussianPlyLayout(2);
+    return virtualPly(new TextDecoder().decode(layout.header(count)), count * layout.stride);
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each([1_707_211, 1_850_000])('admits all %i SH2 rows at the exact storage binding limit', async count => {
+    const request = desktop({ limits: { ...limits, maxStorageBufferBindingSize: count * 96 } });
+    const { file, reads } = sh2(count);
+    expect(shouldPageSplat(file)).toBe(true);
+    expect(await classifyPlyFile(file)).toBe('gaussian-splat');
+    expect(await classifyPagedSplat(file)).toBe(false);
+    expect(shouldPageSplat(file)).toBe(false);
+    expect(await classifyPagedSplat(file)).toBe(false);
+    expect(reads).toHaveLength(1);
+    expect(reads[0][1]).toBeLessThanOrEqual(65536);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('classifies trained SH2 without reading the export or probing a new adapter (fallback=%s)', async fallback => {
+    const request = desktop();
+    const count = 1_850_000;
+    const { file, reads } = sh2(count);
+    const trainingAdapter = { limits: { ...limits, maxStorageBufferBindingSize: count * 96 }, isFallbackAdapter: fallback };
+    expect(classifyTrainedPly(file, count, 2, trainingAdapter)).toBe(fallback);
+    expect(shouldPageSplat(file)).toBe(fallback);
+    expect(await classifyPagedSplat(file)).toBe(fallback);
+    expect(reads).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('uses the actual SH0 vertex count, not the size of extra PLY properties, for the packed binding', async () => {
+    const count = 2_200_000;
+    const header = standardHeader(count).replace('end_header', 'property float nx\nproperty float ny\nproperty float nz\nend_header');
+    for (const margin of [-4, 0]) {
+      desktop({ limits: { ...limits, maxStorageBufferBindingSize: count * 64 + margin } });
+      expect(await classifyPagedSplat(virtualPly(header, count * 68).file)).toBe(margin < 0);
+    }
+  });
+
+  it.each([
+    ['insufficient SH binding', { limits: { ...limits, maxStorageBufferBindingSize: 1_707_211 * 96 - 4 } }],
+    ['insufficient buffer size', { limits: { ...limits, maxBufferSize: 1_707_211 * 96 - 4 } }],
+    ['unknown binding size', { limits: { maxBufferSize: limits.maxBufferSize } }],
+    ['fallback adapter', { limits, isFallbackAdapter: true }],
+    ['fallback adapter info', { limits, info: { isFallbackAdapter: true } }],
+    ['software adapter', { limits, info: { architecture: 'SwiftShader' } }],
+    ['no adapter', null],
+  ] as const)('keeps the original available for paging with %s', async (_, adapter) => {
+    desktop(adapter);
+    const { file } = sh2(1_707_211);
+    expect(await classifyPagedSplat(file)).toBe(true);
+    expect(shouldPageSplat(file)).toBe(true);
+  });
+
+  it.each([{ userAgent: 'Android Mobile' }, { deviceMemory: 4 }])('keeps mobile and constrained hardware paged (%o)', async hints => {
+    const request = desktop({ limits }, hints);
+    expect(await classifyPagedSplat(sh2(1_707_211).file)).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('bounds host memory even when the adapter supports very large buffers', async () => {
+    const request = desktop();
+    // The original is smaller than the trained SH2 model but the additional
+    // packed Gaussian array pushes peak host memory over the ceiling.
+    const count = 4_800_000;
+    expect(await classifyPagedSplat(virtualPly(standardHeader(count), count * 56).file)).toBe(true);
+    const huge = virtualPly(standardHeader(80_000_000), 80_000_000 * 56);
+    expect(await classifyPagedSplat(huge.file)).toBe(true);
+    expect(huge.reads).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('does not promote packed, unsupported or misaligned layouts on a large adapter', async () => {
+    const request = desktop();
+    const count = 1_300_000;
+    const header = standardHeader(count);
+    for (const text of [
+      header.replace('little_endian', 'big_endian'),
+      header.replace('rot_1', 'other'),
+      header.replace('element vertex', 'comment é\nelement vertex'),
+      header.replace('element vertex', `comment ${'a'.repeat(8192)}\nelement vertex`),
+    ]) {
+      expect(await classifyPagedSplat(virtualPly(text, count * 56).file)).toBe(true);
+    }
+    const packed = virtualPly(packedHeader(count, 'none'), Math.ceil(count / 256) * 48 + count * 16);
+    expect(await classifyPagedSplat(packed.file)).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending adapter probe without poisoning the next selection of the same file', async () => {
+    const started = Promise.withResolvers<void>(), adapter = Promise.withResolvers<null>();
+    const request = desktop();
+    request.mockImplementationOnce(() => { started.resolve(); return adapter.promise; });
+    const cancel = new AbortController();
+    const { file } = sh2(1_707_211);
+    const first = classifyPagedSplat(file, cancel.signal);
+    await started.promise;
+    cancel.abort();
+    try {
+      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      expect(shouldPageSplat(file)).toBe(true);
+      expect(await classifyPagedSplat(file)).toBe(false);
+      expect(shouldPageSplat(file)).toBe(false);
+    } finally { adapter.resolve(null); }
+  });
+});
 
 describe('bounded Gaussian PLY input', () => {
   it('streams whole records from a >4 GiB file and stops at an aborted window', async () => {

@@ -1,86 +1,7 @@
-import { test, expect } from './fixtures/test-fixtures';
-
-interface BrowserGpuTexture {
-  createView(): unknown;
-  destroy(): void;
-}
-
-interface BrowserGpuBuffer {
-  mapAsync(mode: number): Promise<void>;
-  getMappedRange(): ArrayBuffer;
-  unmap(): void;
-  destroy(): void;
-}
-
-interface BrowserGpuComputePipeline {
-  getBindGroupLayout(index: number): unknown;
-}
-
-interface BrowserGpuComputePassEncoder {
-  setPipeline(pipeline: BrowserGpuComputePipeline): void;
-  setBindGroup(index: number, bindGroup: unknown): void;
-  dispatchWorkgroups(count: number): void;
-  end(): void;
-}
-
-interface BrowserGpuCommandEncoder {
-  beginComputePass(): BrowserGpuComputePassEncoder;
-  copyBufferToBuffer(
-    source: BrowserGpuBuffer,
-    sourceOffset: number,
-    destination: BrowserGpuBuffer,
-    destinationOffset: number,
-    size: number
-  ): void;
-  finish(): unknown;
-}
-
-interface BrowserGpuQueue {
-  writeBuffer(buffer: BrowserGpuBuffer, offset: number, data: BufferSource): void;
-  writeTexture(
-    destination: { texture: BrowserGpuTexture },
-    data: Uint8Array,
-    dataLayout: { bytesPerRow: number; rowsPerImage: number },
-    size: { width: number; height: number }
-  ): void;
-  submit(commandBuffers: unknown[]): void;
-  onSubmittedWorkDone(): Promise<void>;
-}
-
-interface BrowserGpuDevice {
-  createBuffer(descriptor: { size: number; usage: number }): BrowserGpuBuffer;
-  createShaderModule(descriptor: { code: string }): unknown;
-  createComputePipeline(descriptor: unknown): BrowserGpuComputePipeline;
-  createBindGroup(descriptor: unknown): unknown;
-  createCommandEncoder(): BrowserGpuCommandEncoder;
-  createTexture(descriptor: {
-    label?: string;
-    size: { width: number; height: number };
-    format: string;
-    usage: number;
-  }): BrowserGpuTexture;
-  queue: BrowserGpuQueue;
-  pushErrorScope(filter: 'validation'): void;
-  popErrorScope(): Promise<{ message: string } | null>;
-  destroy(): void;
-}
-
-interface BrowserGpuAdapter {
-  info?: {
-    vendor: string;
-    architecture: string;
-    description: string;
-    isFallbackAdapter?: boolean;
-  };
-  isFallbackAdapter?: boolean;
-  requestDevice(): Promise<BrowserGpuDevice>;
-}
-
-interface BrowserNavigatorWithWebGpu extends Omit<Navigator, 'gpu'> {
-  gpu?: {
-    requestAdapter(options?: { powerPreference?: 'high-performance' | 'low-power' }): Promise<BrowserGpuAdapter | null>;
-  };
-}
+import type { JSHandle } from '@playwright/test';
+import type * as Projection from '../vendor/gs-toolbox/dist/projection/gpu/preprocess.js';
+import type * as Stereo from '../vendor/gs-toolbox/dist/output/gpu/side-by-side.js';
+import { test as base, expect } from './fixtures/test-fixtures';
 
 interface BrowserPsnrMetric {
   sumSquaredError: number;
@@ -116,9 +37,8 @@ interface BrowserTextureCentroid {
 }
 
 interface WebGpuRenderBrowserResult {
-  status: 'ok' | 'unavailable' | 'error';
+  status: 'ok' | 'error';
   reason?: string;
-  adapter?: string;
   readyState?: string;
   selfMetric?: BrowserPsnrMetric;
   blackMetric?: BrowserPsnrMetric;
@@ -157,7 +77,7 @@ interface BrowserGaussianCloud {
 
 interface BrowserGaussianSceneResourceManager {
   acquire(
-    device: BrowserGpuDevice,
+    device: GPUDevice,
     resource: {
       sceneId: string;
       cloud: BrowserGaussianCloud;
@@ -169,7 +89,7 @@ interface BrowserGaussianSceneResourceManager {
 
 interface BrowserRendererModule {
   createSplatRenderSession(options: {
-    device: BrowserGpuDevice;
+    device: GPUDevice;
     scene: unknown;
     format: string;
     width: number;
@@ -178,7 +98,7 @@ interface BrowserRendererModule {
     debugValidation?: boolean;
   }): {
     setCamera(frame: unknown): void;
-    renderToTexture(target: BrowserGpuTexture): Promise<void>;
+    renderToTexture(target: GPUTexture): Promise<void>;
     getReadyState(): string;
     dispose(): void;
   };
@@ -206,52 +126,199 @@ interface BrowserCameraModule {
 
 interface BrowserPsnrModule {
   computePsnrFromRgbaTexturesWebGpu(options: {
-    device: BrowserGpuDevice;
-    renderedTexture: BrowserGpuTexture;
-    groundTruthTexture: BrowserGpuTexture;
+    device: GPUDevice;
+    renderedTexture: GPUTexture;
+    groundTruthTexture: GPUTexture;
     width: number;
     height: number;
   }): Promise<BrowserPsnrMetric>;
 }
 
-test.describe('WebGPU splat render validation', () => {
-  test('renders a synthetic Gaussian to an offscreen texture', async ({ page }, testInfo) => {
+interface BrowserGpuSetup {
+  device?: GPUDevice;
+  adapterLabel?: string;
+  reason?: string;
+}
+
+const test = base.extend<{ gpu: JSHandle<GPUDevice> }>({
+  gpu: async ({ page }, use, testInfo) => {
     await page.goto('/e2e-webgpu-harness.html', { waitUntil: 'domcontentloaded' });
-
     const hardware = testInfo.project.name === 'chromium-webgpu-hardware';
-    const result = await page.evaluate<WebGpuRenderBrowserResult, boolean>(async hardware => {
-      const webGpuNavigator = navigator as BrowserNavigatorWithWebGpu;
-      if (!webGpuNavigator.gpu) {
-        return { status: 'unavailable', reason: 'navigator.gpu is unavailable' };
-      }
-
-      let adapterLabel: string;
-      let device: BrowserGpuDevice | null = null;
+    const setup = await page.evaluateHandle<BrowserGpuSetup, boolean>(async hardware => {
+      if (!navigator.gpu) return { reason: 'navigator.gpu is unavailable' };
       try {
-        const adapter = await webGpuNavigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-        if (!adapter) {
-          return { status: 'unavailable', reason: 'WebGPU adapter is unavailable' };
-        }
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        if (!adapter) return { reason: 'WebGPU adapter is unavailable' };
         // Check the adapter that will actually draw, not a separate WebGL or WebGPU probe.
         const info = adapter.info;
-        const fallback = info?.isFallbackAdapter ?? adapter.isFallbackAdapter;
-        adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ');
+        const fallback = info?.isFallbackAdapter ?? ('isFallbackAdapter' in adapter ? adapter.isFallbackAdapter : undefined);
+        const adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ');
         const physical = fallback === false && /^(amd|intel|nvidia|apple|qualcomm)$/i.test(info?.vendor ?? '')
           && !/swiftshader|software|llvmpipe|lavapipe|warp/i.test(adapterLabel);
         if (hardware ? !physical : !/swiftshader/i.test(adapterLabel)) {
           return {
-            status: 'unavailable',
             reason: `Expected ${hardware ? 'physical GPU' : 'SwiftShader'}, got ${adapterLabel || 'unknown adapter'} (fallback: ${fallback})`,
           };
         }
-        device = await adapter.requestDevice();
+        return { device: await adapter.requestDevice(), adapterLabel };
       } catch (error) {
-        return {
-          status: 'unavailable',
-          reason: error instanceof Error ? error.message : String(error),
-        };
+        return { reason: error instanceof Error ? error.message : String(error) };
       }
+    }, hardware);
 
+    const { adapterLabel, reason } = await setup.evaluate(({ adapterLabel, reason }) => ({ adapterLabel, reason }));
+    if (reason !== undefined) {
+      await setup.dispose();
+      test.skip(process.env.COLMAP_WEBVIEW_REQUIRE_WEBGPU !== '1', reason);
+      throw new Error(reason);
+    }
+    testInfo.annotations.push({ type: 'WebGPU adapter', description: adapterLabel });
+    const gpu = await setup.evaluateHandle(({ device }) => device!);
+    await setup.dispose();
+    await gpu.evaluate(device => device.pushErrorScope('validation'));
+    try {
+      await use(gpu);
+    } finally {
+      const validationError = await gpu.evaluate(async device => {
+        const error = await device.popErrorScope();
+        device.destroy();
+        return error?.message;
+      });
+      await gpu.dispose();
+      expect(validationError).toBeUndefined();
+    }
+  },
+});
+
+// Playwright serializes evaluate callbacks without their imports. Load the production
+// modules through Vite in the browser, not in the Playwright process.
+test.describe('WebGPU splat render validation', () => {
+  test('projects only active Gaussians into oversized output buffers', async ({ gpu }) => {
+    const cases = await gpu.evaluate(async device => {
+      const path = '/vendor/gs-toolbox/dist/projection/gpu/preprocess.js';
+      const { PreprocessProjectionModule } = await import(path) as typeof Projection;
+      const projection = new PreprocessProjectionModule(device);
+      const capacity = 512;
+      // Make every slot visible, including stale inputs in the final partial workgroup.
+      const gaussian = [0, 0, -0.5, 1, 0.1, 0.1, 0.1, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+      const gaussians = device.createBuffer({
+        size: capacity * 64, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true,
+      });
+      const data = new Float32Array(gaussians.getMappedRange());
+      for (let i = 0; i < capacity; i++) data.set(gaussian, i * gaussian.length);
+      gaussians.unmap();
+
+      const output = (stride: number) => device.createBuffer({
+        size: capacity * stride, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      });
+      const splatData = output(48), depths = output(4), indices = output(4);
+      const outputs = [splatData, depths, indices];
+      const readback = device.createBuffer({
+        size: splatData.size + depths.size + indices.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      const sentinel = 0xdeadbeef;
+      const padding = new Uint32Array(splatData.size / 4).fill(sentinel);
+      const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+      const results = [];
+      try {
+        for (const count of [1, 256, 257]) {
+          for (const buffer of outputs) device.queue.writeBuffer(buffer, 0, padding.buffer, 0, buffer.size);
+          projection.configure({ count, buffers: { gaussians, splatData, depths, indices } });
+          projection.setUniforms({
+            numGaussians: count, viewMatrix: identity, projMatrix: identity, camPos: [0, 0, 0],
+            viewportWidth: 8, viewportHeight: 8, focalX: 4, focalY: 4, shDegree: 0,
+            nearPlane: 0.25, farPlane: 0.75,
+          });
+          const encoder = device.createCommandEncoder();
+          projection.execute(encoder);
+          let offset = 0;
+          for (const buffer of outputs) {
+            encoder.copyBufferToBuffer(buffer, 0, readback, offset, buffer.size);
+            offset += buffer.size;
+          }
+          device.queue.submit([encoder.finish()]);
+          await readback.mapAsync(GPUMapMode.READ);
+          const mapped = readback.getMappedRange();
+          const splats = new Uint32Array(mapped, 0, capacity * 12);
+          const keys = new Uint32Array(mapped, splatData.size, capacity);
+          const ids = new Uint32Array(mapped, splatData.size + depths.size, capacity);
+          const changed = (word: number) => word !== sentinel;
+          const last = count - 1;
+          results.push({
+            count,
+            lastDepth: new Float32Array(mapped)[last * 12 + 2],
+            lastKey: keys[last],
+            lastIndex: ids[last],
+            firstChangedPaddingWord: {
+              splats: splats.subarray(count * 12).findIndex(changed),
+              depths: keys.subarray(count).findIndex(changed),
+              indices: ids.subarray(count).findIndex(changed),
+            },
+          });
+          readback.unmap();
+        }
+        return results;
+      } finally {
+        projection.destroy();
+        gaussians.destroy();
+        for (const buffer of outputs) buffer.destroy();
+        readback.destroy();
+      }
+    });
+    for (const { count, ...actual } of cases) {
+      expect(actual, `${count} active Gaussians`).toEqual({
+        lastDepth: 0.5, lastKey: 0x80000000, lastIndex: count - 1,
+        firstChangedPaddingWord: { splats: -1, depths: -1, indices: -1 },
+      });
+    }
+  });
+
+  test('draws single-level stereo textures side by side and swaps eyes', async ({ gpu }) => {
+    const pixels = await gpu.evaluate(async device => {
+      const path = '/vendor/gs-toolbox/dist/output/gpu/side-by-side.js';
+      const { SideBySideOutputModule } = await import(path) as typeof Stereo;
+      const stereo = new SideBySideOutputModule(device);
+      const format = 'rgba8unorm';
+      const eye = (rgba: number[]) => {
+        const texture = device.createTexture({
+          size: [1, 1], format, mipLevelCount: 1, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        device.queue.writeTexture({ texture }, new Uint8Array(rgba), {}, [1, 1]);
+        return texture;
+      };
+      const left = eye([255, 0, 0, 255]), right = eye([0, 0, 255, 255]);
+      // The two pixels straddle the eye boundary within one fragment quad.
+      const target = device.createTexture({
+        size: [2, 1], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      const readback = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      try {
+        stereo.configure({ format, buffers: { colorTexture: left, colorTextureRight: right } });
+        const view = target.createView();
+        for (const swapEyes of [false, true]) {
+          const uniforms = { viewportWidth: 2, viewportHeight: 1, swapEyes };
+          stereo.setUniforms(uniforms);
+          const encoder = device.createCommandEncoder();
+          stereo.execute(encoder, view);
+          encoder.copyTextureToBuffer({ texture: target }, { buffer: readback, offset: swapEyes ? 8 : 0 }, [2, 1]);
+          device.queue.submit([encoder.finish()]);
+        }
+        await readback.mapAsync(GPUMapMode.READ);
+        return Array.from(new Uint8Array(readback.getMappedRange()));
+      } finally {
+        readback.destroy();
+        target.destroy();
+        left.destroy();
+        right.destroy();
+        stereo.destroy();
+      }
+    });
+    const red = [255, 0, 0, 255], blue = [0, 0, 255, 255];
+    expect(pixels).toEqual([...red, ...blue, ...blue, ...red]);
+  });
+
+  test('renders a synthetic Gaussian to an offscreen texture', async ({ gpu }) => {
+    const result = await gpu.evaluate<WebGpuRenderBrowserResult>(async device => {
       const rendererModulePath = '/src/splat/webgpu/gaussianRenderer.ts';
       const sceneModulePath = '/src/splat/webgpu/gaussianSceneResourceManager.ts';
       const cameraModulePath = '/src/splat/webgpu/cameraFrames.ts';
@@ -332,7 +399,7 @@ test.describe('WebGPU splat render validation', () => {
       };
 
       const uploadTexture = (
-        texture: BrowserGpuTexture,
+        texture: GPUTexture,
         pixels: Uint8Array
       ) => {
         const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
@@ -343,7 +410,7 @@ test.describe('WebGPU splat render validation', () => {
             y * bytesPerRow
           );
         }
-        device!.queue.writeTexture(
+        device.queue.writeTexture(
           { texture },
           upload,
           { bytesPerRow, rowsPerImage: height },
@@ -351,14 +418,14 @@ test.describe('WebGPU splat render validation', () => {
         );
       };
 
-      const createAndWriteUniformBuffer = (data: Uint32Array): BrowserGpuBuffer => {
-        const buffer = device!.createBuffer({
+      const createAndWriteUniformBuffer = (data: Uint32Array): GPUBuffer => {
+        const buffer = device.createBuffer({
           size: Math.max(16, data.byteLength),
           usage: bufferUsageUniform | bufferUsageCopyDst,
         });
         const upload = new Uint8Array(data.byteLength);
         upload.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-        device!.queue.writeBuffer(buffer, 0, upload);
+        device.queue.writeBuffer(buffer, 0, upload);
         return buffer;
       };
 
@@ -469,7 +536,6 @@ fn main(
 }
 `;
 
-      device.pushErrorScope('validation');
       const centroidComparePipeline = device.createComputePipeline({
         layout: 'auto',
         compute: {
@@ -486,30 +552,30 @@ fn main(
       });
 
       const computeRedCentroidFromTexture = async (
-        texture: BrowserGpuTexture
+        texture: GPUTexture
       ): Promise<BrowserTextureCentroid> => {
         const pixelCount = width * height;
         const compareWorkgroupCount = Math.ceil(pixelCount / centroidWorkgroupSize);
         const partialByteLength = compareWorkgroupCount * 4 * Uint32Array.BYTES_PER_ELEMENT;
-        const partialA = device!.createBuffer({
+        const partialA = device.createBuffer({
           size: partialByteLength,
           usage: bufferUsageStorage | bufferUsageCopySrc,
         });
-        const partialB = device!.createBuffer({
+        const partialB = device.createBuffer({
           size: partialByteLength,
           usage: bufferUsageStorage | bufferUsageCopySrc,
         });
-        const readbackBuffer = device!.createBuffer({
+        const readbackBuffer = device.createBuffer({
           size: 4 * Uint32Array.BYTES_PER_ELEMENT,
           usage: bufferUsageMapRead | bufferUsageCopyDst,
         });
-        const paramsBuffers: BrowserGpuBuffer[] = [];
+        const paramsBuffers: GPUBuffer[] = [];
 
         try {
-          const commandEncoder = device!.createCommandEncoder();
+          const commandEncoder = device.createCommandEncoder();
           const compareParams = createAndWriteUniformBuffer(new Uint32Array([width, height, 0, 0]));
           paramsBuffers.push(compareParams);
-          const compareBindGroup = device!.createBindGroup({
+          const compareBindGroup = device.createBindGroup({
             layout: centroidComparePipeline.getBindGroupLayout(0),
             entries: [
               { binding: 0, resource: texture.createView() },
@@ -531,7 +597,7 @@ fn main(
             const outputCount = Math.ceil(inputCount / centroidWorkgroupSize);
             const reduceParams = createAndWriteUniformBuffer(new Uint32Array([inputCount, 0, 0, 0]));
             paramsBuffers.push(reduceParams);
-            const reduceBindGroup = device!.createBindGroup({
+            const reduceBindGroup = device.createBindGroup({
               layout: centroidReducePipeline.getBindGroupLayout(0),
               entries: [
                 { binding: 0, resource: { buffer: inputBuffer } },
@@ -558,7 +624,7 @@ fn main(
             0,
             4 * Uint32Array.BYTES_PER_ELEMENT
           );
-          device!.queue.submit([commandEncoder.finish()]);
+          device.queue.submit([commandEncoder.finish()]);
           await readbackBuffer.mapAsync(mapModeRead);
           const data = new Uint32Array(readbackBuffer.getMappedRange().slice(0, 16));
           readbackBuffer.unmap();
@@ -582,10 +648,10 @@ fn main(
       const resourceManager = new GaussianSceneResourceManager();
       const activeRenderCases: Array<{
         session: ReturnType<BrowserRendererModule['createSplatRenderSession']>;
-        texture: BrowserGpuTexture;
+        texture: GPUTexture;
       }> = [];
-      const scratchTextures: BrowserGpuTexture[] = [];
-      let blackTexture: BrowserGpuTexture | null = null;
+      const scratchTextures: GPUTexture[] = [];
+      let blackTexture: GPUTexture | null = null;
 
       try {
         blackTexture = device.createTexture({
@@ -596,7 +662,7 @@ fn main(
         });
         uploadTexture(blackTexture, blackPixels);
         const createUploadedTexture = (label: string, pixels: Uint8Array) => {
-          const texture = device!.createTexture({
+          const texture = device.createTexture({
             label,
             size: { width, height },
             format: 'rgba8unorm',
@@ -640,7 +706,7 @@ fn main(
           transform?: BrowserSim3dEuler;
         }) => {
           let session: ReturnType<BrowserRendererModule['createSplatRenderSession']> | null = null;
-          let renderedTexture: BrowserGpuTexture | null = null;
+          let renderedTexture: GPUTexture | null = null;
 
           try {
             const scene = resourceManager.acquire(device, {
@@ -794,12 +860,9 @@ fn main(
           height,
         });
         await device.queue.onSubmittedWorkDone();
-        const validationError = await device.popErrorScope();
-        if (validationError) throw new Error(validationError.message);
 
         return {
           status: 'ok',
-          adapter: adapterLabel,
           readyState: centered.readyState,
           selfMetric,
           blackMetric,
@@ -840,15 +903,10 @@ fn main(
         }
         blackTexture?.destroy();
         resourceManager.dispose();
-        device.destroy();
       }
-    }, hardware);
+    });
 
-    if (process.env.COLMAP_WEBVIEW_REQUIRE_WEBGPU !== '1') {
-      test.skip(result.status === 'unavailable', result.reason ?? 'WebGPU is unavailable');
-    }
     expect(result.status, result.reason).toBe('ok');
-    testInfo.annotations.push({ type: 'WebGPU adapter', description: result.adapter });
     expect(result.readyState).toBe('ready');
     expect(result.selfMetric).toMatchObject({
       psnr: Infinity,

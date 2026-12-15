@@ -26,6 +26,7 @@ const {
   deviceLossListenerRef,
   createWebGpuSplatPsnrSessionMock,
   ensureSplatPsnrWebGpuDeviceMock,
+  getTrainedSceneMock,
   loadGaussianCloudFromFileMock,
   subscribeSplatPsnrWebGpuDeviceLossMock,
   useSplatPsnrEvaluatorStoreFacadeMock,
@@ -35,6 +36,7 @@ const {
   },
   createWebGpuSplatPsnrSessionMock: vi.fn(),
   ensureSplatPsnrWebGpuDeviceMock: vi.fn(),
+  getTrainedSceneMock: vi.fn(),
   loadGaussianCloudFromFileMock: vi.fn(),
   subscribeSplatPsnrWebGpuDeviceLossMock: vi.fn(),
   useSplatPsnrEvaluatorStoreFacadeMock: vi.fn<() => SplatPsnrEvaluatorStoreFacade>(),
@@ -46,6 +48,10 @@ vi.mock('./SplatPsnrEvaluatorStoreFacade', () => ({
 
 vi.mock('../../splat/webgpu/psnrSplatSession', () => ({
   createWebGpuSplatPsnrSession: createWebGpuSplatPsnrSessionMock,
+}));
+
+vi.mock('../../splat/training/resident', () => ({
+  getTrainedScene: getTrainedSceneMock,
 }));
 
 vi.mock('../../splat/gaussianCloudLoader', () => ({
@@ -1329,6 +1335,45 @@ describe('SplatPsnrEvaluator', () => {
 
     expect(actions.setSplatPsnrMetric).not.toHaveBeenCalled();
     expect(actions.finishSplatPsnrCompute).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops late results from a lost training device and can evaluate the fallback PLY', async () => {
+    const file = buildFile('trained.ply', 'ply');
+    const { facade, actions, image } = createFacade({
+      splatFile: file,
+      splatPsnrComputeRequest: { id: 1, scope: 'all' },
+    });
+    useSplatPsnrEvaluatorStoreFacadeMock.mockReturnValue(facade);
+    const { promise: lost, resolve: loseDevice } = Promise.withResolvers<GPUDeviceLostInfo>();
+    const scene = { device: { lost } };
+    getTrainedSceneMock.mockImplementation((candidate) => candidate === file ? scene : undefined);
+    const pending = createDeferredMetric();
+    const resident = { computeImageMetric: vi.fn(() => pending.promise), dispose: vi.fn() };
+    const fallback = {
+      computeImageMetric: vi.fn().mockResolvedValue({ psnr: 35, mse: 8, validPixelCount: 12 }),
+      dispose: vi.fn(),
+    };
+    createWebGpuSplatPsnrSessionMock.mockResolvedValueOnce(resident).mockResolvedValueOnce(fallback);
+    const view = render(<SplatPsnrEvaluator />);
+    await waitFor(() => expect(resident.computeImageMetric).toHaveBeenCalledTimes(1));
+    expect(loadGaussianCloudFromFileMock).not.toHaveBeenCalled();
+    expect(ensureSplatPsnrWebGpuDeviceMock).not.toHaveBeenCalled();
+
+    getTrainedSceneMock.mockReturnValue(undefined);
+    await act(async () => {
+      loseDevice({ reason: 'unknown', message: 'adapter reset' } as GPUDeviceLostInfo);
+      await lost;
+      pending.resolve({ psnr: 17, mse: 120, validPixelCount: 12 });
+      await pending.promise;
+    });
+    expect(resident.dispose).toHaveBeenCalledTimes(1);
+    expect(actions.setSplatPsnrMetric).not.toHaveBeenCalled();
+    expect(actions.setWebGpuMetricState).toHaveBeenCalledWith('failed', expect.stringContaining('adapter reset'));
+
+    facade.data.splatPsnrComputeRequest = { id: 2, scope: 'selected', selectedImageId: image.imageId };
+    view.rerender(<SplatPsnrEvaluator />);
+    await waitFor(() => expect(actions.setSplatPsnrMetric).toHaveBeenCalledWith(expect.objectContaining({ psnr: 35 })));
+    expect(loadGaussianCloudFromFileMock).toHaveBeenCalledWith(file);
   });
 
   it('waits for visible WebGPU resources after device loss and accepts a later request once ready', async () => {

@@ -213,6 +213,20 @@ describe('gaussian cloud loader', () => {
       .toHaveLength(1);
   });
 
+  it('shares pending large views with metrics but only keeps the latest large selection decoded', async () => {
+    // Exercise the file-size policy with small real records instead of allocating two large clouds.
+    const large = () => Object.defineProperty(makeBinaryPlyFile(), 'size', { value: 80 * 1024 * 1024 });
+    const a = large(), b = large(), small = makeBinaryPlyFile();
+    const existing = await loadGaussianCloudFromFile(small);
+    const [view, alternate, metric] = await Promise.all([
+      loadGaussianCloudFromFile(a), loadGaussianCloudFromFile(b), loadGaussianCloudFromFile(a),
+    ]);
+    expect(metric).toBe(view);
+    expect(await loadGaussianCloudFromFile(a)).toBe(view);
+    expect(await loadGaussianCloudFromFile(b)).not.toBe(alternate);
+    expect(await loadGaussianCloudFromFile(small)).toBe(existing);
+  });
+
   it('does not cache injected loader calls', async () => {
     const file = new File(['ply'], 'scene.ply');
     const loadPLYFromBuffer = vi.fn()

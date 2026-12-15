@@ -5,6 +5,16 @@
 import type { IconProps } from './types';
 import { ICON_COLORS } from '../theme/colors';
 
+export function SplatTrainingIcon({ className }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+      <SplatBlob cx={10} cy={8} rx={8.5} ry={4} rotation={-42} color="#60a5fa" />
+      <SplatBlob cx={17} cy={13} rx={8.5} ry={4.2} rotation={62} color="#f472b6" />
+      <SplatBlob cx={9.5} cy={16.5} rx={8.5} ry={4.5} rotation={16} color="#facc15" />
+    </svg>
+  );
+}
+
 // Screenshot icon (camera)
 export function ScreenshotIcon({ className }: IconProps) {
   return (

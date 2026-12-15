@@ -20,7 +20,7 @@ describe('export panel view-model helpers', () => {
     ]);
     expect(EXPORT_FORMAT_DESCRIPTIONS.binary).toContain('COLMAP binary');
     expect(EXPORT_FORMAT_DESCRIPTIONS.text).toContain('Human-readable');
-    expect(EXPORT_FORMAT_DESCRIPTIONS.ply).toContain('Point cloud');
+    expect(EXPORT_FORMAT_DESCRIPTIONS.ply).toMatch(/sparse COLMAP point cloud/i);
     expect(EXPORT_FORMAT_DESCRIPTIONS.zip).toContain('archive');
   });
 

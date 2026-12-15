@@ -9,6 +9,7 @@ import {
   type NotificationState,
   type TransformState,
 } from '../../../store';
+import { getSplatFileTransform } from '../../../store/trainedSplat';
 import type { LoadedFiles, Reconstruction } from '../../../types/colmap';
 import type { ReconstructionSource } from '../../../wasm/reconstructionService';
 
@@ -69,7 +70,10 @@ export function useExportPanelStoreFacade(): ExportPanelStoreFacade {
     },
     transform: {
       getTransform: () => useTransformStore.getState().transform,
-      getSplatTransform: () => useTransformStore.getState().splatTransform,
+      getSplatTransform: () => getSplatFileTransform(
+        useReconstructionStore.getState().loadedFiles?.splatFile,
+        useTransformStore.getState().splatTransform,
+      ),
     },
     deletion: {
       pendingDeletions,

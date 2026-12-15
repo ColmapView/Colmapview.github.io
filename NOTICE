@@ -66,6 +66,16 @@ whose npm tarballs omit license files. Builds reject unreviewed missing notices
 and require supplement review when one of those package versions changes.
 See package.json and package-lock.json for the dependency inventory.
 
+Design reference: PERF-GS
+ColmapView's independent WebGPU trainer does not bundle or require PERF-GS.
+The following copyright, license and notices apply to the upstream project:
+
+Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+BSD 3-Clause License:
+https://github.com/electronicarts/perf-gs/blob/87f287f60c1131a4620b3eed173401c83177d8f6/LICENSE
+Upstream third-party notices:
+https://github.com/electronicarts/perf-gs/blob/87f287f60c1131a4620b3eed173401c83177d8f6/NOTICE.md
+
 ================================================================================
 CONTACT
 ================================================================================

@@ -19,7 +19,7 @@ export const EXPORT_FORMAT_OPTIONS: { value: ExportFormat; label: string }[] = [
 export const EXPORT_FORMAT_DESCRIPTIONS: Record<ExportFormat, string> = {
   binary: 'COLMAP binary format. Compact and fast to load.',
   text: 'COLMAP text format. Human-readable, useful for debugging.',
-  ply: 'Point cloud only. Compatible with MeshLab, CloudCompare.',
+  ply: 'Sparse COLMAP point cloud only. Excludes Gaussian splats.',
   zip: 'Binary files (.bin) in a single archive.',
   'zip-images': 'COLMAP with full-resolution photos or matched video frames. Requires free disk space.',
   'zip-masks': 'COLMAP with photos or matched video frames and available PNG feature masks. Requires free disk space.',

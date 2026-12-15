@@ -5,6 +5,7 @@ import {
   createWebGpuSplatFrameSnapshot,
   createWebGpuSplatViewportSnapshot,
   getActiveWebGpuSplatCanvasHost,
+  registerWebGpuSplatCamera,
   registerWebGpuSplatCanvasHost,
   resizeWebGpuSplatCanvas,
   syncWebGpuSplatFrameSnapshot,
@@ -76,6 +77,34 @@ describe('WebGPU splat canvas runtime', () => {
     expect(snapshot.near).toBe(0.1);
     expect(snapshot.far).toBe(100);
     expect(snapshot.worldMatrix[12]).toBe(originalFirst);
+  });
+
+  it('hands a stationary camera to a late host without using a same-named file’s pose', () => {
+    const oldFile = new File(['a'], 'scene.ply', { lastModified: 1 });
+    const file = new File(['b'], 'scene.ply', { lastModified: 1 });
+    const canvas = document.createElement('canvas');
+    const camera = new THREE.PerspectiveCamera();
+    const stopCamera = registerWebGpuSplatCamera(file, () => {
+      syncWebGpuSplatFrameSnapshot(createWebGpuSplatFrameSnapshot({
+        camera, width: 80, height: 40, dpr: 2,
+      }), file);
+    });
+    const positions: number[] = [];
+    const mount = (file: File) => registerWebGpuSplatCanvasHost({
+      canvas, file, captureFrame: async () => canvas,
+      setFrameSnapshot: frame => positions.push(frame.camera.position[0]),
+    });
+    const stopOld = mount(oldFile);
+    camera.position.x = 7;
+    camera.updateMatrixWorld();
+    const stopNew = mount(file);
+    stopOld();
+    try {
+      expect(positions).toEqual([7]);
+    } finally {
+      stopNew();
+      stopCamera();
+    }
   });
 
   it('routes frame snapshots to the active canvas host', () => {

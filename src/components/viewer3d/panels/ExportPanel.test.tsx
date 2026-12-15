@@ -1,8 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useDeletionStore, useReconstructionStore, useTransformStore } from '../../../store';
-import { buildReconstruction } from '../../../test/builders';
+import { useDeletionStore, useNotificationStore, useReconstructionStore, useTransformStore } from '../../../store';
+import { withTrainedSplat } from '../../../store/trainedSplat';
+import { buildLoadedFiles, buildReconstruction } from '../../../test/builders';
+import { downloadBlob } from '../../../utils/download';
 import { createIdentityEuler } from '../../../utils/sim3dTransforms';
+import { clearActiveSplatFile, getLoadedFilesWithActiveSplatSource } from '../../../utils/splatFileSourcePolicy';
 import { ExportPanel } from './ExportPanel';
 import { runReconstructionExport } from './exportPanelReconstructionExport';
 
@@ -17,6 +20,11 @@ vi.mock('../../../hooks/useFileDropzone', () => ({
 }));
 
 vi.mock('./exportPanelReconstructionExport', () => ({ runReconstructionExport: vi.fn(async () => {}) }));
+
+vi.mock(import('../../../utils/download'), async (importOriginal) => ({
+  ...await importOriginal(),
+  downloadBlob: vi.fn(),
+}));
 
 vi.mock('../../../utils/confirmation', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../utils/confirmation')>(),
@@ -34,12 +42,46 @@ describe('ExportPanel', () => {
     useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
     useTransformStore.setState(useTransformStore.getInitialState(), true);
     useDeletionStore.setState(useDeletionStore.getInitialState(), true);
+    useNotificationStore.setState(useNotificationStore.getInitialState(), true);
     useReconstructionStore.setState({ reconstruction: buildReconstruction() });
   });
 
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it('downloads the current file after training, switching splats and choosing COLMAP only', () => {
+    const original = new File(['source'], 'garden.spz');
+    const trained = new File(['first'], 'garden.ply');
+    const latest = new File(['second'], 'garden-2.ply');
+    const applied = { ...createIdentityEuler(), scale: 2 };
+    const first = withTrainedSplat(buildLoadedFiles({ splatFile: original }), trained, 1, applied);
+    useTransformStore.setState({ splatTransform: applied });
+    useReconstructionStore.setState({ loadedFiles: first });
+    renderPanel();
+
+    const next = withTrainedSplat(first, latest, 2, applied);
+    act(() => useReconstructionStore.setState({ loadedFiles: next }));
+    const download = screen.getByRole('button', { name: 'Download PLY' });
+    expect(download).toHaveAccessibleDescription(/garden-2\.ply/);
+    fireEvent.click(download);
+    expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(latest, latest.name);
+    expect(vi.mocked(downloadBlob).mock.calls[0][0]).toBe(latest);
+    expect(useNotificationStore.getState().notifications).toHaveLength(0);
+
+    const selected = getLoadedFilesWithActiveSplatSource(next, original.name);
+    act(() => useReconstructionStore.setState({ loadedFiles: selected }));
+    expect(screen.queryByRole('button', { name: 'Download PLY' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Download Splat File' }));
+    expect(downloadBlob).toHaveBeenLastCalledWith(original, original.name);
+    expect(useNotificationStore.getState().notifications).toMatchObject([
+      { type: 'warning', message: expect.stringContaining('transforms are not baked') },
+    ]);
+
+    act(() => useReconstructionStore.setState({ loadedFiles: clearActiveSplatFile(selected) }));
+    expect(screen.queryByRole('button', { name: /Download (PLY|Splat File)/ })).toBeNull();
+    expect(runReconstructionExport).not.toHaveBeenCalled();
   });
 
   it('dispatches direct saves separately from the ordinary download click event', async () => {

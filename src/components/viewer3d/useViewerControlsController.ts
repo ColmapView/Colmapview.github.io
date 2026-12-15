@@ -20,7 +20,7 @@ import type {
   TransformPanelProps,
   ViewPanelProps,
 } from './panels';
-import { useViewerControlPanelState } from './useViewerControlPanelState';
+import { useViewerControlPanelState, type ViewerControlPanelState } from './useViewerControlPanelState';
 import { useSyncedHslColor } from './useSyncedHslColor';
 import { useViewerControlCycleActions } from './useViewerControlCycleActions';
 import { useViewerControlHotkeys } from './useViewerControlHotkeys';
@@ -46,6 +46,7 @@ export interface ViewerControlsController {
   transformPanel: TransformPanelProps;
   alignPanel: AlignPanelProps;
   pointCloudPanel: PointCloudPanelProps;
+  trainingPanel: ViewerControlPanelState;
   cameraDisplayPanel: CameraDisplayPanelProps;
   matchesPanel: MatchesPanelProps;
   selectionHighlightPanel: SelectionHighlightPanelProps;
@@ -389,6 +390,7 @@ export function useViewerControlsController(): ViewerControlsController {
       setSelectionAnimationSpeed: selectionActions.setAnimationSpeed,
       onCycleColorMode: cycleColorMode,
     },
+    trainingPanel: panelState,
     cameraDisplayPanel: {
       ...panelState,
       showCameras: camerasNode.visible,

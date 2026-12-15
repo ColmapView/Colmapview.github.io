@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   useCameraStore,
@@ -13,14 +13,14 @@ import { ViewerControlsToolbar } from './ViewerControlsToolbar';
 import { useViewerControlsController } from './useViewerControlsController';
 import { TOOLBAR_GROUP_LABELS } from './viewerControlsLayoutPolicy';
 import { CameraModelId } from '../../types/colmap';
-import { buildCamera, buildImage, buildReconstruction } from '../../test/builders';
+import { buildCamera, buildFile, buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
 
 afterEach(cleanup);
 
 /**
  * Contract: the toolbar's four visual clusters are also announced clusters.
  * The hairline dividers are aria-hidden decoration, so without the group
- * wrappers a screen reader hears one flat run of up to sixteen controls.
+ * wrappers a screen reader hears one flat run of controls.
  */
 function ToolbarHarness() {
   const controller = useViewerControlsController();
@@ -67,6 +67,60 @@ describe('ViewerControlsToolbar cluster semantics', () => {
     for (const divider of toolbar.querySelectorAll('div[aria-hidden="true"]')) {
       expect(divider.parentElement).toBe(toolbar);
     }
+  });
+
+  it('opens training above Save screenshot without starting it, retaining settings across panels and input modes', () => {
+    render(<ToolbarHarness />);
+    const capture = within(screen.getByRole('group', { name: TOOLBAR_GROUP_LABELS.capture }));
+    expect(screen.queryByRole('button', { name: '3DGS training' })).toBeNull();
+    act(() => useReconstructionStore.setState({
+      reconstruction: buildReconstruction({ points3D: [buildPoint3D()] }),
+      loadedFiles: buildLoadedFiles({ imageFiles: [buildFile()] }),
+      sourceType: 'local',
+    }));
+    const training = screen.getByRole('button', { name: '3DGS training' });
+    const screenshot = capture.getByRole('button', { name: 'Save screenshot' });
+    expect(capture.getAllByRole('button').slice(0, 2)).toEqual([training, screenshot]);
+    fireEvent.mouseEnter(training.parentElement!);
+    fireEvent.click(training);
+    const panel = () => screen.getByRole('region', { name: '3DGS training' });
+    expect(training).toHaveAttribute('aria-controls', panel().id);
+    const controls = within(panel());
+    const train = controls.getByRole('button', { name: 'Train' });
+    expect(train).toBeEnabled();
+    expect(controls.getAllByRole('button')).toEqual([train]);
+    fireEvent.change(controls.getByRole('combobox', { name: 'Iterations' }), { target: { value: '1000' } });
+    fireEvent.change(controls.getByRole('combobox', { name: 'Max image size' }), { target: { value: '640' } });
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Settings' }).parentElement!);
+    expect(training).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.keyDown(training, { key: 'ArrowDown' });
+    const iterations = within(panel()).getByRole('combobox', { name: 'Iterations' });
+    expect(iterations).toHaveFocus();
+    expect(iterations).toHaveValue('1000');
+    fireEvent.keyDown(iterations, { key: 'Escape' });
+    expect(training).toHaveFocus();
+    expect(training).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.keyDown(training, { key: 'ArrowDown' });
+    const credit = within(panel()).getByRole('link', { name: 'PERF-GS' });
+    expect(credit).toHaveAttribute('href', 'https://github.com/electronicarts/perf-gs');
+    expect(credit).toHaveAttribute('target', '_blank');
+    act(() => credit.focus());
+    fireEvent.keyDown(credit, { key: 'Tab' });
+    expect(screenshot).toHaveFocus();
+    expect(training).toHaveAttribute('aria-expanded', 'false');
+
+    act(() => useUIStore.setState({ touchMode: true }));
+    fireEvent.click(training);
+    fireEvent.click(training);
+    expect(within(panel()).getByRole('combobox', { name: 'Max image size' })).toHaveValue('640');
+    expect(within(panel()).getByRole('button', { name: 'Train' })).toBeEnabled();
+    expect(within(panel()).queryByRole('alert')).toBeNull();
+    expect(useCameraStore.getState().flyToImageId).toBeNull();
+
+    act(() => useReconstructionStore.setState({ loading: true }));
+    expect(within(panel()).getByRole('button', { name: 'Train' })).toBeDisabled();
   });
 
   it('groups publishing and social destinations under Share', () => {

@@ -22,6 +22,7 @@ import type { Reconstruction } from '../../types/colmap';
 import type { ReconstructionSource } from '../../wasm/reconstructionService';
 import { shouldHideSceneAutoHideElement } from './scene3dViewModel';
 import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/reconstructionStore';
+import { useSplatFileTransform } from './useTrainingStoreFacade';
 
 interface SceneContentDataFacade {
   reconstruction: Reconstruction | null;
@@ -101,7 +102,7 @@ export function useSceneContentStoreFacade(): SceneContentStoreFacade {
   const viewDirection = useUIStore((s) => s.viewDirection);
   const viewTrigger = useUIStore((s) => s.viewTrigger);
   const transform = useTransformStore((s) => s.transform);
-  const splatTransform = useTransformStore((s) => s.splatTransform);
+  const splatTransform = useSplatFileTransform(splatFile);
   const requestedSplatBackend = useSplatBackendStore((s) => s.requestedBackend);
   const splatBackendAvailability = useSplatBackendStore((s) => s.availability);
   const splatBackendResolution = useSplatBackendStore((s) => s.resolution);

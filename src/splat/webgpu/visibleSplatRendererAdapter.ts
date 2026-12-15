@@ -1,16 +1,15 @@
 import type { GaussianCloud } from '../gaussianCloud';
 import {
   GaussianSceneResourceManager,
+  type GpuGaussianSceneRef,
 } from './gaussianSceneResourceManager';
 import type { WebGpuGaussianSceneUploadAsyncOptions } from './gaussianSceneResources';
+import type { SplatCameraFrame, SplatRenderSession, SplatRenderSessionOptions } from './gaussianRenderer';
+import { createSplatCanvasSession, sameSplatCameraFrame, type SplatCanvasSession } from './splatCanvasSession';
 import {
-  createSplatRenderSession,
-  type SplatCameraFrame,
-  type SplatRenderSession,
-  type SplatRenderSessionOptions,
-} from './gaussianRenderer';
-import {
+  attachWebGpuSplatCanvas,
   initializeWebGpuSplatDevice,
+  type WebGpuSplatCanvasHandle,
   type WebGpuSplatDeviceHandle,
   type WebGpuSplatDeviceOptions,
 } from './webGpuSplatDevice';
@@ -115,6 +114,7 @@ async function createLoadedVisibleWebGpuSplatRendererAdapterForCloud(
   try {
     deps.signal?.throwIfAborted();
     await adapter.loadCloud(cloud, cloudOptions);
+    deps.signal?.throwIfAborted();
   } catch (error) {
     adapter.dispose();
     throw error;
@@ -139,37 +139,51 @@ export async function createVisibleWebGpuSplatRendererAdapter(
     },
   });
 
-  adapter = new DefaultVisibleWebGpuSplatRendererAdapter({
-    canvas,
-    deviceHandle,
-    createSceneResourceManager: deps.createSceneResourceManager,
-    createRenderSession: deps.createRenderSession,
-    onFirstFrame: deps.onFirstFrame,
-    onError: deps.onError,
-  });
-  return adapter;
+  try {
+    deps.signal?.throwIfAborted();
+    adapter = new DefaultVisibleWebGpuSplatRendererAdapter({ ...deps, canvas, deviceHandle });
+    return adapter;
+  } catch (error) {
+    deviceHandle.dispose();
+    throw error;
+  }
 }
 
-interface DefaultVisibleWebGpuSplatRendererAdapterOptions {
+/** The trainer retains the scene and device; this view owns only its session and canvas. */
+export function createResidentVisibleWebGpuSplatRendererAdapter(
+  canvas: HTMLCanvasElement,
+  scene: GpuGaussianSceneRef,
+  deps: Pick<VisibleWebGpuSplatRendererAdapterDeps, 'createRenderSession' | 'onFirstFrame' | 'onError'> = {}
+): VisibleWebGpuSplatRendererAdapter {
+  const deviceHandle = attachWebGpuSplatCanvas(canvas, scene.device, {
+    alphaMode: 'opaque',
+    onDeviceLost: info => adapter.handleDeviceLost(info),
+  });
+  const adapter = new DefaultVisibleWebGpuSplatRendererAdapter({ ...deps, canvas, deviceHandle });
+  try {
+    adapter.attachScene(scene, scene.sceneId);
+    return adapter;
+  } catch (error) {
+    adapter.dispose();
+    throw error;
+  }
+}
+
+interface DefaultVisibleWebGpuSplatRendererAdapterOptions extends Pick<VisibleWebGpuSplatRendererAdapterDeps,
+  'signal' | 'createSceneResourceManager' | 'createRenderSession' | 'onFirstFrame' | 'onError'> {
   canvas: HTMLCanvasElement;
-  deviceHandle: WebGpuSplatDeviceHandle;
-  createSceneResourceManager?: () => GaussianSceneResourceManager;
-  createRenderSession?: (options: SplatRenderSessionOptions) => SplatRenderSession;
-  onFirstFrame?: () => void;
-  onError?: (reason: string) => void;
+  deviceHandle: WebGpuSplatCanvasHandle;
 }
 
 class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRendererAdapter {
   private readonly canvas: HTMLCanvasElement;
-  private readonly deviceHandle: WebGpuSplatDeviceHandle;
-  private readonly sceneResourceManager: GaussianSceneResourceManager;
-  private readonly createRenderSession: (options: SplatRenderSessionOptions) => SplatRenderSession;
+  private readonly deviceHandle: WebGpuSplatCanvasHandle;
+  private sceneResourceManager?: GaussianSceneResourceManager;
+  private readonly canvasSession: SplatCanvasSession;
+  private readonly signal?: AbortSignal;
   private readonly onFirstFrame?: () => void;
   private readonly onError?: (reason: string) => void;
-  // undefined before a load or after disposal, null for an empty frustum.
-  private session: SplatRenderSession | null | undefined;
   private emptyFramePending = false;
-  private unsubscribeFirstFrame: (() => void) | null = null;
   private frame: SplatCameraFrame | null = null;
   private inFlightRenders = 0;
   private inFlightViewport: SplatViewportSize | null = null;
@@ -178,11 +192,11 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   private pendingCaptures: FrameCapture[] = [];
   private unregisterSharedRuntime: (() => void) | null = null;
   private disposed = false;
-  private failed = false;
 
   constructor({
     canvas,
     deviceHandle,
+    signal,
     createSceneResourceManager,
     createRenderSession,
     onFirstFrame,
@@ -190,56 +204,54 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }: DefaultVisibleWebGpuSplatRendererAdapterOptions) {
     this.canvas = canvas;
     this.deviceHandle = deviceHandle;
-    this.sceneResourceManager = createSceneResourceManager?.() ?? new GaussianSceneResourceManager();
-    this.createRenderSession = createRenderSession ?? createSplatRenderSession;
+    this.sceneResourceManager = createSceneResourceManager?.();
+    this.canvasSession = createSplatCanvasSession(canvas, deviceHandle, {
+      createRenderSession,
+      onFirstFrame,
+      backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
+      outputAlgorithm: VISIBLE_SPLAT_OUTPUT_ALGORITHM,
+      sortAlgorithm: VISIBLE_SPLAT_SORT_ALGORITHM,
+    });
+    this.signal = signal;
     this.onFirstFrame = onFirstFrame;
     this.onError = onError;
+    signal?.addEventListener('abort', this.dispose, { once: true });
   }
 
   async loadCloud(cloud: GaussianCloud | null, options: VisibleWebGpuSplatCloudOptions): Promise<void> {
     this.assertUsable();
-    if (!cloud) {
-      this.disposeRendererResources();
-      this.session = null;
-      this.emptyFramePending = true;
-      if (this.frame) this.render();
+    const scene = cloud && await this.acquireScene(cloud, options);
+    if (this.disposed) {
+      scene?.release();
       return;
     }
+    this.attachScene(scene, options.sceneId);
+  }
 
-    const scene = await this.acquireScene(cloud, options);
-    if (this.disposed || this.failed) {
-      scene.release();
-      return;
-    }
+  attachScene(scene: GpuGaussianSceneRef | null, sceneId: string): void {
+    this.detachView();
+    this.emptyFramePending = !scene;
+    if (scene) this.canvasSession.setScene(scene, this.frame);
+    else this.canvasSession.setEmpty();
 
-    this.assertUsable();
-    try {
-      const session = this.createRenderSession({
+    // Only uploaded clouds use the metadata-keyed cache. Training views and
+    // metrics borrow their scene by exact File identity.
+    if (scene && this.sceneResourceManager) {
+      this.unregisterSharedRuntime = registerVisibleWebGpuSplatSharedRuntime({
+        sceneId,
         device: this.deviceHandle.device,
-        scene,
-        format: this.deviceHandle.format,
-        canvasContext: this.deviceHandle.context,
-        width: this.frame?.viewport.pixelWidth ?? getCanvasPixelWidth(this.canvas),
-        height: this.frame?.viewport.pixelHeight ?? getCanvasPixelHeight(this.canvas),
-        backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
-        outputAlgorithm: VISIBLE_SPLAT_OUTPUT_ALGORITHM,
-        sortAlgorithm: VISIBLE_SPLAT_SORT_ALGORITHM,
+        sceneResourceManager: this.sceneResourceManager,
       });
-
-      this.replaceSession(session, options.sceneId);
-      if (this.frame) {
-        this.render();
-      }
-    } catch (error) {
-      scene.release();
-      throw error;
     }
+    // A new page or a handoff must draw even if the camera hasn't moved.
+    if (this.frame) this.render();
   }
 
   private acquireScene(
     cloud: GaussianCloud,
     options: VisibleWebGpuSplatCloudOptions
   ): Promise<ReturnType<GaussianSceneResourceManager['acquire']>> | ReturnType<GaussianSceneResourceManager['acquire']> {
+    this.sceneResourceManager ??= new GaussianSceneResourceManager();
     const resource = {
       sceneId: options.sceneId,
       cloud,
@@ -258,15 +270,14 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   setFrameSnapshot(frame: SplatCameraFrame): void {
-    if (this.disposed || this.failed) {
-      return;
-    }
+    if (this.disposed) return;
 
-    const frameChanged = !this.frame || (this.session === null
+    const session = this.canvasSession.current;
+    const frameChanged = !this.frame || (session === null
       ? !sameViewportSize(this.frame.viewport, frame.viewport)
       : !sameSplatCameraFrame(this.frame, frame));
     this.frame = frame;
-    if (this.session === undefined || !frameChanged) {
+    if (session === undefined || !frameChanged) {
       return;
     }
 
@@ -274,7 +285,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   render(): void {
-    if (this.disposed || this.failed || this.session === undefined || !this.frame) {
+    if (this.disposed || this.canvasSession.current === undefined || !this.frame) {
       return;
     }
 
@@ -285,7 +296,7 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   captureFrame(): Promise<HTMLCanvasElement> {
-    if (this.disposed || this.failed || this.session === undefined || !this.frame) {
+    if (this.disposed || this.canvasSession.current === undefined || !this.frame) {
       return Promise.reject(new Error('The splat view is not ready to capture.'));
     }
     return new Promise((resolve, reject) => {
@@ -294,37 +305,12 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
     });
   }
 
-  dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-
-    this.disposed = true;
-    this.renderQueued = false;
-    this.rejectPendingCaptures(new Error('The splat view changed before it could be captured.'));
-    this.disposeRendererResources();
-    this.deviceHandle.dispose();
-  }
+  dispose = (): void => {
+    if (!this.disposed) this.close();
+  };
 
   handleDeviceLost(info: GPUDeviceLostInfo): void {
-    if (this.disposed) {
-      return;
-    }
-
     this.fail(getDeviceLostReason(info));
-  }
-
-  private replaceSession(session: SplatRenderSession, sceneId: string): void {
-    this.disposeRendererResources();
-    this.session = session;
-    this.unregisterSharedRuntime = registerVisibleWebGpuSplatSharedRuntime({
-      sceneId,
-      device: this.deviceHandle.device,
-      sceneResourceManager: this.sceneResourceManager,
-    });
-    this.unsubscribeFirstFrame = session.onFirstFrame(() => {
-      this.onFirstFrame?.();
-    });
   }
 
   private renderEmptyFrame(): void {
@@ -352,8 +338,8 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
 
     this.rendering = true;
     try {
-      while (this.renderQueued && !this.disposed && !this.failed) {
-        const session = this.session;
+      while (this.renderQueued && !this.disposed) {
+        const session = this.canvasSession.current;
         const frame = this.frame;
         if (session === undefined || !frame) {
           this.renderQueued = false;
@@ -364,17 +350,21 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
         }
 
         this.renderQueued = false;
-        session?.setCamera(frame);
         this.beginSubmittedFrame(frame);
-        const captures = this.pendingCaptures.splice(0);
+        // Keep captures reachable during submission so cancellation rejects them
+        // immediately. Later requests still need a fresh frame of their own.
+        const captureCount = this.pendingCaptures.length;
         try {
-          if (session) await session.renderToCanvas({ completion: 'submitted' });
+          if (session) await session.draw(frame, { completion: 'submitted' });
           else this.renderEmptyFrame();
-          this.completeFrameCaptures(captures);
         } catch (error) {
-          captures.forEach(capture => capture.reject(error));
           this.completeSubmittedFrame();
-          throw error;
+          if (session === this.canvasSession.current) throw error;
+          continue;
+        }
+        if (this.disposed) return;
+        if (captureCount && session === this.canvasSession.current) {
+          this.completeFrameCaptures(this.pendingCaptures.splice(0, captureCount));
         }
         this.trackSubmittedFrameCompletion();
       }
@@ -391,17 +381,14 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   private canSubmitQueuedFrame(): boolean {
     return Boolean(
       !this.disposed
-      && !this.failed
-      && this.session !== undefined
+      && this.canvasSession.current !== undefined
       && this.frame
       && this.canSubmitFrame(this.frame)
     );
   }
 
   private completeFrameCaptures(captures: FrameCapture[]): void {
-    if (!captures.length) return;
     try {
-      this.assertUsable();
       const copy = document.createElement('canvas');
       copy.width = this.canvas.width;
       copy.height = this.canvas.height;
@@ -413,10 +400,6 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
     } catch (error) {
       captures.forEach(capture => capture.reject(error));
     }
-  }
-
-  private rejectPendingCaptures(error: unknown): void {
-    this.pendingCaptures.splice(0).forEach(capture => capture.reject(error));
   }
 
   private canSubmitFrame(frame: SplatCameraFrame): boolean {
@@ -453,47 +436,34 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
   }
 
   private fail(error: unknown): void {
-    if (this.disposed || this.failed) {
-      return;
-    }
-
-    this.failed = true;
-    this.disposed = true;
-    this.renderQueued = false;
-    this.rejectPendingCaptures(error);
-    this.inFlightRenders = 0;
-    this.inFlightViewport = null;
-    this.disposeRendererResources();
-    this.deviceHandle.dispose();
+    if (this.disposed) return;
+    this.close(error);
     this.onError?.(errorToReason(error));
   }
 
-  private disposeRendererResources(): void {
+  private close(error?: unknown): void {
+    this.disposed = true;
+    this.signal?.removeEventListener('abort', this.dispose);
+    this.renderQueued = false;
+    this.detachView(error);
+    this.canvasSession.dispose();
+  }
+
+  private detachView(error?: unknown): void {
     this.unregisterSharedRuntime?.();
     this.unregisterSharedRuntime = null;
-    this.unsubscribeFirstFrame?.();
-    this.unsubscribeFirstFrame = null;
-    this.session?.dispose();
-    this.session = undefined;
-    this.emptyFramePending = false;
+    if (this.pendingCaptures.length) {
+      const reason = error ?? new Error('The splat view changed before it could be captured.');
+      this.pendingCaptures.forEach(capture => capture.reject(reason));
+      this.pendingCaptures.length = 0;
+    }
   }
 
   private assertUsable(): void {
     if (this.disposed) {
       throw new Error('Visible WebGPU splat renderer has been disposed');
     }
-    if (this.failed) {
-      throw new Error('Visible WebGPU splat renderer has failed');
-    }
   }
-}
-
-function getCanvasPixelWidth(canvas: HTMLCanvasElement): number {
-  return Math.max(1, Math.trunc(canvas.width || canvas.clientWidth || 1));
-}
-
-function getCanvasPixelHeight(canvas: HTMLCanvasElement): number {
-  return Math.max(1, Math.trunc(canvas.height || canvas.clientHeight || 1));
 }
 
 interface SplatViewportSize {
@@ -510,38 +480,6 @@ function getViewportSize(viewport: SplatCameraFrame['viewport']): SplatViewportS
 
 function sameViewportSize(a: SplatViewportSize, b: SplatCameraFrame['viewport']): boolean {
   return a.pixelWidth === b.pixelWidth && a.pixelHeight === b.pixelHeight;
-}
-
-function sameSplatCameraFrame(a: SplatCameraFrame, b: SplatCameraFrame): boolean {
-  return sameSplatViewport(a.viewport, b.viewport)
-    && a.camera.kind === b.camera.kind
-    && a.camera.near === b.camera.near
-    && a.camera.far === b.camera.far
-    && sameNumberArray(a.camera.position, b.camera.position)
-    && sameNumberArray(a.camera.viewMatrix, b.camera.viewMatrix)
-    && sameNumberArray(a.camera.projectionMatrix, b.camera.projectionMatrix)
-    && sameNumberArray(a.camera.worldMatrix, b.camera.worldMatrix);
-}
-
-function sameSplatViewport(a: SplatCameraFrame['viewport'], b: SplatCameraFrame['viewport']): boolean {
-  return a.cssWidth === b.cssWidth
-    && a.cssHeight === b.cssHeight
-    && a.pixelWidth === b.pixelWidth
-    && a.pixelHeight === b.pixelHeight
-    && a.dpr === b.dpr;
-}
-
-function sameNumberArray(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 async function waitForSubmittedWork(device: GPUDevice): Promise<void> {

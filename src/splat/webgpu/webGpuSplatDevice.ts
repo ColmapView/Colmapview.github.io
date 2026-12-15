@@ -13,12 +13,15 @@ export interface WebGpuSplatGpuProvider {
   getPlatform?: () => string | undefined;
 }
 
-export interface WebGpuSplatDeviceHandle {
-  adapter: Pick<GPUAdapter, 'limits' | 'requestDevice'>;
+export interface WebGpuSplatCanvasHandle {
   device: GPUDevice;
   context: GPUCanvasContext;
   format: GPUTextureFormat;
   dispose: () => void;
+}
+
+export interface WebGpuSplatDeviceHandle extends WebGpuSplatCanvasHandle {
+  adapter: Pick<GPUAdapter, 'limits' | 'requestDevice'>;
 }
 
 export interface WebGpuSplatDeviceOptions {
@@ -119,6 +122,21 @@ export function getWebGpuAdapterUnavailableDetailReason(gpu?: WebGpuSplatGpuProv
   return `${WEBGPU_SPLAT_ADAPTER_UNAVAILABLE_REASON}: navigator.gpu exists, but high-performance, default, and low-power requestAdapter attempts returned no adapter or timed out`;
 }
 
+function requireCanvasContext(canvas: HTMLCanvasElement): GPUCanvasContext {
+  const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
+  if (!context) throw new Error('WebGPU canvas context is unavailable');
+  return context;
+}
+
+/** Bind a canvas to a device owned by the caller, not by the canvas. */
+export function attachWebGpuSplatCanvas(
+  canvas: HTMLCanvasElement,
+  device: GPUDevice,
+  options: Pick<WebGpuSplatDeviceOptions, 'alphaMode' | 'onDeviceLost'> = {}
+): WebGpuSplatCanvasHandle {
+  return configureCanvas(requireCanvasContext(canvas), device, navigator.gpu.getPreferredCanvasFormat(), options);
+}
+
 export async function initializeWebGpuSplatDevice(
   canvas: HTMLCanvasElement,
   options: WebGpuSplatDeviceOptions = {}
@@ -128,10 +146,7 @@ export async function initializeWebGpuSplatDevice(
     throw new Error('WebGPU is not supported by this browser');
   }
 
-  const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
-  if (!context) {
-    throw new Error('WebGPU canvas context is unavailable');
-  }
+  const context = requireCanvasContext(canvas);
 
   const adapter = options.adapter
     ?? await requestPreferredWebGpuSplatAdapter(
@@ -155,52 +170,51 @@ export async function initializeWebGpuSplatDevice(
     // the shared canvas (or unconfigure its replacement during late cleanup).
     options.signal?.throwIfAborted();
     assertWebGpuDeviceMeetsSplatRequiredLimits(device, options.requiredLimits);
+    const format = gpu.getPreferredCanvasFormat?.() ?? 'bgra8unorm';
+    return { adapter, ...configureCanvas(context, device, format, options, true) };
   } catch (error) {
     destroyGpuDevice(device);
     throw error;
   }
-  const format = gpu.getPreferredCanvasFormat?.() ?? 'bgra8unorm';
-  const alphaMode = options.alphaMode ?? 'premultiplied';
-  let disposed = false;
+}
 
-  try {
-    context.configure({
-      device,
-      format,
-      alphaMode,
-    });
-  } catch (error) {
-    destroyGpuDevice(device);
-    throw error;
-  }
-  const releaseDeviceCounter = trackWebGpuSplatDebugCounter('devices');
+function configureCanvas(
+  context: GPUCanvasContext,
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  { alphaMode = 'premultiplied', signal, onDeviceLost }: WebGpuSplatDeviceOptions,
+  ownsDevice = false
+): WebGpuSplatCanvasHandle {
+  context.configure({ device, format, alphaMode });
+  const releaseDeviceCounter = ownsDevice ? trackWebGpuSplatDebugCounter('devices') : undefined;
   const releaseCanvasCounter = trackWebGpuSplatDebugCounter('canvases');
-
-  if (options.onDeviceLost) {
-    void device.lost.then((info) => {
-      if (!disposed) {
-        options.onDeviceLost?.(info);
-      }
-    });
-  }
-
+  const stopWatching = onDeviceLost && watchDeviceLoss(device, onDeviceLost);
+  let disposed = false;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    options.signal?.removeEventListener('abort', dispose);
+    stopWatching?.();
+    signal?.removeEventListener('abort', dispose);
     try {
       context.unconfigure();
     } finally {
       try {
-        destroyGpuDevice(device);
+        if (ownsDevice) destroyGpuDevice(device);
       } finally {
         releaseCanvasCounter();
-        releaseDeviceCounter();
+        releaseDeviceCounter?.();
       }
     }
   };
-  options.signal?.addEventListener('abort', dispose, { once: true });
-  return { adapter, device, context, format, dispose };
+  signal?.addEventListener('abort', dispose, { once: true });
+  return { device, context, format, dispose };
+}
+
+// A borrowed device can outlive several views. Its promise must not retain
+// their renderers (or report an old view's failure) after disposal.
+function watchDeviceLoss(device: GPUDevice, callback: WebGpuSplatDeviceOptions['onDeviceLost']) {
+  void device.lost.then(info => callback?.(info));
+  return () => { callback = undefined; };
 }
 
 function destroyGpuDevice(device: GPUDevice): void {

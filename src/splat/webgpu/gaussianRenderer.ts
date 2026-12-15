@@ -59,6 +59,8 @@ export type SplatRenderCompletion = 'submitted' | 'completed';
 
 export interface SplatRenderToTextureOptions {
   completion?: SplatRenderCompletion;
+  /** In-place position updates invalidate depth order even for a stationary camera. */
+  positionsChanged?: boolean;
 }
 
 export interface SplatRenderSession {
@@ -200,29 +202,20 @@ class DefaultSplatRenderSession implements SplatRenderSession {
       throw new Error('Splat render session has no canvas context');
     }
 
-    const target = this.canvasContext.getCurrentTexture();
-    await this.renderToTarget(target, {
-      targetKind: 'canvas',
-      completion: options.completion ?? 'completed',
-    });
+    await this.renderToTarget(this.canvasContext.getCurrentTexture(), 'canvas', options);
   }
 
   async renderToTexture(
     target: GPUTexture,
     options: SplatRenderToTextureOptions = {}
   ): Promise<void> {
-    await this.renderToTarget(target, {
-      targetKind: 'texture',
-      completion: options.completion ?? 'completed',
-    });
+    await this.renderToTarget(target, 'texture', options);
   }
 
   private async renderToTarget(
     target: GPUTexture,
-    options: {
-      targetKind: 'canvas' | 'texture';
-      completion: SplatRenderCompletion;
-    }
+    targetKind: 'canvas' | 'texture',
+    { completion = 'completed', positionsChanged = false }: SplatRenderToTextureOptions
   ): Promise<void> {
     this.assertNotDisposed();
     if (!this.frame) {
@@ -235,7 +228,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     const telemetryStart = nowWebGpuSplatTelemetryMs();
     try {
       const renderTargets = this.requireRenderTargets();
-      const shouldSort = this.shouldSortFrame(this.frame);
+      const shouldSort = positionsChanged || this.shouldSortFrame(this.frame);
       const projectionUniforms = createSplatProjectionUniforms(this.frame, this.scene, {
         writeIndices: shouldSort,
       });
@@ -263,7 +256,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
       this.outputModule.execute(encoder, target.createView());
       this.device.queue.submit([encoder.finish()]);
 
-      if (options.completion === 'completed' || validationScope) {
+      if (completion === 'completed' || validationScope) {
         await waitForSubmittedWork(this.device);
       }
       await assertValidationScope(this.device, validationScope);
@@ -271,8 +264,8 @@ class DefaultSplatRenderSession implements SplatRenderSession {
         name: 'render',
         durationMs: getWebGpuSplatTelemetryElapsedMs(telemetryStart),
         details: {
-          target: options.targetKind,
-          completion: options.completion,
+          target: targetKind,
+          completion,
           width: this.frame.viewport.pixelWidth,
           height: this.frame.viewport.pixelHeight,
           count: this.scene.count,

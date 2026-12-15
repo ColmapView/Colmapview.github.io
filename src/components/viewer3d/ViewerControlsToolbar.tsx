@@ -16,6 +16,7 @@ import {
   TransformPanel,
   ViewPanel,
 } from './panels';
+import { TrainingControl } from './TrainingControl';
 import type { ViewerControlsController } from './useViewerControlsController';
 import {
   TOOLBAR_GROUP_CLASS,
@@ -37,8 +38,7 @@ export interface ViewerControlsToolbarProps {
  * and the dividers stay direct children of the flex column (between the groups,
  * never inside one). Each divider assumes the cluster that follows it is
  * non-empty; that holds today because every cluster has an unconditional core
- * (the Data cluster's point-cloud and camera-display panels always render, only
- * its match/highlight extras are conditional).
+ * (the Data cluster's point-cloud and camera-display panels always render).
  */
 function ToolbarDivider() {
   return <div aria-hidden="true" className="w-6 h-px bg-ds-muted/30 mx-auto" />;
@@ -59,6 +59,7 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
     matchesPanel,
     selectionHighlightPanel,
     rigPanel,
+    trainingPanel,
     screenshotPanel,
     sharePanel,
     exportPanel,
@@ -103,6 +104,7 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
       <ToolbarDivider />
 
       <div role="group" aria-label={TOOLBAR_GROUP_LABELS.capture} className={TOOLBAR_GROUP_CLASS}>
+        <TrainingControl {...trainingPanel} />
         <ScreenshotPanel {...screenshotPanel} />
         <SharePanel {...sharePanel} />
         <ExportPanel {...exportPanel} />

@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GaussianCloud } from '../gaussianCloud';
 import {
   createLoadedVisibleWebGpuSplatRendererAdapter,
+  createResidentVisibleWebGpuSplatRendererAdapter,
   createVisibleWebGpuSplatRendererAdapter,
   type VisibleWebGpuSplatRendererAdapterDeps,
 } from './visibleSplatRendererAdapter';
 import {
   clearVisibleWebGpuSplatSharedRuntimesForTests,
+  getVisibleWebGpuSplatSharedRuntime,
 } from './visibleSplatRuntimeRegistry';
 import type { GaussianSceneResourceManager, GpuGaussianSceneRef } from './gaussianSceneResourceManager';
 import type { SplatCameraFrame, SplatRenderSession } from './gaussianRenderer';
@@ -205,6 +207,45 @@ describe('visible WebGPU splat renderer adapter', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps a training device across remounts and reports its loss only to the active view', async () => {
+    const { canvas, deviceHandle, sceneRef } = createHarness();
+    const lost = Promise.withResolvers<GPUDeviceLostInfo>();
+    const destroy = vi.fn();
+    const context = { configure: vi.fn(), unconfigure: vi.fn() };
+    Object.assign(canvas, { getContext: () => context });
+    sceneRef.device = Object.assign(deviceHandle.device, { lost: lost.promise, destroy });
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => deviceHandle.format } });
+    const oldError = vi.fn();
+    const onError = vi.fn();
+    const onFirstFrame = vi.fn();
+    const { session } = makeSession();
+    try {
+      const old = createResidentVisibleWebGpuSplatRendererAdapter(canvas, sceneRef, {
+        createRenderSession: () => makeSession().session, onError: oldError,
+      });
+      old.dispose();
+      const active = createResidentVisibleWebGpuSplatRendererAdapter(canvas, sceneRef, {
+        createRenderSession: () => session, onError, onFirstFrame,
+      });
+      expect(onFirstFrame).not.toHaveBeenCalled();
+      active.setFrameSnapshot(makeFrame());
+      await flushPromises();
+      expect(onFirstFrame).toHaveBeenCalledTimes(1);
+      expect(context.configure).toHaveBeenLastCalledWith(expect.objectContaining({ device: sceneRef.device }));
+
+      lost.resolve({ reason: 'unknown', message: 'reset' } as GPUDeviceLostInfo);
+      await flushPromises();
+      active.dispose();
+      expect(oldError).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledExactlyOnceWith('WebGPU device lost: reset');
+      expect(session.dispose).toHaveBeenCalledTimes(1);
+      expect(context.unconfigure).toHaveBeenCalledTimes(2);
+      expect(destroy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('clears the previous page on an empty frustum and resumes without replacing the device', async () => {
     const harness = createHarness();
     const { device, context } = harness.deviceHandle;
@@ -244,6 +285,41 @@ describe('visible WebGPU splat renderer adapter', () => {
     expect(next.renderToCanvas).toHaveBeenCalledTimes(1);
     adapter.dispose();
     expect(next.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('draws the replacement at the stationary pose even if the retired draw fails late', async () => {
+    const pending = Promise.withResolvers<void>();
+    const previous = makeSession({ renderToCanvas: () => pending.promise });
+    const next = makeSession();
+    const harness = createHarness({ session: previous.session });
+    const adapter = await createVisibleWebGpuSplatRendererAdapter(harness.canvas, {
+      initializeDevice: harness.initializeDevice,
+      createSceneResourceManager: () => harness.resourceManager as unknown as GaussianSceneResourceManager,
+      createRenderSession: harness.createRenderSession,
+      onFirstFrame: harness.onFirstFrame,
+      onError: harness.onError,
+    });
+    const frame = makeFrame();
+    adapter.setFrameSnapshot(frame);
+    await adapter.loadCloud(makeCloud(), { sceneId: 'previous' });
+    const capture = expect(adapter.captureFrame()).rejects.toThrow('changed before');
+    harness.resourceManager.acquire.mockReturnValueOnce(makeSceneRef());
+    harness.createRenderSession.mockReturnValueOnce(next.session);
+    await adapter.loadCloud(makeCloud(), { sceneId: 'next' });
+    await capture;
+    previous.fireFirstFrame();
+    expect(harness.onFirstFrame).not.toHaveBeenCalled();
+    expect(previous.session.dispose).toHaveBeenCalledTimes(1);
+    expect(getVisibleWebGpuSplatSharedRuntime('previous')).toBeNull();
+    expect(getVisibleWebGpuSplatSharedRuntime('next')?.device).toBe(harness.deviceHandle.device);
+
+    pending.reject(new Error('retired draw'));
+    await flushPromises();
+    expect(next.session.setCamera).toHaveBeenCalledExactlyOnceWith(frame);
+    expect(harness.onFirstFrame).toHaveBeenCalledTimes(1);
+    expect(harness.onError).not.toHaveBeenCalled();
+    adapter.dispose();
+    expect(getVisibleWebGpuSplatSharedRuntime('next')).toBeNull();
   });
 
   it('captures a fresh submitted frame before the browser discards the canvas texture', async () => {
@@ -286,6 +362,34 @@ describe('visible WebGPU splat renderer adapter', () => {
     adapter.dispose();
     await expect(capture).rejects.toThrow('changed before');
     await expect(adapter.captureFrame()).rejects.toThrow('not ready');
+  });
+
+  it('aborts active and queued captures without waiting for the draw or reporting its late error', async () => {
+    const controller = new AbortController();
+    const harness = createHarness();
+    const adapter = await createVisibleWebGpuSplatRendererAdapter(harness.canvas, {
+      initializeDevice: harness.initializeDevice,
+      createSceneResourceManager: () => harness.resourceManager as unknown as GaussianSceneResourceManager,
+      createRenderSession: harness.createRenderSession,
+      signal: controller.signal,
+      onError: harness.onError,
+    });
+    await adapter.loadCloud(makeCloud(), { sceneId: 'cancel' });
+    adapter.setFrameSnapshot(makeFrame());
+    await flushPromises();
+    const pending = Promise.withResolvers<void>();
+    vi.mocked(harness.session.renderToCanvas).mockReturnValueOnce(pending.promise);
+    const active = expect(adapter.captureFrame()).rejects.toThrow('changed before');
+    const queued = expect(adapter.captureFrame()).rejects.toThrow('changed before');
+    controller.abort();
+    await Promise.all([active, queued]);
+    pending.reject(new Error('late GPU error'));
+    await flushPromises();
+    adapter.dispose();
+    expect(harness.onError).not.toHaveBeenCalled();
+    expect(harness.session.renderToCanvas).toHaveBeenCalledTimes(2);
+    expect(harness.session.dispose).toHaveBeenCalledTimes(1);
+    expect(harness.deviceHandle.dispose).toHaveBeenCalledTimes(1);
   });
 
   it.each(['setCamera', 'renderToCanvas'] as const)('rejects the capture if %s fails instead of leaving it pending', async method => {

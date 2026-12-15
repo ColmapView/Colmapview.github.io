@@ -62,7 +62,7 @@ jobs:
         run: >-
           npx playwright test --project=chromium-webgpu
           --workers=1 --retries=0 --trace=retain-on-failure --reporter=list,json
-          e2e/webgpu-render.spec.ts e2e/webgpu-psnr.spec.ts e2e/webgpu-paged.spec.ts
+          e2e/webgpu-render.spec.ts e2e/webgpu-tiled-capacity.spec.ts e2e/webgpu-psnr.spec.ts e2e/webgpu-paged.spec.ts
       - &require-tests
         name: Reject empty or skipped runs
         run: >-
@@ -101,6 +101,8 @@ jobs:
         run: >-
           npx playwright test --project=chromium-webgpu-hardware --headed
           --workers=1 --retries=0 --trace=retain-on-failure --reporter="list,json"
-          e2e/webgpu-render.spec.ts
+          e2e/webgpu-render.spec.ts e2e/webgpu-tiled-capacity.spec.ts
+
+@@@:end
       - *require-tests
       - *report

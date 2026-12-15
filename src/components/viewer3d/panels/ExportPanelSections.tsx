@@ -1,5 +1,7 @@
-import { memo } from 'react';
+import { memo, useId } from 'react';
+import { ExportIcon } from '../../../icons';
 import { controlPanelStyles, loadingStyles } from '../../../theme';
+import { getSplatFileExtension } from '../../../utils/splatFilePolicy';
 import { SelectRow, SliderRow } from '../ControlComponents';
 import {
   EXPORT_FORMAT_DESCRIPTIONS,
@@ -23,7 +25,7 @@ export interface ExportReconstructionSectionProps {
   onDownload: () => void;
   onSaveToFile?: () => void;
   onDownloadSplat: () => void;
-  hasSplatFile: boolean;
+  splatFileName?: string;
   exportProgress: number | null;
   onCancelExport: () => void;
 }
@@ -41,12 +43,33 @@ export const ExportReconstructionSection = memo(function ExportReconstructionSec
   onDownload,
   onSaveToFile,
   onDownloadSplat,
-  hasSplatFile,
+  splatFileName,
   exportProgress,
   onCancelExport,
 }: ExportReconstructionSectionProps) {
+  const splatDescriptionId = useId();
+
   return (
     <>
+      {splatFileName !== undefined && (
+        <div className="flex flex-col gap-2 mb-4">
+          <div id={splatDescriptionId}>
+            <div className={styles.panelSectionLabel}>Active Gaussian splat</div>
+            <div className="text-ds-secondary text-xs truncate" title={splatFileName}>
+              {splatFileName}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onDownloadSplat}
+            aria-describedby={splatDescriptionId}
+            className={styles.actionButton}
+          >
+            <ExportIcon className="w-4 h-4" />
+            {getSplatFileExtension(splatFileName) === '.ply' ? 'Download PLY' : 'Download Splat File'}
+          </button>
+        </div>
+      )}
       <div className={`${styles.panelSectionLabel} mb-2`}>Reconstruction</div>
       <SelectRow
         label="Format"
@@ -95,14 +118,6 @@ export const ExportReconstructionSection = memo(function ExportReconstructionSec
               </button>
             )}
           </>
-        )}
-        {hasSplatFile && (
-          <button
-            onClick={onDownloadSplat}
-            className={styles.actionButton}
-          >
-            Download Splat File
-          </button>
         )}
       </div>
     </>

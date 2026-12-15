@@ -1,0 +1,237 @@
+struct TileCursors {
+  mode: u32,
+  positions: array<atomic<u32>>,
+}
+
+struct SortJob {
+  start: u32,   // base of the tile, not the run
+  length: u32,
+  offset: u32,  // first output in the tile handled by this workgroup
+  level: u32,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> projected: array<Projected>;
+@group(0) @binding(2) var<storage, read_write> cursors: TileCursors;
+@group(0) @binding(3) var<storage, read_write> pairs: array<vec2u>;
+@group(0) @binding(4) var<storage, read_write> ranges: array<vec2u>;
+@group(0) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> commands: array<vec4u>;
+@group(0) @binding(7) var<storage, read_write> jobs: array<SortJob>;
+@group(0) @binding(8) var<storage, read_write> scratch: array<vec2u>;
+
+// The minimum Mahalanobis distance to the tile is zero inside, otherwise
+// it lies on a facing edge. Minimize along both edges and clamp to the box.
+fn overlapsTile(lo: vec2f, hi: vec2f, q: vec3f, slopes: vec2f, limit: f32) -> bool {
+  let edge = clamp(vec2f(0.0), lo, hi);
+  let along = clamp(slopes * edge.yx, lo, hi);
+  let x = vec2f(edge.x, along.x);
+  let y = vec2f(along.y, edge.y);
+  let diagonal = q.x * x * x + q.z * y * y;
+  let distanceSq = diagonal + 2.0 * q.y * x * y;
+  // Conservative at the support boundary, including cancellation in thin ellipses.
+  return any(distanceSq <= vec2f(limit) + 0.000004 * diagonal);
+}
+
+fn visitTile(tile: u32, key: vec2u, emit: bool) {
+  let index = atomicAdd(&cursors.positions[tile], 1u);
+  if (emit) {
+    pairs[index] = key;
+  }
+}
+
+struct Footprint {
+  key: vec2u,
+  first: vec2u,
+  extent: vec2u,
+  center: vec2f,
+  conic: vec3f,
+  limit: f32,
+  slopes: vec2f,
+}
+
+// At most one deferred footprint per lane. Keep its intersection data on chip
+// so the team never has to fetch the projected Gaussian again.
+var<workgroup> wide: array<Footprint, GROUP_SIZE>;
+var<workgroup> wideCount: atomic<u32>;
+const TEAM_SIZE = 32u;
+
+fn testTile(f: Footprint, tile: vec2u, size: vec2f) -> bool {
+  let corner = vec2f(tile) * 16.0;
+  let lower = corner + 0.5 - f.center;
+  let upper = min(corner + 16.0, size) - 0.5 - f.center;
+  return overlapsTile(lower, upper, f.conic, f.slopes, f.limit);
+}
+
+// Scratch holds full depth bits and [first tile:22 | log2 row stride:2 | hits:8].
+// The photo sample limit bounds tile count below 2^20, leaving this tag free.
+const WIDE_TAG = 0xffffffffu;
+
+fn countOrDefer(id: u32, size: vec2f, columns: u32) -> vec2u {
+  let g = projected[id];
+  if (g.center.z <= 0.0) { return vec2u(0u); }
+  let center = g.center.xy;
+  let radius = vec2f(g.center.w, g.conic.w);
+  let lo = center - radius;
+  let hi = center + radius;
+  if (any(hi < vec2f(0.0)) || any(lo >= size)) { return vec2u(0u); }
+  let first = vec2u(max(lo, vec2f(0.0))) >> vec2u(4u);
+  let last = vec2u(min(hi, size - 0.5)) >> vec2u(4u);
+  let base = first.y * columns + first.x;
+  // Positive f32 bit patterns preserve the full depth order as unsigned keys.
+  let depth = bitcast<u32>(g.center.z);
+  if (all(first == last)) {
+    atomicAdd(&cursors.positions[base], 1u);
+    return vec2u(depth, (base << 10u) | 1u);
+  }
+  let slopes = -g.conic.yy / g.conic.xz;
+  let limit = 2.0 * log(255.0 * g.color.w) + 0.0001;
+  let extent = last - first + vec2u(1u);
+  let f = Footprint(vec2u(depth, id), first, extent, center, g.conic.xyz, limit, slopes);
+  if (extent.x * extent.y > 8u) {
+    wide[atomicAdd(&wideCount, 1u)] = f;
+    return vec2u(0u, WIDE_TAG);
+  }
+  // Rounding the row stride up to a power of two still fits eight bits
+  // (e.g. 3x2 becomes 4x2) and avoids integer division on scatter.
+  let shift = 32u - countLeadingZeros(extent.x - 1u);
+  var hits = 0u;
+  for (var y = first.y; y <= last.y; y++) {
+    var bit = 1u << ((y - first.y) << shift);
+    for (var x = first.x; x <= last.x; x++) {
+      if (testTile(f, vec2u(x, y), size)) {
+        atomicAdd(&cursors.positions[y * columns + x], 1u);
+        hits |= bit;
+      }
+      bit <<= 1u;
+    }
+  }
+  return vec2u(depth, (base << 10u) | (shift << 8u) | hits);
+}
+
+fn visitSplat(id: u32, size: vec2f, columns: u32, emit: bool) {
+  if (emit) {
+    let cached = scratch[id];
+    if (cached.y != WIDE_TAG) {
+      let base = cached.y >> 10u;
+      let shift = (cached.y >> 8u) & 3u;
+      let rowMask = (1u << shift) - 1u;
+      var hits = cached.y & 255u;
+      while (hits != 0u) {
+        let bit = firstTrailingBit(hits);
+        let tile = base + (bit >> shift) * columns + (bit & rowMask);
+        visitTile(tile, vec2u(cached.x, id), true);
+        hits &= hits - 1u;
+      }
+      return;
+    }
+  }
+  let coverage = countOrDefer(id, size, columns);
+  if (!emit) { scratch[id] = coverage; }
+}
+
+// Only wide boxes repeat the intersection test. Both passes use the same
+// compiled team path so their counts agree even at the support boundary.
+@compute @workgroup_size(GROUP_SIZE)
+fn visitTiles(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let size = vec2f(f32(frame.width), f32(frame.height));
+  let columns = (frame.width + 15u) / 16u;
+  let mode = cursors.mode;
+  let emit = mode == 1u;
+  if (id.x < frame.count && mode != 2u) {
+    visitSplat(id.x, size, columns, emit);
+  }
+  workgroupBarrier();
+
+  let count = atomicLoad(&wideCount);
+  for (var j = lane / TEAM_SIZE; j < count; j += GROUP_SIZE / TEAM_SIZE) {
+    let f = wide[j];
+    let n = f.extent.x * f.extent.y;
+    for (var i = lane % TEAM_SIZE; i < n; i += TEAM_SIZE) {
+      let y = i / f.extent.x;
+      let x = i - y * f.extent.x;
+      let tile = f.first + vec2u(x, y);
+      if (testTile(f, tile, size)) {
+        visitTile(tile.y * columns + tile.x, f.key, emit);
+      }
+    }
+  }
+}
+
+// ceil(log2(ceil(n / RUN_SIZE))) for n >= 1.
+fn mergeLevels(n: u32) -> u32 {
+  return 32u - countLeadingZeros((n - 1u) / RUN_SIZE);
+}
+
+var<workgroup> sums: array<u32, 2u * GROUP_SIZE>;
+var<workgroup> runCounts: array<atomic<u32>, LEVELS>;
+var<workgroup> runHeads: array<atomic<u32>, LEVELS>;
+
+@compute @workgroup_size(GROUP_SIZE)
+fn allocateTiles(@builtin(local_invocation_index) lane: u32) {
+  // At most 80 x 80 tiles. Scan one subtotal per lane in a single workgroup.
+  let tiles = ((frame.width + 15u) / 16u) * ((frame.height + 15u) / 16u);
+  let batch = (tiles + GROUP_SIZE - 1u) / GROUP_SIZE;
+  let first = lane * batch;
+  let last = min(first + batch, tiles);
+  var subtotal = 0u;
+  for (var i = first; i < last; i++) {
+    subtotal += atomicLoad(&cursors.positions[i]);
+  }
+  sums[lane] = subtotal;
+  var inclusive = subtotal;
+  var bank = 0u;
+  workgroupBarrier();
+  let lanes = min(tiles, GROUP_SIZE);
+  for (var stride = 1u; stride < lanes; stride *= 2u) {
+    // Subtotals fit in u32, but a whole frame of huge splats can wrap it.
+    if (lane >= stride) {
+      inclusive = min(inclusive + sums[bank + lane - stride], MAX_PAIRS + 1u);
+    }
+    bank = GROUP_SIZE - bank;
+    sums[bank + lane] = inclusive;
+    workgroupBarrier();
+  }
+
+  // Reject the whole frame on pool exhaustion. No writes beyond the pool,
+  // no partial ranges exposed to raster, and the batch's sticky flag survives.
+  let overflow = sums[bank + lanes - 1u] > MAX_PAIRS;
+  if (lane == 0u) {
+    cursors.mode = select(1u, 2u, overflow);
+    if (overflow) { atomicStore(&stats[2], 1u); }
+  }
+  var start = select(inclusive - subtotal, 0u, overflow);
+  for (var i = first; i < last; i++) {
+    let n = select(atomicLoad(&cursors.positions[i]), 0u, overflow);
+    atomicStore(&cursors.positions[i], start);
+    ranges[i] = vec2u(start, start + n);
+    start += n;
+    if (n > 1u) {
+      atomicAdd(&runCounts[mergeLevels(n)], (n + RUN_SIZE - 1u) / RUN_SIZE);
+    }
+  }
+  workgroupBarrier();
+
+  // Put tiles requiring more merges first. Every pass then consumes a shorter
+  // prefix of one compact work list; empty and singleton tiles never enter it.
+  if (lane < LEVELS) {
+    var preceding = 0u;
+    for (var level = lane + 1u; level < LEVELS; level++) {
+      preceding += atomicLoad(&runCounts[level]);
+    }
+    atomicStore(&runHeads[lane], preceding);
+    commands[lane] = vec4u(preceding + atomicLoad(&runCounts[lane]), 1u, 1u, 0u);
+  }
+  workgroupBarrier();
+  for (var i = first; i < last; i++) {
+    let span = ranges[i];
+    let n = span.y - span.x;
+    if (n > 1u) {
+      let runs = (n + RUN_SIZE - 1u) / RUN_SIZE;
+      let base = atomicAdd(&runHeads[mergeLevels(n)], runs);
+      for (var j = 0u; j < runs; j++) {
+        jobs[base + j] = SortJob(span.x, n, j * RUN_SIZE, 0u);
+      }
+    }
+  }
+}

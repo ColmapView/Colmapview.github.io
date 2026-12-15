@@ -11,14 +11,28 @@ export type WebGpuSplatFrameSnapshot = WebGpuSplatCameraFrame;
 
 export interface WebGpuSplatCanvasHost {
   canvas: HTMLCanvasElement;
+  file?: File;
   setFrameSnapshot: (snapshot: WebGpuSplatFrameSnapshot) => void;
   captureFrame: () => Promise<HTMLCanvasElement>;
 }
 
 let activeHost: WebGpuSplatCanvasHost | null = null;
+let activeCamera: { file: File; sync: () => void } | null = null;
+
+// Fiber and the DOM layer mount independently. Whichever arrives last must
+// deliver a fresh pose, even when the demand-driven camera is stationary.
+export function registerWebGpuSplatCamera(file: File, sync: () => void): () => void {
+  const camera = { file, sync };
+  activeCamera = camera;
+  if (activeHost?.file === file) sync();
+  return () => {
+    if (activeCamera === camera) activeCamera = null;
+  };
+}
 
 export function registerWebGpuSplatCanvasHost(host: WebGpuSplatCanvasHost): () => void {
   activeHost = host;
+  if (activeCamera && activeCamera.file === host.file) activeCamera.sync();
   return () => {
     if (activeHost === host) {
       activeHost = null;
@@ -26,8 +40,8 @@ export function registerWebGpuSplatCanvasHost(host: WebGpuSplatCanvasHost): () =
   };
 }
 
-export function syncWebGpuSplatFrameSnapshot(snapshot: WebGpuSplatFrameSnapshot): void {
-  activeHost?.setFrameSnapshot(snapshot);
+export function syncWebGpuSplatFrameSnapshot(snapshot: WebGpuSplatFrameSnapshot, file?: File): void {
+  if (!file || activeHost?.file === file) activeHost?.setFrameSnapshot(snapshot);
 }
 
 export function getActiveWebGpuSplatCanvasHost(): WebGpuSplatCanvasHost | null {

@@ -19,7 +19,9 @@
 //
 // The external sort module is NOT used — this module handles sorting internally.
 import { RadixSortModule } from '../../sort/gpu/radix-sort';
+import { getWorkgroupCounts } from '../../sort/gpu/types';
 import { tileClearSource, tileIntersectSource, offsetEncodeSource, offsetFixSource, tiledRasterSource, blitSource, } from './tiled-shaders';
+const LINEAR_GROUP_SIZE = 256;
 const RENDER_MODE_MAP = {
     'rgb': 0,
     'depth': 1,
@@ -188,12 +190,12 @@ export class TiledRasterModule {
         const vh = uniforms.viewportHeight;
         const tw = Math.ceil(vw / this.tileSize);
         const th = Math.ceil(vh / this.tileSize);
+        const numTiles = tw * th;
         if (vw !== this.viewportWidth || vh !== this.viewportHeight) {
             this.viewportWidth = vw;
             this.viewportHeight = vh;
             this.tileWidth = tw;
             this.tileHeight = th;
-            const numTiles = tw * th;
             if (this.tileOffsets)
                 this.tileOffsets.destroy();
             this.tileOffsets = this.device.createBuffer({
@@ -209,10 +211,14 @@ export class TiledRasterModule {
             this.needsRebuild = true;
         }
         if (this.needsRebuild) {
+            this.intersectWorkgroups = getWorkgroupCounts(this.count, LINEAR_GROUP_SIZE);
+            this.offsetEncodeWorkgroups = getWorkgroupCounts(this.maxIsects, LINEAR_GROUP_SIZE);
+            this.clearWorkgroups = numTiles + 1 > this.maxIsects
+                ? getWorkgroupCounts(numTiles + 1, LINEAR_GROUP_SIZE)
+                : this.offsetEncodeWorkgroups;
             this.createBindGroups();
             this.needsRebuild = false;
         }
-        const numTiles = tw * th;
         const clearData = new Uint32Array([this.maxIsects, numTiles + 1, 0, 0]);
         this.device.queue.writeBuffer(this.clearUniformBuffer, 0, clearData);
         const intersectData = new Float32Array(8);
@@ -249,18 +255,13 @@ export class TiledRasterModule {
     execute(encoder, colorTarget, depthTarget, clearColor, loadOp) {
         if (!this.configured || !this.clearBindGroup || !this.blitPipeline)
             return;
-        const numTiles = this.tileWidth * this.tileHeight;
-        const clearCount = Math.max(this.maxIsects, numTiles + 1);
-        const clearWorkgroups = Math.min(65535, Math.ceil(clearCount / 256));
-        const intersectWorkgroups = Math.min(65535, Math.ceil(this.count / 256));
-        const offsetEncodeWorkgroups = Math.min(65535, Math.ceil(this.maxIsects / 256));
         // Stage 0: Clear keys + tile offsets, zero atomic counter
         encoder.clearBuffer(this.atomicCounter, 0, 4);
         {
             const pass = encoder.beginComputePass();
             pass.setPipeline(this.clearPipeline);
             pass.setBindGroup(0, this.clearBindGroup);
-            pass.dispatchWorkgroups(clearWorkgroups);
+            pass.dispatchWorkgroups(...this.clearWorkgroups);
             pass.end();
         }
         // Stage 1: Tile intersection
@@ -268,7 +269,7 @@ export class TiledRasterModule {
             const pass = encoder.beginComputePass();
             pass.setPipeline(this.intersectPipeline);
             pass.setBindGroup(0, this.intersectBindGroup);
-            pass.dispatchWorkgroups(intersectWorkgroups);
+            pass.dispatchWorkgroups(...this.intersectWorkgroups);
             pass.end();
         }
         // Stage 2: Internal radix sort (sorts isectKeys, reorders isectVals)
@@ -278,7 +279,7 @@ export class TiledRasterModule {
             const pass = encoder.beginComputePass();
             pass.setPipeline(this.offsetEncodePipeline);
             pass.setBindGroup(0, this.offsetEncodeBindGroup);
-            pass.dispatchWorkgroups(offsetEncodeWorkgroups);
+            pass.dispatchWorkgroups(...this.offsetEncodeWorkgroups);
             pass.end();
         }
         // Stage 3b: Offset fix (fill gaps for empty tiles)

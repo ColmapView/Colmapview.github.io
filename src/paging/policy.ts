@@ -19,6 +19,10 @@ export function sceneBudget(): { pointLimit: number; splatLimit: number; cacheBy
   return DESKTOP;
 }
 
+export function hasMobileSceneBudget(): boolean {
+  return sceneBudget() === MOBILE;
+}
+
 /** Text and PLY expand into JS objects/strings on their ordinary paths. */
 export function shouldPageFile(file: File): boolean {
   return file.size >= (file.name.toLowerCase().endsWith('.bin') ? PAGED_POINT_BYTES : PAGED_POINT_BYTES / 2);

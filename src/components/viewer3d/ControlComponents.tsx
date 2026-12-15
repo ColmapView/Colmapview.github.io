@@ -63,7 +63,7 @@ function getFocusableControls(parent: ParentNode): HTMLElement[] {
 }
 
 // Panel type for control buttons
-export type PanelType = 'view' | 'points' | 'scale' | 'matches' | 'selectionColor' | 'axes' | 'bg' | 'camera' | 'prefetch' | 'frustumColor' | 'screenshot' | 'share' | 'export' | 'transform' | 'align' | 'gallery' | 'rig' | 'settings' | null;
+export type PanelType = 'view' | 'points' | 'training' | 'scale' | 'matches' | 'selectionColor' | 'axes' | 'bg' | 'camera' | 'prefetch' | 'frustumColor' | 'screenshot' | 'share' | 'export' | 'transform' | 'align' | 'gallery' | 'rig' | 'settings' | null;
 
 export interface PanelWrapperProps {
   id?: string;
@@ -172,6 +172,7 @@ export interface ControlButtonProps {
   setActivePanel: (panel: PanelType) => void;
   icon: ReactNode;
   tooltip: string;
+  description?: string;
   isActive?: boolean;
   onClick?: () => void;
   onDoubleClick?: () => void;
@@ -188,6 +189,7 @@ export const ControlButton = memo(function ControlButton({
   setActivePanel,
   icon,
   tooltip,
+  description,
   isActive = false,
   onClick,
   onDoubleClick,
@@ -334,6 +336,7 @@ export const ControlButton = memo(function ControlButton({
         onDoubleClick={disabled ? undefined : onDoubleClick}
         disabled={disabled}
         aria-label={accessibleLabel}
+        aria-description={description}
         className={`group ${getControlButtonClass(isActive, isHovered)} ${disabled ? buttonStyles.disabled : ''}`}
         {...(!hasPanel && getTooltipProps(accessibleLabel, 'left'))}
       >

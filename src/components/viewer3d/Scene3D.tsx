@@ -1,6 +1,9 @@
-import { lazy, Suspense, useCallback, useMemo, useEffect, useLayoutEffect } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { shouldPageSplat } from '../../splat/pagedSplat';
+import { getTrainingPreview, subscribeTrainingPreview } from '../../splat/training/previewChannel';
+import { getTrainedScene } from '../../splat/training/resident';
+import type { TrainingPreviewTarget } from './TrainingPreviewBridge';
 import { createPagedSplatView, type PagedSplatView } from './pagedSplatView';
 import { PointCloud } from './PointCloud/PointCloud';
 import { CameraFrustums, CameraMatches } from './CameraFrustums';
@@ -74,6 +77,11 @@ const LazySplatLayer = lazy(loadSplatLayer);
 const LazySplatPsnrEvaluator = lazy(() => import('./SplatPsnrEvaluator').then((m) => ({ default: m.SplatPsnrEvaluator })));
 const WebGpuSplatCanvasLayer = lazy(() => import('./WebGpuSplatCanvasLayer').then((m) => ({ default: m.WebGpuSplatCanvasLayer })));
 const WebGpuSplatCanvasBridge = lazy(() => import('./WebGpuSplatCanvasLayer').then((m) => ({ default: m.WebGpuSplatCanvasBridge })));
+const TrainingPreviewBridge = lazy(() => import('./TrainingPreviewBridge').then((m) => ({ default: m.TrainingPreviewBridge })));
+
+// Only the preview bridge needs every step. Don't reconfigure the entire
+// Fiber canvas as the training buffer changes under a stationary camera.
+const getPreviewSignal = () => getTrainingPreview()?.signal;
 
 function SplatRuntimePreloader({
   requestedBackend,
@@ -116,7 +124,7 @@ function SplatRuntimePreloader({
   return null;
 }
 
-function SceneContent({ pages }: { pages?: PagedSplatView }) {
+function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: TrainingPreviewTarget }) {
   const {
     data: {
       reconstruction,
@@ -217,8 +225,13 @@ function SceneContent({ pages }: { pages?: PagedSplatView }) {
     splatFile,
     splatsVisible
   );
-  const webGpuSplatCanvasVisible = webGpuSplatBackendVisible && visibleLayers.points;
-  const webGpuSplatCanvasLoading = isSplatLoadingProgressForFile(urlProgress, splatFile);
+  const pointsVisible = visibleLayers.points && !preview;
+  const webGpuSplatCanvasVisible = webGpuSplatBackendVisible && pointsVisible;
+  // A resident result has no loading progress. Keep its native camera live
+  // behind the preview until the first draw, never the previous file's camera.
+  const trainedScene = getTrainedScene(splatFile);
+  const webGpuSplatCanvasLoading = isSplatLoadingProgressForFile(urlProgress, splatFile)
+    || (!!trainedScene && getTrainingPreview()?.scene === trainedScene);
   const webGpuSplatCanvasBridgeEnabled = shouldSyncWebGpuSplatCanvasFrame(
     webGpuSplatCanvasMounted,
     webGpuSplatCanvasVisible,
@@ -229,26 +242,26 @@ function SceneContent({ pages }: { pages?: PagedSplatView }) {
   const invalidate = useThree(state => state.invalidate);
   useEffect(() => {
     if (pages) invalidate();
-  }, [invalidate, pages, webGpuSplatModelMatrix, splatsVisible, visibleLayers.points]);
+  }, [invalidate, pages, webGpuSplatModelMatrix, splatsVisible, pointsVisible]);
   // TrackballControls updates the pose at -2. Query in exactly the same model
   // space as the WebGPU bridge and the nested Spark mesh, after that update.
   useFrame(({ camera }, delta) => {
     if (pages && pages.file === splatFile) {
-      pages.update(camera, webGpuSplatModelMatrix, splatsVisible && visibleLayers.points, delta);
+      pages.update(camera, webGpuSplatModelMatrix, splatsVisible && pointsVisible, delta);
     }
   }, -1);
 
   const transformableContent = (
     <>
-      {visibleLayers.points && <PointCloud />}
+      {pointsVisible && <PointCloud />}
       {sparkSplatLayerNeeded && (
         <Suspense fallback={null}>
-          <LazySplatLayer modelMatrix={splatTransformMatrix} visible={visibleLayers.points} pages={pages} />
+          <LazySplatLayer modelMatrix={splatTransformMatrix} visible={pointsVisible} pages={pages} />
         </Suspense>
       )}
-      {visibleLayers.cameras && <CameraFrustums />}
-      {visibleLayers.matches && <CameraMatches />}
-      {visibleLayers.rigs && <RigConnections />}
+      {!preview && visibleLayers.cameras && <CameraFrustums />}
+      {!preview && visibleLayers.matches && <CameraMatches />}
+      {!preview && visibleLayers.rigs && <RigConnections />}
     </>
   );
   const e2eProbeEnabled = import.meta.env.DEV
@@ -274,9 +287,19 @@ function SceneContent({ pages }: { pages?: PagedSplatView }) {
         setSparkPreloadFailed={setSparkPreloadFailed}
         splatFile={splatFile}
       />
-      {webGpuSplatCanvasMounted && (
+      {webGpuSplatCanvasMounted && (!preview || webGpuSplatCanvasLoading) && (
         <Suspense fallback={null}>
-          <WebGpuSplatCanvasBridge enabled={webGpuSplatCanvasBridgeEnabled} modelMatrix={webGpuSplatModelMatrix} />
+          <WebGpuSplatCanvasBridge
+            enabled={webGpuSplatCanvasBridgeEnabled}
+            splatFile={splatFile}
+            modelMatrix={webGpuSplatModelMatrix}
+          />
+        </Suspense>
+      )}
+      {preview && (
+        <Suspense fallback={null}>
+          {/* The training inputs already include all applied reconstruction edits. */}
+          <TrainingPreviewBridge {...preview} modelMatrix={transformMatrix} />
         </Suspense>
       )}
       <group matrixAutoUpdate={false} matrix={transformGroupMatrix}>
@@ -286,15 +309,15 @@ function SceneContent({ pages }: { pages?: PagedSplatView }) {
       {/* Axes/Grid stay in original coordinate system */}
       {/* Show axes automatically when in alignment mode for orientation reference */}
       <Suspense fallback={null}>
-        {visibleLayers.axes && <OriginAxes size={bounds.radius * axes.scale} scale={axes.scale} coordinateSystem={axes.coordinateSystem} labelMode={axes.labelMode} />}
-        {visibleLayers.grid && <OriginGrid size={bounds.radius} scale={grid.scale} />}
+        {!preview && visibleLayers.axes && <OriginAxes size={bounds.radius * axes.scale} scale={axes.scale} coordinateSystem={axes.coordinateSystem} labelMode={axes.labelMode} />}
+        {!preview && visibleLayers.grid && <OriginGrid size={bounds.radius} scale={grid.scale} />}
       </Suspense>
 
       {/* Transform gizmo follows the transformed data - hidden during alignment mode */}
       {visibleLayers.gizmo && <TransformGizmo center={transformedCenter} size={bounds.radius * transform.scale * axes.scale} />}
 
       {/* Point picking markers - rendered outside transform group for stable display */}
-      <SelectedPointMarkers />
+      {!preview && <SelectedPointMarkers />}
 
       {/* Floor plane widget - rendered outside transform group for stable display */}
       <FloorPlaneWidget boundsRadius={bounds.radius} />
@@ -374,6 +397,21 @@ export function Scene3D() {
   const sceneContextMenu = useSceneContextMenuController();
 
   const idleRef = useIdleTimer();
+
+  const previewSignal = useSyncExternalStore(subscribeTrainingPreview, getPreviewSignal);
+  const [failedPreview, setFailedPreview] = useState<AbortSignal>();
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const preview = useMemo<TrainingPreviewTarget | undefined>(() => {
+    if (!previewSignal || previewSignal === failedPreview) return;
+    return {
+      canvasRef: previewCanvasRef,
+      signal: previewSignal,
+      onError(error) {
+        setFailedPreview(previewSignal);
+        addNotification('warning', `Live training preview unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      },
+    };
+  }, [addNotification, failedPreview, previewSignal]);
 
   const cameraPosition = useMemo(() => {
     return getInitialSceneCameraPosition(reconstruction, wasmReconstruction);
@@ -483,7 +521,7 @@ export function Scene3D() {
         <Suspense fallback={null}>
           <WebGpuSplatCanvasLayer
             mounted={webGpuSplatCanvasMounted}
-            visible={webGpuSplatCanvasVisible}
+            visible={!preview && webGpuSplatCanvasVisible}
             splatFile={splatFile}
             pages={pages}
             addNotification={addNotification}
@@ -500,6 +538,15 @@ export function Scene3D() {
             onAdapterUnavailable={handleWebGpuSplatAdapterUnavailable}
           />
         </Suspense>
+      )}
+      {preview && (
+        <canvas
+          ref={previewCanvasRef}
+          role="img"
+          aria-label="Live 3D Gaussian training preview"
+          data-testid="training-preview-canvas"
+          className="pointer-events-none absolute inset-0 z-0 h-full w-full"
+        />
       )}
       <Scene3DErrorBoundary backgroundColor={backgroundColor}>
         {/* Inside the boundary on purpose. The two settle paths that run while
@@ -542,12 +589,12 @@ export function Scene3D() {
             }
           }}
         >
-          <BackgroundColor color={backgroundColor} transparent={webGpuSplatCanvasVisible} />
+          <BackgroundColor color={backgroundColor} transparent={!!preview || webGpuSplatCanvasVisible} />
           <SceneRenderWakeups />
           <FpsTracker />
           <ScreenshotCapture />
           <Suspense fallback={<LoadingFallback />}>
-            <SceneContent pages={pages} />
+            <SceneContent pages={pages} preview={preview} />
           </Suspense>
         </Canvas>
       </Scene3DErrorBoundary>

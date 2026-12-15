@@ -97,9 +97,21 @@ For remote ZIP or TAR files of known size (32 MiB or more), enable HTTP byte ran
 
 ### Gaussian splats and image comparisons
 
-Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. PlayCanvas SOG uses Spark. To try Spark for other formats, use `?splatBackend=spark`; remove the override to return to automatic selection. Large splats load in camera-dependent pages. On phones and tablets, remote files over 50 MB require explicit selection.
+Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. PlayCanvas SOG uses Spark. To try Spark for other formats, use `?splatBackend=spark`; remove the override to return to automatic selection. On capable desktops, WebGPU can display a large PLY in full. Models that exceed the device budget load in camera-dependent pages. On phones and tablets, remote files over 50 MB require explicit selection.
 
 PSNR and SSIM require WebGPU, a complete resident PLY or SPZ splat, and matching undistorted `SIMPLE_PINHOLE` or `PINHOLE` photos. The viewer does not score a partial view of a paged splat. Other cameras are skipped. Check the photo dimensions and alignment if scores are missing or unexpectedly low. PSNR assumes a black render background, which can differ from the training background.
+
+### Train a Gaussian splat
+
+Inspired by [PERF-GS](https://github.com/electronicarts/perf-gs), ColmapView’s WebGPU trainer runs locally in your browser over HTTPS or `localhost`. Remote photos may need to download first.
+
+Load COLMAP points and matching registered photos, then open **3DGS training** just above **Save screenshot** in the viewer toolbar. Choose the iteration count and maximum image size, then press **Train**. The defaults are 3,000 steps and 1,280 pixels on the long side.
+
+On supported WebGPU devices, a live preview starts automatically. You can move around the splat or close the panel without interrupting training. Reopen **3DGS training** to check progress or choose **Cancel training**.
+
+When training finishes, the browser prepares the PLY in the background and selects it as the active splat. Open **Export** (the download arrow) and choose **Download PLY** to save it before leaving the page. Export saves the active splat, so if you switch models, select the trained one in **Point Cloud** first. The file includes view-dependent color and baked-in 3D smoothing.
+
+Use undistorted `PINHOLE` or `SIMPLE_PINHOLE` photos. The device memory budget can further limit resolution. If you have an uncropped downsampled set (for example, `images_4` from Mip-NeRF 360), drop it with `sparse` instead of the originals. Keep the original filenames and camera calibration. To hold out test views, omit those photos from the training import.
 
 ## Interface Tour
 
@@ -109,7 +121,7 @@ PSNR and SSIM require WebGPU, a complete resident PLY or SPZ splat, and matching
 |---------|----------|
 | View | View options, axes/grid, camera mode, background, Transform, Align |
 | Data | Point cloud, camera display, matches, selection highlight, rigs |
-| Capture | Screenshot, Share, Publish to Hugging Face / Google Drive when configured, Export |
+| Capture | 3DGS training, Screenshot, Share, Publish to Hugging Face / Google Drive when configured, Export |
 | App | Settings, gallery toggle |
 
 The matches and selection-highlight buttons appear only while cameras are shown.
@@ -218,6 +230,16 @@ See the [contributor guide](CONTRIBUTING.md) for tests, browser setup and troubl
 
 ## Acknowledgements
 
+### 3D Gaussian Splatting
+
+Stefano Scolari’s [PERF-GS training design](https://github.com/electronicarts/perf-gs#architecture-from-a-high-level) (Electronic Arts, 2026) informed our sparse-point initialization, tiled rendering, sampled pixel supervision and GPU optimizer. Our independent TypeScript and WGSL implementation follows the [Ultrafast preset](https://github.com/electronicarts/perf-gs/blob/87f287f60c1131a4620b3eed173401c83177d8f6/src/trainer/frontend/settings.py) for its training schedule. See [NOTICE](NOTICE) for the PERF-GS license and upstream notices.
+
+The trainer builds on [3D Gaussian Splatting for Real-Time Radiance Field Rendering](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) (Kerbl et al., 2023) and uses absolute screen-space gradients for splitting, following [AbsGS](https://arxiv.org/abs/2404.10484) (Ye et al., 2024).
+
+Structure-aware splitting and pruning follow [SAD-GS](https://arxiv.org/abs/2604.28016); camera-based smoothing and opacity compensation follow [Mip-Splatting](https://niujinshuchong.github.io/mip-splatting/). The WebGPU implementation uses its own pixel sampling pattern rather than NVIDIA’s STBN assets.
+
+### COLMAP
+
 This project is built to visualize reconstructions from [COLMAP](https://colmap.github.io/), a general-purpose Structure-from-Motion (SfM) and Multi-View Stereo (MVS) pipeline developed by Johannes L. Schönberger and contributors.
 
 If you use COLMAP in your research, please cite their papers:
@@ -228,6 +250,6 @@ If you use COLMAP in your research, please cite their papers:
 
 ## License
 
-[AGPL-3.0](LICENSE) with attribution requirement per Section 7(b).
+ColmapView, including its WebGPU trainer, is licensed under the [GNU Affero General Public License v3.0](LICENSE) with an attribution requirement under Section 7(b).
 
 **If you deploy this software**, retain the visible attribution "Built with ColmapView by OpsiClear" with a link to this repository. See [NOTICE](NOTICE) for the requirements and third-party notices. Self-hosted fonts retain their SIL Open Font License; their complete copyright and licenses ship in `public/fonts/`.

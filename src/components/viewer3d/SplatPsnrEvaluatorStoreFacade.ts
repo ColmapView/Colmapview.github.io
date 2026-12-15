@@ -14,6 +14,7 @@ import type {
 } from '../../utils/splatBackendPolicy';
 import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
+import { useSplatFileTransform } from './useTrainingStoreFacade';
 
 import type { SplatPsnrDatasetIdentity } from '../../splat/metrics/splatPsnrTask';
 export type { SplatPsnrDatasetIdentity } from '../../splat/metrics/splatPsnrTask';
@@ -58,7 +59,7 @@ export function useSplatPsnrEvaluatorStoreFacade(): SplatPsnrEvaluatorStoreFacad
   const splatFile = useReconstructionStore((s) => s.loadedFiles?.splatFile);
   const dataset = useDataset();
   const transform = useTransformStore((s) => s.transform);
-  const splatTransform = useTransformStore((s) => s.splatTransform);
+  const splatTransform = useSplatFileTransform(splatFile);
   const splatBackendResolution = useSplatBackendStore((s) => s.resolution);
   const splatMetricCapability = useSplatBackendStore((s) => s.metricCapability);
   const setWebGpuMetricState = useSplatBackendStore((s) => s.setWebGpuMetricState);

@@ -16,7 +16,9 @@ import type { Sim3dEuler } from '../../types/sim3d';
 import type { DatasetManager } from '../../dataset';
 import type { SplatPsnrComputeRequest } from '../../store';
 import type { LoadedGaussianCloud } from '../../splat/gaussianCloud';
+import type { GpuGaussianSceneRef } from '../../splat/webgpu/gaussianSceneResourceManager';
 import { shouldPageSplat } from '../../splat/pagedSplat';
+import { getTrainedScene } from '../../splat/training/resident';
 import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { appLogger } from '../../utils/logger';
@@ -59,8 +61,10 @@ interface SplatPsnrEvaluatorSnapshot {
 
 interface SplatPsnrRenderSessionCache {
   dataIdentity: SplatPsnrDataIdentity;
+  trainedScene: GpuGaussianSceneRef | undefined;
   renderSession: SplatPsnrRenderSession;
 }
+
 const BACKGROUND_PSNR_START_DELAY_MS = 1500;
 const WEBGPU_METRIC_ADAPTER_RETRY_DELAY_MS = 5000;
 
@@ -71,26 +75,45 @@ function getWebGpuDeviceLostMessage(info: GPUDeviceLostInfo): string {
     : 'WebGPU PSNR device was lost';
 }
 
-async function createSplatPsnrRenderSession({
-  splatFile,
-}: {
-  splatFile: File;
-}): Promise<SplatPsnrRenderSession> {
-  const [
-    { loadGaussianCloudFromFile },
-    { createWebGpuSplatPsnrSession },
-  ] = await Promise.all([
-    import('../../splat/gaussianCloudLoader'),
-    import('../../splat/webgpu/psnrSplatSession'),
-  ]);
-  const loadedCloud = await loadGaussianCloudFromFile(splatFile);
+async function createSplatPsnrRenderSession(task: SplatPsnrTaskControl): Promise<SplatPsnrRenderSessionCache> {
+  const { dataIdentity, mediaController: { signal } } = task;
+  const { splatFile } = dataIdentity;
+  // The renderer and file decoder both import gs-toolbox; keep them off the eager viewer path.
+  const { createWebGpuSplatPsnrSession } = await import('../../splat/webgpu/psnrSplatSession');
+  signal.throwIfAborted();
+  // The viewer may have fallen back to the file while the renderer loaded.
+  const trainedScene = getTrainedScene(splatFile);
+  if (trainedScene) {
+    const renderSession = await createWebGpuSplatPsnrSession({ splatFile, borrowedScene: trainedScene });
+    return { dataIdentity, trainedScene, renderSession };
+  }
 
+  async function createForCloud(loadedCloud: LoadedGaussianCloud) {
+    const sharedRuntime = getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile));
+    if (sharedRuntime) {
+      return createWebGpuSplatPsnrSession({
+        device: sharedRuntime.device,
+        splatFile,
+        loadedCloud,
+        sharedScene: {
+          sceneId: sharedRuntime.sceneId,
+          resourceManager: sharedRuntime.sceneResourceManager,
+        },
+      });
+    }
+
+    const device = await ensureSplatPsnrWebGpuDevice(getWebGpuSplatRequiredLimitsForCloud(loadedCloud.cloud));
+    signal.throwIfAborted();
+    return createWebGpuSplatPsnrSession({ device, splatFile, loadedCloud });
+  }
+
+  const { loadGaussianCloudFromFile } = await import('../../splat/gaussianCloudLoader');
+  signal.throwIfAborted();
+  const loadedCloud = await loadGaussianCloudFromFile(splatFile);
+  signal.throwIfAborted();
+  let renderSession: SplatPsnrRenderSession;
   try {
-    return await createSplatPsnrRenderSessionForLoadedCloud({
-      splatFile,
-      loadedCloud,
-      createWebGpuSplatPsnrSession,
-    });
+    renderSession = await createForCloud(loadedCloud);
   } catch (error) {
     if (!shouldRetryWebGpuCloudWithSh0(error, loadedCloud.cloud)) {
       throw error;
@@ -104,38 +127,9 @@ async function createSplatPsnrRenderSession({
     appLogger.warn(
       `[PSNR] Retrying ${splatFile.name} with SH0-only data after full-SH WebGPU initialization failed: ${reason}`
     );
-    return createSplatPsnrRenderSessionForLoadedCloud({
-      splatFile,
-      loadedCloud: fallbackLoadedCloud,
-      createWebGpuSplatPsnrSession,
-    });
+    renderSession = await createForCloud(fallbackLoadedCloud);
   }
-}
-
-async function createSplatPsnrRenderSessionForLoadedCloud({
-  splatFile,
-  loadedCloud,
-  createWebGpuSplatPsnrSession,
-}: {
-  splatFile: File;
-  loadedCloud: LoadedGaussianCloud;
-  createWebGpuSplatPsnrSession: typeof import('../../splat/webgpu/psnrSplatSession')['createWebGpuSplatPsnrSession'];
-}): Promise<SplatPsnrRenderSession> {
-  const sharedRuntime = getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile));
-  if (sharedRuntime) {
-    return createWebGpuSplatPsnrSession({
-      device: sharedRuntime.device,
-      splatFile,
-      loadedCloud,
-      sharedScene: {
-        sceneId: sharedRuntime.sceneId,
-        resourceManager: sharedRuntime.sceneResourceManager,
-      },
-    });
-  }
-
-  const device = await ensureSplatPsnrWebGpuDevice(getWebGpuSplatRequiredLimitsForCloud(loadedCloud.cloud));
-  return createWebGpuSplatPsnrSession({ device, splatFile, loadedCloud });
+  return { dataIdentity, trainedScene, renderSession };
 }
 
 export function SplatPsnrEvaluator() {
@@ -172,6 +166,7 @@ export function SplatPsnrEvaluator() {
   // Check the original file even across a backend handoff: an old device may
   // still be ready, but neither its last page nor a full-file decode is valid.
   const paged = !!splatFile && shouldPageSplat(splatFile);
+  const trainedScene = getTrainedScene(splatFile);
   const visibleWebGpuSplatReady = !paged && !!splatFile?.size
     && splatBackendResolution.status === 'resolved'
     && splatBackendResolution.backend === 'webgpu';
@@ -203,22 +198,20 @@ export function SplatPsnrEvaluator() {
     renderSession?.dispose();
   }, []);
 
-  const getCachedRenderSession = useCallback(async (
-    dataIdentity: SplatPsnrDataIdentity,
-    nextSplatFile: File
-  ) => {
+  const getCachedRenderSession = useCallback(async (task: SplatPsnrTaskControl) => {
+    const { dataIdentity } = task;
+    const file = dataIdentity.splatFile;
     const cached = cachedRenderSessionRef.current;
-    if (cached && !getSplatPsnrDataIdentityMismatchReason(cached.dataIdentity, dataIdentity)) {
+    if (cached && cached.trainedScene === getTrainedScene(file)
+      && hasSameSplatPsnrDataIdentity(cached.dataIdentity, dataIdentity)) {
       return cached.renderSession;
     }
 
     releaseCachedRenderSession();
-    const renderSession = await createSplatPsnrRenderSession({ splatFile: nextSplatFile });
-    cachedRenderSessionRef.current = {
-      dataIdentity,
-      renderSession,
-    };
-    return renderSession;
+    const next = await createSplatPsnrRenderSession(task);
+    // A cancelled task releases its late session without replacing the new task's cache.
+    if (!task.cancelled) cachedRenderSessionRef.current = next;
+    return next.renderSession;
   }, [releaseCachedRenderSession]);
 
   const latestSnapshotRef = useLatestRef<SplatPsnrEvaluatorSnapshot | null>({
@@ -244,9 +237,11 @@ export function SplatPsnrEvaluator() {
   );
 
   useEffect(() => {
-    const unsubscribe = subscribeSplatPsnrWebGpuDeviceLoss((info) => {
+    const onDeviceLoss = (info: GPUDeviceLostInfo) => {
       const reason = getWebGpuDeviceLostMessage(info);
-      setWebGpuMetricState('failed', reason);
+      if (!trainedScene || info.reason !== 'destroyed') {
+        setWebGpuMetricState('failed', reason);
+      }
       const task = activeTaskRef.current;
       const snapshot = latestSnapshotRef.current;
       if (task && snapshot) {
@@ -257,10 +252,19 @@ export function SplatPsnrEvaluator() {
         activeTaskRef.current = null;
       }
       releaseCachedRenderSession();
-    });
+    };
 
-    return unsubscribe;
-  }, [latestSnapshotRef, releaseCachedRenderSession, setWebGpuMetricState]);
+    if (!trainedScene) return subscribeSplatPsnrWebGpuDeviceLoss(onDeviceLoss);
+
+    // Training owns this device; the standalone PSNR device watcher never sees it.
+    let cancelled = false;
+    void trainedScene.device.lost.then((info) => {
+      if (!cancelled && latestSnapshotRef.current?.splatFile === splatFile) {
+        onDeviceLoss(info);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [latestSnapshotRef, releaseCachedRenderSession, setWebGpuMetricState, splatFile, trainedScene]);
 
   useEffect(() => {
     let cancelled = false;
@@ -282,7 +286,7 @@ export function SplatPsnrEvaluator() {
     }
 
     const probeMetricDevice = () => {
-      if (getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile))) {
+      if (getTrainedScene(splatFile) || getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile))) {
         if (!cancelled) {
           setWebGpuMetricState('ready');
         }
@@ -353,6 +357,7 @@ export function SplatPsnrEvaluator() {
       }
       releaseCachedRenderSession();
       activeTaskRef.current = null;
+      lastHandledRequestRef.current = 0;
     };
   }, [releaseCachedRenderSession]);
 
@@ -387,7 +392,9 @@ export function SplatPsnrEvaluator() {
       datasetIdentity: snapshot.datasetIdentity,
       splatFile: snapshot.splatFile,
     });
-    const mismatchReason = getSplatPsnrDataIdentityMismatchReason(task.dataIdentity, nextIdentity);
+    const cached = cachedRenderSessionRef.current;
+    const mismatchReason = getSplatPsnrDataIdentityMismatchReason(task.dataIdentity, nextIdentity)
+      ?? (cached && cached.trainedScene !== trainedScene ? 'splat scene changed' : null);
     if (mismatchReason) {
       cancelSplatPsnrTask(task, snapshot.actions, true, snapshot.releaseRenderSession, {
         addNotification: snapshot.addNotification,
@@ -403,13 +410,14 @@ export function SplatPsnrEvaluator() {
     releaseCachedRenderSession,
     reconstruction,
     splatFile,
+    trainedScene,
   ]);
 
   useEffect(() => {
     const cached = cachedRenderSessionRef.current;
     if (!cached) return;
 
-    if (!reconstruction || !splatFile || !gpuPsnrAvailable) {
+    if (!reconstruction || !splatFile || !gpuPsnrAvailable || cached.trainedScene !== trainedScene) {
       releaseCachedRenderSession();
       return;
     }
@@ -428,6 +436,7 @@ export function SplatPsnrEvaluator() {
     reconstruction,
     releaseCachedRenderSession,
     splatFile,
+    trainedScene,
   ]);
 
   useEffect(() => {
@@ -575,7 +584,7 @@ export function SplatPsnrEvaluator() {
       transform: snapshot.transform,
       splatTransform: snapshot.splatTransform,
       actions: snapshot.actions,
-      getRenderSession: getCachedRenderSession,
+      getRenderSession: () => getCachedRenderSession(task),
       releaseRenderSession: releaseCachedRenderSession,
     };
 

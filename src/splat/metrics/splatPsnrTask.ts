@@ -36,7 +36,7 @@ export interface SplatPsnrRenderSession {
   dispose: () => void;
 }
 
-interface SplatPsnrSubmittedMetric {
+export interface SplatPsnrSubmittedMetric {
   result: Promise<PsnrResult>;
   dispose: () => void;
 }
@@ -82,8 +82,6 @@ export interface SplatPsnrDataIdentity {
   dataset: SplatPsnrDatasetIdentity;
   splatFile: File;
 }
-
-const MAX_IN_FLIGHT_ALL_IMAGE_PSNR = 2;
 
 const ALL_IMAGE_PSNR_METRIC_BATCH_SIZE = 16;
 
@@ -254,7 +252,7 @@ async function prepareSplatPsnrImage(
   task: SplatPsnrTaskControl,
   snapshot: SplatPsnrTaskSnapshot,
   imageId: ImageId,
-  options: { markComputing?: boolean } = {}
+  markComputing = true
 ): Promise<PreparedSplatPsnrImage | null> {
   const {
     reconstruction,
@@ -273,14 +271,14 @@ async function prepareSplatPsnrImage(
     return null;
   }
 
-  if (options.markComputing ?? true) {
+  if (markComputing) {
     setSplatPsnrComputingImage(imageId);
   }
   let imageFailure: string | undefined;
   const imageFile = await dataset.getMetricImage(image.name, {
     signal: task.mediaController.signal, priority: 'metric', onError: error => { imageFailure = error.message; },
   });
-  if (task.cancelled) return null;
+  if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) return null;
   if (!imageFile) {
     setSplatPsnrImageError(imageId, imageFailure ?? 'Missing image file');
     return null;
@@ -289,7 +287,7 @@ async function prepareSplatPsnrImage(
   const maskFile = dataset.hasMasks() ? await dataset.getMask(image.name, {
     signal: task.mediaController.signal, priority: 'metric', onError: error => { maskFailure = error.message; },
   }) : null;
-  if (task.cancelled) return null;
+  if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) return null;
   if (maskFailure) {
     setSplatPsnrImageError(imageId, `Mask unavailable: ${maskFailure}`);
     return null;
@@ -341,12 +339,16 @@ function handleSplatPsnrComputeError(
   appLogger.warn(`[PSNR] Failed to compute image ${imageId}: ${message}`);
 }
 
-/** Mark an image skipped because the dataset's metric images are incompatible. */
-function skipSplatPsnrImageAsIncompatible(
+/** A sibling job can discover a dataset mismatch at any await boundary. */
+function shouldSkipSplatPsnrImage(
+  task: SplatPsnrTaskControl,
   imageId: ImageId,
   setSplatPsnrImageError: ImageMetricsState['setSplatPsnrImageError']
-): void {
+): boolean {
+  if (task.cancelled) return true;
+  if (!task.metricImagesIncompatible) return false;
   setSplatPsnrImageError(imageId, SPLAT_PSNR_INCOMPATIBLE_METRIC_IMAGES_MESSAGE);
+  return true;
 }
 
 export async function runSplatPsnrTask(
@@ -366,7 +368,6 @@ export async function runSplatPsnrTask(
     },
   } = snapshot;
   const imageIds = snapshot.imageIds;
-  const modelTransform = getSplatModelTransform(transform, splatTransform);
 
   try {
     if (imageIds.length === 0) {
@@ -386,12 +387,10 @@ export async function runSplatPsnrTask(
       return;
     }
 
+    const modelTransform = getSplatModelTransform(transform, splatTransform);
     for (const imageId of imageIds) {
       if (task.cancelled) return;
-      if (task.metricImagesIncompatible) {
-        skipSplatPsnrImageAsIncompatible(imageId, setSplatPsnrImageError);
-        continue;
-      }
+      if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) continue;
 
       try {
         const prepared = await prepareSplatPsnrImage(task, snapshot, imageId);
@@ -443,9 +442,6 @@ async function runBatchedAllImageSplatPsnrTask(
   snapshot: SplatPsnrTaskSnapshot,
   imageIds: ImageId[]
 ): Promise<void> {
-  const renderSession = task.renderSession;
-  if (!renderSession?.submitImageMetric) return;
-
   const {
     transform,
     splatTransform,
@@ -455,29 +451,25 @@ async function runBatchedAllImageSplatPsnrTask(
     },
   } = snapshot;
   const modelTransform = getSplatModelTransform(transform, splatTransform);
-  const inFlight = new Set<Promise<void>>();
   const metricBatcher = createAllImageSplatPsnrMetricBatcher({
     task,
     setSplatPsnrMetrics,
   });
   let nextIndex = 0;
 
-  const startNext = async (): Promise<boolean> => {
+  // Each consumer owns one image from file lookup through GPU readback and disposal.
+  // In particular, submitImageMetric itself awaits the full-resolution decode.
+  const consume = async (): Promise<void> => {
+    const renderSession = task.renderSession;
+    if (!renderSession?.submitImageMetric) return;
     while (nextIndex < imageIds.length && !task.cancelled) {
       const imageId = imageIds[nextIndex++];
-      if (task.metricImagesIncompatible) {
-        skipSplatPsnrImageAsIncompatible(imageId, setSplatPsnrImageError);
-        continue;
-      }
+      if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) continue;
       try {
-        const prepared = await prepareSplatPsnrImage(task, snapshot, imageId, {
-          markComputing: false,
-        });
-        if (!prepared) {
-          continue;
-        }
+        const prepared = await prepareSplatPsnrImage(task, snapshot, imageId, false);
+        if (!prepared || shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) continue;
 
-        const submitted = await renderSession.submitImageMetric?.({
+        const submitted = await renderSession.submitImageMetric({
           imageFile: prepared.imageFile,
           maskFile: prepared.maskFile,
           image: prepared.image,
@@ -487,57 +479,42 @@ async function runBatchedAllImageSplatPsnrTask(
           transform,
           modelTransform,
         });
-        if (!submitted) {
-          return false;
-        }
-        if (task.cancelled) {
-          submitted.dispose();
-          return false;
-        }
-
-        const completion = submitted.result
-          .then((metric) => {
-            if (task.cancelled) return;
-            const storeMetric = createSplatPsnrStoreMetric({
-              imageId,
-              metric,
-              width: prepared.width,
-              height: prepared.height,
-              setSplatPsnrImageError,
-            });
-            if (storeMetric) {
-              metricBatcher.enqueue(storeMetric);
-            }
-          })
-          .catch((error: unknown) => {
-            if (task.cancelled) return;
-            handleSplatPsnrComputeError(task, imageId, error, setSplatPsnrImageError);
-          })
-          .finally(() => {
-            submitted.dispose();
-            inFlight.delete(completion);
+        try {
+          if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) {
+            // Disposing a late submission can reject its outstanding GPU readback.
+            void submitted.result.catch(() => {});
+            continue;
+          }
+          const metric = await submitted.result;
+          if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) continue;
+          const storeMetric = createSplatPsnrStoreMetric({
+            imageId,
+            metric,
+            width: prepared.width,
+            height: prepared.height,
+            setSplatPsnrImageError,
           });
-        inFlight.add(completion);
-        return true;
+          if (storeMetric) metricBatcher.enqueue(storeMetric);
+        } finally {
+          submitted.dispose();
+        }
       } catch (error) {
-        if (task.cancelled) return false;
+        if (shouldSkipSplatPsnrImage(task, imageId, setSplatPsnrImageError)) continue;
         handleSplatPsnrComputeError(task, imageId, error, setSplatPsnrImageError);
       }
     }
-
-    return false;
   };
 
+  // Imported scenes can use an archive or remote bindings even with local metadata.
+  const { sourceType, loadedFiles } = task.dataIdentity.dataset;
+  const media = loadedFiles?.cameraImport ?? loadedFiles?.nativeMedia;
+  const independentFiles = sourceType === 'local' && !loadedFiles?.videoFrames
+    && (!media || media.source.kind === 'local');
   try {
-    while (inFlight.size < MAX_IN_FLIGHT_ALL_IMAGE_PSNR && await startNext()) {
-      // Fill the initial pipeline window.
-    }
-
-    while (inFlight.size > 0 && !task.cancelled) {
-      await Promise.race(inFlight);
-      while (inFlight.size < MAX_IN_FLIGHT_ALL_IMAGE_PSNR && await startNext()) {
-        // Keep the pipeline window full until all images are scheduled.
-      }
+    if (independentFiles && imageIds.length > 1) {
+      await Promise.all([consume(), consume()]);
+    } else {
+      await consume();
     }
   } finally {
     metricBatcher.dispose();

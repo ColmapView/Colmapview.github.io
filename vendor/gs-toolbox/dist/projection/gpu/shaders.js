@@ -335,9 +335,8 @@ fn evalSH_Degree3(sh0: vec3<f32>, gaussianIdx: u32, dir: vec3<f32>) -> vec3<f32>
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // 2D global_id: x varies fastest, then y
     let idx = global_id.x + global_id.y * 65535u * 256u;
-    let count = arrayLength(&gaussians);
-
-    if (idx >= count) {
+    // Live scenes can bind a larger input buffer than the active prefix.
+    if (idx >= uniforms.numGaussians || idx >= arrayLength(&gaussians)) {
         return;
     }
 

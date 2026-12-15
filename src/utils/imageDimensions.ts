@@ -1,6 +1,9 @@
 export interface ImageDimensions { width: number; height: number }
 export interface ImageDimensionsOptions { applyOrientation?: boolean; signal?: AbortSignal }
 
+interface PhotoMetadata { size: ImageDimensions | null; orientation: number; canScaleJpeg: boolean }
+
+const JPEG_WINDOW_BYTES = 16 * 1024;
 const asciiDecoder = new TextDecoder();
 const dimensions = (width: number, height: number): ImageDimensions | null => width > 0 && height > 0 ? { width, height } : null;
 const ascii = (view: DataView, offset: number, length: number) =>
@@ -9,19 +12,23 @@ const orient = (size: ImageDimensions | null, orientation: number) => size && or
   ? { width: size.height, height: size.width } : size;
 
 /** Only the first IFD's scalar size/orientation tags are needed; offsets and table size are bounded. */
-async function readTiffMetadata(blob: Blob): Promise<{ size: ImageDimensions | null; orientation: number } | null> {
-  const header = new DataView(await blob.slice(0, 8).arrayBuffer());
+async function readTiffMetadata(source: Blob | DataView): Promise<{ size: ImageDimensions | null; orientation: number } | null> {
+  const inMemory = source instanceof DataView;
+  const size = inMemory ? source.byteLength : source.size;
+  const header = inMemory ? source : new DataView(await source.slice(0, 8).arrayBuffer());
   if (header.byteLength < 8 || ![0x4949, 0x4d4d].includes(header.getUint16(0))) return null;
   const little = header.getUint16(0) === 0x4949;
   if (header.getUint16(2, little) !== 42) return null;
   const offset = header.getUint32(4, little);
-  if (offset < 8 || offset + 2 > blob.size) return null;
-  const count = new DataView(await blob.slice(offset, offset + 2).arrayBuffer()).getUint16(0, little);
-  if (count > 4096 || offset + 2 + count * 12 > blob.size) return null;
-  const fields = new DataView(await blob.slice(offset + 2, offset + 2 + count * 12).arrayBuffer());
+  if (offset < 8 || offset + 2 > size) return null;
+  const count = inMemory ? source.getUint16(offset, little)
+    : new DataView(await source.slice(offset, offset + 2).arrayBuffer()).getUint16(0, little);
+  if (count > 4096 || offset + 2 + count * 12 > size) return null;
+  const fields = inMemory ? source : new DataView(await source.slice(offset + 2, offset + 2 + count * 12).arrayBuffer());
+  const start = inMemory ? offset + 2 : 0;
   let width = 0, height = 0, orientation = 1;
   for (let entry = 0; entry < count; entry++) {
-    const at = entry * 12, tag = fields.getUint16(at, little), type = fields.getUint16(at + 2, little);
+    const at = start + entry * 12, tag = fields.getUint16(at, little), type = fields.getUint16(at + 2, little);
     if (fields.getUint32(at + 4, little) !== 1 || type !== 3 && type !== 4) continue;
     const value = type === 3 ? fields.getUint16(at + 8, little) : fields.getUint32(at + 8, little);
     if (tag === 256) width = value;
@@ -50,46 +57,53 @@ async function readPngOrientation(blob: Blob, signal?: AbortSignal): Promise<num
   return 1;
 }
 
-/** Walk JPEG segments to the frame header, reading only a few bytes per segment. */
-async function readJpegMetadata(blob: Blob, options: ImageDimensionsOptions): Promise<{ size: ImageDimensions | null; orientation: number } | null> {
-  let offset = 2, orientation = 1;
+/** Most JPEG headers fit in one window. Skip long segments by their absolute offsets, not by reading their bodies. */
+async function readJpegMetadata(blob: Blob, view: DataView, withOrientation: boolean, signal?: AbortSignal): Promise<PhotoMetadata | null> {
+  let base = 0, offset = 2, orientation = 1;
   let frame: ImageDimensions | null = null;
+  let jfif = false, compatible = true, canScaleJpeg = false;
   for (let segments = 0; segments < 1024 && offset + 9 <= blob.size; segments++) {
-    options.signal?.throwIfAborted();
-    const view = new DataView(await blob.slice(offset, offset + 9).arrayBuffer());
-    if (view.getUint8(0) !== 0xff) return null;
-    const marker = view.getUint8(1);
+    signal?.throwIfAborted();
+    if (offset + 10 > base + view.byteLength) {
+      base = offset;
+      view = new DataView(await blob.slice(base, base + JPEG_WINDOW_BYTES).arrayBuffer());
+    }
+    const at = offset - base;
+    if (view.getUint8(at) !== 0xff) return null;
+    const marker = view.getUint8(at + 1);
     if (marker === 0xff) { offset += 1; continue; } // Fill byte.
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { offset += 2; continue; } // Markers without a length.
-    if (marker === 0xd9 || marker === 0xda) break;
-    const length = view.getUint16(2);
-    if (length < 2 || offset + 2 + length > blob.size) return null;
+    if (marker === 0xd9) break;
+    const length = view.getUint16(at + 2), end = offset + 2 + length;
+    if (marker === 0xda) {
+      // Only opt in at the first scan: Exif and colour profiles can follow the frame header.
+      canScaleJpeg = jfif && compatible && !!frame && length === 12 && end <= blob.size && view.getUint8(at + 4) === 3;
+      break;
+    }
+    if (length < 2 || end > blob.size) return null;
     // SOF0–SOF15 except DHT (C4), JPG (C8) and DAC (CC): precision, height, width.
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       if (length < 8) return null;
-      frame = dimensions(view.getUint16(7), view.getUint16(5));
-      if (!options.applyOrientation) return { size: frame, orientation };
+      compatible &&= !frame && marker === 0xc0 && length === 17 && view.getUint8(at + 4) === 8 && view.getUint8(at + 9) === 3;
+      frame = dimensions(view.getUint16(at + 7), view.getUint16(at + 5));
+      if (!withOrientation) break;
     }
-    if (marker === 0xe1 && options.applyOrientation && length >= 8) {
-      const prefix = new DataView(await blob.slice(offset + 4, offset + 10).arrayBuffer());
-      if (ascii(prefix, 0, 6) === 'Exif\0\0') {
-        orientation = (await readTiffMetadata(blob.slice(offset + 10, offset + 2 + length)))?.orientation ?? orientation;
-      }
+    if (marker === 0xe0 && length >= 16 && ascii(view, at + 4, 5) === 'JFIF\0') jfif = true;
+    // Stay on the browser bitmap path for APP1 (Exif/XMP), APP2 (ICC) and APP14 (Adobe).
+    if (marker === 0xe1 || marker === 0xe2 || marker === 0xee) compatible = false;
+    if (marker === 0xe1 && withOrientation && length >= 8 && ascii(view, at + 4, 6) === 'Exif\0\0') {
+      const tiff = end <= base + view.byteLength
+        ? new DataView(view.buffer, view.byteOffset + at + 10, length - 8)
+        : blob.slice(offset + 10, end);
+      orientation = (await readTiffMetadata(tiff))?.orientation ?? orientation;
     }
-    offset += 2 + length;
+    offset = end;
   }
-  return { size: frame, orientation };
+  return { size: frame, orientation, canScaleJpeg };
 }
 
-/** Read common raster headers without decoding pixels; orientation is opt-in for display previews. */
-export async function readImageDimensions(blob: Blob, options: ImageDimensionsOptions = {}): Promise<ImageDimensions | null> {
-  options.signal?.throwIfAborted();
-  const head = new DataView(await blob.slice(0, 30).arrayBuffer());
-  if (head.byteLength >= 24 && head.getUint32(0) === 0x89504e47 && ascii(head, 12, 4) === 'IHDR') {
-    const size = dimensions(head.getUint32(16), head.getUint32(20));
-    return options.applyOrientation ? orient(size, await readPngOrientation(blob, options.signal)) : size;
-  }
-  if (head.byteLength >= 16 && ascii(head, 0, 4) === 'RIFF' && ascii(head, 8, 4) === 'WEBP') {
+function webpDimensions(head: DataView): ImageDimensions | null {
+  if (head.byteLength >= 16) {
     const chunk = ascii(head, 12, 4);
     if (chunk === 'VP8 ' && head.byteLength >= 30 && head.getUint8(23) === 0x9d && head.getUint8(24) === 0x01 && head.getUint8(25) === 0x2a) {
       return dimensions(head.getUint16(26, true) & 0x3fff, head.getUint16(28, true) & 0x3fff);
@@ -101,48 +115,67 @@ export async function readImageDimensions(blob: Blob, options: ImageDimensionsOp
     if (chunk === 'VP8X' && head.byteLength >= 30) {
       return dimensions((head.getUint16(24, true) | (head.getUint8(26) << 16)) + 1, (head.getUint16(27, true) | (head.getUint8(29) << 16)) + 1);
     }
-    return null;
-  }
-  if (head.byteLength >= 2 && head.getUint16(0) === 0xffd8) {
-    const metadata = await readJpegMetadata(blob, options);
-    return options.applyOrientation ? orient(metadata?.size ?? null, metadata?.orientation ?? 1) : metadata?.size ?? null;
-  }
-  if (head.byteLength >= 10 && ['GIF87a', 'GIF89a'].includes(ascii(head, 0, 6))) {
-    return dimensions(head.getUint16(6, true), head.getUint16(8, true));
-  }
-  if (head.byteLength >= 26 && ascii(head, 0, 2) === 'BM') {
-    const dibSize = head.getUint32(14, true);
-    if (dibSize === 12) return dimensions(head.getUint16(18, true), head.getUint16(20, true));
-    if (dibSize >= 40) return dimensions(head.getInt32(18, true), Math.abs(head.getInt32(22, true)));
-  }
-  if (head.byteLength >= 8 && [0x4949, 0x4d4d].includes(head.getUint16(0))) {
-    const metadata = await readTiffMetadata(blob);
-    return metadata ? options.applyOrientation ? orient(metadata.size, metadata.orientation) : metadata.size : null;
   }
   return null;
 }
 
+async function readMetadata(blob: Blob, mode: 'size' | 'display' | 'photo', signal?: AbortSignal): Promise<PhotoMetadata> {
+  signal?.throwIfAborted();
+  const head = new DataView(await blob.slice(0, mode === 'photo' ? JPEG_WINDOW_BYTES : 30).arrayBuffer());
+  let size: ImageDimensions | null = null, orientation = 1;
+  if (head.byteLength >= 2 && head.getUint16(0) === 0xffd8) {
+    const jpeg = await readJpegMetadata(blob, head, mode !== 'size', signal);
+    if (jpeg) return jpeg;
+  } else if (head.byteLength >= 8 && head.getUint32(0) === 0x89504e47) {
+    if (head.byteLength >= 24 && ascii(head, 12, 4) === 'IHDR') size = dimensions(head.getUint32(16), head.getUint32(20));
+    if (mode !== 'size') orientation = await readPngOrientation(blob, signal);
+  } else if (head.byteLength >= 12 && ascii(head, 0, 4) === 'RIFF' && ascii(head, 8, 4) === 'WEBP') {
+    size = webpDimensions(head);
+    // Browser previews use WebP canvas dimensions, but training still needs to reject rotated photos.
+    if (mode === 'photo') orientation = await readWebpOrientation(blob, signal);
+  } else if (head.byteLength >= 10 && ['GIF87a', 'GIF89a'].includes(ascii(head, 0, 6))) {
+    size = dimensions(head.getUint16(6, true), head.getUint16(8, true));
+  } else if (head.byteLength >= 26 && ascii(head, 0, 2) === 'BM') {
+    const dibSize = head.getUint32(14, true);
+    if (dibSize === 12) size = dimensions(head.getUint16(18, true), head.getUint16(20, true));
+    if (dibSize >= 40) size = dimensions(head.getInt32(18, true), Math.abs(head.getInt32(22, true)));
+  } else if (head.byteLength >= 8 && [0x4949, 0x4d4d].includes(head.getUint16(0))) {
+    const tiff = await readTiffMetadata(head.byteLength === blob.size ? head : blob);
+    size = tiff?.size ?? null;
+    orientation = tiff?.orientation ?? 1;
+  }
+  return { size, orientation, canScaleJpeg: false };
+}
+
+async function readWebpOrientation(blob: Blob, signal?: AbortSignal): Promise<number> {
+  for (let offset = 12, chunks = 0; chunks < 1024 && offset + 8 <= blob.size; chunks++) {
+    signal?.throwIfAborted();
+    const header = new DataView(await blob.slice(offset, offset + 8).arrayBuffer());
+    const size = header.getUint32(4, true), end = offset + 8 + size;
+    if (end > blob.size) break;
+    if (ascii(header, 0, 4) === 'EXIF') {
+      let exif = blob.slice(offset + 8, end);
+      const prefix = new DataView(await exif.slice(0, 6).arrayBuffer());
+      if (prefix.byteLength === 6 && ascii(prefix, 0, 6) === 'Exif\0\0') exif = exif.slice(6);
+      return (await readTiffMetadata(exif))?.orientation ?? 1;
+    }
+    offset = end + size % 2;
+  }
+  return 1;
+}
+
+/** Raw camera coordinates and the orientation the browser would apply, from a single header walk. */
+export async function readPhotoMetadata(blob: Blob): Promise<PhotoMetadata> {
+  return readMetadata(blob, 'photo');
+}
+
+/** Read common raster headers without decoding pixels; orientation is opt-in for display previews. */
+export async function readImageDimensions(blob: Blob, options: ImageDimensionsOptions = {}): Promise<ImageDimensions | null> {
+  const { size, orientation } = await readMetadata(blob, options.applyOrientation ? 'display' : 'size', options.signal);
+  return options.applyOrientation ? orient(size, orientation) : size;
+}
+
 /** Read the orientation the browser applies, so a full-resolution export can undo it and retain model pixel coordinates. */
 export async function readImageOrientation(blob: Blob, signal?: AbortSignal): Promise<number> {
-  signal?.throwIfAborted();
-  const head = new DataView(await blob.slice(0, 12).arrayBuffer());
-  if (head.byteLength >= 2 && head.getUint16(0) === 0xffd8) return (await readJpegMetadata(blob, { applyOrientation: true, signal }))?.orientation ?? 1;
-  if (head.byteLength >= 8 && head.getUint32(0) === 0x89504e47) return readPngOrientation(blob, signal);
-  if (head.byteLength >= 12 && ascii(head, 0, 4) === 'RIFF' && ascii(head, 8, 4) === 'WEBP') {
-    for (let offset = 12, chunks = 0; chunks < 1024 && offset + 8 <= blob.size; chunks++) {
-      signal?.throwIfAborted();
-      const header = new DataView(await blob.slice(offset, offset + 8).arrayBuffer());
-      const size = header.getUint32(4, true), end = offset + 8 + size;
-      if (end > blob.size) break;
-      if (ascii(header, 0, 4) === 'EXIF') {
-        let exif = blob.slice(offset + 8, end);
-        const prefix = new DataView(await exif.slice(0, 6).arrayBuffer());
-        if (prefix.byteLength === 6 && ascii(prefix, 0, 6) === 'Exif\0\0') exif = exif.slice(6);
-        return (await readTiffMetadata(exif))?.orientation ?? 1;
-      }
-      offset = end + size % 2;
-    }
-  }
-  if (head.byteLength >= 8 && [0x4949, 0x4d4d].includes(head.getUint16(0))) return (await readTiffMetadata(blob))?.orientation ?? 1;
-  return 1;
+  return (await readMetadata(blob, 'photo', signal)).orientation;
 }

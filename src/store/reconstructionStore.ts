@@ -22,6 +22,7 @@ import { getAutoCameraScale } from '../utils/cameraAutoScale';
 import { getModelPointCount } from '../utils/modelPointCount';
 import { getImageWorldPosition } from '../utils/colmapTransforms';
 import { getDefaultBackgroundColorForSplatLoad } from './splatBackgroundPolicy';
+import { withTrainedSplat } from './trainedSplat';
 import {
   applyActiveSplatFile,
   clearActiveSplatFile,
@@ -334,6 +335,8 @@ interface ReconstructionState {
   offerSplatPicker: () => void;
   /** Activate a splat source by id, fetching it on demand if not yet downloaded. */
   selectSplatSource: (sourceId: string, options?: { restore?: boolean }) => Promise<void>;
+  /** Add a local training result to its originating scene, without reloading the dataset. */
+  installTrainedSplat: (scene: Reconstruction, file: File, splatCount?: number) => boolean;
   /** No renderer is left to draw this splat: like None, the scene shows without it. */
   dropFailedSplat: (file: File) => void;
   /** Show or hide the splat picker popup. */
@@ -621,6 +624,26 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
         error: splatFailureError,
       });
     }
+  },
+
+  installTrainedSplat: (scene, file, splatCount) => {
+    const { reconstruction, loadedFiles, splatSelectionRevision } = get();
+    if (scene !== reconstruction || !loadedFiles || isDatasetSceneReplacementPending()) return false;
+
+    const next = withTrainedSplat(loadedFiles, file, splatCount, useTransformStore.getState().splatTransform);
+    cancelPendingSplatLoad();
+    showSplat(set, loadedFiles, next, file.name, {
+      splatSelectionRevision: splatSelectionRevision + 1,
+      showSplatPicker: false,
+      urlLoading: false,
+      urlProgress: null,
+      urlError: null,
+    });
+    useImageMetricsStore.getState().clearSplatPsnr();
+    const points = usePointCloudStore.getState();
+    // Reveal the trained model alone, even if the previous tile had a point overlay.
+    if (!points.showPointCloud || points.colorMode !== 'splats') points.setShowSplats(true);
+    return true;
   },
 
   dropFailedSplat: (file) => {

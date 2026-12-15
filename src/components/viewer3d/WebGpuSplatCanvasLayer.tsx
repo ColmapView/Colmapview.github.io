@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type JSX } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type JSX } from 'react';
 import type * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { appLogger } from '../../utils/logger';
@@ -6,9 +6,11 @@ import type { NotificationState } from '../../store';
 import type { UrlLoadProgress } from '../../types/manifest';
 import type { GaussianCloud, LoadedGaussianCloud } from '../../splat/gaussianCloud';
 import { shouldPageSplat } from '../../splat/pagedSplat';
+import { finishTrainingPreview, getTrainedScene, releaseTrainedScene } from '../../splat/training/resident';
 import type { SplatPageDisplay } from './pagedSplatView';
 import {
   createWebGpuSplatFrameSnapshot,
+  registerWebGpuSplatCamera,
   registerWebGpuSplatCanvasHost,
   resizeWebGpuSplatCanvas,
   syncWebGpuSplatFrameSnapshot,
@@ -222,6 +224,7 @@ export function WebGpuSplatCanvasLayer({
       shouldMount &&
       splatFile &&
       isWebGpuGaussianCloudFile(splatFile) &&
+      !getTrainedScene(splatFile) &&
       !readyReportedRef.current
     ) {
       startSplatLoadingNotification(splatFile);
@@ -346,20 +349,22 @@ export function WebGpuSplatCanvasLayer({
     onRuntimeReady?.();
   }, [finishSplatLoadingNotification, onRuntimeReady]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       clearSplatLoadingNotification();
     };
   }, [clearSplatLoadingNotification]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldMount || !canvasRef.current) {
       return;
     }
 
     const canvas = canvasRef.current;
+    latestFrameRef.current = null;
     return registerWebGpuSplatCanvasHost({
       canvas,
+      file: splatFile,
       captureFrame: () => rendererRef.current?.captureFrame()
         ?? Promise.reject(new Error('The splat view is still loading. Try capturing it again when loading finishes.')),
       setFrameSnapshot(snapshot: WebGpuSplatFrameSnapshot) {
@@ -371,9 +376,11 @@ export function WebGpuSplatCanvasLayer({
         rendererRef.current?.setFrameSnapshot(snapshot);
       },
     });
-  }, [shouldMount]);
+  }, [shouldMount, splatFile]);
 
-  useEffect(() => {
+  // Detach the old renderer and its device-loss listener in the same commit
+  // that switches files, before the shared canvas can present the old model.
+  useLayoutEffect(() => {
     if (!shouldMount || !canvasRef.current || !splatFile || !isWebGpuGaussianCloudFile(splatFile)) {
       return;
     }
@@ -447,7 +454,41 @@ export function WebGpuSplatCanvasLayer({
       return true;
     }
 
+    function loadAfterHandoffFailure(reason: string) {
+      if (signal.aborted) return;
+      appLogger.warn(`[WebGPU Splats] Cannot reuse ${sourceFile.name} on the training device; loading the file: ${reason}`);
+      renderer?.dispose();
+      renderer = rendererRef.current = null;
+      readyReportedRef.current = false;
+      releaseTrainedScene(sourceFile);
+      void initializeAndLoad();
+    }
+
     async function initializeAndLoad(): Promise<void> {
+      const trainedScene = getTrainedScene(sourceFile);
+      if (trainedScene) {
+        try {
+          const { createResidentVisibleWebGpuSplatRendererAdapter } = await loadVisibleRenderer();
+          if (signal.aborted) return;
+          if (getTrainedScene(sourceFile) !== trainedScene) return initializeAndLoad();
+
+          renderer = rendererRef.current = createResidentVisibleWebGpuSplatRendererAdapter(canvas, trainedScene, {
+            onFirstFrame: () => {
+              if (signal.aborted || readyReportedRef.current) return;
+              readyReportedRef.current = true;
+              onRuntimeReady?.();
+              onMetricRuntimeReady?.();
+              finishTrainingPreview(sourceFile);
+            },
+            onError: loadAfterHandoffFailure,
+          });
+          if (latestFrameRef.current) renderer.setFrameSnapshot(latestFrameRef.current);
+        } catch (error) {
+          loadAfterHandoffFailure(error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+
       try {
         startSplatLoadingNotification(sourceFile);
         setSplatPhaseProgress(sourceFile, 'preparingRenderer');
@@ -620,6 +661,7 @@ export function WebGpuSplatCanvasLayer({
     onAdapterUnavailable,
     onMetricRuntimeReady,
     onRuntimeFailed,
+    onRuntimeReady,
     pages,
     reportReady,
     setSplatLoadProgress,
@@ -963,36 +1005,39 @@ async function waitForProgressivePreviewFirstFrame(previewFirstFrame: Promise<vo
 
 export function WebGpuSplatCanvasBridge({
   enabled,
+  splatFile,
   modelMatrix,
+  onFrame = syncWebGpuSplatFrameSnapshot,
 }: {
   enabled: boolean;
+  splatFile?: File;
   modelMatrix?: THREE.Matrix4 | null;
+  onFrame?: typeof syncWebGpuSplatFrameSnapshot;
 }): null {
   const { camera, gl, size } = useThree();
 
-  const syncFrame = useMemo(() => {
-    return () => {
-      if (!enabled) {
-        return;
-      }
-
-      syncWebGpuSplatFrameSnapshot(createWebGpuSplatFrameSnapshot({
-        camera,
-        width: size.width,
-        height: size.height,
-        dpr: gl.getPixelRatio(),
-        pixelWidth: gl.domElement.width,
-        pixelHeight: gl.domElement.height,
-        modelMatrix,
-      }));
-    };
-  }, [camera, enabled, gl, modelMatrix, size.height, size.width]);
+  const syncFrame = useCallback(() => {
+    onFrame(createWebGpuSplatFrameSnapshot({
+      camera,
+      width: size.width,
+      height: size.height,
+      dpr: gl.getPixelRatio(),
+      pixelWidth: gl.domElement.width,
+      pixelHeight: gl.domElement.height,
+      modelMatrix,
+    }), splatFile);
+  }, [camera, gl, modelMatrix, onFrame, size.height, size.width, splatFile]);
 
   useEffect(() => {
+    // A hidden trained result still needs an initial frame for metric readiness.
+    if (!enabled && !getTrainedScene(splatFile)) return;
+    if (splatFile) return registerWebGpuSplatCamera(splatFile, syncFrame);
     syncFrame();
-  }, [syncFrame]);
+  }, [enabled, splatFile, syncFrame]);
 
-  useFrame(syncFrame, -1);
+  useFrame(() => {
+    if (enabled) syncFrame();
+  }, -1);
 
   return null;
 }

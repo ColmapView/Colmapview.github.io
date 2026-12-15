@@ -70,10 +70,10 @@ function makeDevice(options: {
   };
 }
 
-function makeSceneRef(release = vi.fn()): GpuGaussianSceneRef {
+function makeSceneRef(device: GPUDevice, release: () => void): GpuGaussianSceneRef {
   return {
     sceneId: 'scene',
-    device: {} as GPUDevice,
+    device,
     count: 1,
     shDegree: 0,
     bounds: {
@@ -174,7 +174,8 @@ function createHarness(options: {
   const splatFile = buildFile('scene.spz', 'spz');
   const loadedCloud = makeLoadedCloud(splatFile);
   const sceneRelease = vi.fn();
-  const sceneRef = makeSceneRef(sceneRelease);
+  const device = options.device ?? makeDevice().device;
+  const sceneRef = makeSceneRef(device, sceneRelease);
   const resourceManager = {
     acquire: vi.fn(() => sceneRef),
     dispose: vi.fn(),
@@ -216,7 +217,7 @@ function createHarness(options: {
     sceneRef,
     sceneRelease,
     splatFile,
-    device: options.device ?? makeDevice().device,
+    device,
   };
 }
 
@@ -233,6 +234,32 @@ describe('WebGPU splat PSNR session', () => {
     await expect(createWebGpuSplatPsnrSession({ device, splatFile, deps, loadedCloud })).rejects.toThrow(/paged/i);
     expect(deps.loadGaussianCloudFromFile).not.toHaveBeenCalled();
     expect(deps.createRenderSession).not.toHaveBeenCalled();
+  });
+
+  it('computes from resident buffers without reading the PLY or taking ownership of the scene', async () => {
+    const { deps, sceneRef, metric, renderSession } = createHarness();
+    deps.loadGaussianCloudFromFile.mockRejectedValue(new Error('Unexpected PLY read'));
+    const session = await createWebGpuSplatPsnrSession({
+      splatFile: buildFile('trained.ply', 'ply'),
+      borrowedScene: sceneRef,
+      deps,
+    });
+    try {
+      await expect(session.computeImageMetric({
+        imageFile: buildFile('image.jpg'),
+        image: buildImage(),
+        camera: buildCamera({ width: 4, height: 3 }),
+        width: 4,
+        height: 3,
+      })).resolves.toEqual(metric);
+      expect(deps.createSceneResourceManager).not.toHaveBeenCalled();
+      expect(renderSession.renderToTexture).toHaveBeenCalledTimes(1);
+    } finally {
+      session.dispose();
+    }
+    expect(renderSession.dispose).toHaveBeenCalledTimes(1);
+    expect(sceneRef.gaussianBuffer.destroy).not.toHaveBeenCalled();
+    expect(sceneRef.shBuffer.destroy).not.toHaveBeenCalled();
   });
 
   it('can create an isolated metric render session on shared visible scene resources', async () => {
@@ -353,10 +380,6 @@ describe('WebGPU splat PSNR session', () => {
       }),
     ]);
     const renderedTexture = vi.mocked(harness.renderSession.renderToTexture).mock.calls[0][0];
-    expect(harness.renderSession.renderToTexture).toHaveBeenCalledWith(
-      renderedTexture,
-      { completion: 'completed' }
-    );
     expect(harness.deps.computePsnrFromTextures).toHaveBeenCalledWith({
       device: fakeDevice.device,
       renderedTexture,
@@ -567,13 +590,14 @@ describe('WebGPU splat PSNR session', () => {
     expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for completed offscreen rendering before reducing the metric textures', async () => {
+  it('starts reduction after render submission without waiting for a queue drain', async () => {
     const fakeDevice = makeDevice();
-    const renderComplete = createDeferred<void>();
-    const renderSession = {
-      ...makeRenderSession(),
-      renderToTexture: vi.fn(() => renderComplete.promise),
-    };
+    const renderSubmitted = createDeferred<void>();
+    const queueDrained = createDeferred<void>();
+    const renderSession = makeRenderSession();
+    vi.mocked(renderSession.renderToTexture).mockImplementation((_target, options) =>
+      options?.completion === 'submitted' ? renderSubmitted.promise : queueDrained.promise
+    );
     const metric = {
       sumSquaredError: 492,
       psnr: 32,
@@ -601,19 +625,52 @@ describe('WebGPU splat PSNR session', () => {
     });
     await flushPromises();
 
-    expect(renderSession.renderToTexture).toHaveBeenCalledWith(
-      expect.anything(),
-      { completion: 'completed' }
-    );
     expect(computePsnrFromTextures).not.toHaveBeenCalled();
-
-    renderComplete.resolve();
+    renderSubmitted.resolve();
     await flushPromises();
 
     expect(computePsnrFromTextures).toHaveBeenCalledTimes(1);
+    queueDrained.resolve();
     await expect(submitted.result).resolves.toEqual(metric);
 
     submitted.dispose();
+    session.dispose();
+  });
+
+  it('skips a cancelled queued render without touching its destroyed target or changing the active camera', async () => {
+    const firstRender = createDeferred<void>();
+    const { deps, device, splatFile, renderSession, metric, bitmap, groundTruthTexture } = createHarness();
+    vi.mocked(renderSession.renderToTexture).mockReturnValueOnce(firstRender.promise);
+    const cancelledBitmap = makeBitmap();
+    const cancelledTexture = { ...groundTruthTexture, texture: makeTexture('cancelled'), dispose: vi.fn() };
+    deps.createBitmap.mockResolvedValueOnce(bitmap).mockResolvedValueOnce(cancelledBitmap);
+    deps.createGroundTruthTexture.mockReturnValueOnce(groundTruthTexture).mockReturnValueOnce(cancelledTexture);
+    const session = await createWebGpuSplatPsnrSession({ device, splatFile, deps });
+    const camera = buildCamera({ width: 4, height: 3 });
+    const submit = (name: string) => session.submitImageMetric({
+      imageFile: buildFile(name),
+      image: buildImage({ name }),
+      camera,
+      width: 4,
+      height: 3,
+    });
+
+    const first = await submit('first.jpg');
+    const cancelled = await submit('cancelled.jpg');
+    const cancelledResult = expect(cancelled.result).rejects.toThrow(/disposed/);
+    cancelled.dispose();
+    expect(cancelledBitmap.close).toHaveBeenCalledTimes(1);
+    expect(cancelledTexture.dispose).toHaveBeenCalledTimes(1);
+    expect(bitmap.close).not.toHaveBeenCalled();
+    expect(groundTruthTexture.dispose).not.toHaveBeenCalled();
+    expect(renderSession.setCamera).toHaveBeenCalledTimes(1);
+
+    firstRender.resolve();
+    await cancelledResult;
+    await expect(first.result).resolves.toEqual(metric);
+    expect(renderSession.setCamera).toHaveBeenCalledTimes(1);
+    expect(renderSession.renderToTexture).toHaveBeenCalledTimes(1);
+    expect(getWebGpuSplatDebugCounters()).toMatchObject({ textures: 0, activePsnrImageJobs: 0 });
     session.dispose();
   });
 
@@ -931,6 +988,59 @@ describe('WebGPU splat PSNR session', () => {
     });
   });
 
+  it.each(['image', 'mask'])('closes the other bitmap if it arrives after %s decode fails', async (failed) => {
+    const { deps, device, splatFile, bitmap } = createHarness();
+    const image = createDeferred<typeof bitmap>();
+    const mask = createDeferred<typeof bitmap>();
+    deps.createBitmap.mockReturnValueOnce(image.promise).mockReturnValueOnce(mask.promise);
+    const session = await createWebGpuSplatPsnrSession({ device, splatFile, deps });
+    const result = session.computeImageMetric({
+      imageFile: buildFile('image.jpg'),
+      maskFile: buildFile('mask.png'),
+      image: buildImage(),
+      camera: buildCamera({ width: 4, height: 3 }),
+      width: 4,
+      height: 3,
+    });
+
+    expect(deps.createBitmap).toHaveBeenCalledTimes(2);
+    const [broken, late] = failed === 'image' ? [image, mask] : [mask, image];
+    broken.reject(new Error('decode failed'));
+    await expect(result).rejects.toThrow('decode failed');
+    late.resolve(bitmap);
+    await flushPromises();
+
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+    expect(deps.createGroundTruthTexture).not.toHaveBeenCalled();
+    expect(getWebGpuSplatDebugCounters()).toMatchObject({ textures: 0, activePsnrImageJobs: 0 });
+    session.dispose();
+  });
+
+  it('closes an already decoded mask at disposal and a pending image as soon as it arrives', async () => {
+    const { deps, device, splatFile, bitmap } = createHarness();
+    const image = createDeferred<typeof bitmap>();
+    const mask = makeBitmap();
+    deps.createBitmap.mockReturnValueOnce(image.promise).mockResolvedValueOnce(mask);
+    const session = await createWebGpuSplatPsnrSession({ device, splatFile, deps });
+    const result = session.computeImageMetric({
+      imageFile: buildFile('image.jpg'),
+      maskFile: buildFile('mask.png'),
+      image: buildImage(),
+      camera: buildCamera({ width: 4, height: 3 }),
+      width: 4,
+      height: 3,
+    });
+
+    await flushPromises();
+    session.dispose();
+    expect(mask.close).toHaveBeenCalledTimes(1);
+    image.resolve(bitmap);
+    await expect(result).rejects.toThrow(/disposed/);
+    expect(mask.close).toHaveBeenCalledTimes(1);
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+    expect(deps.createGroundTruthTexture).not.toHaveBeenCalled();
+  });
+
   it('closes a decoded bitmap if disposed while image decode is pending', async () => {
     const fakeDevice = makeDevice();
     const bitmapDecode = createDeferred<ReturnType<typeof makeBitmap>>();
@@ -1030,17 +1140,16 @@ describe('WebGPU splat PSNR session', () => {
       expect.objectContaining({ size: { width: 2, height: 3 } }),
     ]);
     expect(harness.renderSession.renderToTexture).toHaveBeenCalledTimes(2);
-    expect(harness.renderSession.renderToTexture).toHaveBeenNthCalledWith(
-      1,
-      expect.anything(),
-      { completion: 'completed' }
-    );
-    expect(harness.renderSession.renderToTexture).toHaveBeenNthCalledWith(
-      2,
-      expect.anything(),
-      { completion: 'completed' }
-    );
+    const [[left], [right]] = vi.mocked(harness.renderSession.renderToTexture).mock.calls;
     expect(computeTileReduction).toHaveBeenCalledTimes(2);
+    expect(computeTileReduction).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      renderedTexture: left, width: 4, height: 3,
+    }));
+    expect(computeTileReduction).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      renderedTexture: right, width: 2, height: 3,
+    }));
+    expect(left.destroy).toHaveBeenCalledTimes(1);
+    expect(right.destroy).toHaveBeenCalledTimes(1);
     expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(2);
     expect(bitmap.close).toHaveBeenCalledTimes(1);
     expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({

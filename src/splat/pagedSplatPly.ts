@@ -5,6 +5,7 @@ import {
 import type { SpatialBatch } from '../paging/spatial';
 import { gaussianPlyBatch, gaussianPlyLayout } from './gaussianPlyBatch';
 import type { GaussianPageSource } from './pagedSplat';
+import { RENDERER_PLY_HEADER_BYTES } from './pagedSplatLimits';
 import {
   CHUNK_ROWS, MAX_READ, field, range, readGaussianPlyHeader, type Element, type PackedLayout,
 } from './readGaussianPlyHeader';
@@ -26,8 +27,7 @@ function standardLayout(vertex: Element): Layout {
   const properties = Array.from(fields.values(), p => `property ${p.type} ${p.name}`).join('\n');
   const header = (rows: number) => new TextEncoder().encode(
     `ply\nformat binary_little_endian 1.0\nelement vertex ${rows}\n${properties}\nend_header\n`);
-  // gs-toolbox reads only the first 8192 bytes when decoding each output page.
-  if (header(count).length > 8192) throw new Error('Gaussian PLY properties exceed the renderer header limit');
+  if (header(count).length > RENDERER_PLY_HEADER_BYTES) throw new Error('Gaussian PLY properties exceed the renderer header limit');
   return {
     stride, header, positionOffset: packedXYZ ? x.offset : undefined,
     async *read(file, signal) {

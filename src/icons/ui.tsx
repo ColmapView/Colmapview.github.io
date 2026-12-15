@@ -51,6 +51,14 @@ export function CheckIcon({ className }: IconProps) {
   );
 }
 
+export function PlayIcon({ className }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M6 4l14 8-14 8Z" />
+    </svg>
+  );
+}
+
 // Reset / Refresh icon (circular arrow)
 export function ResetIcon({ className }: IconProps) {
   return (

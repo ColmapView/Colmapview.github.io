@@ -3,6 +3,7 @@ import {
   loadSPZFromBuffer as defaultLoadSPZFromBuffer,
 } from 'gs-toolbox';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
+import { PAGED_SPLAT_BYTES } from './pagedSplatLimits';
 import {
   validateGaussianCloud,
   type GaussianCloud,
@@ -49,6 +50,9 @@ export interface GaussianCloudLoaderDeps {
 }
 
 let gaussianCloudLoadCache = new WeakMap<File, Promise<LoadedGaussianCloud>>();
+// The picker retains local Files. Keep only the last large selection's decoded
+// arrays, but share in-flight reads even across a quick A -> B -> A switch.
+let residentCloud = new WeakMap<File, Promise<LoadedGaussianCloud>>();
 let nextWorkerRequestId = 1;
 
 export function getGaussianCloudFormatForFile(file: File): GaussianCloudFormat {
@@ -77,7 +81,18 @@ export async function loadGaussianCloudFromFile(
   deps: GaussianCloudLoaderDeps = {}
 ): Promise<LoadedGaussianCloud> {
   if (shouldUseGaussianCloudLoadCache(deps)) {
-    const cached = gaussianCloudLoadCache.get(file);
+    const large = file.size >= PAGED_SPLAT_BYTES;
+    const cached = gaussianCloudLoadCache.get(file) ?? (large ? residentCloud.get(file) : undefined);
+    const loaded: Promise<LoadedGaussianCloud> = cached ?? loadGaussianCloudFromFileUncached(file, deps)
+      .then(result => {
+        if (large && gaussianCloudLoadCache.get(file) === loaded) gaussianCloudLoadCache.delete(file);
+        return result;
+      }, (error: unknown) => {
+        if (gaussianCloudLoadCache.get(file) === loaded) gaussianCloudLoadCache.delete(file);
+        if (residentCloud.get(file) === loaded) residentCloud.delete(file);
+        throw error;
+      });
+    if (large && !residentCloud.has(file)) residentCloud = new WeakMap([[file, loaded]]);
     if (cached) {
       return cached.then((loaded) => {
         deps.onProgress?.({
@@ -90,13 +105,6 @@ export async function loadGaussianCloudFromFile(
       });
     }
 
-    const loaded = loadGaussianCloudFromFileUncached(file, deps)
-      .catch((error: unknown) => {
-        if (gaussianCloudLoadCache.get(file) === loaded) {
-          gaussianCloudLoadCache.delete(file);
-        }
-        throw error;
-      });
     gaussianCloudLoadCache.set(file, loaded);
     return loaded;
   }
@@ -106,6 +114,7 @@ export async function loadGaussianCloudFromFile(
 
 export function clearGaussianCloudLoadCacheForTests(): void {
   gaussianCloudLoadCache = new WeakMap<File, Promise<LoadedGaussianCloud>>();
+  residentCloud = new WeakMap<File, Promise<LoadedGaussianCloud>>();
 }
 
 async function loadGaussianCloudFromFileUncached(

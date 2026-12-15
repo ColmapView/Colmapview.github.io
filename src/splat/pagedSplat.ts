@@ -1,9 +1,17 @@
+import { getTouchMediaState, shouldUseTouchMode } from '../hooks/touchDevicePolicy';
+import { hasMobileSceneBudget } from '../paging/policy';
 import type { SpatialBatch } from '../paging/spatial';
+import { awaitWithAbort } from '../utils/awaitWithAbort';
+import { getBrowserWebGpuCompatibilityBlockReason } from '../utils/splatBackendPolicy';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
 import { shouldPageCompressedSplat } from './compressedPreflight';
 import { gaussianPlyStride } from './gaussianPlyBatch';
-import { gaussianPlyDecodedBytes } from './readGaussianPlyHeader';
-import { PAGED_COMPRESSED_SPLAT_BYTES, PAGED_SPLAT_BYTES } from './pagedSplatLimits';
+import { preflightGaussianPly } from './readGaussianPlyHeader';
+import { PAGED_COMPRESSED_SPLAT_BYTES, PAGED_SPLAT_BYTES, RESIDENT_PLY_RAM_BYTES } from './pagedSplatLimits';
+import { getBrowserWebGpuProvider, requestPreferredWebGpuSplatAdapter } from './webgpu/webGpuSplatDevice';
+import {
+  getWebGpuSplatBufferRequirementsForCloudShape, type WebGpuSplatCloudShape, type WebGpuSplatRequiredLimits,
+} from './webgpu/webGpuSplatLimits';
 import type { PagedSplatRequest, PagedSplatResponse } from './pagedSplatProtocol';
 import { disposeWorker } from '../utils/disposeWorker';
 
@@ -20,17 +28,85 @@ export function shouldPageSplat(file: Pick<File, 'name' | 'size'> & { splatCount
     || (file.splatCount ?? 0) * gaussianPlyStride(0) >= PAGED_SPLAT_BYTES;
 }
 
+// Chromium moved the fallback flag from GPUAdapter to GPUAdapterInfo.
+type SplatAdapter = {
+  limits: WebGpuSplatRequiredLimits;
+  isFallbackAdapter?: boolean;
+  info?: GPUAdapterInfo & { isFallbackAdapter?: boolean };
+};
+
+function allowDesktopPly(file: File) {
+  return 2 * file.size < RESIDENT_PLY_RAM_BYTES && !hasMobileSceneBudget()
+    && !shouldUseTouchMode(getTouchMediaState(globalThis.matchMedia?.bind(globalThis)))
+    && !getBrowserWebGpuCompatibilityBlockReason();
+}
+
+function residentPlyLimits(file: File, shape: WebGpuSplatCloudShape & { decodedBytes: number }) {
+  const required = getWebGpuSplatBufferRequirementsForCloudShape(shape);
+  // Original Blob, FileReader buffer, decoded columns and packed positions /
+  // shape / color coexist during worker decode. SH reuses the decoded array.
+  return 2 * file.size + shape.decodedBytes + required.gaussianBufferBytes <= RESIDENT_PLY_RAM_BYTES ? required : null;
+}
+
+function adapterRequiresPaging(adapter: SplatAdapter | null, required: WebGpuSplatRequiredLimits) {
+  if (!adapter?.limits || adapter.isFallbackAdapter || adapter.info?.isFallbackAdapter
+    || /swiftshader|llvmpipe|lavapipe|basic render driver/i.test(
+      `${adapter.info?.vendor} ${adapter.info?.architecture} ${adapter.info?.description}`)) return true;
+
+  // Require every binding, including all higher-order SH, not just the SH0
+  // preview. Unknown limits are not evidence that a full upload will fit.
+  const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits;
+  return !(Number.isSafeInteger(maxBufferSize) && maxBufferSize >= required.maxBufferSize
+    && Number.isSafeInteger(maxStorageBufferBindingSize) && maxStorageBufferBindingSize >= required.maxStorageBufferBindingSize);
+}
+
+async function shouldPagePly(file: File, signal?: AbortSignal): Promise<boolean> {
+  // Small files can still expand past the threshold (packed PLY, ASCII).
+  // Only standard binary records, at least as wide as their decoded columns,
+  // can qualify for the larger desktop budget.
+  if (file.size < PAGED_SPLAT_BYTES) {
+    return ((await preflightGaussianPly(file, signal))?.decodedBytes ?? 0) >= PAGED_SPLAT_BYTES;
+  }
+  if (!allowDesktopPly(file)) return true;
+  const gpu = getBrowserWebGpuProvider();
+  if (!gpu) return true;
+  const shape = await preflightGaussianPly(file, signal);
+  if (!shape?.standard) return true;
+  const required = residentPlyLimits(file, shape);
+  if (!required) return true;
+  signal?.throwIfAborted();
+  const adapter = await awaitWithAbort(requestPreferredWebGpuSplatAdapter(gpu), signal);
+  return adapterRequiresPaging(adapter, required);
+}
+
+/** Our encoder writes standard, uncompressed rows. Reuse the known shape and
+ * training adapter, including for later file-based fallback after device loss. */
+export function classifyTrainedPly(file: File, count: number, shDegree: number, adapter: SplatAdapter): boolean {
+  let paged = false;
+  if (file.size >= PAGED_SPLAT_BYTES) {
+    const required = allowDesktopPly(file) && residentPlyLimits(file, {
+      count, shDegree, decodedBytes: count * gaussianPlyStride(shDegree),
+    });
+    paged = !required || adapterRequiresPaging(adapter, required);
+  }
+  classification.set(file, paged);
+  return paged;
+}
+
 /** Run at discovery, before the original File is handed to any eager renderer
  * or metric. Compressed bytes alone cannot bound the decoded working set. */
 export async function classifyPagedSplat(file: File, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
-  if (shouldPageSplat(file)) return true;
+  const known = classification.get(file);
+  if (known !== undefined) return known !== false;
   const extension = getSplatFileExtension(file.name);
-  if (!file.size || !extension || classification.has(file)) return false;
+  if (!file.size || !extension) return false;
+  // The synchronous PLY size/count hint is provisional until we see the header.
+  if (extension !== '.ply' && shouldPageSplat(file)) return true;
   let decision: boolean | Error;
   try {
     decision = extension === '.ply'
-      ? await gaussianPlyDecodedBytes(file, signal) >= PAGED_SPLAT_BYTES
+      ? await shouldPagePly(file, signal)
       : await shouldPageCompressedSplat(file, signal);
   } catch (error) {
     // A bad optional tile must not prevent loading the reconstruction. Report

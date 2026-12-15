@@ -3,6 +3,7 @@
 // WGSL compute shaders for tiled Gaussian splatting rasterization.
 //
 // Pipeline: Clear -> Intersect -> Sort -> OffsetEncode -> OffsetFix -> Rasterize -> Blit
+// Clear, Intersect and OffsetEncode use getWorkgroupCounts: 65535 groups per full row.
 //
 // The screen is divided into 16x16 tiles. Each Gaussian is intersected with
 // its overlapping tiles, producing (key, gaussianId) pairs. Keys are packed as
@@ -34,7 +35,7 @@ struct ClearParams {
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+    let idx = gid.x + gid.y * 65535u * 256u;
     if (idx < params.keysSize) {
         isectKeys[idx] = 0xFFFFFFFFu;
     }
@@ -89,7 +90,7 @@ struct IntersectParams {
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+    let idx = gid.x + gid.y * 65535u * 256u;
     if (idx >= params.numGaussians) { return; }
 
     let splat = splatData[idx];
@@ -107,23 +108,31 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let minTileX = u32(max(0, rawMinX));
     let minTileY = u32(max(0, rawMinY));
-    let maxTileX = u32(min(i32(params.tileWidth), rawMaxX));
-    let maxTileY = u32(min(i32(params.tileHeight), rawMaxY));
+    let maxTileX = u32(clamp(rawMaxX, 0, i32(params.tileWidth)));
+    let maxTileY = u32(clamp(rawMaxY, 0, i32(params.tileHeight)));
 
     if (maxTileX <= minTileX || maxTileY <= minTileY) { return; }
 
     let tileCount = (maxTileX - minTileX) * (maxTileY - minTileY);
 
+    // Reserve only the prefix that fits. Clamp before adding so the counter cannot wrap.
+    let capacity = min(params.maxIsects, min(arrayLength(&isectKeys), arrayLength(&isectVals)));
+    var pos = atomicLoad(&atomicCounter[0]);
+    var writeEnd: u32;
+    loop {
+        if (pos >= capacity) { return; }
+        writeEnd = pos + min(tileCount, capacity - pos);
+        let reservation = atomicCompareExchangeWeak(&atomicCounter[0], pos, writeEnd);
+        if (reservation.exchanged) { break; }
+        pos = reservation.old_value;
+    }
+
     // Quantize depth to 16 bits
     let depth16 = u32(clamp(splat.depth / params.farPlane, 0.0, 1.0) * 65535.0);
 
-    // Atomic allocation — one atomicAdd per Gaussian
-    let writePos = atomicAdd(&atomicCounter[0], tileCount);
-
-    var pos = writePos;
     for (var ty = minTileY; ty < maxTileY; ty++) {
         for (var tx = minTileX; tx < maxTileX; tx++) {
-            if (pos >= params.maxIsects) { return; }
+            if (pos >= writeEnd) { return; }
             let tileId = ty * params.tileWidth + tx;
             isectKeys[pos] = (tileId << 16u) | (depth16 & 0xFFFFu);
             isectVals[pos] = idx;
@@ -153,7 +162,7 @@ export const offsetEncodeSource = /* wgsl */ `
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+    let idx = gid.x + gid.y * 65535u * 256u;
     let totalIsects = counter[0];
     if (idx >= totalIsects) { return; }
 

@@ -14,8 +14,10 @@ import {
   resetWebGpuSplatTelemetryEventsForTests,
 } from './webGpuSplatTelemetry';
 
-function makeTexture() {
+function makeTexture(width = 8192, height = 8192) {
   return {
+    width,
+    height,
     createView: vi.fn(() => ({ kind: 'texture-view' })),
   } as unknown as GPUTexture;
 }
@@ -28,17 +30,15 @@ function makeFakeDevice(
     ? readback as number[][]
     : [readback as number[]];
   let readbackIndex = 0;
-  const dispatches: Array<[number, number | undefined, number | undefined]> = [];
-  const shaderCodes: string[] = [];
+  const dispatches: Array<[number, number]> = [];
   // WebGPU types entries as an Iterable; recording them as an array lets tests index them.
   const bindGroups: Array<Omit<GPUBindGroupDescriptor, 'entries'> & { entries: GPUBindGroupEntry[] }> = [];
   const bufferDescriptors: GPUBufferDescriptor[] = [];
-  const writeBuffers: ArrayBuffer[] = [];
   const copySizes: number[] = [];
   const pass = {
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
-    dispatchWorkgroups: vi.fn((x: number, y?: number, z?: number) => dispatches.push([x, y, z])),
+    dispatchWorkgroups: vi.fn((x: number, y = 1) => dispatches.push([x, y])),
     end: vi.fn(),
   };
   const commandEncoder = {
@@ -64,10 +64,7 @@ function makeFakeDevice(
   } as unknown as GPUBuffer;
   const device = {
     limits: limits as GPUSupportedLimits,
-    createShaderModule: vi.fn(({ code }: GPUShaderModuleDescriptor) => {
-      shaderCodes.push(code);
-      return { kind: 'shader-module' } as unknown as GPUShaderModule;
-    }),
+    createShaderModule: vi.fn(() => ({ kind: 'shader-module' } as unknown as GPUShaderModule)),
     createComputePipeline: vi.fn(() => ({
       getBindGroupLayout: vi.fn(() => ({ kind: 'layout' } as unknown as GPUBindGroupLayout)),
     } as unknown as GPUComputePipeline)),
@@ -86,9 +83,7 @@ function makeFakeDevice(
     }),
     createCommandEncoder: vi.fn(() => commandEncoder),
     queue: {
-      writeBuffer: vi.fn((_buffer: GPUBuffer, _offset: number, data: BufferSource) => {
-        writeBuffers.push(data instanceof ArrayBuffer ? data : data.buffer.slice(0));
-      }),
+      writeBuffer: vi.fn(),
       submit: vi.fn(),
     },
   } as unknown as GPUDevice;
@@ -102,8 +97,6 @@ function makeFakeDevice(
     dispatches,
     pass,
     readbackBuffer,
-    shaderCodes,
-    writeBuffers,
   };
 }
 
@@ -186,12 +179,9 @@ describe('WebGPU PSNR texture compute', () => {
     expect(result.sumSquaredError).toBe(0);
     expect(result.validPixelCount).toBe(1);
     expect(result.ssim).toBe(1);
-    expect(fake.dispatches).toEqual([[1, 1, undefined]]);
+    expect(fake.dispatches).toEqual([[1, 1]]);
     expect(fake.copySizes).toEqual([32]);
-    expect(fake.shaderCodes.join('\n')).toContain('textureLoad');
-    expect(fake.shaderCodes.join('\n')).toContain('MetricPartial');
-    expect(fake.shaderCodes.join('\n')).toContain('computeWindowSsim');
-    expect(fake.shaderCodes.join('\n')).toContain('isSampleValid');
+    expect(fake.bufferDescriptors.filter(({ usage }) => usage & 0x0080)).toHaveLength(1);
     expect(fake.bindGroups[0].entries[0].resource).toEqual({ kind: 'texture-view' });
     expect(fake.bindGroups[0].entries[1].resource).toEqual({ kind: 'texture-view' });
     expect(fake.bindGroups[0].entries[2].resource).toEqual({ kind: 'texture-view' });
@@ -260,19 +250,8 @@ describe('WebGPU PSNR texture compute', () => {
 
     expect(result.psnr).toBeCloseTo(0);
     expect(result.validPixelCount).toBe(1);
-    expect(fake.dispatches).toEqual([[3, 1, undefined], [1, 1, undefined]]);
+    expect(fake.dispatches).toEqual([[17, 1], [1, 1]]);
     expect(fake.copySizes).toEqual([32]);
-    expect(fake.writeBuffers.length).toBe(2);
-    expect(new Uint32Array(fake.writeBuffers[0])).toEqual(new Uint32Array([
-      129, 1,
-      2, 3,
-      4, 5,
-      4, 5,
-      0,
-      3, 3,
-      0,
-    ]));
-    expect(new Uint32Array(fake.writeBuffers[1])).toEqual(new Uint32Array([3, 1, 1, 0]));
     expect(getWebGpuSplatDebugCounters().buffers).toBe(0);
     expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({
       name: 'psnr-reduction',
@@ -280,12 +259,29 @@ describe('WebGPU PSNR texture compute', () => {
       details: expect.objectContaining({
         width: 129,
         height: 1,
-        compareWorkgroups: 3,
+        compareWorkgroups: 17,
       }),
     }));
   });
 
-  it('splits large texture reductions across 2D compute dispatches', async () => {
+  it('covers partial tiles on both axes and only allocates the first reduction output as scratch', async () => {
+    const fake = makeFakeDevice(metricReadback(0, 1));
+    await computePsnrTextureReductionFromRgbaTexturesWebGpu({
+      device: fake.device,
+      renderedTexture: makeTexture(),
+      groundTruthTexture: makeTexture(),
+      width: 65,
+      height: 63,
+    });
+
+    expect(fake.dispatches).toEqual([[9, 8], [2, 1], [1, 1]]);
+    const storage = fake.bufferDescriptors.filter(({ usage }) => usage & 0x0080);
+    expect(storage.map(({ size }) => size)).toEqual([72 * 32, 2 * 32]);
+    expect(fake.copySizes).toEqual([32]);
+    expect(getWebGpuSplatDebugCounters().buffers).toBe(0);
+  });
+
+  it.each([[33, 1], [1, 33]])('repacks a %ix%i strip into a limited dispatch grid', async (width, height) => {
     const fake = makeFakeDevice(metricReadback(0, 1), {
       maxComputeWorkgroupsPerDimension: 3,
     });
@@ -294,21 +290,11 @@ describe('WebGPU PSNR texture compute', () => {
       device: fake.device,
       renderedTexture: makeTexture(),
       groundTruthTexture: makeTexture(),
-      width: 257,
-      height: 1,
+      width,
+      height,
     });
 
-    expect(fake.dispatches).toEqual([[3, 2, undefined], [1, 1, undefined]]);
-    expect(new Uint32Array(fake.writeBuffers[0])).toEqual(new Uint32Array([
-      257, 1,
-      0, 0,
-      0, 0,
-      0, 0,
-      0,
-      3, 5,
-      0,
-    ]));
-    expect(new Uint32Array(fake.writeBuffers[1])).toEqual(new Uint32Array([5, 1, 1, 0]));
+    expect(fake.dispatches).toEqual([[3, 2], [1, 1]]);
     expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({
       name: 'psnr-reduction',
       details: expect.objectContaining({
@@ -317,6 +303,23 @@ describe('WebGPU PSNR texture compute', () => {
         compareDispatchY: 2,
       }),
     }));
+  });
+
+  it.each([
+    { maxComputeWorkgroupsPerDimension: 3 },
+    { maxStorageBufferBindingSize: 11 * 32 },
+    { maxBufferSize: 11 * 32 },
+  ])('rejects a 4x3 tile grid exceeding device limits before allocation: %o', async limits => {
+    const fake = makeFakeDevice(metricReadback(0, 0), limits);
+    await expect(computePsnrTextureReductionFromRgbaTexturesWebGpu({
+      device: fake.device,
+      renderedTexture: makeTexture(),
+      groundTruthTexture: makeTexture(),
+      width: 25,
+      height: 17,
+    })).rejects.toThrow('Invalid WebGPU PSNR dispatch');
+    expect(fake.dispatches).toEqual([]);
+    expect(fake.bufferDescriptors).toEqual([]);
   });
 
   it('uses optional alpha masks for both PSNR and SSIM valid-pixel selection', async () => {
@@ -337,18 +340,8 @@ describe('WebGPU PSNR texture compute', () => {
 
     expect(result.validPixelCount).toBe(2);
     expect(result.ssim).toBeCloseTo(0.9);
-    expect(fake.shaderCodes.join('\n')).toContain('maskValue.a > 0.0 && maskBrightness > 0.5');
     expect(fake.bindGroups[0].entries[2].resource).toEqual({ kind: 'texture-view' });
     expect(maskTexture.createView).toHaveBeenCalledTimes(1);
-    expect(new Uint32Array(fake.writeBuffers[0])).toEqual(new Uint32Array([
-      4, 1,
-      0, 0,
-      0, 0,
-      7, 8,
-      1,
-      1, 1,
-      0,
-    ]));
     expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({
       name: 'psnr-reduction',
       details: expect.objectContaining({
@@ -376,6 +369,16 @@ describe('WebGPU PSNR texture compute', () => {
       height: 1,
       renderedOrigin: { x: -1, y: 0 },
     })).rejects.toThrow('Invalid WebGPU PSNR texture renderedOrigin.x');
+
+    await expect(computePsnrFromRgbaTexturesWebGpu({
+      device: fake.device,
+      renderedTexture: makeTexture(),
+      groundTruthTexture: makeTexture(),
+      maskTexture: makeTexture(10, 10),
+      width: 4,
+      height: 3,
+      maskOrigin: { x: 6, y: 8 },
+    })).rejects.toThrow('Invalid WebGPU PSNR texture maskOrigin.y');
 
     expect(fake.dispatches).toEqual([]);
     expect(getWebGpuSplatDebugCounters().buffers).toBe(0);

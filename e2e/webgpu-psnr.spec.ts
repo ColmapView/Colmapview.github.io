@@ -10,6 +10,10 @@ interface WebGpuPsnrBrowserResult {
     alphaMask: BrowserPsnrMetric;
     multiWorkgroup: BrowserPsnrMetric;
     carry64: BrowserPsnrMetric;
+    cropped: {
+      actual: BrowserPsnrMetric;
+      expected: BrowserPsnrReduction & { ssim: number };
+    };
     tiledFull: BrowserPsnrMetric;
     tiledAccumulated: BrowserPsnrMetric;
   };
@@ -17,11 +21,11 @@ interface WebGpuPsnrBrowserResult {
   mapReadBufferSizes?: number[];
 }
 
-interface BrowserPsnrMetric {
-  sumSquaredError: number;
+interface BrowserPsnrMetric extends BrowserPsnrReduction {
   psnr: number;
   mse: number;
-  validPixelCount: number;
+  ssim?: number;
+  ssimWindowCount: number;
 }
 
 interface BrowserPsnrReduction {
@@ -29,27 +33,24 @@ interface BrowserPsnrReduction {
   validPixelCount: number;
 }
 
+interface BrowserPsnrRegion {
+  width: number;
+  height: number;
+  renderedOrigin?: { x: number; y: number };
+  groundTruthOrigin?: { x: number; y: number };
+  maskOrigin?: { x: number; y: number };
+}
+
+interface BrowserPsnrOptions extends BrowserPsnrRegion {
+  device: BrowserGpuDevice;
+  renderedTexture: BrowserGpuTexture;
+  groundTruthTexture: BrowserGpuTexture;
+  maskTexture?: BrowserGpuTexture;
+}
+
 interface BrowserPsnrModule {
-  computePsnrFromRgbaTexturesWebGpu(options: {
-    device: BrowserGpuDevice;
-    renderedTexture: BrowserGpuTexture;
-    groundTruthTexture: BrowserGpuTexture;
-    maskTexture?: BrowserGpuTexture;
-    width: number;
-    height: number;
-    maskOrigin?: { x: number; y: number };
-  }): Promise<BrowserPsnrMetric>;
-  computePsnrTextureReductionFromRgbaTexturesWebGpu(options: {
-    device: BrowserGpuDevice;
-    renderedTexture: BrowserGpuTexture;
-    groundTruthTexture: BrowserGpuTexture;
-    maskTexture?: BrowserGpuTexture;
-    width: number;
-    height: number;
-    renderedOrigin?: { x: number; y: number };
-    groundTruthOrigin?: { x: number; y: number };
-    maskOrigin?: { x: number; y: number };
-  }): Promise<BrowserPsnrReduction>;
+  computePsnrFromRgbaTexturesWebGpu(options: BrowserPsnrOptions): Promise<BrowserPsnrMetric>;
+  computePsnrTextureReductionFromRgbaTexturesWebGpu(options: BrowserPsnrOptions): Promise<BrowserPsnrReduction>;
   accumulatePsnrTextureReductions(reductions: BrowserPsnrReduction[]): BrowserPsnrReduction;
   computePsnrFromTextureReduction(reduction: BrowserPsnrReduction): BrowserPsnrMetric;
 }
@@ -171,7 +172,8 @@ test.describe('WebGPU PSNR validation', () => {
         height: number,
         renderedPixels: Uint8Array,
         groundTruthPixels: Uint8Array,
-        maskPixels?: Uint8Array
+        maskPixels?: Uint8Array,
+        region: BrowserPsnrRegion = { width, height }
       ): Promise<BrowserPsnrMetric> => {
         const renderedTexture = device.createTexture({
           size: { width, height },
@@ -201,14 +203,86 @@ test.describe('WebGPU PSNR validation', () => {
             renderedTexture,
             groundTruthTexture,
             ...(maskTexture ? { maskTexture } : {}),
-            width,
-            height,
+            ...region,
           });
         } finally {
           maskTexture?.destroy();
           renderedTexture.destroy();
           groundTruthTexture.destroy();
         }
+      };
+
+      const runCroppedCase = async () => {
+        const width = 19;
+        const height = 17;
+        const renderedOrigin = { x: 3, y: 6 };
+        const groundTruthOrigin = { x: 8, y: 2 };
+        const maskOrigin = { x: 5, y: 9 };
+        const textureWidth = 32;
+        const textureHeight = 32;
+        // Valid white padding must never enter the cropped windows.
+        const texture = () => new Uint8Array(textureWidth * textureHeight * 4).fill(255);
+        const rendered = texture();
+        const truth = texture();
+        const mask = texture();
+        const samples = Array.from({ length: width * height }, (_, i) => {
+          const x = i % width;
+          const y = Math.floor(i / width);
+          const at = (origin: { x: number; y: number }) =>
+            ((origin.y + y) * textureWidth + origin.x + x) * 4;
+          const a = [i * 37 % 256, (x * 83 + y * 31) % 256, i * 13 % 256, i % 3 ? 255 : 0];
+          const b = [i * 97 % 256, (x * 41 + y * 73) % 256, 255 - a[2], i % 7 ? 1 : 0];
+          const brightness = i % 5 ? 128 : 127;
+          const maskAlpha = i % 11 ? 1 : 0;
+          rendered.set(a, at(renderedOrigin));
+          truth.set(b, at(groundTruthOrigin));
+          mask.set([0, brightness, 0, maskAlpha], at(maskOrigin));
+          return { x, y, a, b, valid: b[3] > 0 && brightness >= 128 && maskAlpha > 0 };
+        });
+
+        // Direct 2D Gaussian in double precision, without the GPU's fixed-point rounding.
+        let sumSquaredError = 0;
+        let validPixelCount = 0;
+        let ssimSum = 0;
+        const c1 = (0.01 * 255) ** 2;
+        const c2 = (0.03 * 255) ** 2;
+        for (const center of samples) {
+          if (!center.valid) continue;
+          validPixelCount++;
+          for (let c = 0; c < 3; c++) {
+            sumSquaredError += (center.a[c] - center.b[c]) ** 2;
+            let total = 0, a = 0, b = 0, aa = 0, bb = 0, ab = 0;
+            for (let y = Math.max(0, center.y - 5); y <= Math.min(height - 1, center.y + 5); y++) {
+              for (let x = Math.max(0, center.x - 5); x <= Math.min(width - 1, center.x + 5); x++) {
+                const sample = samples[y * width + x];
+                if (!sample.valid) continue;
+                const d2 = (x - center.x) ** 2 + (y - center.y) ** 2;
+                const w = Math.exp(-d2 / (2 * 1.5 ** 2));
+                const u = sample.a[c];
+                const v = sample.b[c];
+                total += w;
+                a += w * u;
+                b += w * v;
+                aa += w * u * u;
+                bb += w * v * v;
+                ab += w * u * v;
+              }
+            }
+            a /= total;
+            b /= total;
+            const variance = Math.max(0, aa / total - a * a) + Math.max(0, bb / total - b * b);
+            const covariance = ab / total - a * b;
+            ssimSum += ((2 * a * b + c1) * (2 * covariance + c2))
+              / ((a * a + b * b + c1) * (variance + c2));
+          }
+        }
+        const actual = await runCase(textureWidth, textureHeight, rendered, truth, mask, {
+          width, height, renderedOrigin, groundTruthOrigin, maskOrigin,
+        });
+        return {
+          actual,
+          expected: { sumSquaredError, validPixelCount, ssim: ssimSum / (validPixelCount * 3) },
+        };
       };
 
       const runTiledParityCase = async (): Promise<{
@@ -339,6 +413,7 @@ test.describe('WebGPU PSNR validation', () => {
           alphaMask: await runCase(3, 1, alphaMaskRendered, alphaMaskGroundTruth, alphaMask),
           multiWorkgroup: await runCase(129, 1, multiWorkgroupRendered, multiWorkgroupGroundTruth),
           carry64: await runCase(carryWidth, carryHeight, carryRendered, carryGroundTruth),
+          cropped: await runCroppedCase(),
           tiledFull: tiledParity.full,
           tiledAccumulated: tiledParity.tiled,
         };
@@ -369,6 +444,8 @@ test.describe('WebGPU PSNR validation', () => {
     expect(Number.isNaN(result.cases?.alphaZero.psnr)).toBe(true);
     expect(Number.isNaN(result.cases?.alphaZero.mse)).toBe(true);
     expect(result.cases?.alphaZero.validPixelCount).toBe(0);
+    expect(result.cases?.alphaZero.ssimWindowCount).toBe(0);
+    expect(result.cases?.alphaZero.ssim).toBeUndefined();
     expect(result.cases?.alphaMask).toMatchObject({
       psnr: Infinity,
       mse: 0,
@@ -377,6 +454,9 @@ test.describe('WebGPU PSNR validation', () => {
     expect(result.cases?.multiWorkgroup.validPixelCount).toBe(129);
     expect(result.cases?.multiWorkgroup.mse).toBeCloseTo(WHITE_SQUARED_ERROR / (129 * 3), 5);
     expect(result.cases?.carry64.validPixelCount).toBe(256 * 100);
+    expect(result.cases?.carry64.sumSquaredError).toBe(256 * 100 * WHITE_SQUARED_ERROR);
+    expect(result.cases?.carry64.ssimWindowCount).toBe(256 * 100);
+    expect(result.cases?.carry64.ssim).toBeCloseTo(6.5025 / (255 * 255 + 6.5025), 5);
     expect(result.cases?.carry64.mse).toBeCloseTo(255 * 255, 5);
     expect(result.cases?.carry64.psnr).toBeCloseTo(0, 5);
     expect(result.cases?.tiledFull.sumSquaredError).toBe(500);
@@ -384,6 +464,11 @@ test.describe('WebGPU PSNR validation', () => {
     expect(result.cases?.tiledAccumulated.validPixelCount).toBe(result.cases?.tiledFull.validPixelCount);
     expect(result.cases?.tiledAccumulated.mse).toBeCloseTo(result.cases?.tiledFull.mse ?? Number.NaN, 5);
     expect(result.cases?.tiledAccumulated.psnr).toBeCloseTo(result.cases?.tiledFull.psnr ?? Number.NaN, 5);
-    expect(result.mapReadBufferSizes).toEqual([32, 32, 32, 32, 32, 32, 32, 32, 32]);
+    const { actual, expected } = result.cases!.cropped;
+    expect(actual.sumSquaredError).toBe(expected.sumSquaredError);
+    expect(actual.validPixelCount).toBe(expected.validPixelCount);
+    expect(actual.ssimWindowCount).toBe(expected.validPixelCount);
+    expect(Math.abs((actual.ssim ?? Number.NaN) - expected.ssim)).toBeLessThan(1e-5);
+    expect(result.mapReadBufferSizes).toEqual(Array(10).fill(32));
   });
 });

@@ -30,7 +30,7 @@ function createReconstructionProps(
     onOpenDeletionModal: vi.fn(),
     onDownload: vi.fn(),
     onDownloadSplat: vi.fn(),
-    hasSplatFile: true,
+    splatFileName: 'garden.spz',
     ...overrides,
   };
 }
@@ -130,12 +130,27 @@ describe('ExportPanelSections', () => {
     expect(props.onDownloadSplat).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the active Gaussian PLY separate from a sparse COLMAP PLY export', () => {
+    const props = createReconstructionProps({ exportFormat: 'ply', splatFileName: 'garden.PLY' });
+    render(<ExportReconstructionSection {...props} />);
+
+    const download = screen.getByRole('button', { name: 'Download PLY' });
+    expect(download).toHaveAccessibleDescription(/Active Gaussian splat.*garden\.PLY/);
+    expect(screen.queryByRole('button', { name: 'Download Splat File' })).toBeNull();
+    fireEvent.click(download);
+    expect(props.onDownloadSplat).toHaveBeenCalledOnce();
+    expect(props.onDownload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Download COLMAP' }));
+    expect(props.onDownload).toHaveBeenCalledOnce();
+    expect(props.onDownloadSplat).toHaveBeenCalledOnce();
+  });
+
   it('hides conversion, disables COLMAP download, and hides splat download when files are unavailable', () => {
     render(<ExportReconstructionSection {...createReconstructionProps({
       hasCameras: false,
       hasPendingDeletions: false,
       hasReconstruction: false,
-      hasSplatFile: false,
+      splatFileName: undefined,
       pendingDeletionCount: 0,
     })} />);
 
@@ -143,6 +158,7 @@ describe('ExportPanelSections', () => {
     expect(screen.getByRole('button', { name: 'Delete Images from Model' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Download COLMAP' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Download Splat File' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Download PLY' })).toBeNull();
   });
 
   it('routes media quality, image export, and mask export callbacks', () => {

@@ -1,9 +1,9 @@
 import type { PLYProperty } from 'gs-toolbox';
-import { getScalarTypeSize, readBlobAsArrayBuffer } from '../parsers/plyPointCloud';
+import { GAUSSIAN_PLY_PROPERTIES, getScalarTypeSize, readBlobAsArrayBuffer, readPlyHeaderPrefix } from '../parsers/plyPointCloud';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { gaussianPlyStride } from './gaussianPlyBatch';
+import { RENDERER_PLY_HEADER_BYTES } from './pagedSplatLimits';
 
-const MAX_HEADER = 64 * 1024;
 export const MAX_READ = 2 * 1024 * 1024;
 export const CHUNK_ROWS = 256;
 const SH_FIELDS = [0, 9, 24, 45];
@@ -23,6 +23,7 @@ export interface PackedLayout {
 }
 
 interface GaussianPlyHeader {
+  format: string;
   vertex: Element;
   packed?: PackedLayout;
   degree: number;
@@ -48,22 +49,26 @@ function shFields(element: Element, types: string[]) {
   return Array.from({ length: count }, (_, i) => field(element, `f_rest_${i}`, types));
 }
 
-async function readPrefix(file: Blob, signal?: AbortSignal) {
+function readPrefix(file: Blob, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (!Number.isSafeInteger(file.size)) throw new Error('Unsafe Gaussian PLY file size');
-  const prefix = await range(file, 0, Math.min(file.size, MAX_HEADER), signal);
-  // One code unit per byte, even for a multibyte comment or a binary body.
-  return new TextDecoder('latin1').decode(prefix);
+  return awaitWithAbort(readPlyHeaderPrefix(file), signal);
 }
 
 // Eager decoders allocate from the declarations before reading any records.
 // Even a tiny truncated file can therefore request gigabytes of arrays.
-export async function gaussianPlyDecodedBytes(file: Blob, signal?: AbortSignal): Promise<number> {
+export async function preflightGaussianPly(file: Blob, signal?: AbortSignal) {
   const text = await readPrefix(file, signal);
   // Without an element declaration in the entire input there is no allocation
   // to guard. Leave format detection and its errors to the original renderer.
-  if (text.length === file.size && !text.includes('element')) return 0;
-  const { vertex, degree } = parseHeader(text, file.size, true);
-  return vertex.count * gaussianPlyStride(degree);
+  if (text.length === file.size && !text.includes('element')) return null;
+  const { vertex, degree, packed, format } = parseHeader(text, file.size, true);
+  // gs-toolbox scans a fixed prefix and measures the body offset in decoded
+  // characters. The pager can normalize longer headers and multibyte comments.
+  const standard = !packed && format === 'binary_little_endian'
+    && vertex.offset <= RENDERER_PLY_HEADER_BYTES && !/[\u0080-\uffff]/.test(text)
+    && GAUSSIAN_PLY_PROPERTIES.every(name => FLOATS.includes(vertex.fields.get(name)?.type ?? ''));
+  return { count: vertex.count, shDegree: degree, decodedBytes: vertex.count * gaussianPlyStride(degree), standard };
 }
 
 export async function readGaussianPlyHeader(file: Blob, signal?: AbortSignal): Promise<GaussianPlyHeader> {
@@ -78,7 +83,7 @@ function parseHeader(text: string, fileSize: number, preflight: boolean): Gaussi
   if (lines.shift()?.trim() !== 'ply') throw new Error('Invalid Gaussian PLY signature');
   const elements = new Map<string, Element>();
   let current: Element | undefined;
-  let format: string | undefined;
+  let format = '';
   for (const line of lines) {
     const parts = line.trim().split(/\s+/);
     const [directive, type, name] = parts;
@@ -130,7 +135,7 @@ function parseHeader(text: string, fileSize: number, preflight: boolean): Gaussi
   if (!chunk?.count) {
     if (sh?.count) throw new Error('Unsupported separate SH block on a standard Gaussian PLY');
     const rest = shFields(vertex, FLOATS);
-    return { vertex, degree: SH_FIELDS.indexOf(rest.length) };
+    return { format, vertex, degree: SH_FIELDS.indexOf(rest.length) };
   }
 
   if (chunk.count !== Math.ceil(vertex.count / CHUNK_ROWS)) throw new Error('Invalid packed Gaussian PLY chunk count');
@@ -139,5 +144,5 @@ function parseHeader(text: string, fileSize: number, preflight: boolean): Gaussi
   if (sh?.count && (sh.count !== vertex.count || !rest.length || inline.length)) {
     throw new Error('Invalid packed Gaussian PLY SH block');
   }
-  return { vertex, degree: SH_FIELDS.indexOf(rest.length), packed: { chunk, sh: sh?.count ? sh : undefined, rest } };
+  return { format, vertex, degree: SH_FIELDS.indexOf(rest.length), packed: { chunk, sh: sh?.count ? sh : undefined, rest } };
 }

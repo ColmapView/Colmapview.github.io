@@ -22,7 +22,7 @@ import {
 } from './gaussianRenderer';
 import {
   GaussianSceneResourceManager,
-  type GaussianSceneResourceManager as GaussianSceneResourceManagerType,
+  type GpuGaussianSceneRef,
 } from './gaussianSceneResourceManager';
 import {
   createWebGpuPsnrGroundTruthTextureFromBitmap as defaultCreateGroundTruthTexture,
@@ -71,17 +71,20 @@ export interface WebGpuSplatPsnrImageMetricOptions {
   modelTransform?: Sim3dEuler;
 }
 
-export interface WebGpuSplatPsnrSessionOptions {
-  device: GPUDevice;
+export type WebGpuSplatPsnrSessionOptions = {
   splatFile: File;
+  deps?: WebGpuSplatPsnrSessionDeps;
+} & ({
+  borrowedScene: GpuGaussianSceneRef;
+} | {
+  device: GPUDevice;
   loadedCloud?: LoadedGaussianCloud;
   sharedScene?: WebGpuSplatPsnrSharedScene;
-  deps?: WebGpuSplatPsnrSessionDeps;
-}
+});
 
 export interface WebGpuSplatPsnrSharedScene {
   sceneId: string;
-  resourceManager: Pick<GaussianSceneResourceManagerType, 'acquire'>;
+  resourceManager: Pick<GaussianSceneResourceManager, 'acquire'>;
 }
 
 type WebGpuCreateImageBitmap = (
@@ -91,7 +94,7 @@ type WebGpuCreateImageBitmap = (
 
 export interface WebGpuSplatPsnrSessionDeps {
   loadGaussianCloudFromFile?: typeof defaultLoadGaussianCloudFromFile;
-  createSceneResourceManager?: () => Pick<GaussianSceneResourceManagerType, 'acquire' | 'dispose'>;
+  createSceneResourceManager?: () => Pick<GaussianSceneResourceManager, 'acquire' | 'dispose'>;
   createRenderSession?: typeof defaultCreateRenderSession;
   createBitmap?: WebGpuCreateImageBitmap;
   createGroundTruthTexture?: typeof defaultCreateGroundTruthTexture;
@@ -107,39 +110,45 @@ const WEBGPU_PSNR_FORMAT: GPUTextureFormat = 'rgba8unorm';
 const WEBGPU_PSNR_RENDER_TARGET_USAGE = GPU_TEXTURE_USAGE_COPY_SRC
   | GPU_TEXTURE_USAGE_TEXTURE_BINDING
   | GPU_TEXTURE_USAGE_RENDER_ATTACHMENT;
+const WEBGPU_PSNR_BITMAP_OPTIONS: ImageBitmapOptions = {
+  colorSpaceConversion: 'none',
+  premultiplyAlpha: 'none',
+};
 
 const createDefaultImageBitmap: WebGpuCreateImageBitmap = (source, options) => {
   return globalThis.createImageBitmap(source, options);
 };
 
-function disposeOwnedSceneResourceManager(
-  resourceManager: Pick<GaussianSceneResourceManagerType, 'acquire'> | Pick<GaussianSceneResourceManagerType, 'acquire' | 'dispose'>
-): void {
-  (resourceManager as Pick<GaussianSceneResourceManagerType, 'dispose'>).dispose?.();
-}
-
-export async function createWebGpuSplatPsnrSession({
-  device,
-  splatFile,
-  loadedCloud: providedLoadedCloud,
-  sharedScene,
-  deps = {},
-}: WebGpuSplatPsnrSessionOptions): Promise<WebGpuSplatPsnrSession> {
+export async function createWebGpuSplatPsnrSession(
+  options: WebGpuSplatPsnrSessionOptions
+): Promise<WebGpuSplatPsnrSession> {
+  const { splatFile, deps = {} } = options;
   if (shouldPageSplat(splatFile)) throw new Error(PAGED_SPLAT_METRIC_REASON);
-  const loadGaussianCloudFromFile = deps.loadGaussianCloudFromFile ?? defaultLoadGaussianCloudFromFile;
-  const createSceneResourceManager = deps.createSceneResourceManager
-    ?? (() => new GaussianSceneResourceManager());
-  const createRenderSession = deps.createRenderSession ?? defaultCreateRenderSession;
-  const loadedCloud = providedLoadedCloud ?? await loadGaussianCloudFromFile(splatFile);
-  const resourceManager = sharedScene?.resourceManager ?? createSceneResourceManager();
-  const ownsResourceManager = !sharedScene;
-  const scene = resourceManager.acquire(device, {
-    sceneId: sharedScene?.sceneId ?? createPsnrSceneId(splatFile, loadedCloud),
-    cloud: loadedCloud.cloud,
-    labelPrefix: `psnr ${splatFile.name}`,
-  });
 
+  let ownedManager: Pick<GaussianSceneResourceManager, 'acquire' | 'dispose'> | undefined;
+  let scene: GpuGaussianSceneRef | undefined;
   try {
+    if ('borrowedScene' in options) {
+      scene = options.borrowedScene;
+    } else {
+      const { device, sharedScene } = options;
+      const loadCloud = deps.loadGaussianCloudFromFile ?? defaultLoadGaussianCloudFromFile;
+      const loadedCloud = options.loadedCloud ?? await loadCloud(splatFile);
+      const resource = {
+        sceneId: sharedScene?.sceneId ?? createPsnrSceneId(splatFile, loadedCloud),
+        cloud: loadedCloud.cloud,
+        labelPrefix: `psnr ${splatFile.name}`,
+      };
+      if (sharedScene) {
+        scene = sharedScene.resourceManager.acquire(device, resource);
+      } else {
+        ownedManager = deps.createSceneResourceManager?.() ?? new GaussianSceneResourceManager();
+        scene = ownedManager.acquire(device, resource);
+      }
+    }
+
+    const { device } = scene;
+    const createRenderSession = deps.createRenderSession ?? defaultCreateRenderSession;
     const renderSession = createRenderSession({
       device,
       scene,
@@ -152,14 +161,12 @@ export async function createWebGpuSplatPsnrSession({
     return new DefaultWebGpuSplatPsnrSession({
       device,
       renderSession,
-      disposeResourceManager: ownsResourceManager ? () => disposeOwnedSceneResourceManager(resourceManager) : undefined,
+      ownedManager,
       deps,
     });
   } catch (error) {
-    scene.release();
-    if (ownsResourceManager) {
-      disposeOwnedSceneResourceManager(resourceManager);
-    }
+    scene?.release();
+    ownedManager?.dispose();
     throw error;
   }
 }
@@ -167,7 +174,7 @@ export async function createWebGpuSplatPsnrSession({
 class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
   private readonly device: GPUDevice;
   private readonly renderSession: SplatRenderSession;
-  private readonly disposeResourceManager?: () => void;
+  private readonly ownedManager?: Pick<GaussianSceneResourceManager, 'dispose'>;
   private readonly createBitmap: WebGpuCreateImageBitmap;
   private readonly createGroundTruthTexture: typeof defaultCreateGroundTruthTexture;
   private readonly computePsnrFromTextures: typeof defaultComputePsnrFromTextures;
@@ -181,17 +188,17 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
   constructor({
     device,
     renderSession,
-    disposeResourceManager,
+    ownedManager,
     deps,
   }: {
     device: GPUDevice;
     renderSession: SplatRenderSession;
-    disposeResourceManager?: () => void;
+    ownedManager?: Pick<GaussianSceneResourceManager, 'dispose'>;
     deps: WebGpuSplatPsnrSessionDeps;
   }) {
     this.device = device;
     this.renderSession = renderSession;
-    this.disposeResourceManager = disposeResourceManager;
+    this.ownedManager = ownedManager;
     this.createBitmap = deps.createBitmap ?? createDefaultImageBitmap;
     this.createGroundTruthTexture = deps.createGroundTruthTexture ?? defaultCreateGroundTruthTexture;
     this.computePsnrFromTextures = deps.computePsnrFromTextures ?? defaultComputePsnrFromTextures;
@@ -200,31 +207,9 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     this.createMetricFrame = deps.createMetricFrame ?? defaultCreateMetricFrame;
   }
 
-  async computeImageMetric({
-    imageFile,
-    maskFile,
-    image,
-    camera,
-    width,
-    height,
-    transform,
-    modelTransform,
-  }: WebGpuSplatPsnrImageMetricOptions): Promise<WebGpuPsnrTextureResult> {
-    const submitted = await this.submitImageMetric({
-      imageFile,
-      maskFile,
-      image,
-      camera,
-      width,
-      height,
-      transform,
-      modelTransform,
-    });
-    try {
-      return await submitted.result;
-    } finally {
-      submitted.dispose();
-    }
+  async computeImageMetric(options: WebGpuSplatPsnrImageMetricOptions): Promise<WebGpuPsnrTextureResult> {
+    const submitted = await this.submitImageMetric(options);
+    return submitted.result;
   }
 
   async submitImageMetric({
@@ -249,14 +234,25 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     });
     const resources = this.createResourceScope();
     const releaseActiveJobCounter = trackWebGpuSplatDebugCounter('activePsnrImageJobs');
+    const release = () => {
+      resources.releaseAll();
+      this.activeResourceScopes.delete(resources);
+      releaseActiveJobCounter();
+    };
     const telemetryStart = nowWebGpuSplatTelemetryMs();
 
     try {
-      const bitmap = await this.createBitmap(imageFile, {
-        colorSpaceConversion: 'none',
-        premultiplyAlpha: 'none',
-      });
-      resources.setBitmap(bitmap);
+      const imageDecode = resources.decodeBitmap(this.createBitmap, imageFile, 'image');
+      let bitmap: ImageBitmap;
+      let maskBitmap: ImageBitmap | null = null;
+      if (maskFile) {
+        [bitmap, maskBitmap] = await Promise.all([
+          imageDecode,
+          resources.decodeBitmap(this.createBitmap, maskFile, 'mask'),
+        ]);
+      } else {
+        bitmap = await imageDecode;
+      }
       this.assertNotDisposed();
 
       const sourceWidth = requirePositiveInteger(bitmap.width, 'source width');
@@ -267,14 +263,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
         sourceHeight,
         imageName: image.name,
       });
-      let maskBitmap: ImageBitmap | null = null;
-      if (maskFile) {
-        maskBitmap = await this.createBitmap(maskFile, {
-          colorSpaceConversion: 'none',
-          premultiplyAlpha: 'none',
-        });
-        resources.setMaskBitmap(maskBitmap);
-        this.assertNotDisposed();
+      if (maskBitmap) {
         assertMetricMaskBitmapSizeMatchesCamera({
           camera,
           sourceWidth: requirePositiveInteger(maskBitmap.width, 'mask source width'),
@@ -288,7 +277,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
           resources,
           bitmap,
           maskBitmap,
-          releaseActiveJobCounter,
+          release,
           telemetryStart,
           image,
           camera,
@@ -327,17 +316,10 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
         tiled: true,
         result,
       });
-      resources.releaseAll();
-      this.activeResourceScopes.delete(resources);
-      releaseActiveJobCounter();
-      return {
-        result: Promise.resolve(result),
-        dispose: () => undefined,
-      };
+      release();
+      return { result: Promise.resolve(result), dispose: release };
     } catch (error) {
-      resources.releaseAll();
-      this.activeResourceScopes.delete(resources);
-      releaseActiveJobCounter();
+      release();
       throw error;
     }
   }
@@ -350,7 +332,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     }
     this.activeResourceScopes.clear();
     this.renderSession.dispose();
-    this.disposeResourceManager?.();
+    this.ownedManager?.dispose();
     this.releasePsnrSessionCounter();
   }
 
@@ -358,7 +340,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     resources,
     bitmap,
     maskBitmap,
-    releaseActiveJobCounter,
+    release,
     telemetryStart,
     image,
     camera,
@@ -370,7 +352,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     resources: ActivePsnrImageResources;
     bitmap: ImageBitmap;
     maskBitmap: ImageBitmap | null;
-    releaseActiveJobCounter: () => void;
+    release: () => void;
     telemetryStart: number;
     image: Image;
     camera: Camera;
@@ -379,115 +361,58 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     transform?: Sim3dEuler;
     modelTransform?: Sim3dEuler;
   }): WebGpuSubmittedSplatPsnrImageMetric {
-    let renderedTexture: TrackedGpuTexture | null = null;
-    let groundTruthTexture: WebGpuPsnrGroundTruthTexture | null = null;
-    let maskTexture: WebGpuPsnrGroundTruthTexture | null = null;
-    let reductionPromise: Promise<WebGpuPsnrTextureResult> | null = null;
-    let disposed = false;
-    let released = false;
+    const groundTruthTexture = this.createGroundTruthTexture({
+      device: this.device,
+      source: bitmap,
+      targetWidth: width,
+      targetHeight: height,
+    });
+    resources.trackGroundTruthTexture(groundTruthTexture);
+    const maskTexture = maskBitmap ? this.createGroundTruthTexture({
+      device: this.device,
+      source: maskBitmap,
+      targetWidth: width,
+      targetHeight: height,
+    }) : null;
+    if (maskTexture) resources.trackGroundTruthTexture(maskTexture);
+    const renderedTexture = this.createRenderedTexture(width, height, image.name);
+    resources.trackRenderedTexture(renderedTexture);
+    const frame = this.createMetricFrame({
+      image,
+      camera,
+      width,
+      height,
+      transform,
+      modelTransform,
+    });
 
-    try {
-      groundTruthTexture = this.createGroundTruthTexture({
+    const result = this.renderMetricFrameToTexture({
+      resources,
+      frame,
+      target: renderedTexture.texture,
+      backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
+    }).then(async () => {
+      this.assertNotDisposed(resources);
+      const metric = await this.computePsnrFromTextures({
         device: this.device,
-        source: bitmap,
-        targetWidth: width,
-        targetHeight: height,
-      });
-      resources.trackGroundTruthTexture(groundTruthTexture);
-      if (maskBitmap) {
-        maskTexture = this.createGroundTruthTexture({
-          device: this.device,
-          source: maskBitmap,
-          targetWidth: width,
-          targetHeight: height,
-        });
-        resources.trackGroundTruthTexture(maskTexture);
-      }
-      renderedTexture = this.createRenderedTexture(width, height, image.name);
-      resources.trackRenderedTexture(renderedTexture);
-      const frame = this.createMetricFrame({
-        image,
-        camera,
+        renderedTexture: renderedTexture.texture,
+        groundTruthTexture: groundTruthTexture.texture,
+        ...(maskTexture ? { maskTexture: maskTexture.texture } : {}),
         width,
         height,
-        transform,
-        modelTransform,
       });
-
-      const renderPromise = this.renderMetricFrameToTexture({
-        frame,
-        target: renderedTexture.texture,
-        backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
+      this.assertNotDisposed(resources);
+      this.recordImageTelemetry({
+        telemetryStart,
+        image,
+        width,
+        height,
+        tiled: false,
+        result: metric,
       });
-      const submittedRenderedTexture = renderedTexture;
-      const submittedGroundTruthTexture = groundTruthTexture;
-      const submittedMaskTexture = maskTexture;
-      this.assertNotDisposed();
-      const createReductionPromise = async (): Promise<WebGpuPsnrTextureResult> => {
-        await renderPromise;
-        this.assertNotDisposed();
-        if (disposed) {
-          throw new Error('WebGPU splat PSNR image metric has been disposed');
-        }
-        const result = await this.computePsnrFromTextures({
-          device: this.device,
-          renderedTexture: submittedRenderedTexture.texture,
-          groundTruthTexture: submittedGroundTruthTexture.texture,
-          ...(submittedMaskTexture ? { maskTexture: submittedMaskTexture.texture } : {}),
-          width,
-          height,
-        });
-        this.assertNotDisposed();
-        if (disposed) {
-          throw new Error('WebGPU splat PSNR image metric has been disposed');
-        }
-        this.recordImageTelemetry({
-          telemetryStart,
-          image,
-          width,
-          height,
-          tiled: false,
-          result,
-        });
-        return result;
-      };
-      const release = () => {
-        if (released) return;
-        released = true;
-        if (renderedTexture) {
-          resources.destroyRenderedTexture(renderedTexture);
-        }
-        if (groundTruthTexture) {
-          resources.disposeGroundTruthTexture(groundTruthTexture);
-        }
-        if (maskTexture) {
-          resources.disposeGroundTruthTexture(maskTexture);
-        }
-        resources.releaseAll();
-        this.activeResourceScopes.delete(resources);
-        releaseActiveJobCounter();
-      };
-      reductionPromise = createReductionPromise().finally(release);
-      return {
-        result: reductionPromise,
-        dispose() {
-          disposed = true;
-          release();
-        },
-      };
-    } finally {
-      if (!reductionPromise) {
-        if (renderedTexture) {
-          resources.destroyRenderedTexture(renderedTexture);
-        }
-        if (groundTruthTexture) {
-          resources.disposeGroundTruthTexture(groundTruthTexture);
-        }
-        if (maskTexture) {
-          resources.disposeGroundTruthTexture(maskTexture);
-        }
-      }
-    }
+      return metric;
+    }).finally(release);
+    return { result, dispose: release };
   }
 
   private async computeTiledImageMetric({
@@ -561,6 +486,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
         });
 
         await this.renderMetricFrameToTexture({
+          resources,
           frame,
           target: renderedTexture.texture,
           backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
@@ -592,20 +518,23 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
   }
 
   private renderMetricFrameToTexture({
+    resources,
     frame,
     target,
     backgroundColor,
   }: {
+    resources: ActivePsnrImageResources;
     frame: SplatCameraFrame;
     target: GPUTexture;
     backgroundColor: WebGpuSplatBackgroundColor;
   }): Promise<void> {
-    return this.enqueueRender(async () => {
+    return this.enqueueRender(() => {
+      this.assertNotDisposed(resources);
       this.renderSession.setCamera(frame);
       this.renderSession.setBackgroundColor(backgroundColor);
-      this.assertNotDisposed();
-      await this.renderSession.renderToTexture(target, { completion: 'completed' });
-      this.assertNotDisposed();
+      // Serialize the shared camera and renderer through submission. The reduction runs
+      // on the same queue, so mapping its scalar result also waits for this render.
+      return this.renderSession.renderToTexture(target, { completion: 'submitted' });
     });
   }
 
@@ -671,9 +600,12 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     };
   }
 
-  private assertNotDisposed(): void {
+  private assertNotDisposed(resources?: ActivePsnrImageResources): void {
     if (this.disposed) {
       throw new Error('WebGPU splat PSNR session has been disposed');
+    }
+    if (resources && !this.activeResourceScopes.has(resources)) {
+      throw new Error('WebGPU splat PSNR image metric has been disposed');
     }
   }
 }
@@ -685,20 +617,21 @@ class ActivePsnrImageResources {
   private readonly groundTruthTextures = new Set<WebGpuPsnrGroundTruthTexture>();
   private released = false;
 
-  setBitmap(bitmap: ImageBitmap): void {
+  async decodeBitmap(
+    createBitmap: WebGpuCreateImageBitmap,
+    file: File,
+    role: 'image' | 'mask'
+  ): Promise<ImageBitmap> {
+    const bitmap = await createBitmap(file, WEBGPU_PSNR_BITMAP_OPTIONS);
+    // The session may have been disposed or the other decode may already have failed.
     if (this.released) {
       bitmap.close();
-      return;
+    } else if (role === 'image') {
+      this.bitmap = bitmap;
+    } else {
+      this.maskBitmap = bitmap;
     }
-    this.bitmap = bitmap;
-  }
-
-  setMaskBitmap(bitmap: ImageBitmap): void {
-    if (this.released) {
-      bitmap.close();
-      return;
-    }
-    this.maskBitmap = bitmap;
+    return bitmap;
   }
 
   trackRenderedTexture(texture: TrackedGpuTexture): void {

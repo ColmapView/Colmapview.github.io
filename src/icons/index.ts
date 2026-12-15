@@ -22,6 +22,7 @@ export {
   CloseIcon,
   PlusIcon,
   CheckIcon,
+  PlayIcon,
   ResetIcon,
   ReloadIcon,
   UploadIcon,
@@ -56,6 +57,7 @@ export {
 
 // Toolbar icons
 export {
+  SplatTrainingIcon,
   ScreenshotIcon,
   ExportIcon,
   TransformIcon,

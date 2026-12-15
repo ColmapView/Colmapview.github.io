@@ -39,7 +39,10 @@ interface PointPropertyIndices {
 }
 
 export const PLY_HEADER_READ_LIMIT_BYTES = 1024 * 1024;
-const GAUSSIAN_PLY_PROPERTIES = [
+const PLY_PROBE_BYTES = 64 * 1024;
+const PLY_HEADER_END = /^[ \t]*end_header[ \t]*(?:\r\n?|\n|$)/m;
+const plyProbes = new WeakMap<Blob, Promise<string>>();
+export const GAUSSIAN_PLY_PROPERTIES = [
   'x', 'y', 'z',
   'f_dc_0', 'f_dc_1', 'f_dc_2',
   'opacity',
@@ -126,7 +129,30 @@ export function parsePointCloudPlyBuffer(buffer: ArrayBuffer): Map<bigint, Point
     : parseBinaryPointCloudPly(buffer, header, indices);
 }
 
+// Local discovery and Gaussian admission inspect the same immutable header.
+// Keep byte offsets exact even with UTF-8 comments and a binary payload.
+export function readPlyHeaderPrefix(file: Blob): Promise<string> {
+  const known = plyProbes.get(file);
+  if (known) return known;
+  const length = Math.min(file.size, PLY_PROBE_BYTES);
+  const probe = readBlobAsArrayBuffer(file.slice(0, length)).then(buffer => {
+    if (buffer.byteLength !== length) throw new Error('Truncated PLY header');
+    const text = new TextDecoder('latin1').decode(buffer);
+    const end = PLY_HEADER_END.exec(text);
+    return end ? text.slice(0, end.index + end[0].length) : text;
+  }).catch(error => {
+    plyProbes.delete(file);
+    throw error;
+  });
+  plyProbes.set(file, probe);
+  return probe;
+}
+
 async function readPlyHeaderText(file: File): Promise<string> {
+  const prefix = await readPlyHeaderPrefix(file);
+  if (PLY_HEADER_END.test(prefix)) return prefix;
+  // Generic point clouds can have larger headers than the Gaussian decoders.
+  if (prefix.length === file.size) throw new Error('PLY header is missing end_header');
   const headerBlob = file.slice(0, Math.min(file.size, PLY_HEADER_READ_LIMIT_BYTES));
   return decodePlyHeaderText(await readBlobAsArrayBuffer(headerBlob));
 }
