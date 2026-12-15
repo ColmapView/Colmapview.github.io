@@ -102,7 +102,5 @@ jobs:
           npx playwright test --project=chromium-webgpu-hardware --headed
           --workers=1 --retries=0 --trace=retain-on-failure --reporter="list,json"
           e2e/webgpu-render.spec.ts e2e/webgpu-tiled-capacity.spec.ts
-
-@@@:end
       - *require-tests
       - *report
