@@ -1,3 +1,4 @@
+import { getTouchMediaState, shouldUseTouchMode } from '../hooks/touchDevicePolicy';
 import type { ReconstructionLoadFiles } from '../wasm/reconstructionProtocol';
 
 const MIB = 1024 * 1024;
@@ -10,17 +11,30 @@ const MOBILE = Object.freeze({ pointLimit: 131072, splatLimit: 65536, cacheBytes
 const DESKTOP = Object.freeze({ pointLimit: 393216, splatLimit: 196608, cacheBytes: 96 * MIB });
 const WORKSTATION = Object.freeze({ pointLimit: 1048576, splatLimit: 393216, cacheBytes: 192 * MIB });
 
-export function sceneBudget(): { pointLimit: number; splatLimit: number; cacheBytes: number } {
+export interface SceneBudget {
+  readonly pointLimit: number;
+  readonly splatLimit: number;
+  readonly cacheBytes: number;
+}
+
+export function sceneBudget(): SceneBudget {
   // Both Navigator and WorkerNavigator expose these hints in supporting browsers.
   const device = globalThis.navigator as (Navigator & { deviceMemory?: number }) | undefined;
   const memory = device?.deviceMemory;
-  if ((memory !== undefined && memory <= 4) || /Android|iPhone|iPad|iPod|Mobile/i.test(device?.userAgent ?? '')) return MOBILE;
+  const ua = device?.userAgent ?? '';
+  if ((memory !== undefined && memory <= 4) || /Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return MOBILE;
+  // iPadOS can identify as a Mac. Use the primary pointer, not the viewer's
+  // touch UI setting or the presence of a secondary touch screen.
+  if ((device?.platform === 'MacIntel' || /Macintosh/i.test(ua))
+    && (typeof globalThis.matchMedia === 'function'
+      ? shouldUseTouchMode(getTouchMediaState(globalThis.matchMedia.bind(globalThis)))
+      : (device?.maxTouchPoints ?? 0) > 1)) return MOBILE;
   if (memory !== undefined && memory >= 8 && (device?.hardwareConcurrency ?? 0) >= 12) return WORKSTATION;
   return DESKTOP;
 }
 
-export function hasMobileSceneBudget(): boolean {
-  return sceneBudget() === MOBILE;
+export function hasMobileSceneBudget(budget = sceneBudget()): boolean {
+  return budget === MOBILE;
 }
 
 /** Text and PLY expand into JS objects/strings on their ordinary paths. */

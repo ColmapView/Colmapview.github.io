@@ -1,4 +1,4 @@
-import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { Blob as NodeBlob, Buffer, File as NodeFile } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { zipSync } from 'fflate';
 import { loadPLYFromBuffer } from 'gs-toolbox';
@@ -111,9 +111,15 @@ describe('SOG paging', () => {
     vi.spyOn(input, 'arrayBuffer').mockRejectedValue(new Error('Do not buffer the whole ZIP'));
     expect(await shouldPageCompressedSplat(input)).toBe(false);
     const source = await openCompressedSplat(input, new AbortController().signal);
+    const { packed } = source;
+    let batch, compact;
     try {
       expect(codecs).toEqual({ frames: 0, peak: 1, decoders: 0 });
-      const { value: batch } = await source.batches()[Symbol.asyncIterator]().next();
+      if (!packed) throw new Error('Missing packed SOG batches');
+      batch = (await source.batches()[Symbol.asyncIterator]().next()).value;
+      compact = (await packed.batches()[Symbol.asyncIterator]().next()).value;
+      expect(compact.positions).toEqual(batch.positions);
+      expect(compact.radii).toEqual(batch.radii);
       const ply = new Blob([source.header(source.count), new Uint8Array(batch.records)]);
       const cloud = loadPLYFromBuffer(await ply.arrayBuffer());
       expect(cloud.count).toBe(3);
@@ -135,6 +141,9 @@ describe('SOG paging', () => {
     } finally { await source.dispose(); }
     expect(disk.openHandles).toBe(0);
     expect(disk.files.size).toBe(0);
+    // The spatial index keeps only the expansion function after staging is released.
+    const { expand } = packed;
+    expect(expand(compact.records)).toEqual(batch.records);
   });
 
   it('reads the same ordinal from every staged plane after a batch boundary and drops only padding', async () => {
@@ -199,11 +208,106 @@ describe('SOG paging', () => {
     expect(disk.files.size).toBe(0);
   });
 
-  it('refuses to substitute a premultiplying canvas for unavailable lossless decoding', async () => {
-    const disk = stubSpatialStorage();
-    vi.stubGlobal('ImageDecoder', undefined);
-    await expect(openCompressedSplat(file(), new AbortController().signal)).rejects.toThrow(/WebCodecs/);
-    expect(disk.files.size).toBe(0);
+  describe('lossless WebP without native decoding', () => {
+    // The 4×1 color and quaternion samples from scene(), encoded with
+    // libwebp's lossless + exact options to preserve RGB even at alpha zero.
+    const colors = Buffer.from('UklGRjoAAABXRUJQVlA4TC0AAAAvAwAAEB+gkG0EGE/kbF4hAZnS3bCIQIBMaTLgg0CAkCbdmQCQ+cw/mhPR/wAA', 'base64');
+    const quats = Buffer.from('UklGRiYAAABXRUJQVlA4TBkAAAAvAwAAEB8wgAM4gEKCRP5fNgT6AGhORP8DAA==', 'base64');
+    const lossless = (replace?: Record<string, Uint8Array>) => file({ deflated: true, replace: {
+      'lo.webp': colors, 'hi.webp': colors, 'scale.webp': colors, 'q.webp': quats, 'color.webp': colors, ...replace,
+    } });
+
+    beforeEach(() => { vi.stubGlobal('ImageDecoder', undefined); });
+
+    // A real 256×416 lossless WebP plane of (128,128,128,252), including padding.
+    const uniform = Buffer.from('UklGRioAAABXRUJQVlA4TB4AAAAv/8BnEAdQwAIWsPwBAkmb9c+//RH9T+7//b//BgA=', 'base64');
+    const phoneScene = () => file({ count: 65_537, replace: {
+      'lo.webp': uniform, 'hi.webp': uniform, 'scale.webp': uniform, 'q.webp': uniform, 'color.webp': uniform,
+    } });
+
+    it('pages a small download beyond one mobile page without OPFS, dropping only texture padding', async () => {
+      vi.stubGlobal('navigator', { userAgent: 'iPhone' });
+      const input = phoneScene();
+      expect(await shouldPageCompressedSplat(input)).toBe(true);
+      const source = await openCompressedSplat(input, new AbortController().signal);
+      try {
+        let rows = 0, last;
+        for await (const batch of source.batches()) { rows += batch.positions.length / 3; last = batch; }
+        expect(rows).toBe(65_537);
+        if (!last) throw new Error('No SOG rows');
+        const ply = new Blob([source.header(last.positions.length / 3), new Uint8Array(last.records)]);
+        const cloud = loadPLYFromBuffer(await ply.arrayBuffer());
+        expect(cloud.opacities.at(-1)).toBeCloseTo(252 / 255, 6);
+        expect(cloud.rotations.at(-4)).toBeGreaterThan(0.999);
+      } finally { await source.dispose(); }
+    });
+
+    it('requires browser storage when the columns together exceed the budget, even if each texture fits', async () => {
+      vi.stubGlobal('navigator', { userAgent: 'iPhone' });
+      const input = phoneScene(), signal = new AbortController().signal;
+      const budget = 65_537 * 5 * 4 - 1;
+      await expect(openCompressedSplat(input, signal, budget)).rejects.toThrow(/HTTPS.*storage.*OPFS/);
+      const disk = stubSpatialStorage();
+      const source = await openCompressedSplat(input, signal, budget);
+      try {
+        const { value: batch } = await source.batches()[Symbol.asyncIterator]().next();
+        expect(batch.positions[0]).toBeCloseTo(-Math.expm1(Math.log(2) * (1 - 128 / 255)), 6);
+        expect(disk.reads).toBeGreaterThan(0);
+      } finally { await source.dispose(); }
+      expect(disk.files.size).toBe(0);
+    });
+
+    it('handles an initial storage denial without bypassing cancellation or sample validation', async () => {
+      const getDirectory = vi.fn(async () => { throw new DOMException('Storage blocked', 'SecurityError'); });
+      vi.stubGlobal('navigator', { userAgent: 'iPhone', storage: { getDirectory } });
+      const controller = new AbortController();
+      const source = await openCompressedSplat(lossless(), controller.signal);
+      try {
+        expect(getDirectory).toHaveBeenCalled();
+        const { value: batch } = await source.batches()[Symbol.asyncIterator]().next();
+        expect(batch.positions[0]).toBeCloseTo(-Math.expm1(Math.log(2) * (1 - 11 / 255)), 6);
+        controller.abort();
+        await expect(source.packed!.batches()[Symbol.asyncIterator]().next()).rejects.toMatchObject({ name: 'AbortError' });
+      } finally { await source.dispose(); }
+      await expect(openCompressedSplat(lossless({ 'q.webp': colors }), new AbortController().signal))
+        .rejects.toThrow(/quaternion mode/);
+    });
+
+    it('does not retry a partially staged OPFS file in memory', async () => {
+      const disk = stubSpatialStorage({ quotaBytes: 24 });
+      await expect(openCompressedSplat(lossless(), new AbortController().signal)).rejects.toThrow(/storage/i);
+      expect(disk.openHandles).toBe(0);
+      expect(disk.files.size).toBe(0);
+    });
+
+    it.each(['missing', 'without WebP'])('preserves straight RGBA and excludes padding with ImageDecoder %s', async capability => {
+      if (capability === 'without WebP') vi.stubGlobal('ImageDecoder', class { static async isTypeSupported() { return false; } });
+      const disk = stubSpatialStorage({ maxTransferBytes: 7 });
+      const color = Buffer.from(colors);
+      color[24] &= ~0x10; // Clear the optional VP8L alpha hint without changing the encoded samples.
+      const source = await openCompressedSplat(lossless({ 'color.webp': color }), new AbortController().signal);
+      try {
+        const { value: batch } = await source.batches()[Symbol.asyncIterator]().next();
+        const ply = new Blob([source.header(source.count), new Uint8Array(batch.records)]);
+        const cloud = loadPLYFromBuffer(await ply.arrayBuffer());
+        expect(cloud.count).toBe(3);
+        expect(cloud.sh0).toEqual(new Float32Array([11, 29, 63, 47, 101, 113, 129, 169, 203].map(code => codebook[code])));
+        expect(cloud.opacities[0]).toBeCloseTo(64 / 255, 6);
+        expect([...cloud.opacities.slice(1)]).toEqual([0, 1]);
+        for (let i = 0; i < 3; i++) expect(cloud.rotations[i * 4 + i]).toBeGreaterThan(0.999);
+      } finally { await source.dispose(); }
+      expect(disk.files.size).toBe(0);
+    });
+
+    it.each([
+      ['an empty VP8L payload', { 'color.webp': texture(4, 1, new Uint8Array()) }, /color\.webp.*lossless WebP/],
+      ['an invalid quaternion mode', { 'q.webp': colors }, /quaternion mode/],
+    ] as const)('discards staged data on %s', async (_label, replace, reason) => {
+      const disk = stubSpatialStorage();
+      await expect(openCompressedSplat(lossless(replace), new AbortController().signal)).rejects.toThrow(reason);
+      expect(disk.openHandles).toBe(0);
+      expect(disk.files.size).toBe(0);
+    });
   });
 
   it('checks ZIP CRC over the payload, not just the advertised texture dimensions', async () => {

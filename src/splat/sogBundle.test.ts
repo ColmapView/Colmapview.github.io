@@ -1,8 +1,14 @@
-import { Blob as NodeBlob } from 'node:buffer';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { crc32 } from 'node:zlib';
 import { unzipSync, Zip, ZipDeflate, zipSync, type Zippable } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sceneBudget } from '../paging/policy';
 import { jpegHeader, pngHeader, webpHeader } from '../test/imageHeaders';
+import { stubSpatialStorage } from '../test/spatialStorage';
+import { shouldPageCompressedSplat } from './compressedPreflight';
+import { getSplatDeviceHint } from './loadingPolicy';
+import { classifyPagedSplat, PagedSplatSource, shouldPageSplat } from './pagedSplat';
+import { openPagedSplatIndex } from './pagedSplatIndex';
 import { SogBundleError, validateSogBundle as validateSogBundleWithBundle } from './sogBundle';
 
 /** Most cases only care about the reported info; the canonical bundle has its own tests below. */
@@ -185,6 +191,78 @@ function levelZeroDeflatedSog(): Blob {
   zip.end();
   return asBlob(...chunks);
 }
+
+describe('SOG paging decisions', () => {
+  beforeEach(() => {
+    vi.stubGlobal('Blob', NodeBlob);
+    vi.stubGlobal('File', NodeFile);
+    vi.stubGlobal('navigator', { userAgent: 'Android Mobile' });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function scene(count: number, size: [number, number] = [256, Math.ceil(count / 256)]) {
+    return new File([buildSogBytes({ meta: { ...V2_META, count }, size })], 'scene.sog');
+  }
+
+  it('inspects the actual count for a small download, keeping exactly one mobile page eager', async () => {
+    stubSpatialStorage();
+    const { splatLimit } = sceneBudget();
+    const fits = scene(splatLimit), over = scene(splatLimit + 1);
+    expect(shouldPageSplat(over)).toBe(false);
+    expect(await classifyPagedSplat(fits)).toBe(false);
+    expect(await classifyPagedSplat(over)).toBe(true);
+    expect(shouldPageSplat(over)).toBe(true);
+    // Once downloaded, a stale catalog hint cannot override either decision.
+    const hint = (file: File, splatCount: number) =>
+      getSplatDeviceHint({ path: file.name, file, splatCount }, { isTouchDevice: true });
+    expect(hint(fits, splatLimit + 1)).toBeNull();
+    expect(hint(over, 1)).toBe('paged');
+  });
+
+  it('uses the v1 means shape as well as the v2 count on phones', async () => {
+    stubSpatialStorage();
+    const count = sceneBudget().splatLimit + 1;
+    const meta = { ...V1_META, means: { ...V1_META.means, shape: [count, 3] } };
+    const bytes = buildSogBytes({ meta, size: [256, Math.ceil(count / 256)] });
+    await expect(shouldPageCompressedSplat(new File([bytes], 'legacy.sog'))).resolves.toBe(true);
+  });
+
+  it('applies the same mobile limit to downloads and catalog hints without OPFS', async () => {
+    const { splatLimit } = sceneBudget();
+    await expect(shouldPageCompressedSplat(scene(splatLimit))).resolves.toBe(false);
+    await expect(shouldPageCompressedSplat(scene(splatLimit + 1))).resolves.toBe(true);
+    await expect(shouldPageCompressedSplat(scene(1_300_000))).resolves.toBe(true);
+    expect(getSplatDeviceHint({ path: 'scene.sog', size: 1000, splatCount: splatLimit + 1 }, { isTouchDevice: true })).toBe('paged');
+  });
+
+  it('does not impose the mobile threshold on a desktop even above the desktop page count', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Desktop' });
+    stubSpatialStorage();
+    await expect(shouldPageCompressedSplat(scene(sceneBudget().splatLimit + 1))).resolves.toBe(false);
+  });
+
+  it('reports invalid texture geometry on selection even above the mobile count threshold', async () => {
+    stubSpatialStorage();
+    const malformed = scene(sceneBudget().splatLimit + 1, [10, 10]);
+    expect(await classifyPagedSplat(malformed)).toBe(true);
+    const source = new PagedSplatSource(malformed, vi.fn());
+    try {
+      await expect(source.read([], 1)).rejects.toThrow(/holds 100 splats/);
+    } finally { source.dispose(); }
+  });
+
+  it.each([true, false])('caps texture allocation by the stricter of window and worker (mobile window: %s)', async mobileWindow => {
+    const mobile = sceneBudget();
+    vi.stubGlobal('navigator', { userAgent: 'Desktop' });
+    const desktop = sceneBudget();
+    if (!mobileWindow) vi.stubGlobal('navigator', { userAgent: 'Android Mobile' });
+    const disk = stubSpatialStorage();
+    // A 36 MiB decoded plane fits the desktop cache, not the phone cache.
+    await expect(openPagedSplatIndex(scene(2_400_000, [4096, 2304]), { clip: [], limit: 1 },
+      new AbortController().signal, vi.fn(), mobileWindow ? mobile : desktop)).rejects.toThrow(/SOG texture budget/);
+    expect(disk.files.size).toBe(0);
+  });
+});
 
 describe('SOG bundle validation', () => {
   // jsdom's Blob has no arrayBuffer(); the validator wraps each texture prefix in the global Blob.

@@ -1,10 +1,10 @@
 import { getTouchMediaState, shouldUseTouchMode } from '../hooks/touchDevicePolicy';
-import { hasMobileSceneBudget } from '../paging/policy';
+import { hasMobileSceneBudget, sceneBudget } from '../paging/policy';
 import type { SpatialBatch } from '../paging/spatial';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { getBrowserWebGpuCompatibilityBlockReason } from '../utils/splatBackendPolicy';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
-import { shouldPageCompressedSplat } from './compressedPreflight';
+import { shouldPageCompressedSplat, sogEagerCountLimit } from './compressedPreflight';
 import { gaussianPlyStride } from './gaussianPlyBatch';
 import { preflightGaussianPly } from './readGaussianPlyHeader';
 import { PAGED_COMPRESSED_SPLAT_BYTES, PAGED_SPLAT_BYTES, RESIDENT_PLY_RAM_BYTES } from './pagedSplatLimits';
@@ -20,12 +20,17 @@ const classification = new WeakMap<Pick<File, 'name' | 'size'>, boolean | Error>
 export function shouldPageSplat(file: Pick<File, 'name' | 'size'> & { splatCount?: number | null }): boolean {
   const known = classification.get(file);
   if (known !== undefined) return known !== false;
-  const extension = getSplatFileExtension(file.name);
-  if (!extension || !file.size) return false;
-  // A remote catalog may know the actual count before it has any file bytes.
+  return file.size > 0 && shouldPageSplatMetadata(file.name, file.size, file.splatCount);
+}
+
+/** A catalog may know the actual count even when the host blocks HEAD. */
+export function shouldPageSplatMetadata(name: string, size: number, count?: number | null): boolean {
+  const extension = getSplatFileExtension(name);
+  if (!extension) return false;
+  if (size >= (extension === '.ply' ? PAGED_SPLAT_BYTES : PAGED_COMPRESSED_SPLAT_BYTES)) return true;
   // Even SH0 expands to 14 float32 values per Gaussian.
-  return file.size >= (extension === '.ply' ? PAGED_SPLAT_BYTES : PAGED_COMPRESSED_SPLAT_BYTES)
-    || (file.splatCount ?? 0) * gaussianPlyStride(0) >= PAGED_SPLAT_BYTES;
+  return count != null && (count * gaussianPlyStride(0) >= PAGED_SPLAT_BYTES
+    || (extension === '.sog' && count > sogEagerCountLimit()));
 }
 
 // Chromium moved the fallback flag from GPUAdapter to GPUAdapterInfo.
@@ -101,8 +106,8 @@ export async function classifyPagedSplat(file: File, signal?: AbortSignal): Prom
   if (known !== undefined) return known !== false;
   const extension = getSplatFileExtension(file.name);
   if (!file.size || !extension) return false;
-  // The synchronous PLY size/count hint is provisional until we see the header.
-  if (extension !== '.ply' && shouldPageSplat(file)) return true;
+  // Catalog counts are hints only. Inspect the actual bytes of small files.
+  if (extension !== '.ply' && file.size >= PAGED_COMPRESSED_SPLAT_BYTES) return true;
   let decision: boolean | Error;
   try {
     decision = extension === '.ply'
@@ -125,6 +130,13 @@ export interface GaussianPageSource {
   positionOffset?: number;
   header: (count: number) => Uint8Array<ArrayBuffer>;
   batches: () => AsyncIterable<SpatialBatch>;
+  /** Optional compact index payload. Positions and radii travel separately;
+   * selected rows expand to PLY even after the source storage is released. */
+  packed?: {
+    stride: number;
+    batches: () => AsyncIterable<SpatialBatch>;
+    expand: (records: Uint8Array) => Uint8Array<ArrayBuffer>;
+  };
   dispose: () => void | Promise<void>;
 }
 
@@ -162,8 +174,12 @@ export class PagedSplatSource {
     }
     const pending = this.pending = Promise.withResolvers<File | null>();
     const request: PagedSplatRequest = { type: 'read', clip, limit };
-    if (this.initialFile) request.file = this.initialFile;
-    this.initialFile = undefined;
+    if (this.initialFile) {
+      request.file = this.initialFile;
+      // A worker cannot query the primary pointer on a desktop-UA iPad.
+      request.budget = sceneBudget();
+      this.initialFile = undefined;
+    }
     try {
       this.worker.postMessage(request);
     } catch (error) {

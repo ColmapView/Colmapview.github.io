@@ -90,7 +90,9 @@ export async function expectGridPixels(page: Page, side: keyof typeof gridX) {
       const image = new Image();
       image.src = `data:image/png;base64,${encoded}`;
       await image.decode();
-      const canvas = new OffscreenCanvas(image.width, image.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
       const context = canvas.getContext('2d')!;
       context.drawImage(image, 0, 0);
       const pixels = context.getImageData(0, 0, image.width, image.height).data;
@@ -102,6 +104,22 @@ export async function expectGridPixels(page: Page, side: keyof typeof gridX) {
       return count;
     }, { encoded: png.toString('base64'), channel: { left: 0, right: 1, middle: 2 }[side] });
   }, { timeout: 30_000, message: `Expected the ${side} grid to fill the camera view` }).toBeGreaterThan(12_000);
+}
+
+export function pagedScratchFiles(page: Page) {
+  const webkit = page.context().browser()?.browserType().name() === 'webkit';
+  return page.evaluate(async ({ name, webkit }) => {
+    const storage = navigator.storage;
+    // The no-OPFS phone test shadows the method on the instance. Inspect the
+    // real backing store even then; only WebKit may lack the API altogether.
+    const getDirectory = storage?.getDirectory ?? globalThis.StorageManager?.prototype.getDirectory;
+    if (webkit && getDirectory === undefined) return [];
+    const root = await getDirectory.call(storage);
+    const directory = await root.getDirectoryHandle(name) as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
+    const remaining: string[] = [];
+    for await (const file of directory.keys()) remaining.push(file);
+    return remaining;
+  }, { name: ARCHIVE_STORAGE_DIRECTORY, webkit });
 }
 
 export async function closePagedScene(
@@ -118,12 +136,7 @@ export async function closePagedScene(
   await expect.poll(() => page.workers().map(worker => worker.url()).filter(url =>
     replace ? url.includes(workerName) : /(?:reconstruction|pagedSplat)\.worker/.test(url)
   ), { timeout: 30_000 }).toEqual([]);
-  await expect.poll(() => page.evaluate(async name => {
-    const root = await navigator.storage.getDirectory();
-    const directory = await root.getDirectoryHandle(name) as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
-    const remaining: string[] = [];
-    // Activated browser downloads intentionally retain their export-* backing files.
-    for await (const file of directory.keys()) if (!file.startsWith('export-')) remaining.push(file);
-    return remaining;
-  }, ARCHIVE_STORAGE_DIRECTORY), { timeout: 10_000 }).toEqual([]);
+  // Activated browser downloads intentionally retain their export-* backing files.
+  await expect.poll(async () => (await pagedScratchFiles(page)).filter(file => !file.startsWith('export-')),
+    { timeout: 10_000 }).toEqual([]);
 }

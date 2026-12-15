@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  getEstimatedSplatCount,
   getSplatAutoLoadDecision,
   getSplatDeviceHint,
   SPLAT_AUTO_LOAD_MAX_BYTES,
@@ -63,22 +62,19 @@ describe('getSplatAutoLoadDecision', () => {
 });
 
 describe('SOG budgets', () => {
-  it('estimates SOG splat counts at 10 bytes per splat', () => {
-    expect(getEstimatedSplatCount({ path: 'scene.sog', size: 25_000_000 })).toBe(2_500_000);
-  });
-
-  it('auto-loads a lone SOG on touch only when its estimated count fits the device', () => {
-    const decide = (size: number, isTouchDevice: boolean) =>
-      getSplatAutoLoadDecision([{ path: 'scene.sog', size, splatCount: null }], { isTouchDevice }).autoLoad;
-    expect(decide(25_000_000, true)).toBe(true);   // ~2.5M splats
-    expect(decide(40_000_000, true)).toBe(false);  // ~4M splats: over the 3M touch ceiling despite fitting 50 MB
-    expect(decide(100_000_000, false)).toBe(true); // desktop keeps the 150 MB byte budget
-  });
-
-  it('offers a mid-size SOG in pages without opting the user into an automatic download', () => {
-    const source = { path: 'scene.sog', size: 40_000_000 };
+  it.each([null, 5_000_000])('auto-loads a lone paged SOG through the touch byte limit (count: %s)', splatCount => {
+    const source = { path: 'scene.sog', size: 50_000_000, splatCount };
     expect(getSplatDeviceHint(source, { isTouchDevice: true })).toBe('paged');
-    expect(getSplatAutoLoadDecision([source], { isTouchDevice: true }).autoLoad).toBe(false);
+    expect(getSplatAutoLoadDecision([source], { isTouchDevice: true }).autoLoad).toBe(true);
+  });
+
+  it('keeps a larger SOG selectable without downloading it on touch, but auto-loads it on desktop', () => {
+    const source = { path: 'scene.sog', size: 50_000_001 };
+    expect(getSplatDeviceHint(source, { isTouchDevice: true })).toBe('paged');
+    expect(getSplatAutoLoadDecision([source], { isTouchDevice: true })).toMatchObject({
+      autoLoad: false, oversizedCandidate: source,
+    });
+    expect(getSplatAutoLoadDecision([source], { isTouchDevice: false }).autoLoad).toBe(true);
   });
 });
 

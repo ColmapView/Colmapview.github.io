@@ -1,3 +1,4 @@
+import { hasMobileSceneBudget, sceneBudget } from '../paging/policy';
 import type { SpatialFile } from '../paging/spatialFile';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
 import { gaussianPlyStride } from './gaussianPlyBatch';
@@ -68,12 +69,18 @@ export async function scanSpz(file: Blob, signal?: AbortSignal, output?: Spatial
   return layout;
 }
 
+/** Storage availability must not lift the phone's whole-scene limit. */
+export function sogEagerCountLimit(): number {
+  const budget = sceneBudget();
+  return hasMobileSceneBudget(budget) ? budget.splatLimit : Infinity;
+}
+
 /** Run before admitting a small compressed file to either whole-scene decoder. */
 export async function shouldPageCompressedSplat(file: File, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   if (!file.size) return false;
   switch (getSplatFileExtension(file.name)) {
-    case '.sog': return sogNeedsPaging(file, PAGED_SPLAT_BYTES, signal);
+    case '.sog': return sogNeedsPaging(file, PAGED_SPLAT_BYTES, sogEagerCountLimit(), signal);
     case '.spz': return (await scanSpz(file, signal)).large;
     default: return false;
   }

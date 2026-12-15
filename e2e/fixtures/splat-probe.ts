@@ -59,10 +59,12 @@ export async function setPointCloudMode(page: Page, label: 'Off' | 'Splats'): Pr
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   const button = page.locator('button[aria-label^="Point Cloud:"]').first();
   await expect(button).toBeVisible({ timeout: 10_000 });
-  const wanted = `Point Cloud: ${label} (P)`;
+  // Touch controls omit the keyboard shortcut. Match the mode exactly so
+  // "Splats + Blinking Points" cannot be mistaken for "Splats".
+  const wanted = new RegExp(`^Point Cloud: ${label}(?: \\(P\\))?$`);
   for (let attempt = 0; attempt < 7; attempt += 1) {
     const previous = await button.getAttribute('aria-label');
-    if (previous === wanted) return;
+    if (previous && wanted.test(previous)) return;
     await page.keyboard.press('p');
     await expect(button).not.toHaveAttribute('aria-label', previous!);
   }

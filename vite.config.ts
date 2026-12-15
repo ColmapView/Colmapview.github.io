@@ -89,7 +89,7 @@ export default defineConfig(({ mode }) => {
       license: { fileName: 'licenses/dependencies.json' },
       sourcemap: false,
       target: 'esnext',
-      // Spark 2.2 is an optional lazy chunk of roughly 2.6 MB minified.
+      // Spark is an optional, separately loaded renderer.
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         output: {

@@ -12,6 +12,13 @@
     "source": "https://raw.githubusercontent.com/ffmpegwasm/ffmpeg.wasm/71aa99d37c02a7b4c435275ca9ef50e612f6efa1/LICENSE"
   },
   {
+    "name": "@nktkas/webp",
+    "version": "1.0.0",
+    "file": "nktkas-webp.txt",
+    "source": "https://github.com/nktkas/webp/blob/aeaf7623fc134b84713a94bb1c72b34b1817fe60/LICENSE",
+    "extra": true
+  },
+  {
     "name": "@react-three/fiber",
     "version": "9.5.0",
     "file": "react-three-fiber.txt",

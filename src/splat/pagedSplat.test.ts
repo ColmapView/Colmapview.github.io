@@ -1,4 +1,5 @@
-import { File as NodeFile } from 'node:buffer';
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
+import { readFileSync } from 'node:fs';
 import { DecompressionStream, ReadableStream } from 'node:stream/web';
 import { gzipSync } from 'node:zlib';
 import { loadPLYFromBuffer, parsePLYHeader } from 'gs-toolbox';
@@ -173,6 +174,37 @@ describe('Gaussian spatial pages', () => {
       expect(loadPLYFromBuffer(await preview[0].arrayBuffer()).count).toBe(2);
       expect(cloud.count).toBe(2);
       expect(cloud.positions[0]).not.toBe(cloud.positions[3]);
+    } finally { await index.dispose(); }
+  });
+
+  it('queries compact SOG rows after releasing the planes and caps both pages by expanded bytes', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    vi.stubGlobal('ImageDecoder', undefined);
+    // The packed torus fits in this cache, but its degree-1 PLY rows do not.
+    const cacheBytes = 96 * 1024;
+    const storage = stubSpatialStorage({ quotaBytes: cacheBytes });
+    const file = new File([readFileSync('e2e/fixtures/splats/sog-scene.sog')], 'torus.sog');
+    const preview: File[] = [];
+    const request = view(0, 2000);
+    const index = await openPagedSplatIndex(file, request, new AbortController().signal, page => preview.push(page),
+      { cacheBytes, splatLimit: request.limit });
+    try {
+      expect(storage.files.size).toBe(0);
+      const result = await index.read(request);
+      if (result.type !== 'page' || !result.page) throw new Error('Expected a visible SOG page');
+      for (const bytes of [await preview[0].arrayBuffer(), await result.page.arrayBuffer()]) {
+        const cloud = loadPLYFromBuffer(bytes);
+        const stride = (bytes.byteLength - parsePLYHeader(bytes).headerLength) / cloud.count;
+        expect(cloud.count).toBe(Math.floor(cacheBytes / (2 * stride)));
+        expect(cloud.shDegree).toBe(1);
+        expect(cloud.shN?.some(value => value !== 0)).toBe(true);
+      }
+      expect(await index.read(request)).toEqual({ type: 'unchanged' });
+      const { count, positions, scales } = loadPLYFromBuffer(await pageBytes(index, -0.85));
+      for (let i = 0; i < count * 3; i += 3) {
+        const radius = 4 * Math.max(scales[i], scales[i + 1], scales[i + 2]);
+        expect(positions[i] - radius).toBeLessThanOrEqual(0.150001);
+      }
     } finally { await index.dispose(); }
   });
 

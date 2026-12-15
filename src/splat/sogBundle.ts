@@ -429,8 +429,9 @@ async function inflateTexture(data: Blob, name: string, size: number, crc: numbe
   if (length !== size || ((checksum ^ 0xffffffff) >>> 0) !== crc) fail(`${name} failed its size or CRC integrity check.`);
 }
 
-export async function sogNeedsPaging(file: Blob, eagerBytes: number, signal?: AbortSignal): Promise<boolean> {
+export async function sogNeedsPaging(file: Blob, eagerBytes: number, eagerCount: number, signal?: AbortSignal): Promise<boolean> {
   const { info, bundle, meta, textures } = await inspectSogBundle(file, undefined, signal);
+  if (info.count > eagerCount) return true;
   // V1 does not declare its degree; use the largest supported layout until
   // the palette is inspected. VP8X can contain a second image size.
   const degree = info.version === 1 && meta.shN ? 3 : info.shBands;

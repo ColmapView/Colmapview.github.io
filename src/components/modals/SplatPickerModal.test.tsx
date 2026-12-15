@@ -250,7 +250,8 @@ describe('SplatPickerModal paged sources', () => {
     { path: 'huge.ply', size: 1_040_000_634, splatCount: 10_000_000 },
     { path: 'packed.ply', size: 56_000_000, splatCount: 3_500_000 },
     { path: 'scene.sog', size: 40_000_000 },
-  ])('lets a phone explicitly select $path even above the whole-cloud limit', source => {
+    { path: 'bicycle.sog', size: 68_200_000, splatCount: 5_000_000 },
+  ])('lets a phone explicitly select paged $path, including sources above the download budget', source => {
     const selectSplatSource = vi.fn();
     mockUseIsTouchDevice.mockReturnValue(true);
     useReconstructionStore.setState({

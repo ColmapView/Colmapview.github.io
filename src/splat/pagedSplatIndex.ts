@@ -3,33 +3,30 @@ import { buildSpatialIndex, spatialVisibility, type SpatialIndex, type SpatialVi
 import { copyRow } from '../paging/spatialTree';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
 import type { BoundingBox } from '../wasm/types';
-import { openCompressedSplat } from './compressedPaging';
+import { BATCH_ROWS, openCompressedSplat } from './compressedPaging';
 import type { GaussianPageSource } from './pagedSplat';
 import { openPlySplat } from './pagedSplatPly';
-import type { SplatReadResult } from './pagedSplatProtocol';
+import type { SplatPageBudget, SplatReadResult } from './pagedSplatProtocol';
 
 export interface PagedSplatIndex {
   read(view: SpatialView): Promise<SplatReadResult>;
   dispose(): Promise<void>;
 }
 
-function pageFile(header: GaussianPageSource['header'], stride: number, rows: Uint8Array<ArrayBuffer>): File {
-  return new File([header(rows.byteLength / stride), rows], 'page.ply', { type: 'application/octet-stream' });
-}
-
 // The bounds pass already visits every center. Publish the first visible batch
 // before finishing the scan, without retaining an unbounded sample of the file.
 async function scanBounds(
-  source: GaussianPageSource, view: SpatialView, signal: AbortSignal, onPreview: (page: File) => void,
+  source: GaussianPageSource, view: SpatialView, signal: AbortSignal,
+  onPreview: (rows: Uint8Array<ArrayBuffer>) => Promise<void>,
 ): Promise<BoundingBox> {
   const visible = spatialVisibility(view.clip);
-  const { stride } = source;
-  const capacity = Math.min(view.limit, 16384, Math.floor(4 * 1024 * 1024 / stride));
+  const { stride, batches } = source.packed ?? source;
+  const capacity = Math.min(view.limit, 16384, Math.floor(4 * 1024 * 1024 / source.stride));
   let preview: DataView<ArrayBuffer> | undefined = new DataView(new ArrayBuffer(capacity * stride));
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   let count = 0;
-  for await (const { positions, records, radii } of source.batches()) {
+  for await (const { positions, records, radii } of batches()) {
     signal.throwIfAborted();
     const input = preview && new DataView(records.buffer, records.byteOffset, records.byteLength);
     let used = 0;
@@ -45,7 +42,7 @@ async function scanBounds(
     }
     count += positions.length / 3;
     if (preview && used) {
-      onPreview(pageFile(source.header, stride, new Uint8Array(preview.buffer, 0, used)));
+      await onPreview(new Uint8Array(preview.buffer, 0, used));
       preview = undefined;
     }
   }
@@ -67,18 +64,46 @@ function sameRows(a: Uint8Array, b: Uint8Array): boolean {
 
 export async function openPagedSplatIndex(
   file: File, initial: SpatialView, signal: AbortSignal, onPreview: (page: File) => void,
-  budget: { cacheBytes: number; splatLimit: number } = sceneBudget(),
+  budget?: SplatPageBudget,
 ): Promise<PagedSplatIndex> {
   signal.throwIfAborted();
+  const local = sceneBudget();
+  const cacheBytes = Math.min(local.cacheBytes, budget?.cacheBytes ?? Infinity);
+  const splatLimit = Math.min(local.splatLimit, budget?.splatLimit ?? Infinity);
   let source: GaussianPageSource | undefined = getSplatFileExtension(file.name) === '.ply'
     ? await openPlySplat(file, signal)
-    : await openCompressedSplat(file, signal);
-  const { stride, count, header } = source;
-  // Bound nonstandard wide PLY records independently of the renderer's count cap.
-  const maxRows = Math.min(count, budget.splatLimit, Math.floor(budget.cacheBytes / (2 * stride)));
+    : await openCompressedSplat(file, signal, cacheBytes);
+  const { stride: plyStride, count, header } = source;
+  // Subdivision rewrites each record at every level. Store the SOG samples
+  // plus xyz/radius, not a copy of the entire SH vector per Gaussian.
+  const { stride, batches } = source.packed ?? source;
+  const positionOffset = source.packed ? undefined : source.positionOffset;
+  let expand = source.packed?.expand;
+  // The renderer and the page handoff still need the expanded PLY rows.
+  const maxRows = Math.min(count, splatLimit, Math.floor(cacheBytes / (2 * plyStride)));
   function cappedView({ clip, limit }: SpatialView): SpatialView {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid Gaussian view limit');
     return { clip, limit: Math.min(limit, maxRows) };
+  }
+  async function pageFile(rows: Uint8Array<ArrayBuffer>): Promise<File> {
+    const parts: BlobPart[] = [header(rows.byteLength / stride)];
+    const decode = expand;
+    const batchBytes = BATCH_ROWS * stride;
+    if (!decode || rows.length <= batchBytes) parts.push(decode ? decode(rows) : rows);
+    else {
+      // Keep decoder scratch bounded and let File join the decoded parts
+      // without building another page-sized intermediate buffer.
+      for (let at = 0; at < rows.length; at += batchBytes) {
+        if (at && at % (8 * batchBytes) === 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, 0);
+          await promise;
+          signal.throwIfAborted();
+        }
+        parts.push(decode(rows.subarray(at, at + batchBytes)));
+      }
+    }
+    return new File(parts, 'page.ply', { type: 'application/octet-stream' });
   }
   async function releaseSource() {
     const current = source;
@@ -90,15 +115,13 @@ export async function openPagedSplatIndex(
   let previous: Uint8Array | undefined;
   async function dispose() {
     previous = undefined;
+    expand = undefined;
     try { await spatial?.dispose(); } finally { await releaseSource(); }
   }
   try {
     if (maxRows < 1) throw new Error('Gaussian source is empty or its records exceed the page budget');
-    const bounds = await scanBounds(source, cappedView(initial), signal, onPreview);
-    const index = spatial = await buildSpatialIndex({
-      stride, bounds, batches: source.batches, positionOffset: source.positionOffset,
-      cacheBytes: budget.cacheBytes, signal,
-    });
+    const bounds = await scanBounds(source, cappedView(initial), signal, async rows => onPreview(await pageFile(rows)));
+    const index = spatial = await buildSpatialIndex({ stride, bounds, batches, positionOffset, cacheBytes, signal });
     if (!index.requiresSource) await releaseSource();
     signal.throwIfAborted();
     return {
@@ -109,8 +132,9 @@ export async function openPagedSplatIndex(
         // A small camera move often returns exactly the same rows. Keep just
         // the last bounded result to avoid repeating both decode and GPU upload.
         if (previous && sameRows(previous, rows)) return { type: 'unchanged' };
+        const page = rows.length ? await pageFile(rows) : null;
         previous = rows.length ? rows : undefined;
-        return { type: 'page', page: rows.length ? pageFile(header, stride, rows) : null };
+        return { type: 'page', page };
       },
       dispose,
     };

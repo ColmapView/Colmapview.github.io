@@ -13,17 +13,21 @@ interface SplatTraffic {
   maxPageBytes: number;
   maxPlyRead: number;
   latestRows: Promise<number>;
+  wholeSogRead: boolean;
 }
 type ProbeWindow = typeof window & { __splatTraffic: SplatTraffic };
 
-export async function openPagedSplat(page: Page, backend: 'spark' | 'webgpu', expectDraw: (rows: number) => Promise<void>) {
+export async function observeSplatTraffic(page: Page) {
   await page.addInitScript(() => {
-    const traffic: SplatTraffic = { previewRows: Promise.resolve(0), maxPageBytes: 0, maxPlyRead: 0, latestRows: Promise.resolve(0) };
+    const traffic: SplatTraffic = {
+      previewRows: Promise.resolve(0), maxPageBytes: 0, maxPlyRead: 0, latestRows: Promise.resolve(0), wholeSogRead: false,
+    };
     (window as ProbeWindow).__splatTraffic = traffic;
     // Spark reads a stream, not necessarily an ArrayBuffer. A full-source decode alongside
     // successful worker paging must still fail this guard.
     const observe = (file: File) => {
       if (file.name.endsWith('.ply')) traffic.maxPlyRead = Math.max(traffic.maxPlyRead, file.size);
+      if (file.name.endsWith('.sog')) traffic.wholeSogRead = true;
     };
     const { stream, arrayBuffer } = File.prototype;
     File.prototype.stream = function () { observe(this); return stream.call(this); };
@@ -49,6 +53,14 @@ export async function openPagedSplat(page: Page, backend: 'spark' | 'webgpu', ex
       }
     };
   });
+  return () => page.evaluate(async () => {
+    const { previewRows, latestRows, ...reads } = (window as ProbeWindow).__splatTraffic;
+    return { ...reads, previewRows: await previewRows, latestRows: await latestRows };
+  });
+}
+
+export async function openPagedSplat(page: Page, backend: 'spark' | 'webgpu', expectDraw: (rows: number) => Promise<void>) {
+  const traffic = await observeSplatTraffic(page);
   await openPagedViewer(page, backend);
   const { splatLimit } = await viewerBudget(page);
   const outerRows = widths.left ** 2 + widths.right ** 2;
@@ -83,7 +95,7 @@ export async function openPagedSplat(page: Page, backend: 'spark' | 'webgpu', ex
   await waitForSplatBackend(page, backend);
   let previewRows = 0;
   await expect.poll(async () => {
-    previewRows = await page.evaluate(() => (window as ProbeWindow).__splatTraffic.previewRows);
+    previewRows = (await traffic()).previewRows;
     return previewRows;
   }, { timeout: 45_000 }).toBeGreaterThan(0);
   expect(previewRows).toBeLessThan(splatLimit);
@@ -92,15 +104,12 @@ export async function openPagedSplat(page: Page, backend: 'spark' | 'webgpu', ex
   async function viewGrid(side: keyof typeof widths) {
     await flyToGrid(page, side);
     const rows = side === 'middle' ? splatLimit : widths[side] ** 2;
-    await expect.poll(() => page.evaluate(() => (window as ProbeWindow).__splatTraffic.latestRows), { timeout: 45_000 }).toBe(rows);
+    await expect.poll(traffic, { timeout: 45_000 }).toMatchObject({ latestRows: rows });
     // Don't take compositor screenshots while the renderer is still decoding the page.
     await expectDraw(rows);
     await expectGridPixels(page, side);
-    const largest = await page.evaluate(() => {
-      const { maxPageBytes, maxPlyRead } = (window as ProbeWindow).__splatTraffic;
-      return Math.max(maxPageBytes, maxPlyRead);
-    });
-    expect(largest).toBeLessThanOrEqual(splatLimit * stride + 1024); // Include the PLY header.
+    const { maxPageBytes, maxPlyRead } = await traffic();
+    expect(Math.max(maxPageBytes, maxPlyRead)).toBeLessThanOrEqual(splatLimit * stride + 1024); // Include the PLY header.
   }
 
   return { sourceBytes, previewRows, splatLimit, viewGrid };

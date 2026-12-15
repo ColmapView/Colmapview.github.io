@@ -27,7 +27,7 @@ async function read(request: SplatReadRequest): Promise<void> {
   if (!index) {
     if (!request.file) throw new Error('Missing Gaussian source file');
     index = await openPagedSplatIndex(request.file, request, controller.signal,
-      page => scope.postMessage({ type: 'preview', page }));
+      page => scope.postMessage({ type: 'preview', page }), request.budget);
   }
   const result = await index.read(request);
   if (!controller.signal.aborted) scope.postMessage(result);

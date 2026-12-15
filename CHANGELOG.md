@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-15
+
+### Fixed
+
+- Fix a blank splat view on Safari and open SOG files even when the browser lacks a built-in lossless WebP decoder.
+
+### Changed
+
+- On phones and tablets, page large SOG models as you move the camera instead of expanding the whole model at once. Each view shows up to 65,536 splats.
+
 ## [0.26.0] - 2026-12-23
 
 ### Added
@@ -1269,7 +1279,8 @@ Prepared and superseded by 0.23.4 before deployment.
 - TypeScript for type safety
 - Deno native test runner for testing
 
-[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.1...HEAD
+[0.26.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.25.19...v0.26.0
 [0.20.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.19.11...v0.20.1
 [0.17.2]: https://github.com/ColmapView/colmapview.github.io/compare/v0.17.1...v0.17.2

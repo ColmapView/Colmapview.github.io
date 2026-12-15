@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { sceneBudget } from '../../paging/policy';
+import { stubSpatialStorage } from '../../test/spatialStorage';
 import {
   formatSplatSize,
   getSplatPickerDescription,
@@ -70,6 +72,23 @@ describe('getSplatPickerItems', () => {
 });
 
 describe('splat picker hints', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('shows pages for a mobile SOG with a known count even if HEAD is blocked, never guessing from compressed size', () => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone' });
+    stubSpatialStorage();
+    const { splatLimit } = sceneBudget();
+    const items = getSplatPickerItems([
+      { id: 'fits', path: 'fits.sog', size: 1_000_000, splatCount: splatLimit },
+      { id: 'over', path: 'over.sog', size: 1_000_000, splatCount: splatLimit + 1 },
+      { id: 'unknown', path: 'unknown.sog', size: 1_000_000, splatCount: null },
+      { id: 'blocked', path: 'blocked.SOG', size: 0, splatCount: splatLimit + 1 },
+    ], { isTouchDevice: true });
+    expect(items.map(({ id, warning }) => [id, warning])).toEqual([
+      ['fits', null], ['over', 'shown in pages'], ['unknown', null], ['blocked', 'shown in pages'],
+    ]);
+  });
+
   const sources = [
     { id: 'a', path: 'splats/huge.ply', url: 'u', size: 1_040_000_634, splatCount: 10_000_000 },
     { id: 'b', path: 'splats/mid.ply', url: 'u', size: 55_000_000, splatCount: 500_000 },

@@ -23,7 +23,7 @@ export function gaussianPlyLayout(shDegree: number) {
 }
 
 /** Convert an activated gs-toolbox batch to raw PLY fields for both renderers. */
-export function gaussianPlyBatch(cloud: GaussianCloud): SpatialBatch {
+export function gaussianPlyBatch(cloud: GaussianCloud) {
   validateGaussianCloud(cloud);
   const { count, positions, shDegree, sh0, shN, opacities, scales, rotations } = cloud;
   const bands = coefficients(shDegree);
@@ -55,5 +55,5 @@ export function gaussianPlyBatch(cloud: GaussianCloud): SpatialBatch {
     }
     put(rotations[q]); put(rotations[q + 1]); put(rotations[q + 2]); put(rotations[q + 3]);
   }
-  return { positions, records, radii };
+  return { positions, records, radii } satisfies SpatialBatch;
 }

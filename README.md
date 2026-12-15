@@ -97,7 +97,9 @@ For remote ZIP or TAR files of known size (32 MiB or more), enable HTTP byte ran
 
 ### Gaussian splats and image comparisons
 
-Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. PlayCanvas SOG uses Spark. To try Spark for other formats, use `?splatBackend=spark`; remove the override to return to automatic selection. On capable desktops, WebGPU can display a large PLY in full. Models that exceed the device budget load in camera-dependent pages. On phones and tablets, remote files over 50 MB require explicit selection.
+Choose a splat in the point cloud menu or press `N` to cycle through files. PLY and SPZ can use WebGPU over HTTPS or localhost. PlayCanvas SOG uses Spark. To try Spark for other formats, use `?splatBackend=spark`; remove the override to return to automatic selection. On capable desktops, WebGPU can display a large PLY in full. Models that exceed the device budget load in camera-dependent pages.
+
+On phones and tablets, the viewer pages large SOG models as you move the camera, showing up to 65,536 splats at a time. Use HTTPS and allow browser storage for paging. For remote files over 50 MB, select the model in the point cloud menu to start the download.
 
 PSNR and SSIM require WebGPU, a complete resident PLY or SPZ splat, and matching undistorted `SIMPLE_PINHOLE` or `PINHOLE` photos. The viewer does not score a partial view of a paged splat. Other cameras are skipped. Check the photo dimensions and alignment if scores are missing or unexpectedly low. PSNR assumes a black render background, which can differ from the training background.
 
