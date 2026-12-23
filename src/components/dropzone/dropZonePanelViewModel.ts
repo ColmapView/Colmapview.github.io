@@ -24,7 +24,7 @@ export const DROP_ZONE_UPLOAD_CONFIG_TOOLTIP = 'Upload configuration file (.yaml
 export const DROP_ZONE_RESET_CONFIG_TOOLTIP = 'Reset all settings to defaults';
 export const DROP_ZONE_DISMISS_TOOLTIP = 'Dismiss this panel';
 
-export const DROP_ZONE_DESKTOP_MESSAGE = 'or drag and drop a COLMAP dataset or image-only folder';
+export const DROP_ZONE_DESKTOP_MESSAGE = 'or drag and drop a COLMAP dataset, ZIP, photos, or videos';
 export const DROP_ZONE_TOUCH_TITLE = 'ColmapView';
 export const DROP_ZONE_TOUCH_SUBTITLE = 'View COLMAP reconstructions and image galleries';
 export const DROP_ZONE_TOUCH_FOOTER = 'Load a URL or explore public datasets';
@@ -33,7 +33,7 @@ export const DROP_ZONE_INFO_LINES: DropZoneInfoLine[] = [
   { label: 'Drop folder or ZIP file', text: '- subfolders are scanned automatically' },
   { label: 'COLMAP:', text: 'cameras, images, points3D (.bin or .txt preferred)' },
   { label: 'Cameras + photos:', text: 'NeRF/Nerfstudio, 3DGS JSON, LLFF NPY, DTU NPZ, OpenSfM, OpenMVG or ordered Bundler' },
-  { label: 'Image-only:', text: 'jpg, png, webp, tiff folders are supported' },
+  { label: 'Photos & video:', text: 'jpg, png, webp, tiff, .mp4/.mov/.webm — run in-browser SfM (inspired by WebSfM)' },
   { label: 'Auto-detected:', text: 'sparse/0/, sparse/, or any subfolder' },
   { label: 'Optional:', text: 'source images, masks/, splats (.spz, .ply, .sog), config (.yaml)' },
   { text: 'ZIP: max 2GB, images loaded lazily on-demand', muted: true },
@@ -44,6 +44,8 @@ export const DROP_ZONE_ACTION_LABELS = {
   // The file behind this button is a manifest (.json is just its encoding).
   loadJson: 'Load manifest',
   loadFromUrl: 'Load from URL',
+  selectMedia: 'Select photos / videos',
+  loadDataset: 'Load dataset',
   explore: 'Explore Hub',
   dismiss: 'Dismiss',
 } as const;
@@ -59,6 +61,13 @@ export function getDesktopDropZoneActionButtonClass(isDisabled: boolean): string
   );
 }
 
+export function getTouchDropZoneSelectMediaButtonClass(isDisabled: boolean): string {
+  return withOptionalDisabledClass(
+    `${buttonStyles.base} button-standard px-4 py-2 text-sm ${buttonStyles.variants.primary} active-scale-98`,
+    isDisabled,
+  );
+}
+
 export function getTouchDropZoneUrlButtonClass(isDisabled: boolean): string {
   return withOptionalDisabledClass(
     `${buttonStyles.base} button-standard px-4 py-2 text-sm ${buttonStyles.variants.secondary} active-scale-98`,
@@ -68,7 +77,7 @@ export function getTouchDropZoneUrlButtonClass(isDisabled: boolean): string {
 
 export function getTouchDropZoneExploreButtonClass(isDisabled: boolean): string {
   return withOptionalDisabledClass(
-    `${buttonStyles.base} button-standard px-4 py-2 text-sm ${buttonStyles.variants.primary} active-scale-98`,
+    `${buttonStyles.base} button-standard px-4 py-2 text-sm ${buttonStyles.variants.secondary} active-scale-98`,
     isDisabled,
   );
 }

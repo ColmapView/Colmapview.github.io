@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { ImageId } from '../../types/colmap';
 import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
@@ -32,6 +33,7 @@ export function SphericalCameraLines({
   frustumLineWidth, frustumStandbyOpacity, selectionColor, unselectedCameraOpacity,
   imageFrameIndexMap, splatPsnrByImage,
 }: SphericalCameraLinesProps) {
+  const invalidate = useThree((state) => state.invalidate);
   const { positions, baseColors, baseAlphas } = useMemo(
     () => buildSphereLineGeometryData(frustums, cameraScale, { frustumColorMode, frustumSingleColor, imageFrameIndexMap, splatPsnrByImage }),
     [frustums, cameraScale, frustumColorMode, frustumSingleColor, imageFrameIndexMap, splatPsnrByImage]
@@ -52,7 +54,7 @@ export function SphericalCameraLines({
   // Recolor + re-alpha spheres on selection / opacity change (no per-frame animation in v1).
   // Alpha mirrors the pinhole line semantics (standby / unselected / selected) so that in a
   // mixed dataset the grid spheres dim in lockstep with the pinhole frustums.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const colors = getFatLineColorArray(fatLines.geometry);
     const alphas = getFatLineAlphaArray(fatLines.geometry);
     if (!colors || !alphas) return;
@@ -78,7 +80,8 @@ export function SphericalCameraLines({
     writeSphereLineAlphas(alphas, frustums, selectedImageId, hoveredImageId, frustumStandbyOpacity, unselectedCameraOpacity);
     markFatLineColorsNeedUpdate(fatLines.geometry);
     markFatLineAlphasNeedUpdate(fatLines.geometry);
-  }, [fatLines, frustums, selectedImageId, hoveredImageId, selectionColor, frustumColorMode, frustumSingleColor, imageFrameIndexMap, splatPsnrByImage, frustumStandbyOpacity, unselectedCameraOpacity]);
+    invalidate();
+  }, [fatLines, frustums, selectedImageId, hoveredImageId, selectionColor, frustumColorMode, frustumSingleColor, imageFrameIndexMap, splatPsnrByImage, frustumStandbyOpacity, unselectedCameraOpacity, invalidate]);
 
   if (frustums.length === 0) return null;
   return <primitive object={fatLines.object} />;

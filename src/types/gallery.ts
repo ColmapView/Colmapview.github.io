@@ -34,6 +34,6 @@ export type GallerySortField = (typeof GALLERY_SORT_FIELDS)[number];
 export const GALLERY_SORT_DIRECTIONS = ['asc', 'desc'] as const;
 export type GallerySortDirection = (typeof GALLERY_SORT_DIRECTIONS)[number];
 
-export type GalleryCameraFilter = number | 'all';
+export type GalleryCameraFilter = number | 'all' | 'unregistered';
 
 export const DEFAULT_GALLERY_COLUMNS = 2;

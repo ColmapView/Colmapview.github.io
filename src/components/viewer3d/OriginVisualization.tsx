@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { type ThreeEvent } from '@react-three/fiber';
 import { VIZ_COLORS, hoverCardStyles, ICON_SIZES } from '../../theme';
 import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
@@ -34,6 +34,10 @@ export function OriginAxes({ size, scale = 1, coordinateSystem = 'colmap', label
   const dimensions = getOriginAxesDimensions(size);
   const labelState = getOriginAxesLabelState(labelMode, scale);
   const isDragging = useTrackballDraggingReader();
+
+  useEffect(() => () => {
+    clearBodyCursor(ORIGIN_VISUALIZATION_CURSOR_OWNER);
+  }, []);
 
   // Hover state (managed at parent level like TransformGizmo)
   const [hoveredElement, setHoveredElement] = useState<HoveredElement>(null);

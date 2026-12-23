@@ -94,13 +94,21 @@ describe('image gallery toolbar view model', () => {
     expect(getGalleryThumbnailDisplayModeValue('unexpected')).toBeNull();
   });
 
-  it('narrows raw camera filter values to all or known camera ids', () => {
+  it('narrows raw camera filter values to all, unregistered, or known camera ids', () => {
     expect(getGalleryCameraFilterValue('all', cameras)).toBe('all');
+    expect(getGalleryCameraFilterValue('unregistered', cameras, true)).toBe('unregistered');
+    expect(getGalleryCameraFilterValue('unregistered', cameras, false)).toBeNull();
     expect(getGalleryCameraFilterValue('2', cameras)).toBe(2);
     expect(getGalleryCameraFilterValue('0', cameras)).toBe(0);
     expect(getGalleryCameraFilterValue('', cameras)).toBeNull();
     expect(getGalleryCameraFilterValue('1', cameras)).toBeNull();
     expect(getGalleryCameraFilterValue('2px', cameras)).toBeNull();
     expect(getGalleryCameraFilterValue('2.5', cameras)).toBeNull();
+  });
+
+  it('keeps only Name sort when hasPoseData is false', () => {
+    expect(getGallerySortFieldOptions(true, false)).toEqual([{ value: 'name', label: 'Sort: Name' }]);
+    expect(getGallerySortFieldValue('avgError', true, false)).toBeNull();
+    expect(getGallerySortFieldValue('name', true, false)).toBe('name');
   });
 });

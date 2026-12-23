@@ -77,10 +77,7 @@ describe('trained Gaussian PLY', () => {
     params.set([1, -2, 3, -4].map(x => x / Math.sqrt(30)), 8);
     params.set([-0.25, 0.375, 1.25], 12);
     const coefficients = Array.from({ length: 24 }, (_, i) => i - 9);
-    for (let k = 0; k < 8; k++) {
-      params.set(coefficients.slice(k * 3, k * 3 + 3), 16 + k * 4);
-      params[19 + k * 4] = 99; // padding must not leak into the PLY
-    }
+    params.set(coefficients, CORE_FLOATS);
     params[GAUSSIAN_FLOATS + 3] = 40; // sigmoid rounds to 1; preserve the original logit
     const file = encodeGaussianPly(params);
     expect(file.name).toMatch(/^trained-.+\.ply$/);
@@ -122,8 +119,10 @@ describe('trained Gaussian PLY', () => {
   it('preserves exact record order and bytes across reused chunks and a short filtered tail', async () => {
     const core = seedGaussians(line(-4, -3, -2, -1, 0), 10);
     const bands = Float32Array.from({ length: 5 * SH_FLOATS }, (_, i) => i + 1);
+    expect(SH_FLOATS).toBe(24);
+    expect(GAUSSIAN_FLOATS).toBe(40);
     core.set([0, 1, -2, 0, 0, 0, 0, 1, -0, 2, -3, 4, -0.25, 0.5, 1.25], 4 * CORE_FLOATS);
-    for (let k = 0; k < 8; k++) bands.set([k, k + 8, k + 16, NaN], 4 * SH_FLOATS + k * 4);
+    for (let k = 0; k < 8; k++) bands.set([k, k + 8, k + 16], 4 * SH_FLOATS + k * 3);
     const params = interleaveGaussians(core, bands);
 
     const writer = createGaussianPlyWriter('planar');
@@ -167,7 +166,53 @@ describe('trained Gaussian PLY', () => {
     params[7] = NaN;
     expect(() => encodeGaussianPly(params)).toThrow(/non-finite/i);
     params[7] = 0;
-    params[46] = NaN;
+    params[39] = NaN;
     expect(() => encodeGaussianPly(params)).toThrow(/non-finite/i);
+  });
+
+  it('bakes mip filters symmetrically without overflow for extreme negative log scales (x = -400)', async () => {
+    const params = interleaveGaussians(seedGaussians(line(0), 10));
+    params.set([0, -400, -400, -400, 0.5], 3);
+    const file = encodeGaussianPly(params);
+    const buffer = await readBlobAsArrayBuffer(file);
+    const cloud = loadPLYFromBuffer(buffer);
+    expect(Number.isFinite(cloud.opacities[0])).toBe(true);
+    for (let c = 0; c < 3; c++) {
+      expect(cloud.scales[c]).toBeCloseTo(0.5, 6);
+    }
+  });
+
+  it('clamps stereoRadii upper bound to extent * 16 and keeps minRadius scale-invariant', () => {
+    const tiny = seedGaussians(line(0, 0), 1e-4, new Float32Array([1e-12]));
+    expect(Math.exp(tiny[4])).toBeCloseTo(1e-6, 10); // singleton uses extent * 0.01
+    expect(Math.exp(tiny[CORE_FLOATS + 4])).toBeCloseTo(1e-10, 14);
+    const huge = seedGaussians(line(0, 1), 10, new Float32Array([1e6]));
+    expect(Math.exp(huge[CORE_FLOATS + 4])).toBeCloseTo(160, 4);
+  });
+
+  it('computes folded XYZ bounds accurately inside encodeChunk', async () => {
+    const core = seedGaussians(line(-5, 2, 11), 10);
+    core[1] = -3; core[2] = 4;
+    core[CORE_FLOATS + 1] = 7; core[CORE_FLOATS + 2] = -2;
+    const bands = new Float32Array(3 * SH_FLOATS);
+    const planar = new Float32Array(3 * GAUSSIAN_FLOATS);
+    planar.set(core, 0);
+    planar.set(bands, 3 * CORE_FLOATS);
+    const writer = createGaussianPlyWriter('planar');
+    const { blob, bounds } = writer.encodeChunk(planar, true);
+    expect(blob.size).toBe(3 * 152);
+    expect(bounds).toEqual([-5, -3, -2, 11, 7, 4]);
+  });
+
+  it('guards BVH midpoint split against degenerate partitions with extreme outlier magnitudes', () => {
+    const seeds = new Float32Array(40 * 6);
+    for (let i = 0; i < 39; i++) {
+      seeds[i * 6] = 1e12;
+      seeds[i * 6 + 1] = i * 1e-6;
+    }
+    seeds[39 * 6] = -1e12;
+    const params = seedGaussians(seeds, 10);
+    expect(params).toHaveLength(40 * CORE_FLOATS);
+    expect(Number.isFinite(params[4])).toBe(true);
   });
 });

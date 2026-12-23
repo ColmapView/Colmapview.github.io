@@ -22,6 +22,8 @@ export interface CameraConversionStoreFacade {
   actions: CameraConversionActionsFacade;
 }
 
+const CAMERA_MODEL_MODIFIED_REASON = 'Camera model was modified; re-run SfM from scratch.';
+
 export function useCameraConversionStoreFacade(): CameraConversionStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const setReconstruction = useReconstructionStore((s) => s.setReconstruction);
@@ -32,11 +34,16 @@ export function useCameraConversionStoreFacade(): CameraConversionStoreFacade {
     actions: {
       setReconstruction: (nextReconstruction) => {
         const source = useReconstructionStore.getState().wasmReconstruction;
-        if (!isReconstructionSnapshot(source)) return setReconstruction(nextReconstruction, { edited: true });
+        if (!isReconstructionSnapshot(source)) {
+          setReconstruction(nextReconstruction, { edited: true });
+          useReconstructionStore.getState().invalidateSfmExtendability(CAMERA_MODEL_MODIFIED_REASON);
+          return;
+        }
         return source.updateCameras(nextReconstruction.cameras).then(snapshot => {
           if (useReconstructionStore.getState().wasmReconstruction !== source) return false;
           useReconstructionStore.getState().setWasmReconstruction(snapshot);
           setReconstruction(snapshot.reconstruction, { edited: true });
+          useReconstructionStore.getState().invalidateSfmExtendability(CAMERA_MODEL_MODIFIED_REASON);
           return true;
         }).catch(error => {
           if (useReconstructionStore.getState().wasmReconstruction === source) {

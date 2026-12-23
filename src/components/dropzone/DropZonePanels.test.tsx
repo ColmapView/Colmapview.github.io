@@ -71,6 +71,7 @@ describe('DropZone panels', () => {
     fireEvent.click(screen.getByRole('button', { name: /Load manifest/i }));
     fireEvent.click(screen.getByRole('button', { name: DROP_ZONE_DISMISS_TOOLTIP }));
 
+    expect(screen.queryByRole('button', { name: /Select photos \/ videos/i })).not.toBeInTheDocument();
     expect(props.onBrowse).toHaveBeenCalledTimes(1);
     expect(props.onOpenUrlModal).toHaveBeenCalledTimes(1);
     expect(props.onOpenManifestFile).toHaveBeenCalledTimes(1);
@@ -117,6 +118,7 @@ describe('DropZone panels', () => {
 
   it('renders touch actions and routes callbacks', () => {
     const onOpenUrlModal = vi.fn();
+    const onSelectMedia = vi.fn();
     const onDismiss = vi.fn();
 
     render(
@@ -124,13 +126,16 @@ describe('DropZone panels', () => {
         urlLoading={false}
         onOpenUrlModal={onOpenUrlModal}
         onLoadRemoteDataset={vi.fn()}
+        onSelectMedia={onSelectMedia}
         onDismiss={onDismiss}
       />
     );
 
+    fireEvent.click(screen.getByRole('button', { name: /Select photos \/ videos/i }));
     fireEvent.click(screen.getByRole('button', { name: /Load from URL/i }));
     fireEvent.click(screen.getByRole('button', { name: /Dismiss/i }));
 
+    expect(onSelectMedia).toHaveBeenCalledTimes(1);
     expect(onOpenUrlModal).toHaveBeenCalledTimes(1);
     const explore = screen.getByRole('link', { name: 'Explore Hub' });
     expect(explore).toHaveAttribute('href', 'https://colmapview.opsiclear.com/hub/');

@@ -11,6 +11,8 @@ interface TouchImageDetailTitleOptions {
 interface DesktopImageDetailTitleOptions extends TouchImageDetailTitleOptions {
   imageDetailId: ImageId;
   currentMatchCount: number;
+  isUnposed?: boolean;
+  registrationStatus?: 'unposed' | 'unregistered';
 }
 
 export type ImageDetailHeaderVariant = 'touch' | 'desktop';
@@ -46,7 +48,13 @@ export function getDesktopImageDetailTitle({
   isMatchViewMode,
   imageDetailId,
   currentMatchCount,
+  isUnposed = false,
+  registrationStatus,
 }: DesktopImageDetailTitleOptions): string {
+  if (isUnposed) {
+    const label = registrationStatus === 'unregistered' ? 'Unregistered' : 'Unposed';
+    return `${imageName} (${label})`;
+  }
   return isMatchViewMode
     ? `Image Matches: ${imageName} ↔ ${matchedImageName} (${currentMatchCount} matches)`
     : `Image #${imageDetailId}: ${imageName}`;

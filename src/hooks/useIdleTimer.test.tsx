@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useUIStore } from '../store';
+import { acquireGpuJob, releaseGpuJob } from '../utils/gpuJobLock';
 import { useIdleTimer } from './useIdleTimer';
 
 function IdleTimerHarness() {
@@ -96,6 +97,31 @@ describe('useIdleTimer', () => {
     const scene = screen.getByTestId('scene');
     act(() => {
       useUIStore.getState().setIdleHideTimeout(1);
+      vi.advanceTimersByTime(1_100);
+    });
+    expect(scene).toHaveAttribute('data-idle', 'true');
+    expect(useUIStore.getState().isIdle).toBe(true);
+  });
+
+  it.each(['sfm', 'training'] as const)('suppresses idle auto-hide while %s GPU job is running', (jobKind) => {
+    render(<IdleTimerHarness />);
+    const scene = screen.getByTestId('scene');
+    const token = acquireGpuJob(jobKind);
+    expect(token).not.toBeNull();
+
+    try {
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(scene).toHaveAttribute('data-idle', 'false');
+      expect(useUIStore.getState().isIdle).toBe(false);
+    } finally {
+      act(() => {
+        releaseGpuJob(token);
+      });
+    }
+
+    act(() => {
       vi.advanceTimersByTime(1_100);
     });
     expect(scene).toHaveAttribute('data-idle', 'true');

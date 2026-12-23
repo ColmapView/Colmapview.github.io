@@ -16,7 +16,6 @@ export function useNavigationNode(): NavigationNode {
   const autoFovEnabled = useCameraStore((s) => s.autoFovEnabled);
   const flyToImageId = useCameraStore((s) => s.flyToImageId);
   const flyToViewState = useCameraStore((s) => s.flyToViewState);
-  const currentViewState = useCameraStore((s) => s.currentViewState);
   const navigationHistory = useCameraStore((s) => s.navigationHistory);
 
   return useMemo<NavigationNode>(
@@ -35,7 +34,9 @@ export function useNavigationNode(): NavigationNode {
       autoFovEnabled,
       flyToImageId,
       flyToViewState,
-      currentViewState,
+      get currentViewState() {
+        return useCameraStore.getState().currentViewState;
+      },
       navigationHistory,
     }),
     [
@@ -52,7 +53,6 @@ export function useNavigationNode(): NavigationNode {
       autoFovEnabled,
       flyToImageId,
       flyToViewState,
-      currentViewState,
       navigationHistory,
     ]
   );

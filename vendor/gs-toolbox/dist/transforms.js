@@ -41,6 +41,12 @@ export function normalizeQuaternions(quats) {
             quats[off + 2] *= inv;
             quats[off + 3] *= inv;
         }
+        else {
+            quats[off] = 1;
+            quats[off + 1] = 0;
+            quats[off + 2] = 0;
+            quats[off + 3] = 0;
+        }
     }
 }
 /**

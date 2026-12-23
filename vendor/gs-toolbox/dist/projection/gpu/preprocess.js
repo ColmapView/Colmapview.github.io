@@ -75,6 +75,9 @@ export class PreprocessProjectionModule {
             size: 16,
             usage: GPUBufferUsage.STORAGE,
         });
+        // Persistent uniform scratch buffer (56 floats = 224 bytes)
+        this.uniformData = new Float32Array(56);
+        this.uniformIntView = new Uint32Array(this.uniformData.buffer);
     }
     configure(config) {
         this.count = config.count;
@@ -116,8 +119,8 @@ export class PreprocessProjectionModule {
         //   [51]      cullAlpha (f32, 4 bytes)
         //   [52]      cullMargin (f32, 4 bytes)
         //   [53]      writeIndices (u32, 4 bytes)
-        const data = new Float32Array(56);
-        const intView = new Uint32Array(data.buffer);
+        const data = this.uniformData;
+        const intView = this.uniformIntView;
         data.set(uniforms.viewMatrix, 0); // [0..15]
         data.set(uniforms.projMatrix, 16); // [16..31]
         data[32] = uniforms.viewportWidth; // viewport.x
@@ -144,14 +147,19 @@ export class PreprocessProjectionModule {
         intView[53] = (uniforms.writeIndices ?? true) ? 1 : 0;
         this.device.queue.writeBuffer(this.uniformBuffer, 0, data);
     }
-    execute(encoder) {
+    executeInPass(pass) {
         if (!this.configured || !this.bindGroup)
             return;
         const [wgX, wgY] = getWorkgroupCounts(this.count, 256);
-        const pass = encoder.beginComputePass();
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.bindGroup);
         pass.dispatchWorkgroups(wgX, wgY);
+    }
+    execute(encoder) {
+        if (!this.configured || !this.bindGroup)
+            return;
+        const pass = encoder.beginComputePass();
+        this.executeInPass(pass);
         pass.end();
     }
     destroy() {

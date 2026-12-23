@@ -267,4 +267,21 @@ describe('paged reconstruction statistics', () => {
     expect(storage.openHandles).toBe(0);
     expect(storage.files.size).toBe(0);
   });
+
+  it('excludes negative sentinel errors from paged error histogram', async () => {
+    const points: Point3D[] = [];
+    for (let i = 0; i < 1000; i++) {
+      points.push(buildPoint3D({ point3DId: BigInt(i + 1), error: -1, track: [] }));
+    }
+    for (let i = 0; i < 1000; i++) {
+      points.push(buildPoint3D({ point3DId: BigInt(i + 1001), error: 1.0, track: [] }));
+    }
+    const model = await scene([buildImage()], points);
+    await analyzePoints(model);
+
+    const histogram = await pagedHistogram(model, 'error');
+    expect(histogram.total).toBe(1000);
+    expect(histogram.mean).toBe(1.0);
+    expect(histogram.bins.find(bin => bin.label === '1-1.25')).toMatchObject({ count: 1000, percentage: 100 });
+  });
 });

@@ -57,15 +57,25 @@ const SPLAT_SSIM_SORT_FIELD_OPTION: GallerySortFieldOption = {
   label: 'Sort: SSIM',
 };
 
-export function getGallerySortFieldOptions(hasSplatMetrics: boolean): GallerySortFieldOption[] {
+export function getGallerySortFieldOptions(
+  hasSplatMetrics: boolean,
+  hasPoseData = true
+): GallerySortFieldOption[] {
+  if (!hasPoseData) {
+    return GALLERY_SORT_FIELD_OPTIONS.filter(option => option.value === 'name');
+  }
   return [
     ...GALLERY_SORT_FIELD_OPTIONS,
     ...(hasSplatMetrics ? [SPLAT_PSNR_SORT_FIELD_OPTION, SPLAT_SSIM_SORT_FIELD_OPTION] : []),
   ];
 }
 
-export function getGallerySortFieldValue(value: string, hasSplatMetrics = false): SortField | null {
-  return getGallerySortFieldOptions(hasSplatMetrics).find(option => option.value === value)?.value ?? null;
+export function getGallerySortFieldValue(
+  value: string,
+  hasSplatMetrics = false,
+  hasPoseData = true
+): SortField | null {
+  return getGallerySortFieldOptions(hasSplatMetrics, hasPoseData).find(option => option.value === value)?.value ?? null;
 }
 
 export function getGalleryThumbnailDisplayModeValue(value: string): GalleryThumbnailDisplayMode | null {
@@ -74,9 +84,11 @@ export function getGalleryThumbnailDisplayModeValue(value: string): GalleryThumb
 
 export function getGalleryCameraFilterValue(
   value: string,
-  cameras: readonly GalleryCameraFilterOption[]
+  cameras: readonly GalleryCameraFilterOption[],
+  allowUnregistered = false
 ): CameraFilter | null {
   if (value === 'all') return 'all';
+  if (value === 'unregistered') return allowUnregistered ? 'unregistered' : null;
 
   const cameraId = parseSafeIntegerString(value);
   if (cameraId === null) return null;

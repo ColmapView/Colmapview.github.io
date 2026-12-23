@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { DropZone } from './components/dropzone';
 import { AppLayout } from './components/layout/AppLayout';
@@ -6,8 +6,18 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { HotkeyHelpModal } from './components/modals/HotkeyHelpModal';
 import { SplatPickerModal } from './components/modals/SplatPickerModal';
 import { ConfirmationHost } from './components/ui/ConfirmationHost';
+import { DropRoutingHost } from './components/ui/DropRoutingHost';
 import { MouseTooltip } from './components/ui/MouseTooltip';
 import { NotificationContainer } from './components/ui/NotificationContainer';
+import {
+  dismissVideoExtractRequest,
+  getActiveVideoExtractRequest,
+  subscribeVideoExtractRequest,
+} from './utils/videoExtractRequest';
+
+const LazyVideoExtractModal = lazy(() =>
+  import('./components/modals/VideoExtractModal').then((m) => ({ default: m.VideoExtractModal })),
+);
 import {
   initStoreMigration,
   useCameraStore,
@@ -25,6 +35,7 @@ import { getViewerStartupUrl, readHubViewerUrl } from './utils/hubViewerLaunch';
 import { CameraDatasetSelectionHost } from './components/CameraDatasetSelectionHost';
 import { runStartupLoadPlan } from './appStartupLoad';
 import { isGoogleDriveOpenWithSearch } from './features/googleDrive/openWith';
+import { cleanupAbandonedSessionOverlays } from './vfs/opfsOverlayMount';
 import {
   APP_EMBED_MODE_LOG_MESSAGE,
   getAppStartupLoadPlan,
@@ -51,12 +62,18 @@ function App() {
   const hasCheckedUrl = useRef(false);
   // Capture before child effects remove Drive's raw launch state from the address bar.
   const [driveOpenWith] = useState(() => isGoogleDriveOpenWithSearch(getViewerStartupUrl().search));
+  const videoRequest = useSyncExternalStore(
+    subscribeVideoExtractRequest,
+    getActiveVideoExtractRequest,
+  );
 
   // Check for URL parameter on mount
   useEffect(() => {
     // Only run once
     if (hasCheckedUrl.current) return;
     hasCheckedUrl.current = true;
+
+    void cleanupAbandonedSessionOverlays().catch(() => {});
 
     const startupUrl = getViewerStartupUrl();
     const search = startupUrl.search;
@@ -100,6 +117,15 @@ function App() {
         <HotkeyHelpModal />
         <SplatPickerModal />
         <ConfirmationHost />
+        <DropRoutingHost />
+        {videoRequest !== null && (
+          <Suspense fallback={null}>
+            <LazyVideoExtractModal
+              request={videoRequest}
+              onClose={dismissVideoExtractRequest}
+            />
+          </Suspense>
+        )}
         <CameraDatasetSelectionHost />
         <MouseTooltip />
         <NotificationContainer />

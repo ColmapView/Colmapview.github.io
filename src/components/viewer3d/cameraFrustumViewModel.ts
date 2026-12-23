@@ -11,7 +11,9 @@ export {
 export {
   buildCameraFrustumItems,
   buildCameraIdToIndex,
+  buildFrustumLineColors,
   buildFrustumLineGeometryData,
+  buildFrustumLinePositions,
   buildImageFrameIndexMap,
   getFrustumBaseColor,
   getFrustumMetricColorScale,
@@ -19,6 +21,7 @@ export {
   type CameraFrustumItem,
   type FrustumColorMode,
   type FrustumGeometryItem,
+  type FrustumLineColorData,
   type FrustumLineGeometryData,
   type FrustumPsnrMetricSource,
   type FrustumPlaneSize,

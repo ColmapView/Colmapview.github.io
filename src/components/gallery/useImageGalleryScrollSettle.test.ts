@@ -1,8 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pauseThumbnailCache, resumeThumbnailCache } from '../../hooks/useThumbnail';
-import { TIMING } from '../../theme';
-import { useImageGalleryScrollSettle } from './useImageGalleryScrollSettle';
+import { GALLERY_SCROLL_SETTLE_DELAY_MS, useImageGalleryScrollSettle } from './useImageGalleryScrollSettle';
 
 vi.mock('../../hooks/useThumbnail', () => ({
   pauseThumbnailCache: vi.fn(),
@@ -23,6 +22,10 @@ afterEach(() => {
 });
 
 describe('useImageGalleryScrollSettle', () => {
+  it('uses a snappy 75ms default settle delay', () => {
+    expect(GALLERY_SCROLL_SETTLE_DELAY_MS).toBe(75);
+  });
+
   it('stays idle before any scroll has been observed', () => {
     const { result } = renderHook(
       ({ isScrolling }) => useImageGalleryScrollSettle(isScrolling),
@@ -34,7 +37,7 @@ describe('useImageGalleryScrollSettle', () => {
     expect(resumeThumbnailCacheMock).not.toHaveBeenCalled();
 
     act(() => {
-      vi.advanceTimersByTime(TIMING.transitionBase);
+      vi.advanceTimersByTime(GALLERY_SCROLL_SETTLE_DELAY_MS);
     });
 
     expect(result.current).toBe(false);
@@ -58,7 +61,7 @@ describe('useImageGalleryScrollSettle', () => {
     expect(resumeThumbnailCacheMock).not.toHaveBeenCalled();
 
     act(() => {
-      vi.advanceTimersByTime(TIMING.transitionBase);
+      vi.advanceTimersByTime(GALLERY_SCROLL_SETTLE_DELAY_MS);
     });
 
     expect(result.current).toBe(false);
@@ -75,13 +78,13 @@ describe('useImageGalleryScrollSettle', () => {
       rerender({ isScrolling: false });
     });
     act(() => {
-      vi.advanceTimersByTime(TIMING.transitionBase - 1);
+      vi.advanceTimersByTime(GALLERY_SCROLL_SETTLE_DELAY_MS - 1);
     });
     act(() => {
       rerender({ isScrolling: true });
     });
     act(() => {
-      vi.advanceTimersByTime(TIMING.transitionBase);
+      vi.advanceTimersByTime(GALLERY_SCROLL_SETTLE_DELAY_MS);
     });
 
     expect(result.current).toBe(true);
@@ -98,7 +101,7 @@ describe('useImageGalleryScrollSettle', () => {
     act(() => {
       rerender({ isScrolling: false });
       unmount();
-      vi.advanceTimersByTime(TIMING.transitionBase);
+      vi.advanceTimersByTime(GALLERY_SCROLL_SETTLE_DELAY_MS);
     });
 
     expect(resumeThumbnailCacheMock).not.toHaveBeenCalled();

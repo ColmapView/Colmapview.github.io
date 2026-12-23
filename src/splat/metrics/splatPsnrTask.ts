@@ -81,6 +81,7 @@ export interface SplatPsnrDataIdentity {
   reconstruction: Reconstruction;
   dataset: SplatPsnrDatasetIdentity;
   splatFile: File;
+  splatTransformKey?: string | null;
 }
 
 const ALL_IMAGE_PSNR_METRIC_BATCH_SIZE = 16;
@@ -106,11 +107,13 @@ export function getSplatPsnrDataIdentity(snapshot: {
   reconstruction: Reconstruction;
   datasetIdentity: SplatPsnrDatasetIdentity;
   splatFile: File;
+  splatTransformKey?: string | null;
 }): SplatPsnrDataIdentity {
   return {
     reconstruction: snapshot.reconstruction,
     dataset: snapshot.datasetIdentity,
     splatFile: snapshot.splatFile,
+    ...(snapshot.splatTransformKey !== undefined ? { splatTransformKey: snapshot.splatTransformKey } : {}),
   };
 }
 
@@ -124,14 +127,22 @@ export function getSplatPsnrDataIdentityMismatchReason(
   if (a.dataset.maskUrlBase !== b.dataset.maskUrlBase) return 'dataset mask base changed';
   if (a.dataset.loadedFiles !== b.dataset.loadedFiles) return 'dataset files changed';
   if (a.splatFile !== b.splatFile) return 'splat file changed';
+  if ((a.splatTransformKey ?? null) !== (b.splatTransformKey ?? null)) return 'splat transform changed';
   return null;
+}
+
+export function isSameSplatPsnrDataIdentity(
+  a: SplatPsnrDataIdentity | null,
+  b: SplatPsnrDataIdentity
+): boolean {
+  return Boolean(a && !getSplatPsnrDataIdentityMismatchReason(a, b));
 }
 
 export function hasSameSplatPsnrDataIdentity(
   a: SplatPsnrDataIdentity | null,
   b: SplatPsnrDataIdentity
 ): boolean {
-  return Boolean(a && !getSplatPsnrDataIdentityMismatchReason(a, b));
+  return isSameSplatPsnrDataIdentity(a, b);
 }
 
 /**

@@ -106,9 +106,9 @@ export const AXIS_SEMANTIC: Record<AxesCoordinateSystem, Record<CoordinateSystem
   opencv:  { X: 'Right', Y: 'Down', Z: 'Fwd' },
   threejs: { X: 'Right', Y: 'Up', Z: 'Back' },
   opengl:  { X: 'Right', Y: 'Up', Z: 'Back' },
-  vulkan:  { X: 'Right', Y: 'Up', Z: 'Fwd' },
+  vulkan:  { X: 'Right', Y: 'Up', Z: 'Back' },
   blender: { X: 'Right', Y: 'Fwd', Z: 'Up' },
-  houdini: { X: 'Right', Y: 'Up', Z: 'Fwd' },
+  houdini: { X: 'Right', Y: 'Up', Z: 'Back' },
   unity:   { X: 'Right', Y: 'Up', Z: 'Fwd' },
   unreal:  { X: 'Fwd', Y: 'Right', Z: 'Up' },
 };

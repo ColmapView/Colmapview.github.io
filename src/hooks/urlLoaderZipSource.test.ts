@@ -1,9 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildArchiveEntry, buildArchiveReader, buildFile } from '../test/builders';
+import { createArchiveMount, type WritableVfsOverlay } from '../vfs';
+import { createOpfsOverlayMount } from '../vfs/opfsOverlayMount';
 import {
   loadZipUrlSource,
   mapZipProgressToUrlProgress,
 } from './urlLoaderZipSource';
+
+vi.mock('../vfs/opfsOverlayMount', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../vfs/opfsOverlayMount')>();
+  return {
+    ...actual,
+    createOpfsOverlayMount: vi.fn(actual.createOpfsOverlayMount),
+  };
+});
+vi.mock('../vfs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../vfs')>();
+  return {
+    ...actual,
+    createArchiveMount: vi.fn(actual.createArchiveMount),
+  };
+});
 
 /** Like processFiles committing the archive's own scene: it reports the replacement. */
 const replacingProcessFiles = () => vi.fn(async (_files: Map<string, File>,
@@ -228,4 +245,41 @@ describe('URL loader ZIP source helpers', () => {
     // An installed archive serves lazy images; one no scene took would otherwise stay open.
     expect(close).toHaveBeenCalledTimes(replaced ? 0 : 1);
   });
+
+  it.each(['failure', 'abort'] as const)(
+    'disposes the OPFS overlay and closes the archive reader on createArchiveMount %s for an image-only archive',
+    async (outcome) => {
+      const close = vi.fn(async () => {});
+      const archive = buildArchiveReader({ close });
+      const disposeOverlay = vi.fn(async () => {});
+      const mountError = outcome === 'abort'
+        ? Object.assign(new Error('aborted'), { name: 'AbortError' })
+        : new Error('archive mount failed');
+      vi.mocked(createOpfsOverlayMount).mockResolvedValueOnce({ dispose: disposeOverlay } as unknown as WritableVfsOverlay);
+      vi.mocked(createArchiveMount).mockRejectedValueOnce(mountError);
+
+      const deps = {
+        loadZip: vi.fn(async () => ({
+          archive,
+          colmapFiles: new Map<string, File>(),
+          imageIndex: new Map([['images/a.jpg', buildArchiveEntry({ name: 'a.jpg' })]]),
+          fileSize: 2048,
+          imageCount: 1,
+        })),
+        log: vi.fn(),
+        processFiles: vi.fn(),
+        setActiveArchive: vi.fn(),
+        setSourceInfo: vi.fn(),
+        setUrlProgress: vi.fn(),
+      };
+
+      await expect(loadZipUrlSource('https://example.com/photos.zip', deps)).rejects.toBe(mountError);
+
+      expect(disposeOverlay).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+      expect(deps.setActiveArchive).not.toHaveBeenCalled();
+      expect(deps.setSourceInfo).not.toHaveBeenCalled();
+      expect(deps.processFiles).not.toHaveBeenCalled();
+    }
+  );
 });

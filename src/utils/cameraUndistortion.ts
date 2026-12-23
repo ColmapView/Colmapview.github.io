@@ -36,7 +36,7 @@ interface DistortionStrategy {
   inverse(d: Vec2, i: CameraIntrinsics): UndistortResult; // distorted → undistorted
 }
 
-const EPS = 1e-9;
+const EPS = 1e-5;
 // Max residual (in normalized coords) for a perspective Newton inverse to be
 // accepted. Strong barrel distortion can fold the forward map; Newton may then
 // converge to a non-physical root. If forward-distorting the result doesn't land
@@ -45,11 +45,11 @@ const EPS = 1e-9;
 const PERSPECTIVE_INVERSE_RESIDUAL_TOL = 1e-3;
 // theta below which the fisheye->pinhole scale is ~1 (near the optical axis).
 const FISHEYE_CENTER_EPS = 1e-5;
-// cos(theta) at/below this means theta >= ~89.94deg. Such rays cannot be placed
-// on a flat pinhole plane: tan(theta) explodes at 90deg and flips sign beyond it.
-// This is the representable-domain guard that COLMAP encodes as
-// `theta*cos(theta) > epsilon` in `NormalFromFisheye`.
-const FISHEYE_COS_GUARD = 1e-3;
+// Max theta (radians) accepted for fisheye->pinhole projection (~89.94deg).
+// Such rays cannot be placed on a flat pinhole plane: tan(theta) explodes at
+// 90deg and flips sign beyond it. Using theta directly (instead of periodic
+// cos(theta)) also rejects angles past 270deg where cos(theta) turns positive.
+const FISHEYE_MAX_THETA = Math.PI / 2 - 1e-3;
 
 // ── 'perspective-radial' strategy ────────────────────────────────────────────
 // Unified FULL_OPENCV rational radial form:
@@ -62,11 +62,18 @@ const FISHEYE_COS_GUARD = 1e-3;
 //   RADIAL/OPENCV  k3=k4=k5=k6=0             →  R ≈ k1·r² + k2·r⁴
 //   FULL_OPENCV    all coefficients           →  full rational form + tangential
 
+function _prDen(r2: number, i: CameraIntrinsics): number {
+  const r4 = r2 * r2;
+  const r6 = r4 * r2;
+  return 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
+}
+
 function _prFactor(r2: number, i: CameraIntrinsics): number {
   const r4 = r2 * r2;
   const r6 = r4 * r2;
   const num = 1 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
   const den = 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) return NaN;
   return num / den - 1;
 }
 
@@ -75,6 +82,7 @@ function _prDeriv(r2: number, i: CameraIntrinsics): number {
   const r6 = r4 * r2;
   const num = 1 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
   const den = 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) return NaN;
   const numP = i.k1 + 2 * i.k2 * r2 + 3 * i.k3 * r4;
   const denP = i.k4 + 2 * i.k5 * r2 + 3 * i.k6 * r4;
   return (numP * den - num * denP) / (den * den);
@@ -94,8 +102,14 @@ const perspectiveRadialStrategy: DistortionStrategy = {
   inverse(p: Vec2, i: CameraIntrinsics): UndistortResult {
     let x = p.x;
     let y = p.y;
+    let singular = false;
     for (let iter = 0; iter < 20; iter++) {
       const r2 = x * x + y * y;
+      const den = _prDen(r2, i);
+      if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
+        singular = true;
+        break;
+      }
       const R = _prFactor(r2, i);
       const Rp = _prDeriv(r2, i);
 
@@ -112,17 +126,35 @@ const perspectiveRadialStrategy: DistortionStrategy = {
       const gx = x + dx - p.x;
       const gy = y + dy - p.y;
       const det = j11 * j22 - j12 * j21;
-      if (Math.abs(det) < 1e-15) break;
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-15) break;
       const stepX = (j22 * gx - j12 * gy) / det;
       const stepY = (j11 * gy - j21 * gx) / det;
       x -= stepX;
       y -= stepY;
       if (stepX * stepX + stepY * stepY < 1e-20) break;
     }
-    // Reject non-physical roots: if re-distorting the Newton result doesn't land
-    // back near the input, the ray has no valid pre-image (folded barrel map).
-    const check = perspectiveRadialStrategy.forward({ x, y }, i);
-    const valid = Math.hypot(check.x - p.x, check.y - p.y) < PERSPECTIVE_INVERSE_RESIDUAL_TOL;
+    if (singular) {
+      return { x: p.x, y: p.y, valid: false };
+    }
+    // Evaluate residual and orientation-preserving Jacobian AFTER the final
+    // Newton update. Rejects non-physical roots (folded barrel map), NaN, and
+    // 180-degree-inverted negative branches where det <= 0 or j11/j22 <= 0.
+    const r2F = x * x + y * y;
+    const denF = _prDen(r2F, i);
+    if (!Number.isFinite(denF) || Math.abs(denF) < 1e-12) {
+      return { x: p.x, y: p.y, valid: false };
+    }
+    const RF = _prFactor(r2F, i);
+    const RpF = _prDeriv(r2F, i);
+    const dxF = x * RF + 2 * i.p1 * x * y + i.p2 * (r2F + 2 * x * x);
+    const dyF = y * RF + i.p1 * (r2F + 2 * y * y) + 2 * i.p2 * x * y;
+    const resid = Math.hypot(x + dxF - p.x, y + dyF - p.y);
+    const j11F = 1 + RF + 2 * x * x * RpF + 2 * i.p1 * y + 6 * i.p2 * x;
+    const j12F = 2 * x * y * RpF + 2 * i.p1 * x + 2 * i.p2 * y;
+    const j21F = 2 * x * y * RpF + 2 * i.p1 * x + 2 * i.p2 * y;
+    const j22F = 1 + RF + 2 * y * y * RpF + 6 * i.p1 * y + 2 * i.p2 * x;
+    const detF = j11F * j22F - j12F * j21F;
+    const valid = resid <= PERSPECTIVE_INVERSE_RESIDUAL_TOL && detF > 0 && j11F > 0 && j22F > 0;
     return { x, y, valid };
   },
 };
@@ -131,23 +163,35 @@ const perspectiveRadialStrategy: DistortionStrategy = {
 
 const fovStrategy: DistortionStrategy = {
   forward(p: Vec2, i: CameraIntrinsics): Vec2 {
-    const r = Math.hypot(p.x, p.y);
     // omega -> 0 is the no-distortion limit; guard the 0/0 division.
-    if (r < EPS || Math.abs(i.omega) < EPS) return { x: p.x, y: p.y };
-    const rd = Math.atan(r * 2 * Math.tan(i.omega / 2)) / i.omega;
+    if (Math.abs(i.omega) < EPS) return { x: p.x, y: p.y };
+    const twoTanHalf = 2 * Math.tan(i.omega / 2);
+    const r = Math.hypot(p.x, p.y);
+    if (r < EPS) {
+      // Exact L'Hopital limit as r -> 0: 2 * tan(omega / 2) / omega
+      const f = twoTanHalf / i.omega;
+      return { x: p.x * f, y: p.y * f };
+    }
+    const rd = Math.atan(r * twoTanHalf) / i.omega;
     const f = rd / r;
     return { x: p.x * f, y: p.y * f };
   },
 
   inverse(p: Vec2, i: CameraIntrinsics): UndistortResult {
-    const rd = Math.hypot(p.x, p.y);
     // omega -> 0 is the no-distortion limit; guard the 0/0 division.
-    if (rd < EPS || Math.abs(i.omega) < EPS) return { x: p.x, y: p.y, valid: true };
+    if (Math.abs(i.omega) < EPS) return { x: p.x, y: p.y, valid: true };
+    const tanHalfOmega = Math.tan(i.omega / 2);
+    const rd = Math.hypot(p.x, p.y);
+    if (rd < EPS) {
+      // Exact L'Hopital limit as rd -> 0: omega / (2 * tan(omega / 2))
+      const factor = i.omega / (2 * tanHalfOmega);
+      return { x: p.x * factor, y: p.y * factor, valid: true };
+    }
     const arg = rd * i.omega;
-    if (arg >= Math.PI / 2 - 1e-6) {
+    if (!(Math.abs(arg) < Math.PI / 2 - EPS)) {
       return { x: p.x, y: p.y, valid: false }; // past the tan() singularity
     }
-    const factor = Math.tan(arg) / (rd * 2 * Math.tan(i.omega / 2));
+    const factor = Math.tan(arg) / (rd * 2 * tanHalfOmega);
     return { x: p.x * factor, y: p.y * factor, valid: true };
   },
 };
@@ -178,7 +222,7 @@ function _fisheyeApplyDistortion(uu: Vec2, i: CameraIntrinsics): Vec2 {
 }
 
 /** 2D Newton to solve `_fisheyeApplyDistortion(uu) = p` for `uu` (numeric Jacobian). */
-function _fisheyeRemoveDistortion2D(p: Vec2, i: CameraIntrinsics): Vec2 {
+function _fisheyeRemoveDistortion2D(p: Vec2, i: CameraIntrinsics): UndistortResult {
   let x = p.x;
   let y = p.y;
   const h = 1e-7;
@@ -193,14 +237,24 @@ function _fisheyeRemoveDistortion2D(p: Vec2, i: CameraIntrinsics): Vec2 {
     const j12 = (fy.x - f.x) / h;
     const j22 = (fy.y - f.y) / h;
     const det = j11 * j22 - j12 * j21;
-    if (Math.abs(det) < 1e-15) break;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-15) break;
     const stepX = (j22 * gx - j12 * gy) / det;
     const stepY = (j11 * gy - j21 * gx) / det;
     x -= stepX;
     y -= stepY;
     if (stepX * stepX + stepY * stepY < 1e-22) break;
   }
-  return { x, y };
+  const f = _fisheyeApplyDistortion({ x, y }, i);
+  const resid = Math.hypot(f.x - p.x, f.y - p.y);
+  const fx = _fisheyeApplyDistortion({ x: x + h, y }, i);
+  const fy = _fisheyeApplyDistortion({ x, y: y + h }, i);
+  const j11 = (fx.x - f.x) / h;
+  const j21 = (fx.y - f.y) / h;
+  const j12 = (fy.x - f.x) / h;
+  const j22 = (fy.y - f.y) / h;
+  const det = j11 * j22 - j12 * j21;
+  const valid = resid <= PERSPECTIVE_INVERSE_RESIDUAL_TOL && det > 0 && j11 > 0 && j22 > 0;
+  return { x, y, valid };
 }
 
 const fisheyeStrategy: DistortionStrategy = {
@@ -222,37 +276,52 @@ const fisheyeStrategy: DistortionStrategy = {
     if (i.p1 === 0 && i.p2 === 0 && i.sx1 === 0 && i.sy1 === 0) {
       // Pure-radial fisheye: solve theta*(1 + Rf(theta²)) = thetaD via scalar
       // analytic Newton (converges to machine precision, vs ~1e-7 for 2D numeric).
-      // Rf(t²) = k1·t² + k2·t⁴ + k3·t⁶ + k4·t⁸ + k5·t¹⁰ + k6·t¹²
-      // Rf'(t²) (deriv wrt t²) = k1 + 2k2·t² + 3k3·t⁴ + 4k4·t⁶ + 5k5·t⁸ + 6k6·t¹⁰
+      // Rf(t²) = k1·t² + k2·t⁴ + k3·t⁶ + k4·t⁸
+      // Rf'(t²) (deriv wrt t²) = k1 + 2k2·t² + 3k3·t⁴ + 4k4·t⁶
       let theta = thetaD;
       for (let iter = 0; iter < 20; iter++) {
         const t2 = theta * theta;
         const t4 = t2 * t2;
         const t6 = t4 * t2;
         const t8 = t4 * t4;
-        const t10 = t8 * t2;
-        const Rf = i.k1 * t2 + i.k2 * t4 + i.k3 * t6 + i.k4 * t8 + i.k5 * t10 + i.k6 * t10 * t2;
-        const RfP = i.k1 + 2 * i.k2 * t2 + 3 * i.k3 * t4 + 4 * i.k4 * t6 + 5 * i.k5 * t8 + 6 * i.k6 * t10;
+        const Rf = i.k1 * t2 + i.k2 * t4 + i.k3 * t6 + i.k4 * t8;
+        const RfP = i.k1 + 2 * i.k2 * t2 + 3 * i.k3 * t4 + 4 * i.k4 * t6;
         const f = theta * (1 + Rf) - thetaD;
         const fp = 1 + Rf + theta * RfP * 2 * theta;
-        if (Math.abs(fp) < 1e-15) break;
+        if (!Number.isFinite(fp) || Math.abs(fp) < 1e-15) break;
         const step = f / fp;
         theta -= step;
         if (step * step < 1e-22) break;
       }
+      // Post-update residual, non-negative angle, and strictly increasing branch checks.
+      const t2F = theta * theta;
+      const t4F = t2F * t2F;
+      const t6F = t4F * t2F;
+      const t8F = t4F * t4F;
+      const RfF = i.k1 * t2F + i.k2 * t4F + i.k3 * t6F + i.k4 * t8F;
+      const RfPF = i.k1 + 2 * i.k2 * t2F + 3 * i.k3 * t4F + 4 * i.k4 * t6F;
+      const resid = Math.abs(theta * (1 + RfF) - thetaD);
+      const fpF = 1 + RfF + 2 * t2F * RfPF;
+      if (!(theta >= 0) || !(fpF > 0) || !(resid <= PERSPECTIVE_INVERSE_RESIDUAL_TOL)) {
+        return { x: p.x, y: p.y, valid: false };
+      }
       uu = { x: p.x * (theta / thetaD), y: p.y * (theta / thetaD) };
     } else {
       // Tangential/thin-prism present: 2D Newton with numeric Jacobian.
-      uu = _fisheyeRemoveDistortion2D(p, i);
+      const res2d = _fisheyeRemoveDistortion2D(p, i);
+      if (!res2d.valid) {
+        return { x: p.x, y: p.y, valid: false };
+      }
+      uu = { x: res2d.x, y: res2d.y };
     }
 
     // Step 2: NormalFromFisheye (fisheye angle -> pinhole), guarding the domain.
     const theta = Math.hypot(uu.x, uu.y);
+    if (!(theta >= 0) || !Number.isFinite(theta) || theta >= FISHEYE_MAX_THETA) {
+      return { x: uu.x, y: uu.y, valid: false }; // theta >= ~90deg or invalid: unrepresentable on a plane
+    }
     if (theta < FISHEYE_CENTER_EPS) {
       return { x: uu.x, y: uu.y, valid: true }; // scale ~ 1 near the optical axis
-    }
-    if (Math.cos(theta) <= FISHEYE_COS_GUARD) {
-      return { x: uu.x, y: uu.y, valid: false }; // theta >= ~90deg: unrepresentable on a plane
     }
     const scale = Math.tan(theta) / theta;
     return { x: uu.x * scale, y: uu.y * scale, valid: true };
@@ -297,7 +366,7 @@ function _radTanApplyDistortion(uu: Vec2, i: CameraIntrinsics): Vec2 {
 }
 
 /** 2D Newton to solve `_radTanApplyDistortion(uu) = p` for `uu` (numeric Jacobian). */
-function _radTanRemoveDistortion2D(p: Vec2, i: CameraIntrinsics): Vec2 {
+function _radTanRemoveDistortion2D(p: Vec2, i: CameraIntrinsics): UndistortResult {
   let x = p.x;
   let y = p.y;
   const h = 1e-7;
@@ -312,14 +381,24 @@ function _radTanRemoveDistortion2D(p: Vec2, i: CameraIntrinsics): Vec2 {
     const j12 = (fy.x - f.x) / h;
     const j22 = (fy.y - f.y) / h;
     const det = j11 * j22 - j12 * j21;
-    if (Math.abs(det) < 1e-15) break;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-15) break;
     const stepX = (j22 * gx - j12 * gy) / det;
     const stepY = (j11 * gy - j21 * gx) / det;
     x -= stepX;
     y -= stepY;
     if (stepX * stepX + stepY * stepY < 1e-22) break;
   }
-  return { x, y };
+  const f = _radTanApplyDistortion({ x, y }, i);
+  const resid = Math.hypot(f.x - p.x, f.y - p.y);
+  const fx = _radTanApplyDistortion({ x: x + h, y }, i);
+  const fy = _radTanApplyDistortion({ x, y: y + h }, i);
+  const j11 = (fx.x - f.x) / h;
+  const j21 = (fx.y - f.y) / h;
+  const j12 = (fy.x - f.x) / h;
+  const j22 = (fy.y - f.y) / h;
+  const det = j11 * j22 - j12 * j21;
+  const valid = resid <= PERSPECTIVE_INVERSE_RESIDUAL_TOL && det > 0 && j11 > 0 && j22 > 0;
+  return { x, y, valid };
 }
 
 const fisheyeRadTanStrategy: DistortionStrategy = {
@@ -337,14 +416,17 @@ const fisheyeRadTanStrategy: DistortionStrategy = {
 
     // Remove RAD_TAN distortion in angle space via 2D Newton.
     const uu = _radTanRemoveDistortion2D(p, i);
+    if (!uu.valid) {
+      return { x: p.x, y: p.y, valid: false };
+    }
 
     // NormalFromFisheye (fisheye angle → pinhole), guarding the domain.
     const theta = Math.hypot(uu.x, uu.y);
+    if (!(theta >= 0) || !Number.isFinite(theta) || theta >= FISHEYE_MAX_THETA) {
+      return { x: uu.x, y: uu.y, valid: false };
+    }
     if (theta < FISHEYE_CENTER_EPS) {
       return { x: uu.x, y: uu.y, valid: true };
-    }
-    if (Math.cos(theta) <= FISHEYE_COS_GUARD) {
-      return { x: uu.x, y: uu.y, valid: false };
     }
     const scale = Math.tan(theta) / theta;
     return { x: uu.x * scale, y: uu.y * scale, valid: true };
@@ -375,7 +457,7 @@ const divisionStrategy: DistortionStrategy = {
   forward(p: Vec2, i: CameraIntrinsics): Vec2 {
     const rho2 = p.x * p.x + p.y * p.y;
     const disc2 = 1 - 4 * rho2 * i.kDiv;
-    if (disc2 < 0) return { x: p.x, y: p.y }; // outside valid disc; fall back to identity
+    if (disc2 < 0) return { x: NaN, y: NaN }; // outside valid domain; return invalid coord instead of identity
     const r = 2 / (1 + Math.sqrt(disc2));
     return { x: r * p.x, y: r * p.y };
   },

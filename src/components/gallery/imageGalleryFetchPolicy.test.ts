@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildFile, buildImage } from '../../test/builders';
 import {
+  IMAGE_GALLERY_FETCH_BATCH_SIZE,
   collectVisibleImageNames,
   fetchImageNamesInBatches,
 } from './imageGalleryFetchPolicy';
 
 describe('image gallery fetch policy', () => {
+  it('defaults to a sliding-window concurrency limit of 6', () => {
+    expect(IMAGE_GALLERY_FETCH_BATCH_SIZE).toBe(6);
+  });
+
   it('collects uncached visible gallery row image names once', () => {
     const rows = [
       [
@@ -43,19 +48,52 @@ describe('image gallery fetch policy', () => {
     })).toEqual(['a.jpg']);
   });
 
-  it('fetches names in batches and reports only loaded batches', async () => {
-    const getImage = vi.fn(async (name: string) => name.endsWith('2.jpg') ? null : buildFile(name));
+  it('streams completions via sliding window without blocking on a slow image', async () => {
+    const slow = Promise.withResolvers<File | null>();
+    const fast = Promise.withResolvers<File | null>();
+    const started: string[] = [];
     const onBatchLoaded = vi.fn();
 
-    await fetchImageNamesInBatches({
-      imageNames: ['1.jpg', '2.jpg', '3.jpg', '4.jpg', '5.jpg'],
+    const getImage = vi.fn((name: string) => {
+      started.push(name);
+      if (name === '1.jpg') return slow.promise;
+      if (name === '2.jpg') return fast.promise;
+      return Promise.resolve(name === '3.jpg' ? null : buildFile(name));
+    });
+
+    const promise = fetchImageNamesInBatches({
+      imageNames: ['1.jpg', '2.jpg', '3.jpg', '4.jpg'],
       batchSize: 2,
       getImage,
       onBatchLoaded,
     });
 
-    expect(getImage.mock.calls.map(([name]) => name)).toEqual(['1.jpg', '2.jpg', '3.jpg', '4.jpg', '5.jpg']);
-    expect(onBatchLoaded).toHaveBeenCalledTimes(3);
+    expect(started).toEqual(['1.jpg', '2.jpg']);
+
+    fast.resolve(buildFile('2.jpg'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onBatchLoaded).toHaveBeenCalled();
+    // Slot freed by 2.jpg immediately starts 3.jpg and 4.jpg while 1.jpg is still pending!
+    expect(started).toEqual(['1.jpg', '2.jpg', '3.jpg', '4.jpg']);
+
+    slow.resolve(buildFile('1.jpg'));
+    await promise;
+  });
+
+  it('coalesces simultaneous completions in the same turn', async () => {
+    const onBatchLoaded = vi.fn();
+    const getImage = vi.fn(async (name: string) => (name === '2.jpg' ? null : buildFile(name)));
+
+    await fetchImageNamesInBatches({
+      imageNames: ['1.jpg', '2.jpg', '3.jpg'],
+      batchSize: 3,
+      getImage,
+      onBatchLoaded,
+    });
+
+    expect(getImage).toHaveBeenCalledTimes(3);
+    expect(onBatchLoaded).toHaveBeenCalledTimes(1);
   });
 
   it('stops before the next batch when cancelled', async () => {

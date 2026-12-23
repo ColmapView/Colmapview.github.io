@@ -3,9 +3,10 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
-import { test } from './fixtures/test-fixtures';
-import { setPointCloudMode } from './fixtures/splat-probe';
+import { test as base } from './fixtures/test-fixtures';
+import { getSplatBackendState, setPointCloudMode, waitForSceneProbe } from './fixtures/splat-probe';
 import type { ColmapManifest } from '../src/types/manifest';
+import type * as Telemetry from '../src/splat/webgpu/webGpuSplatTelemetry';
 
 interface SplatPsnrState {
   frameReady: boolean;
@@ -65,6 +66,9 @@ interface DatasetServer {
 }
 
 const DATASET_ENV = 'COLMAP_WEBVIEW_BICYCLE_DATASET';
+const BICYCLE_SPLAT = 'splat_30000.ply';
+const PAGED_BICYCLE_SPLAT_BYTES = 1_240_001_532;
+const BICYCLE_VIEW_COUNT = 194;
 const DEFAULT_MIN_PSNR = 15;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_PSNR_SCENE_CHANGED_PIXEL_RATIO = 0.02;
@@ -175,6 +179,7 @@ async function startDatasetServer(rootPath: string): Promise<DatasetServer> {
       }
 
       const stream = createReadStream(filePath);
+      response.on('close', () => stream.destroy());
       stream.on('error', () => {
         response.destroy();
       });
@@ -227,7 +232,7 @@ function createBicycleManifest(baseUrl: string): ColmapManifest {
       points3D: 'sparse/0/points3D.bin',
     },
     imagesPath: 'images/',
-    splats: ['output/splat_30000.ply'],
+    splats: [`output/${BICYCLE_SPLAT}`],
   };
 }
 
@@ -255,14 +260,6 @@ function isFatalWebGpuConsoleMessage(message: string): boolean {
     '[WebGPU Splats] Failed to initialize runtime',
     'Splat render session WebGPU validation failed',
   ].some((pattern) => message.includes(pattern));
-}
-
-async function waitForSceneProbe(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () => Boolean((window as Window & { __COLMAP_WEBVIEW_E2E__?: unknown }).__COLMAP_WEBVIEW_E2E__),
-    null,
-    { timeout: 10_000 }
-  );
 }
 
 async function getHardwareWebGpuStatus(page: Page): Promise<{ ok: boolean; reason?: string }> {
@@ -342,21 +339,16 @@ async function getBicycleImageIds(page: Page): Promise<number[]> {
   });
 }
 
-async function resolveBicycleImageIds(page: Page): Promise<{ selectedImageId: number; moveImageId: number }> {
-  const imageIds = await getBicycleImageIds(page);
-  if (imageIds.length === 0) {
-    throw new Error('Bicycle dataset loaded without any registered image ids');
-  }
-
+function resolveBicycleImageIds(imageIds: number[]): { selectedImageId: number; moveImageId: number } {
   const selectedImageId = configuredSelectedImageId ?? imageIds[0];
-  const moveImageId = configuredMoveImageId
-    ?? imageIds.find((imageId) => imageId !== selectedImageId)
-    ?? selectedImageId;
+  const moveImageId = configuredMoveImageId ?? (imageIds[0] === selectedImageId ? imageIds[1] : imageIds[0]);
+  expect(imageIds).toContain(selectedImageId);
+  expect(imageIds).toContain(moveImageId);
 
   return { selectedImageId, moveImageId };
 }
 
-async function loadBicycleDataset(page: Page, baseUrl: string): Promise<void> {
+async function loadBicycleDataset(page: Page, baseUrl: string): Promise<number[]> {
   const loaded = await page.evaluate(async (manifest) => {
     const api = (window as Window & { __COLMAP_WEBVIEW_E2E__?: ColmapWebViewE2EApi }).__COLMAP_WEBVIEW_E2E__;
     if (!api) throw new Error('Scene E2E probe is not installed');
@@ -364,10 +356,20 @@ async function loadBicycleDataset(page: Page, baseUrl: string): Promise<void> {
   }, createBicycleManifest(baseUrl));
 
   expect(loaded).toBe(true);
+  const imageIds = await getBicycleImageIds(page);
+  expect(imageIds, 'Registered bicycle views').toHaveLength(BICYCLE_VIEW_COUNT);
   await expect(page.getByTestId('scene-3d')).toBeVisible({ timeout: bicycleTimeoutMs });
+
+  // The full bicycle PLY exceeds the manifest auto-load budget. P only cycles
+  // display modes; the picker starts the download and activates the source.
+  const splat = page.getByTestId('splat-picker-modal').getByRole('button', { name: BICYCLE_SPLAT });
+  // A smaller resident export can already be active when the manifest resolves.
+  await expect(splat.or(page.getByTestId('webgpu-splat-canvas'))).toBeVisible();
+  if (await splat.isVisible()) await splat.click();
+  await expect(page.getByAltText('Loading', { exact: true })).toHaveCount(0, { timeout: bicycleTimeoutMs });
   await setPointCloudMode(page, 'Splats');
   await waitForWebGpuSplatCanvasVisible(page);
-  await waitForPsnrFrameReady(page);
+  return imageIds;
 }
 
 async function selectImage(page: Page, imageId: number): Promise<void> {
@@ -479,26 +481,69 @@ async function waitForSelectedPsnrReady(page: Page, imageId: number): Promise<Sp
   return getPsnrState(page, imageId);
 }
 
-test.describe('WebGPU bicycle PSNR validation', () => {
-  test.skip(!datasetPath, `Set ${DATASET_ENV} to run the local bicycle validation gate`);
-  test.describe.configure({ mode: 'serial' });
+const test = base.extend<{
+  bicycle: { baseUrl: string; splatBytes: number; fatalWebGpuMessages: string[] };
+}>({
+  bicycle: async ({ page }, use) => {
+    if (!datasetPath) throw new Error(`Set ${DATASET_ENV} to the bicycle scene directory`);
+    const splatPath = resolve(datasetPath, 'output', BICYCLE_SPLAT);
+    const splat = await stat(splatPath);
+    if (!splat.isFile() || !splat.size) throw new Error(`Expected a nonempty bicycle PLY at ${splatPath}`);
 
-  test('keeps real-dataset PSNR isolated and reaches a plausible score', async ({ page, scene3d }) => {
-    test.setTimeout(bicycleTimeoutMs);
     const fatalWebGpuMessages = watchFatalWebGpuConsoleMessages(page);
-
-    const server = await startDatasetServer(datasetPath!);
+    const server = await startDatasetServer(datasetPath);
     try {
       await page.goto('/?e2eProbe=1&splatBackend=webgpu', { waitUntil: 'domcontentloaded' });
-      const webGpuStatus = await getHardwareWebGpuStatus(page);
-      test.skip(!webGpuStatus.ok, webGpuStatus.reason ?? 'Hardware WebGPU is unavailable');
-
       await waitForSceneProbe(page);
-      await loadBicycleDataset(page, server.baseUrl);
-      const {
-        selectedImageId,
-        moveImageId,
-      } = await resolveBicycleImageIds(page);
+      await use({ baseUrl: server.baseUrl, splatBytes: splat.size, fatalWebGpuMessages });
+    } finally {
+      await server.close();
+    }
+  },
+});
+
+// Avoid two simultaneous large downloads without making either test depend on the other.
+test.describe.configure({ mode: 'default', timeout: bicycleTimeoutMs });
+
+test('renders the paged bicycle on WebGPU and disables full-scene PSNR', async ({ page, bicycle }) => {
+  expect(bicycle.splatBytes, `Expected the full output/${BICYCLE_SPLAT}`).toBe(PAGED_BICYCLE_SPLAT_BYTES);
+  const imageIds = await loadBicycleDataset(page, bicycle.baseUrl);
+  expect(await getSplatBackendState(page)).toMatchObject({
+    availability: { activeSplatPaged: true },
+    resolution: { status: 'resolved', backend: 'webgpu', gpuPsnr: false },
+    metricCapability: { status: 'unavailable', gpuPsnr: false, reason: expect.stringMatching(/paged/i) },
+  });
+
+  // A visible canvas alone need not contain any Gaussians. Check the viewer's actual draw.
+  const drawn = await page.evaluate(async () => {
+    // A static import would observe Playwright's module, not the viewer's telemetry.
+    const path = '/src/splat/webgpu/webGpuSplatTelemetry.ts';
+    const { getWebGpuSplatTelemetryEvents } = await import(path) as typeof Telemetry;
+    const render = getWebGpuSplatTelemetryEvents().findLast(event =>
+      event.name === 'render' && event.details?.target === 'canvas');
+    return Number(render?.details?.count ?? 0);
+  });
+  expect(drawn, 'Gaussians drawn to the bicycle canvas').toBeGreaterThan(0);
+  expect(await getPsnrState(page, imageIds[0])).toMatchObject({
+    frameReady: false, computing: false, readyCount: 0, metric: null,
+  });
+  expectNoFatalWebGpuConsoleMessages(bicycle.fatalWebGpuMessages);
+});
+
+test.describe('WebGPU bicycle PSNR validation', () => {
+  test('keeps real-dataset PSNR isolated and reaches a plausible score', async ({ page, scene3d, bicycle }) => {
+    const webGpuStatus = await getHardwareWebGpuStatus(page);
+    expect(webGpuStatus.ok, webGpuStatus.reason).toBe(true);
+    const { fatalWebGpuMessages } = bicycle;
+    const imageIds = await loadBicycleDataset(page, bicycle.baseUrl);
+    const { selectedImageId, moveImageId } = resolveBicycleImageIds(imageIds);
+    const backend = await getSplatBackendState(page);
+    expect(backend, `PSNR requires a resident ${BICYCLE_SPLAT} (${bicycle.splatBytes} bytes)`).toMatchObject({
+      resolution: { backend: 'webgpu', gpuPsnr: true },
+    });
+    await waitForPsnrFrameReady(page);
+
+    await test.step('Check PSNR isolation while stationary and during camera movement', async () => {
       await selectImage(page, selectedImageId);
 
       const canvasCountBefore = await page.locator('canvas').count();
@@ -574,8 +619,6 @@ test.describe('WebGPU bicycle PSNR validation', () => {
       expect(movedState.metric?.psnr).toBeGreaterThanOrEqual(minPsnr);
       expect(movedState.computing).toBe(false);
       expectNoFatalWebGpuConsoleMessages(fatalWebGpuMessages);
-    } finally {
-      await server.close();
-    }
+    });
   });
 });

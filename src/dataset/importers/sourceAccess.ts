@@ -30,7 +30,11 @@ export async function readBoundedResponseBytes(response: Response, name: string,
       if (done) break;
       total+=value.byteLength;
       if (total > maxBytes) return importError('IMPORT_LIMIT_EXCEEDED',`${name} exceeds its read budget.`);
-      chunks.push(new Uint8Array(value));
+      chunks.push(
+        value.buffer instanceof ArrayBuffer && value.byteOffset === 0 && value.byteLength === value.buffer.byteLength
+          ? (value as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(value)
+      );
     }
     signal?.throwIfAborted();
     return chunks;

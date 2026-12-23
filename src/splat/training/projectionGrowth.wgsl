@@ -45,14 +45,15 @@ fn resetOpacity(@builtin(global_invocation_id) id: vec3u) {
   // A reset replaces a growth tick, so both observation windows stay open.
   let alpha = max(1e-5, 0.1 * opacity(gaussians[i].position.w));
   gaussians[i].position.w = log(alpha / (1.0 - alpha));
-  moments[i].position.w = 0u;
+  moments[i].position.w &= 0x0000ffffu;
 }
 
 // The leading three mantissa bits give eight bins per octave. An upgrade
 // doubles the family size, reducing evidence per child by exactly eight bins.
 // Eligible evidence is >= 1, so even the third upgrade stays above bin zero.
 fn upgradeBin(priority: u32, level: u32) -> u32 {
-  return min(SCORE_BINS - 1u, priority - 8u * (level + 1u));
+  let offset = 8u * (level + 1u);
+  return min(SCORE_BINS - 1u, select(0u, priority - offset, priority > offset));
 }
 
 @compute @workgroup_size(PROJECTION_GROUP)
@@ -60,17 +61,17 @@ fn classifyGaussians(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= frame.count) { return; }
   let stats = history[i];
-  let onStructure = frame.step % STRUCTURE_EVERY == 0u;
+  let onStructure = frame.structureEvery > 0u && frame.step % frame.structureEvery == 0u;
   let scale = gaussians[i].scale.xyz;
   let largest = exp(max(scale.x, max(scale.y, scale.z)));
   let floorAlpha = select(0.005, 0.1, onStructure);
-  let afterReset = frame.step > RESET_EVERY;
-  let resetWindow = afterReset && frame.step % RESET_EVERY <= DENSIFY_EVERY;
-  let underweight = frame.step >= BLEND_PRUNE_FROM && !resetWindow
+  let afterReset = frame.resetEvery > 0u && frame.step > frame.resetEvery;
+  let resetWindow = afterReset && frame.step % frame.resetEvery <= DENSIFY_EVERY;
+  let underweight = frame.step >= frame.blendPruneFrom && !resetWindow
     && stats.views > 0u && stats.blend < 0.25 * f32(stats.views);
   let oversized = !onStructure && afterReset && largest > frame.extent;
   let overresolved = onStructure && stats.total > 0u && stats.low * 5u > stats.total * 4u;
-  if (gaussians[i].position.w < log(floorAlpha / (1.0 - floorAlpha))
+  if (!(gaussians[i].position.w >= log(floorAlpha / (1.0 - floorAlpha)))
       || underweight || oversized || overresolved) {
     atomicAdd(&growth.pruned, 1u);
     candidates[i].action = PRUNE;
@@ -78,7 +79,7 @@ fn classifyGaussians(@builtin(global_invocation_id) id: vec3u) {
   }
 
   let average = stats.absGradient / f32(max(1u, stats.views));
-  let threshold = select(0.00060, 1e-5, onStructure);
+  let threshold = select(frame.densifyGradThresh, 1e-5, onStructure);
   // Strictly more than 64% of structure observations must vote to split.
   let supported = stats.total > 0u && stats.high * 25u > stats.total * 16u;
   if (stats.views == 0u || !select(average > threshold, supported && average >= threshold, onStructure)) {
@@ -92,7 +93,7 @@ fn classifyGaussians(@builtin(global_invocation_id) id: vec3u) {
   if (largest > 0.001 * frame.extent) {
     if (onStructure) {
       // ceil(sqrt(eta)), clamped to [1, 2] in this preset.
-      let split = vec3u(stats.eta > vec3f(1.0));
+      let split = vec3u(vec3f(stats.etaX, stats.etaY, stats.etaZ) > vec3f(1.0));
       let levels = split.x + split.y + split.z;
       if (levels > 0u) {
         c.action = GRID;
@@ -104,7 +105,8 @@ fn classifyGaussians(@builtin(global_invocation_id) id: vec3u) {
     }
   }
 
-  c.priority = (bitcast<u32>(average / threshold) >> 20u) - (127u - 16u) * 8u;
+  let rawPriority = bitcast<u32>(average / threshold) >> 20u;
+  c.priority = select(0u, rawPriority - (127u - 3u) * 8u, rawPriority > (127u - 3u) * 8u);
   for (var level = 0u; level < c.levels; level++) {
     let bin = upgradeBin(c.priority, level);
     c.tickets[level] = atomicAdd(&growth.bins[bin][level], 1u);
@@ -145,10 +147,12 @@ fn collectVacancies(@builtin(global_invocation_id) id: vec3u) {
     // Training needs a nonempty model. Elect the most opaque original while
     // all parameters are still immutable, breaking ties by original index.
     let value = gaussians[i].position.w;
+    // NaN never beats a finite candidate and must not livelock the CAS loop.
+    if (!(value == value)) { return; }
     var best = atomicLoad(&growth.survivor);
     loop {
       let other = gaussians[best].position.w;
-      if (other > value || (other == value && best <= i)) { break; }
+      if (other == other && (other > value || (other == value && best <= i))) { break; }
       let result = atomicCompareExchangeWeak(&growth.survivor, best, i);
       if (result.exchanged) { break; }
       best = result.old_value;
@@ -172,11 +176,13 @@ fn compactGaussians(@builtin(global_invocation_id) id: vec3u) {
     dst = vacancies[atomicAdd(&growth.moves, 1u)];
   }
   gaussians[dst] = gaussians[i];
-  bands[dst] = bands[i];
   moments[dst] = moments[i];
-  bandMoments[dst] = bandMoments[i];
   history[dst] = history[i];
   candidates[dst] = candidates[i];
+  if (frame.maxShDegree >= 1u && frame.step >= frame.sh1Start) {
+    bands[dst] = bands[i];
+    bandMoments[dst] = bandMoments[i];
+  }
 }
 
 // Four Wang-hashed uniforms produce three independent standard normals via
@@ -194,12 +200,22 @@ fn splitNoise(seed: u32) -> vec3f {
   return vec3f(r.x * cos(a.x), r.x * sin(a.x), r.y * cos(a.y));
 }
 
-fn newGaussian(dst: u32, parent: u32, child: Gaussian) {
+fn clearFirstMoment(m: Moments) -> Moments {
+  let mask = vec4u(0x0000ffffu);
+  return Moments(m.position & mask, m.scale & mask, m.rotation & mask, m.color & mask);
+}
+
+fn newGaussian(dst: u32, parent: u32, child: Gaussian, shActive: bool) {
   gaussians[dst] = child;
-  if (dst != parent) { bands[dst] = bands[parent]; }
-  moments[dst] = Moments();
-  bandMoments[dst] = BandMoments();
+  moments[dst] = clearFirstMoment(moments[parent]);
   history[dst] = History();
+  if (shActive) {
+    if (dst != parent) { bands[dst] = bands[parent]; }
+    let mask = vec4u(0x0000ffffu);
+    for (var k = 0u; k < 6u; k++) {
+      bandMoments[dst][k] = bandMoments[parent][k] & mask;
+    }
+  }
 }
 
 fn splitAxes(scores: vec3f, levels: u32) -> vec3u {
@@ -228,12 +244,13 @@ fn splitGaussians(@builtin(global_invocation_id) id: vec3u) {
     }
   }
 
-  let onStructure = frame.step % STRUCTURE_EVERY == 0u;
+  let onStructure = frame.structureEvery > 0u && frame.step % frame.structureEvery == 0u;
   if (onStructure) {
     // All children inherit their parent's opacity, including this 0.8 cap.
     gaussians[i].position.w = min(gaussians[i].position.w, log(4.0));
-    moments[i].position.w = 0u;
+    moments[i].position.w &= 0x0000ffffu;
   }
+  let shActive = frame.maxShDegree >= 1u && frame.step >= frame.sh1Start;
   if (granted == 0u || c.action == CLONE) {
     // Only existing parents carry Adam. Their structure window also survives
     // the interleaved AbsGS ticks, even when an upgrade was denied.
@@ -248,7 +265,7 @@ fn splitGaussians(@builtin(global_invocation_id) id: vec3u) {
     }
     if (granted != 0u) {
       let dst = atomicAdd(&growth.count, 1u);
-      newGaussian(dst, i, gaussians[i]);
+      newGaussian(dst, i, gaussians[i], shActive);
     }
     return;
   }
@@ -261,24 +278,28 @@ fn splitGaussians(@builtin(global_invocation_id) id: vec3u) {
   let center = g.position.xyz;
   let sigma = exp(g.scale.xyz);
   let rotation = axes(normalize(g.rotation));
+  let scaleBounds = log(frame.extent * vec2f(MIN_SCALE, MAX_SCALE));
+  let loScale = vec3f(scaleBounds.x);
+  let hiScale = vec3f(scaleBounds.y);
   if (c.action == JITTER) {
-    g.scale = vec4f(g.scale.xyz - vec3f(log(1.6)), g.scale.w);
-    g.position = vec4f(center + rotation * (sigma * splitNoise(c.seed)), g.position.w);
-    newGaussian(i, i, g);
-    g.position = vec4f(center + rotation * (sigma * splitNoise(c.seed + 1u)), g.position.w);
-    newGaussian(tail, i, g);
+    g.scale = vec4f(clamp(g.scale.xyz - vec3f(log(1.6)), loScale, hiScale), g.scale.w);
+    let seed = c.seed ^ (frame.step * 0x9e3779b9u);
+    g.position = vec4f(center + rotation * (sigma * splitNoise(seed)), g.position.w);
+    newGaussian(i, i, g, shActive);
+    g.position = vec4f(center + rotation * (sigma * splitNoise(seed + 1u)), g.position.w);
+    newGaussian(tail, i, g, shActive);
     return;
   }
 
   // Binary splits halve sigma and place children at ±sqrt(3)/2 sigma,
   // preserving the parent's covariance along every admitted axis.
-  let mask = splitAxes(history[i].eta, granted);
-  g.scale = vec4f(g.scale.xyz - vec3f(mask) * log(2.0), g.scale.w);
+  let mask = splitAxes(vec3f(history[i].etaX, history[i].etaY, history[i].etaZ), granted);
+  g.scale = vec4f(clamp(g.scale.xyz - vec3f(mask) * log(2.0), loScale, hiScale), g.scale.w);
   let offset = sigma * 0.8660254037844386;
   for (var j = 0u; j < size; j++) {
     let bits = vec3u(j, j >> mask.x, j >> (mask.x + mask.y)) & mask;
     let direction = 2.0 * vec3f(bits) - vec3f(mask);
     g.position = vec4f(center + rotation * (offset * direction), g.position.w);
-    newGaussian(select(i, tail + j - 1u, j != 0u), i, g);
+    newGaussian(select(i, tail + j - 1u, j != 0u), i, g, shActive);
   }
 }

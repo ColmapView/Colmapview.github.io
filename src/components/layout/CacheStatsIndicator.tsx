@@ -18,7 +18,8 @@ import { useCacheStatsIndicatorStoreFacade } from './useCacheStatsIndicatorStore
 
 export function CacheStatsIndicator() {
   const diagnostics = useDatasetDiagnostics();
-  const { reconstruction, hasSplatFile } = useCacheStatsIndicatorStoreFacade();
+  const { reconstruction, hasSplatFile, hasMediaLayer, unposedPhotoCount } = useCacheStatsIndicatorStoreFacade();
+  const hasDataset = Boolean(reconstruction) || hasMediaLayer;
   const [isHovered, setIsHovered] = useState(false);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [adjustedLeft, setAdjustedLeft] = useState<number | null>(null);
@@ -27,12 +28,12 @@ export function CacheStatsIndicator() {
   const sourceInfo = getCacheSourceInfo(sourceType);
   const sourceLabel = getCacheSourceIndicatorLabel(sourceInfo?.label, hasSplatFile);
   const stats = useMemo<DatasetMemoryStats | null>(
-    () => reconstruction && isHovered ? diagnostics.getMemoryStats() : null,
-    [isHovered, diagnostics, reconstruction]
+    () => hasDataset && isHovered ? diagnostics.getMemoryStats() : null,
+    [isHovered, diagnostics, hasDataset]
   );
   const cacheEntries = useMemo<CacheStatsEntry[]>(
-    () => reconstruction && isHovered ? getCacheStatsEntries() : [],
-    [isHovered, reconstruction]
+    () => hasDataset && isHovered ? getCacheStatsEntries() : [],
+    [isHovered, hasDataset]
   );
 
   // Adjust tooltip position to keep within viewport
@@ -62,7 +63,7 @@ export function CacheStatsIndicator() {
     [stats, cacheTotals]
   );
 
-  if (!reconstruction) {
+  if (!hasDataset) {
     return null;
   }
 
@@ -123,10 +124,37 @@ export function CacheStatsIndicator() {
                 </tr>
               </thead>
               <tbody>
-                {/* Reconstruction data (from DatasetManager) */}
-                {resourceRows.map((row) => (
-                  <ResourceRow key={row.label} row={row} />
-                ))}
+                {/* Reconstruction data (from DatasetManager) or unposed media summary */}
+                {reconstruction ? (
+                  resourceRows.map((row) => (
+                    <ResourceRow key={row.label} row={row} />
+                  ))
+                ) : (
+                  <>
+                    <ResourceRow
+                      row={{
+                        label: 'Photos',
+                        strategy: stats.imageFiles.strategy,
+                        memoryType: stats.imageFiles.memoryType,
+                        count: unposedPhotoCount,
+                        size: stats.imageFiles.memory.sizeFormatted,
+                        available: unposedPhotoCount > 0,
+                      }}
+                    />
+                    {stats.splats.available && (
+                      <ResourceRow
+                        row={{
+                          label: 'Splat PLY',
+                          strategy: stats.splats.strategy,
+                          memoryType: stats.splats.memoryType,
+                          count: stats.splats.memory.count,
+                          size: stats.splats.memory.sizeFormatted,
+                          available: true,
+                        }}
+                      />
+                    )}
+                  </>
+                )}
 
                 {/* Caches (auto-generated from registry) */}
                 {cacheEntries.map((entry) => (

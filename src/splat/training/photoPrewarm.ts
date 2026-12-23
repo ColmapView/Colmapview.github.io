@@ -1,0 +1,252 @@
+import { CacheDisposalPriority, CacheManager } from '../../cache/CacheManager';
+import type { DatasetManager } from '../../dataset';
+import { MAX_CAMERA_MEDIA_BYTES } from '../../dataset/importers/sourceAccess';
+import { previewOrdinal } from '../../paging/previewOrdinal';
+import { awaitWithAbort } from '../../utils/awaitWithAbort';
+import type { VfsPath, WritableVfsOverlay } from '../../vfs/types';
+import { trainingPhotoBytes } from './photoBudget';
+import { DEFAULT_TRAINING_SETTINGS } from './settings';
+import { computeTrainingTargetSize } from './trainingCamera';
+import type { PrewarmPhotoRequest, PrewarmPhotoResponse, WorkerPhotoResponse } from './trainingPhoto.worker';
+
+export interface PrewarmPhotoEntry {
+  readonly registeredName: string;
+  readonly effectivePath?: string;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+export interface StartTrainingPhotoPrewarmInput {
+  readonly sceneKey: unknown;
+  readonly photos: readonly PrewarmPhotoEntry[];
+  readonly dataset: Pick<DatasetManager, 'getOriginalImage' | 'getSourceType'>;
+  readonly overlay?: WritableVfsOverlay | null;
+  readonly maxImageSize?: number;
+  readonly signal?: AbortSignal;
+}
+
+interface CachedPrewarmPhoto {
+  readonly width: number;
+  readonly height: number;
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+  readonly rgba: Uint8Array<ArrayBuffer>;
+}
+
+const MAX_VIEWS = 512;
+const MAX_CONCURRENCY = 4;
+
+let generation = 0;
+let activeSceneKey: unknown = null;
+let activeController: AbortController | null = null;
+let activeWorkers: (Worker | undefined)[] = [];
+let cachedBytes = 0;
+const entries = new Map<string, CachedPrewarmPhoto>();
+
+function terminateActiveWorkers(): void {
+  for (const worker of activeWorkers) worker?.terminate();
+  activeWorkers = [];
+}
+
+function selectPrewarmPhotos(photos: readonly PrewarmPhotoEntry[]): PrewarmPhotoEntry[] {
+  if (photos.length <= MAX_VIEWS) return photos.slice();
+  const selected = new Array<PrewarmPhotoEntry>(MAX_VIEWS);
+  for (let row = 0; row < MAX_VIEWS; row++) {
+    selected[row] = photos[previewOrdinal(row, photos.length, MAX_VIEWS)];
+  }
+  return selected;
+}
+
+function resolveConcurrency(photoCount: number): number {
+  const rawThreads = globalThis.navigator?.hardwareConcurrency;
+  const hw = Number.isFinite(rawThreads) && rawThreads > 0 ? Math.floor(rawThreads) : MAX_CONCURRENCY;
+  return Math.max(1, Math.min(MAX_CONCURRENCY, hw, photoCount));
+}
+
+function decodePrewarmPhoto(
+  worker: Worker,
+  request: PrewarmPhotoRequest,
+  signal: AbortSignal,
+): Promise<PrewarmPhotoResponse | null> {
+  const { promise, resolve, reject } = Promise.withResolvers<PrewarmPhotoResponse | null>();
+  worker.onmessage = ({ data }: MessageEvent<WorkerPhotoResponse>) => {
+    if ('error' in data) resolve(null);
+    else if ('mode' in data && data.mode === 'prewarm') resolve(data);
+    else resolve(null);
+  };
+  worker.onmessageerror = () => resolve(null);
+  worker.onerror = () => reject(new Error('Prewarm photo decoder worker error.'));
+  worker.postMessage(request);
+  return awaitWithAbort(promise, signal);
+}
+
+async function readPrewarmFile(
+  entry: PrewarmPhotoEntry,
+  dataset: Pick<DatasetManager, 'getOriginalImage' | 'getSourceType'>,
+  overlay: WritableVfsOverlay | null | undefined,
+  signal: AbortSignal,
+): Promise<File | null> {
+  if (overlay && entry.effectivePath) {
+    try {
+      const file = await awaitWithAbort(
+        overlay.readFile(entry.effectivePath as VfsPath, { signal, maxBytes: MAX_CAMERA_MEDIA_BYTES }),
+        signal,
+      );
+      if (file) return file;
+    } catch {
+      if (signal.aborted) throw signal.reason;
+    }
+  }
+  try {
+    return await awaitWithAbort(
+      dataset.getOriginalImage(entry.registeredName, { priority: 'prefetch', signal, maxBytes: MAX_CAMERA_MEDIA_BYTES }),
+      signal,
+    );
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return null;
+  }
+}
+
+export function stopTrainingPhotoPrewarmWorkers(): void {
+  generation++;
+  activeController?.abort();
+  activeController = null;
+  terminateActiveWorkers();
+}
+
+export function clearTrainingPhotoPrewarm(): void {
+  stopTrainingPhotoPrewarmWorkers();
+  entries.clear();
+  cachedBytes = 0;
+  activeSceneKey = null;
+}
+
+export function hasPrewarmedPhoto(sceneKey: unknown, name: string): boolean {
+  return sceneKey === activeSceneKey && entries.has(name);
+}
+
+export function takePrewarmedPhoto(
+  sceneKey: unknown,
+  name: string,
+  width: number,
+  height: number,
+  sourceWidth?: number,
+  sourceHeight?: number,
+): Uint8Array<ArrayBuffer> | null {
+  if (sceneKey !== activeSceneKey) return null;
+  const entry = entries.get(name);
+  if (!entry) return null;
+  entries.delete(name);
+  cachedBytes -= entry.rgba.byteLength;
+  if (entry.width !== width || entry.height !== height) return null;
+  if (sourceWidth !== undefined && entry.sourceWidth !== sourceWidth) return null;
+  if (sourceHeight !== undefined && entry.sourceHeight !== sourceHeight) return null;
+  return entry.rgba;
+}
+
+export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput): void {
+  clearTrainingPhotoPrewarm();
+  const {
+    sceneKey,
+    photos,
+    dataset,
+    overlay,
+    maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize,
+    signal: externalSignal,
+  } = input;
+  if (!photos.length || externalSignal?.aborted || typeof Worker === 'undefined') return;
+
+  const selected = selectPrewarmPhotos(photos);
+  const budgetBytes = trainingPhotoBytes();
+  const maxPixels = Math.floor(budgetBytes / (4 * selected.length));
+  if (maxPixels < 4) return;
+
+  const runId = generation;
+  const controller = new AbortController();
+  const { signal } = controller;
+  activeSceneKey = sceneKey;
+  activeController = controller;
+
+  const onExternalAbort = () => {
+    if (runId === generation) clearTrainingPhotoPrewarm();
+  };
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const workers: (Worker | undefined)[] = [];
+  activeWorkers = workers;
+  const concurrency = resolveConcurrency(selected.length);
+  let next = 0;
+
+  async function runSlot(slot: number): Promise<void> {
+    while (runId === generation && !signal.aborted && next < selected.length) {
+      if (cachedBytes >= budgetBytes) return;
+      const entry = selected[next++];
+      if (entry.width && entry.height && entry.width > 0 && entry.height > 0) {
+        try {
+          const estimate = computeTrainingTargetSize(
+            { width: entry.width, height: entry.height },
+            maxPixels,
+            maxImageSize,
+          );
+          if (cachedBytes + estimate.width * estimate.height * 4 > budgetBytes) continue;
+        } catch {
+          continue;
+        }
+      }
+      try {
+        const file = await readPrewarmFile(entry, dataset, overlay, signal);
+        if (runId !== generation || signal.aborted) return;
+        if (!file || file.size > MAX_CAMERA_MEDIA_BYTES) continue;
+
+        const worker = workers[slot] ??= new Worker(
+          new URL('./trainingPhoto.worker.ts', import.meta.url),
+          { type: 'module', name: 'training-photo-prewarm' },
+        );
+        const decoded = await decodePrewarmPhoto(worker, { mode: 'prewarm', file, maxPixels, maxImageSize }, signal);
+        if (runId !== generation || signal.aborted) return;
+        if (!decoded) continue;
+
+        const rgba = decoded.rgba.buffer instanceof ArrayBuffer
+          ? (decoded.rgba as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(decoded.rgba);
+        if (cachedBytes + rgba.byteLength > budgetBytes) continue;
+
+        const existing = entries.get(entry.registeredName);
+        if (existing) cachedBytes -= existing.rgba.byteLength;
+        entries.set(entry.registeredName, {
+          width: decoded.width,
+          height: decoded.height,
+          sourceWidth: decoded.sourceWidth,
+          sourceHeight: decoded.sourceHeight,
+          rgba,
+        });
+        cachedBytes += rgba.byteLength;
+      } catch {
+        if (runId !== generation || signal.aborted) return;
+        workers[slot]?.terminate();
+        workers[slot] = undefined;
+      }
+    }
+  }
+
+  void Promise.all(Array.from({ length: concurrency }, (_, slot) => runSlot(slot)))
+    .finally(() => {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (runId === generation) {
+        terminateActiveWorkers();
+        activeController = null;
+      }
+    });
+}
+
+CacheManager.register({
+  name: 'trainingPhotoPrewarm',
+  label: 'Training Photo Prewarm',
+  priority: CacheDisposalPriority.FILE_CACHE,
+  clear: clearTrainingPhotoPrewarm,
+  getStats: () => ({ count: entries.size, sizeBytes: cachedBytes }),
+  strategy: 'lazy',
+  memoryType: 'js',
+  showInStats: false,
+});

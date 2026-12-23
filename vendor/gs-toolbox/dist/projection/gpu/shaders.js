@@ -106,10 +106,19 @@ struct SplatData {
 // =============================================
 
 fn quatToMat3(q: vec4<f32>) -> mat3x3<f32> {
-    let w = q.x;
-    let x = q.y;
-    let y = q.z;
-    let z = q.w;
+    let normSq = dot(q, q);
+    if (!(normSq > 1.175494e-38) || !(normSq < 3.402823e+38)) {
+        return mat3x3<f32>(
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, 0.0, 1.0,
+        );
+    }
+    let nq = q * inverseSqrt(normSq);
+    let w = nq.x;
+    let x = nq.y;
+    let y = nq.z;
+    let z = nq.w;
     return mat3x3<f32>(
         1.0 - 2.0*(y*y + z*z), 2.0*(x*y + w*z),       2.0*(x*z - w*y),
         2.0*(x*y - w*z),       1.0 - 2.0*(x*x + z*z), 2.0*(y*z + w*x),
@@ -117,42 +126,36 @@ fn quatToMat3(q: vec4<f32>) -> mat3x3<f32> {
     );
 }
 
-fn computeCov3D(scale: vec3<f32>, rot: vec4<f32>) -> mat3x3<f32> {
-    let R = quatToMat3(rot);
-    let S = mat3x3<f32>(
-        scale.x, 0.0, 0.0,
-        0.0, scale.y, 0.0,
-        0.0, 0.0, scale.z,
-    );
-    let RS = R * S;
-    return RS * transpose(RS);
+fn calcMaxEigenvalue(a: f32, b: f32, c: f32) -> f32 {
+    let mid = 0.5 * (a + c);
+    let diff = 0.5 * (a - c);
+    return mid + sqrt(diff * diff + b * b);
 }
 
-fn calcEigenvalues(a: f32, b: f32, c: f32) -> vec2<f32> {
-    let delta = sqrt(a*a - 2.0*a*c + 4.0*b*b + c*c);
-    return vec2<f32>(0.5 * (a + c + delta), 0.5 * (a + c - delta));
-}
-
-fn addBlur(cov2d: ptr<function, mat2x2<f32>>, eps2d: f32) -> vec2<f32> {
-    let det_orig = (*cov2d)[0][0] * (*cov2d)[1][1] - (*cov2d)[0][1] * (*cov2d)[1][0];
-    (*cov2d)[0][0] += eps2d;
-    (*cov2d)[1][1] += eps2d;
-    let det_blur = (*cov2d)[0][0] * (*cov2d)[1][1] - (*cov2d)[0][1] * (*cov2d)[1][0];
-    let compensation = sqrt(max(0.0, det_orig / det_blur));
+fn addBlur(cov2d: ptr<function, mat2x2<f32>>, eps2d: f32, det_orig: f32) -> vec2<f32> {
+    let a0 = (*cov2d)[0][0];
+    let c0 = (*cov2d)[1][1];
+    (*cov2d)[0][0] = a0 + eps2d;
+    (*cov2d)[1][1] = c0 + eps2d;
+    let det_blur = det_orig + eps2d * (a0 + c0 + eps2d);
+    let compensation = select(0.0, sqrt(det_orig / det_blur), det_blur > 0.0);
     return vec2<f32>(det_blur, compensation);
 }
 
 fn computeRadiusExtend(opacity: f32, compensation: f32, alphaThreshold: f32) -> f32 {
     let effectiveOpacity = opacity * compensation;
-    if (effectiveOpacity < alphaThreshold) {
+    if (!(effectiveOpacity >= alphaThreshold)) {
         return 0.0;
+    }
+    if (!(alphaThreshold > 0.0)) {
+        return select(0.0, 3.33, effectiveOpacity > 0.0);
     }
     return min(3.33, sqrt(2.0 * log(effectiveOpacity / alphaThreshold)));
 }
 
 fn quantizeDepth(depth: f32, near: f32, far: f32) -> u32 {
-    let normalized = clamp((depth - near) / (far - near), 0.0, 1.0);
-    return u32(min(normalized * 4294967295.0, 4294967294.0));
+    let normalized = clamp((depth - near) / max(far - near, 1e-6), 0.0, 1.0);
+    return u32(min(normalized * 4294967040.0, 4294967040.0));
 }
 
 fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
@@ -166,54 +169,63 @@ fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
 // Shared Projection Functions
 // =============================================
 
-fn computeCov2D_Pinhole(viewPos: vec3<f32>, cov3D: mat3x3<f32>) -> mat2x2<f32> {
+fn computeCov2D_Direct(viewPos: vec3<f32>, scale: vec3<f32>, rot: vec4<f32>, isOrtho: bool, detOrig: ptr<function, f32>) -> mat2x2<f32> {
     let focalX = uniforms.viewport.z;
     let focalY = uniforms.viewport.w;
 
-    let rz = 1.0 / viewPos.z;
-    let rz2 = rz * rz;
+    // Rows of upper-left 3x3 view rotation W (viewMatrix is column-major)
+    let wRow0 = vec3<f32>(uniforms.viewMatrix[0].x, uniforms.viewMatrix[1].x, uniforms.viewMatrix[2].x);
+    let wRow1 = vec3<f32>(uniforms.viewMatrix[0].y, uniforms.viewMatrix[1].y, uniforms.viewMatrix[2].y);
+    let wRow2 = vec3<f32>(uniforms.viewMatrix[0].z, uniforms.viewMatrix[1].z, uniforms.viewMatrix[2].z);
 
-    let J00 = focalX * rz;
-    let J02 = -focalX * viewPos.x * rz2;
-    let J11 = focalY * rz;
-    let J12 = -focalY * viewPos.y * rz2;
+    // Direct 2-row J * W product with Zwicker tangent clamping for perspective
+    var jw0: vec3<f32>;
+    var jw1: vec3<f32>;
+    if (isOrtho) {
+        jw0 = focalX * wRow0;
+        jw1 = focalY * wRow1;
+    } else {
+        let p00 = uniforms.projMatrix[0].x;
+        let p11 = uniforms.projMatrix[1].y;
+        let hasP00 = abs(p00) > 1e-6;
+        let hasP11 = abs(p11) > 1e-6;
+        let invP00 = select(0.0, 1.0 / p00, hasP00);
+        let invP11 = select(0.0, 1.0 / p11, hasP11);
+        let cxTan = -uniforms.projMatrix[2].x * invP00;
+        let cyTan = -uniforms.projMatrix[2].y * invP11;
+        var limX = 1.3 * abs(invP00);
+        if (!hasP00) {
+            limX = 0.65 * uniforms.viewport.x / max(abs(focalX), 1e-6);
+        }
+        var limY = 1.3 * abs(invP11);
+        if (!hasP11) {
+            limY = 0.65 * uniforms.viewport.y / max(abs(focalY), 1e-6);
+        }
+        let rz = 1.0 / viewPos.z;
+        let txTan = clamp(viewPos.x * rz, cxTan - limX, cxTan + limX);
+        let tyTan = clamp(viewPos.y * rz, cyTan - limY, cyTan + limY);
+        let J00 = focalX * rz;
+        let J11 = focalY * rz;
+        jw0 = J00 * (wRow0 - txTan * wRow2);
+        jw1 = J11 * (wRow1 - tyTan * wRow2);
+    }
 
-    let W = mat3x3<f32>(
-        uniforms.viewMatrix[0].xyz,
-        uniforms.viewMatrix[1].xyz,
-        uniforms.viewMatrix[2].xyz,
-    );
-    let cov_view = W * cov3D * transpose(W);
+    // Direct 2-row T = (J * W) * (R * S), then cov2D = T * transpose(T)
+    let R = quatToMat3(rot);
+    let rs0 = R[0] * scale.x;
+    let rs1 = R[1] * scale.y;
+    let rs2 = R[2] * scale.z;
 
-    let JC00 = J00 * cov_view[0][0] + J02 * cov_view[2][0];
-    let JC01 = J00 * cov_view[0][1] + J02 * cov_view[2][1];
-    let JC02 = J00 * cov_view[0][2] + J02 * cov_view[2][2];
-    let JC10 = J11 * cov_view[1][0] + J12 * cov_view[2][0];
-    let JC11 = J11 * cov_view[1][1] + J12 * cov_view[2][1];
-    let JC12 = J11 * cov_view[1][2] + J12 * cov_view[2][2];
+    let t0 = vec3<f32>(dot(jw0, rs0), dot(jw0, rs1), dot(jw0, rs2));
+    let t1 = vec3<f32>(dot(jw1, rs0), dot(jw1, rs1), dot(jw1, rs2));
 
-    let cov00 = JC00 * J00 + JC02 * J02;
-    let cov01 = JC01 * J11 + JC02 * J12;
-    let cov11 = JC11 * J11 + JC12 * J12;
+    let cov00 = dot(t0, t0);
+    let cov01 = dot(t0, t1);
+    let cov11 = dot(t1, t1);
+    let tCross = cross(t0, t1);
+    *detOrig = dot(tCross, tCross);
 
     return mat2x2<f32>(cov00, cov01, cov01, cov11);
-}
-
-fn computeCov2D_Ortho(cov3D: mat3x3<f32>) -> mat2x2<f32> {
-    let focalX = uniforms.viewport.z;
-    let focalY = uniforms.viewport.w;
-
-    let W = mat3x3<f32>(
-        uniforms.viewMatrix[0].xyz,
-        uniforms.viewMatrix[1].xyz,
-        uniforms.viewMatrix[2].xyz,
-    );
-    let cov_view = W * cov3D * transpose(W);
-
-    return mat2x2<f32>(
-        focalX * focalX * cov_view[0][0], focalX * focalY * cov_view[0][1],
-        focalX * focalY * cov_view[1][0], focalY * focalY * cov_view[1][1],
-    );
 }
 
 // =============================================
@@ -355,97 +367,109 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         indices[idx] = idx;
     }
 
-    // 2. Frustum culling (configurable near plane)
-    if (viewPos.z > uniforms.cullNear) {
-        splat.radius = 0.0;
-        splatData[idx] = splat;
+    // 2. Frustum culling (skip viewPos.z check for ortho; clip-Z enforces exact near)
+    let isOrtho = uniforms.cameraModel == CAMERA_ORTHO;
+    if (!isOrtho && !(viewPos.z <= uniforms.cullNear && viewPos.z < 0.0)) {
+        splatData[idx].radius = 0.0;
         depths[idx] = sortDepth;
         return;
     }
 
-    // 3. Clip-space projection + NDC culling (configurable margin)
+    // 3. Clip-space projection + clip-Z culling (XY culled after radius computation)
     let clipPos = uniforms.projMatrix * viewPos4;
-    let clip = uniforms.cullMargin * clipPos.w;
-    if (clipPos.z < -clipPos.w || clipPos.z > clipPos.w ||
-        clipPos.x < -clip || clipPos.x > clip ||
-        clipPos.y < -clip || clipPos.y > clip) {
-        splat.radius = 0.0;
-        splatData[idx] = splat;
+    if (!(clipPos.w > 0.0) || !(clipPos.z >= -clipPos.w) || !(clipPos.z <= clipPos.w)) {
+        splatData[idx].radius = 0.0;
         depths[idx] = sortDepth;
         return;
     }
 
-    // 4. Compute 3D covariance
-    let cov3D = computeCov3D(g.scale, g.rotation);
-
-    // 5. Project to 2D
-    var cov2D: mat2x2<f32>;
-    if (uniforms.cameraModel == CAMERA_ORTHO) {
-        cov2D = computeCov2D_Ortho(cov3D);
-    } else {
-        cov2D = computeCov2D_Pinhole(viewPos, cov3D);
-    }
+    // 4-5. Direct 2-row J*W*R*S covariance projection to 2D
+    var detOrig = 0.0;
+    var cov2D = computeCov2D_Direct(viewPos, g.scale, g.rotation, isOrtho, &detOrig);
 
     // 6. Anti-aliasing blur
     var compensation = 1.0;
+    var det = 0.0;
     if (uniforms.antialiasing != 0u) {
-        let blur_result = addBlur(&cov2D, uniforms.eps2d);
-        if (blur_result.x <= 0.0) {
-            splat.radius = 0.0;
-            splatData[idx] = splat;
+        let blur_result = addBlur(&cov2D, uniforms.eps2d, detOrig);
+        det = blur_result.x;
+        if (!(det > 0.0)) {
+            splatData[idx].radius = 0.0;
             depths[idx] = sortDepth;
             return;
         }
         compensation = blur_result.y;
     } else {
-        cov2D[0][0] += uniforms.eps2d;
-        cov2D[1][1] += uniforms.eps2d;
+        let a0 = cov2D[0][0];
+        let c0 = cov2D[1][1];
+        cov2D[0][0] = a0 + uniforms.eps2d;
+        cov2D[1][1] = c0 + uniforms.eps2d;
+        det = detOrig + uniforms.eps2d * (a0 + c0 + uniforms.eps2d);
     }
 
-    // 7. Eigenvalues for radius
+    // 7. Max eigenvalue for radius
     let a = cov2D[0][0];
     let b = cov2D[0][1];
     let c = cov2D[1][1];
-    let eigenvalues = calcEigenvalues(a, b, c);
+    let maxEigenvalue = calcMaxEigenvalue(a, b, c);
 
-    // 8. Opacity-aware radius (configurable alpha threshold)
+    // 8. Opacity-aware radius (configurable alpha threshold, fail-closed on NaN)
     let extend = computeRadiusExtend(g.opacity, compensation, uniforms.cullAlpha);
-    if (extend <= 0.0) {
-        splat.radius = 0.0;
-        splatData[idx] = splat;
+    if (!(extend > 0.0)) {
+        splatData[idx].radius = 0.0;
         depths[idx] = sortDepth;
         return;
     }
-    let radiusPx = ceil(extend * sqrt(max(eigenvalues.x, eigenvalues.y)));
-    if (radiusPx <= 0.0) {
-        splat.radius = 0.0;
-        splatData[idx] = splat;
+    let radiusPx = ceil(extend * sqrt(maxEigenvalue));
+    if (!(radiusPx > 0.0)) {
+        splatData[idx].radius = 0.0;
         depths[idx] = sortDepth;
         return;
     }
 
-    // 9. Screen-space position
+    // 9. Screen-space position + post-radius screen-rect intersection cull
     let ndc = clipPos.xy / clipPos.w;
     let viewportWidth = uniforms.viewport.x;
     let viewportHeight = uniforms.viewport.y;
-    var screenX = (ndc.x * 0.5 + 0.5) * viewportWidth;
-    var screenY = (0.5 - ndc.y * 0.5) * viewportHeight;
+    let screenX = (ndc.x * 0.5 + 0.5) * viewportWidth;
+    let screenY = (0.5 - ndc.y * 0.5) * viewportHeight;
+    if (!(screenX + radiusPx >= 0.0) || !(screenX - radiusPx <= viewportWidth) ||
+        !(screenY + radiusPx >= 0.0) || !(screenY - radiusPx <= viewportHeight)) {
+        splatData[idx].radius = 0.0;
+        depths[idx] = sortDepth;
+        return;
+    }
 
-    // 10. Conic (inverse covariance)
-    let det = a * c - b * b;
-    let conic = vec3<f32>(c / det, -b / det, a / det);
+    // 10. Conic (inverse covariance, reusing subtraction-free det, fail-closed on non-positive/NaN)
+    if (!(det > 0.0)) {
+        splatData[idx].radius = 0.0;
+        depths[idx] = sortDepth;
+        return;
+    }
+    let invDet = 1.0 / det;
+    let conic = vec3<f32>(c * invDet, -b * invDet, a * invDet);
 
     // 11. SH evaluation (view-dependent color)
-    let viewDir = normalize(g.position - uniforms.camPos);
     var color: vec3<f32>;
     if (uniforms.shDegree == 0u) {
         color = evalSH_Degree0(g.sh0);
-    } else if (uniforms.shDegree == 1u) {
-        color = evalSH_Degree1(g.sh0, idx, viewDir);
-    } else if (uniforms.shDegree == 2u) {
-        color = evalSH_Degree2(g.sh0, idx, viewDir);
     } else {
-        color = evalSH_Degree3(g.sh0, idx, viewDir);
+        var shDir: vec3<f32>;
+        if (isOrtho) {
+            let orthoRaw = -vec3<f32>(uniforms.viewMatrix[0].z, uniforms.viewMatrix[1].z, uniforms.viewMatrix[2].z);
+            let orthoLenSq = dot(orthoRaw, orthoRaw);
+            shDir = select(vec3<f32>(0.0, 0.0, -1.0), orthoRaw * inverseSqrt(orthoLenSq), orthoLenSq > 1e-20);
+        } else {
+            let viewDir = normalize(g.position - uniforms.camPos);
+            shDir = viewDir;
+        }
+        if (uniforms.shDegree == 1u) {
+            color = evalSH_Degree1(g.sh0, idx, shDir);
+        } else if (uniforms.shDegree == 2u) {
+            color = evalSH_Degree2(g.sh0, idx, shDir);
+        } else {
+            color = evalSH_Degree3(g.sh0, idx, shDir);
+        }
     }
 
     // 12. Pack output

@@ -18,6 +18,10 @@ export interface ZipExportOptions {
   compressionLevel?: number;
   /** Stop preparation/compression and prevent a late download. */
   signal?: AbortSignal;
+  /** Optional fallback image fetcher when `includeImages` is true and `imageFiles` is empty. */
+  fetchImage?: (name: string, signal?: AbortSignal) => Promise<File | null>;
+  /** Image names to fetch via `fetchImage` when `includeImages` is true and `imageFiles` is empty. */
+  imageNames?: readonly string[];
 }
 
 export type ZipExportProgressCallback = (percent: number, message: string) => void;
@@ -79,6 +83,35 @@ async function addImageFilesToZip(
   }
 }
 
+async function addFetchedImagesToZip(
+  imageNames: readonly string[],
+  fetchImage: (name: string, signal?: AbortSignal) => Promise<File | null>,
+  add: AddZipBlob,
+  onProgress?: ZipExportProgressCallback,
+  signal?: AbortSignal,
+): Promise<void> {
+  onProgress?.(25, 'Adding images...');
+  let count = 0;
+  for (const name of imageNames) {
+    signal?.throwIfAborted();
+    try {
+      const file = await awaitWithAbort(fetchImage(name, signal), signal);
+      signal?.throwIfAborted();
+      if (file) {
+        const output = await prepareVideoFrameExport(file, name, signal);
+        await add(normalizeReconstructionZipImagePath(name), output);
+      }
+    } catch (err) {
+      signal?.throwIfAborted();
+      appLogger.warn(`[ZIP Export] Failed to add image: ${name}`, err);
+    }
+    if (++count % 10 === 0) {
+      const percent = 25 + Math.round((count / imageNames.length) * 50);
+      onProgress?.(percent, `Adding images (${count}/${imageNames.length})...`);
+    }
+  }
+}
+
 export async function exportReconstructionZipFromWriters(
   fileWriters: ReconstructionZipFileWriters,
   options: ZipExportOptions,
@@ -102,7 +135,10 @@ export async function exportReconstructionZipFromWriters(
   if (fileWriters.writeFrames) files[`sparse/0/frames.${extension}`] = fileWriters.writeFrames();
 
   const images = options.includeImages && imageFiles?.size ? uniqueImagePaths(imageFiles) : undefined;
-  let stream = false, inputBytes = 0, overhead = 0;
+  const fetchedImageNames = options.includeImages && !images && options.fetchImage && options.imageNames?.length
+    ? options.imageNames
+    : undefined;
+  let stream = Boolean(fetchedImageNames), inputBytes = 0, overhead = 0;
   for (const [path, file] of Object.entries(files)) {
     overhead += zipEntryOverhead(path);
     if (ArrayBuffer.isView(file)) inputBytes += file.byteLength;
@@ -123,6 +159,9 @@ export async function exportReconstructionZipFromWriters(
         await add(path, ArrayBuffer.isView(file) ? new Blob([file as Uint8Array<ArrayBuffer>]) : file);
       }
       if (images) await addImageFilesToZip(images, add, onProgress, exportSignal);
+      else if (fetchedImageNames && options.fetchImage) {
+        await addFetchedImagesToZip(fetchedImageNames, options.fetchImage, add, onProgress, exportSignal);
+      }
       onProgress?.(85, 'Finishing ZIP...');
     }, { level, minimumBytes: level === 0 ? inputBytes : 0 });
     blob = output.blob;

@@ -93,7 +93,7 @@ describe('manifest validation helpers', () => {
 
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.manifest.files.points3D).toBe('sparse/0/points3D.bin');
+      expect(result.manifest.files?.points3D).toBe('sparse/0/points3D.bin');
       expect(result.manifest.splats).toEqual(['splats/model.ply']);
     }
   });
@@ -128,6 +128,71 @@ describe('manifest validation helpers', () => {
     }
   });
 
+  it('accepts valid pose-free manifests for images, videos, masks, and mediaArchives', () => {
+    const baseUrl = 'https://example.com/unposed';
+
+    const imageOnly = validateColmapManifest({
+      version: 1,
+      name: 'Photos only',
+      baseUrl,
+      images: ['images/001.jpg', 'images/002.jpg'],
+    });
+    expect(imageOnly.success).toBe(true);
+    if (imageOnly.success) {
+      expect(imageOnly.manifest.files).toBeUndefined();
+      expect(imageOnly.manifest.images).toEqual(['images/001.jpg', 'images/002.jpg']);
+    }
+
+    const videoOnly = validateColmapManifest({
+      version: 1,
+      baseUrl,
+      videos: ['videos/clip.mp4'],
+    });
+    expect(videoOnly.success).toBe(true);
+    if (videoOnly.success) {
+      expect(videoOnly.manifest.videos).toEqual(['videos/clip.mp4']);
+    }
+
+    const mixed = validateColmapManifest({
+      version: 1,
+      baseUrl,
+      images: ['images/001.jpg'],
+      videos: ['videos/clip.mp4'],
+      masks: ['masks/001.jpg.png'],
+      imageNameToPath: { 'cam/a.jpg': 'https://cdn.example.com/a.jpg' },
+      maskNameToPath: { 'cam/a.jpg': 'https://cdn.example.com/a.png' },
+    });
+    expect(mixed.success).toBe(true);
+
+    const archiveV1 = validateColmapManifest({
+      version: 1,
+      baseUrl,
+      mediaArchives: [{ url: 'https://example.com/photos.zip', bytes: 1024, mountPath: 'images' }],
+    });
+    expect(archiveV1.success).toBe(true);
+
+    const archiveV2 = validateColmapManifest({
+      version: 2,
+      baseUrl,
+      mediaArchives: [{ url: 'https://example.com/photos.zip', bytes: 1024, mountPath: 'images' }],
+    });
+    expect(archiveV2.success).toBe(true);
+  });
+
+  it('rejects empty or invalid pose-free manifests', () => {
+    const baseUrl = 'https://example.com/unposed';
+    expect(validateColmapManifest({ version: 1, baseUrl }).success).toBe(false);
+    expect(validateColmapManifest({ version: 1, baseUrl, images: [] }).success).toBe(false);
+    expect(validateColmapManifest({ version: 1, baseUrl, videos: [] }).success).toBe(false);
+    expect(validateColmapManifest({ version: 1, baseUrl, videos: [''] }).success).toBe(false);
+    expect(validateColmapManifest({ version: 2, baseUrl, images: ['a.jpg'] }).success).toBe(false);
+    expect(validateColmapManifest({
+      version: 1,
+      baseUrl,
+      videoImages: { 'a.png': { url: 'clip.mp4', bytes: 1000, timestamp: 0 } },
+    }).success).toBe(false);
+  });
+
   it('formats validation issues using schema paths', () => {
     const result = validateColmapManifest({ version: 1 });
     expect(result.success).toBe(false);
@@ -135,8 +200,12 @@ describe('manifest validation helpers', () => {
     if (!result.success) {
       expect(formatManifestValidationIssues([])).toBe('');
       expect(result.details).toContain('baseUrl');
-      expect(result.details).toContain('files');
-      expect(result.details).toContain('; ');
+    }
+
+    const missingMedia = validateColmapManifest({ version: 1, baseUrl: 'https://example.com/empty' });
+    expect(missingMedia.success).toBe(false);
+    if (!missingMedia.success) {
+      expect(missingMedia.details).toContain('files');
     }
   });
 });

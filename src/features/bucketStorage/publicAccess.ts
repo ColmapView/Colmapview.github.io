@@ -89,8 +89,8 @@ async function probe(source: string): Promise<BucketAccess> {
   const response = await request(source);
   if (endedInternal(response) || refused(response)) { await response.body?.cancel().catch(() => undefined); return 'private'; }
   const manifest = ColmapManifestSchema.parse(JSON.parse(await (await readBoundedResponse(response, 8 * 1024 * 1024)).text()));
-  const files = [...Object.values(manifest.files), manifest.viewerStatePath, manifest.splats?.[0],
-    Object.values(manifest.imageNameToPath ?? {})[0] ?? manifest.images?.[0]].filter((file): file is string => Boolean(file));
+  const files = [...Object.values(manifest.files ?? {}), manifest.viewerStatePath, manifest.splats?.[0],
+    Object.values(manifest.imageNameToPath ?? {})[0] ?? manifest.images?.[0] ?? manifest.videos?.[0]].filter((file): file is string => Boolean(file));
   // Probe the URLs viewers load: manifests keep paths raw, so each segment is encoded (a tile may be named 5x5#-5.ply)
   // and joined below the base even without a trailing slash. Settle every check, so a failed request for one file
   // can't hide a refusal of another.

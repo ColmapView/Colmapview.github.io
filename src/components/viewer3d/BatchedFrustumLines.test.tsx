@@ -86,9 +86,8 @@ describe('BatchedFrustumLines resource lifetime', () => {
     const initial = { ...props(), selectedImageId: 1, hoveredImageId: 2, matchedImageIds: new Set([3]) };
     const baseColors = new Float32Array(4 * 48).fill(0.25);
     const baseAlphas = new Float32Array(4 * 16).fill(1);
-    vi.spyOn(geometryBuilder, 'buildFrustumLineGeometryData').mockImplementation(() => ({
-      positions: new Float32Array(4 * 48), baseColors, baseAlphas,
-    }));
+    vi.spyOn(geometryBuilder, 'buildFrustumLinePositions').mockImplementation(() => new Float32Array(4 * 48));
+    vi.spyOn(geometryBuilder, 'buildFrustumLineColors').mockImplementation(() => ({ baseColors, baseAlphas }));
     const { result, rerender } = renderHook(BatchedFrustumLines, { initialProps: initial });
     const old = result.current!.props.object as LineSegments2;
     draw();
@@ -102,6 +101,24 @@ describe('BatchedFrustumLines resource lifetime', () => {
     expectStyle(replacement, 1, 1, VIZ_COLORS.frustum.hover);
     expectStyle(replacement, 2, 0.6, '#00ff00');
     expectStyle(replacement, 3, 0.2);
+  });
+
+  it('recolors in place without rebuilding WebGL buffers when color or PSNR metrics change', () => {
+    const initial = props();
+    const { result, rerender } = renderHook(BatchedFrustumLines, { initialProps: initial });
+    const object = result.current!.props.object as LineSegments2;
+    const disposeGeometry = vi.spyOn(object.geometry, 'dispose');
+    draw();
+    expectStyle(object, 0, 0.4, '#ff0000');
+    rerender({ ...initial, frustumSingleColor: '#00aaff' });
+    draw();
+    expect(result.current!.props.object).toBe(object);
+    expect(disposeGeometry).not.toHaveBeenCalled();
+    expectStyle(object, 0, 0.4, '#00aaff');
+    rerender({ ...initial, frustumColorMode: 'splatPsnr', splatPsnrByImage: new Map([[1, { psnr: 32 }]]) });
+    draw();
+    expect(result.current!.props.object).toBe(object);
+    expect(disposeGeometry).not.toHaveBeenCalled();
   });
 
   it('updates animated matches in place after the initial full style pass', () => {

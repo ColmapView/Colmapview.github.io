@@ -76,6 +76,7 @@ function createImageGalleryViewModel(overrides: Record<string, unknown> = {}) {
     handleDoubleClick: vi.fn(),
     handleRightClick: vi.fn(),
     hasMasks: false,
+    hasPoseData: true,
     hideImageOverlay: false,
     hideToolbar: false,
     images: [{
@@ -191,6 +192,36 @@ describe('ImageGallery', () => {
     expect(screen.getByTestId('image-gallery-toolbar')).toBeVisible();
   });
 
+  it('keeps the desktop toolbar open while a control inside it has focus', () => {
+    render(<ImageGallery />);
+
+    const toolbarSlot = screen.getByTestId('image-gallery-toolbar-slot');
+    fireEvent.mouseEnter(toolbarSlot);
+    const addBtn = screen.getByTestId('gallery-add-media-btn');
+    fireEvent.focus(addBtn);
+    fireEvent.mouseLeave(toolbarSlot);
+
+    expect(toolbarSlot).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByTestId('image-gallery-toolbar')).toBeVisible();
+
+    fireEvent.blur(addBtn, { relatedTarget: document.body });
+    expect(toolbarSlot).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByTestId('image-gallery-toolbar')).toBeNull();
+  });
+
+  it('hoists the add-media file input outside the hover-gated toolbar', () => {
+    render(<ImageGallery />);
+
+    const input = screen.getByTestId('gallery-add-media-input') as HTMLInputElement;
+    expect(input).toBeInTheDocument();
+    expect(screen.queryByTestId('image-gallery-toolbar')).toBeNull();
+
+    const clickSpy = vi.spyOn(input, 'click');
+    fireEvent.mouseEnter(screen.getByTestId('image-gallery-toolbar-slot'));
+    fireEvent.click(screen.getByTestId('gallery-add-media-btn'));
+    expect(clickSpy).toHaveBeenCalledOnce();
+  });
+
   it('keeps gallery toolbar controls visible in touch mode', () => {
     useImageGalleryViewModelMock.mockReturnValue(createImageGalleryViewModel({
       touchMode: true,
@@ -202,5 +233,19 @@ describe('ImageGallery', () => {
     expect(screen.getByTestId('image-gallery-toolbar-slot')).toHaveClass('h-auto', 'overflow-visible');
     expect(screen.getByTestId('image-gallery-toolbar-slot')).toHaveStyle({ minHeight: '40px' });
     expect(screen.getByTestId('image-gallery-toolbar')).toBeVisible();
+  });
+
+  it('keeps gallery toolbar controls visible automatically on unposed scenes', () => {
+    useImageGalleryViewModelMock.mockReturnValue(createImageGalleryViewModel({
+      hasPoseData: false,
+      touchMode: false,
+    }));
+
+    render(<ImageGallery />);
+
+    expect(screen.getByTestId('image-gallery-toolbar-slot')).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByTestId('image-gallery-toolbar-slot')).toHaveClass('h-auto', 'overflow-visible');
+    expect(screen.getByTestId('image-gallery-toolbar')).toBeVisible();
+    expect(screen.getByTestId('gallery-add-media-btn')).toBeVisible();
   });
 });

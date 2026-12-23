@@ -7,6 +7,7 @@ import {
   type ImageCacheCanvasFactory,
 } from './asyncImageCanvas';
 import { isOffscreenCanvas } from '../utils/canvasTypeGuards';
+import { decodeRasterBitmap } from '../utils/rasterDecode';
 
 const MASKED_THUMBNAIL_SIZE = 256;
 
@@ -61,13 +62,19 @@ export function createMaskedThumbnailCanvas(
   maxSize = MASKED_THUMBNAIL_SIZE,
   createCanvas: ImageCacheCanvasFactory = createBrowserImageCacheCanvas
 ): ImageCacheCanvas | null {
+  let imageCanvas: ImageCacheCanvas | null = null;
+  let maskCanvas: ImageCacheCanvas | null = null;
   try {
     const { width, height } = getResizedImageDimensions(imageBitmap, maxSize);
-    const imageCanvas = createCanvas(width, height);
-    const maskCanvas = createCanvas(width, height);
+    imageCanvas = createCanvas(width, height);
+    maskCanvas = createCanvas(width, height);
     const imageCtx = getCanvasContext(imageCanvas);
     const maskCtx = getCanvasContext(maskCanvas);
-    if (!imageCtx || !maskCtx) return null;
+    if (!imageCtx || !maskCtx) {
+      imageCanvas.width = 0;
+      imageCanvas.height = 0;
+      return null;
+    }
 
     imageCtx.imageSmoothingEnabled = true;
     imageCtx.imageSmoothingQuality = 'high';
@@ -78,28 +85,45 @@ export function createMaskedThumbnailCanvas(
 
     const imageData = imageCtx.getImageData(0, 0, width, height);
     const maskData = maskCtx.getImageData(0, 0, width, height);
+    maskCanvas.width = 0;
+    maskCanvas.height = 0;
+    maskCanvas = null;
     applyMaskAlphaToImagePixels(imageData.data, maskData.data, inverseMask);
     imageCtx.putImageData(imageData, 0, 0);
 
-    return imageCanvas;
+    const result = imageCanvas;
+    imageCanvas = null;
+    return result;
   } catch {
+    if (imageCanvas) {
+      imageCanvas.width = 0;
+      imageCanvas.height = 0;
+    }
     return null;
   } finally {
+    if (maskCanvas) {
+      maskCanvas.width = 0;
+      maskCanvas.height = 0;
+    }
     imageBitmap.close();
     maskBitmap.close();
   }
 }
 
 async function canvasToPngBlob(canvas: ImageCacheCanvas): Promise<Blob | null> {
-  const blob = isOffscreenCanvas(canvas)
-    ? await canvas.convertToBlob({ type: 'image/png' })
-    : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-  return blob;
+  try {
+    return isOffscreenCanvas(canvas)
+      ? await canvas.convertToBlob({ type: 'image/png' })
+      : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function loadMaskedThumbnail(imageFile: File, maskFile: File, inverseMask: boolean): Promise<Blob | null> {
   const results = await Promise.allSettled([imageFile, maskFile].map(file =>
-    Promise.resolve().then(() => createImageBitmap(file))));
+    Promise.resolve().then(() => decodeRasterBitmap(file))));
   if (results[0].status !== 'fulfilled' || results[1].status !== 'fulfilled') {
     for (const result of results) if (result.status === 'fulfilled') result.value.close();
     return null;

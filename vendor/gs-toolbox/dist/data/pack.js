@@ -37,7 +37,21 @@ export function computeCovariance3D(rotations, scales, count) {
         const qi = i * 4;
         const si = i * 3;
         const oi = i * 6;
-        const w = rotations[qi], x = rotations[qi + 1], y = rotations[qi + 2], z = rotations[qi + 3];
+        let w = rotations[qi], x = rotations[qi + 1], y = rotations[qi + 2], z = rotations[qi + 3];
+        const normSq = w * w + x * x + y * y + z * z;
+        if (normSq > 1e-20) {
+            const inv = 1 / Math.sqrt(normSq);
+            w *= inv;
+            x *= inv;
+            y *= inv;
+            z *= inv;
+        }
+        else {
+            w = 1;
+            x = 0;
+            y = 0;
+            z = 0;
+        }
         const sx = scales[si], sy = scales[si + 1], sz = scales[si + 2];
         // Rotation matrix from quaternion (column-major conceptually)
         const r00 = 1 - 2 * (y * y + z * z), r01 = 2 * (x * y - w * z), r02 = 2 * (x * z + w * y);
@@ -259,7 +273,7 @@ function packBalanced(cloud) {
 }
 function unpackBalanced(packed) {
     const { count, data } = packed;
-    const posView = new Float32Array(data.buffer);
+    const posView = new Float32Array(data.buffer, data.byteOffset, Math.floor(data.byteLength / 4));
     const positions = new Float32Array(count * 3);
     const scales = new Float32Array(count * 3);
     const rotations = new Float32Array(count * 4);
@@ -330,7 +344,8 @@ function eigendecompose3x3Symmetric(a00, a01, a02, a11, a12, a22) {
                 q = qq;
             }
         }
-        if (maxVal < 1e-10)
+        const tol = Math.max(Math.abs(A[0]), Math.abs(A[4]), Math.abs(A[8]), 1e-30) * 1e-10;
+        if (maxVal < tol)
             break;
         // Compute rotation
         const app = A[p * 3 + p], aqq = A[q * 3 + q], apq = A[p * 3 + q];
@@ -382,13 +397,30 @@ function eigendecompose3x3Symmetric(a00, a01, a02, a11, a12, a22) {
             sorted[row * 3 + col] = V[row * 3 + srcCol];
         }
     }
+    // Ensure proper rotation (det(V) >= 0, V ∈ SO(3)) by negating column 2 if reflected
+    const det = sorted[0] * (sorted[4] * sorted[8] - sorted[5] * sorted[7])
+        - sorted[1] * (sorted[3] * sorted[8] - sorted[5] * sorted[6])
+        + sorted[2] * (sorted[3] * sorted[7] - sorted[4] * sorted[6]);
+    if (det < 0) {
+        sorted[2] = -sorted[2];
+        sorted[5] = -sorted[5];
+        sorted[8] = -sorted[8];
+    }
     return { eigenvalues, eigenvectors: sorted };
 }
 function rotationMatrixToQuaternion(m) {
     // m is row-major 3×3
-    const m00 = m[0], m01 = m[1], m02 = m[2];
-    const m10 = m[3], m11 = m[4], m12 = m[5];
-    const m20 = m[6], m21 = m[7], m22 = m[8];
+    const m00 = m[0], m01 = m[1], m10 = m[3], m11 = m[4], m20 = m[6], m21 = m[7];
+    let m02 = m[2], m12 = m[5], m22 = m[8];
+    // Ensure proper rotation (det >= 0, m ∈ SO(3)) BEFORE converting to quaternion
+    const det = m00 * (m11 * m22 - m12 * m21)
+        - m01 * (m10 * m22 - m12 * m20)
+        + m02 * (m10 * m21 - m11 * m20);
+    if (det < 0) {
+        m02 = -m02;
+        m12 = -m12;
+        m22 = -m22;
+    }
     const trace = m00 + m11 + m22;
     let w, x, y, z;
     if (trace > 0) {
@@ -419,16 +451,6 @@ function rotationMatrixToQuaternion(m) {
         y = (m12 + m21) / s;
         z = 0.25 * s;
     }
-    // Ensure determinant is positive (proper rotation, not reflection)
-    const det = m00 * (m11 * m22 - m12 * m21)
-        - m01 * (m10 * m22 - m12 * m20)
-        + m02 * (m10 * m21 - m11 * m20);
-    if (det < 0) {
-        w = -w;
-        x = -x;
-        y = -y;
-        z = -z;
-    }
     // Normalize and ensure w >= 0
     const len = Math.sqrt(w * w + x * x + y * y + z * z);
     if (len > 0) {
@@ -437,6 +459,9 @@ function rotationMatrixToQuaternion(m) {
         x *= inv;
         y *= inv;
         z *= inv;
+    }
+    else {
+        return [1, 0, 0, 0];
     }
     if (w < 0) {
         w = -w;

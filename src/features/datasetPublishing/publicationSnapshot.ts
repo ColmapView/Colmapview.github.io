@@ -15,7 +15,10 @@ export function getPublicationSourceKey(state = useReconstructionStore.getState(
   const identity = isReconstructionSnapshot(state.wasmReconstruction) ? state.wasmReconstruction.service
     : state.loadedFiles?.camerasFile ?? state.reconstruction;
   if (!identities.has(identity)) identities.set(identity, ++nextIdentity);
-  return `${identities.get(identity)}:${state.sourceType}:${state.sourceUrl ?? ''}:${state.sourceType === 'zip' ? getZipImageGeneration() : ''}`;
+  const vfsId = state.sceneVfs
+    ? (identities.has(state.sceneVfs) ? identities.get(state.sceneVfs) : (identities.set(state.sceneVfs, ++nextIdentity), identities.get(state.sceneVfs)))
+    : 0;
+  return `${identities.get(identity)}:${state.sourceType}:${state.sourceUrl ?? ''}:${state.sourceType === 'zip' ? getZipImageGeneration() : ''}:${vfsId}`;
 }
 
 export function capturePublicationInput(): PublicationInput {
@@ -27,7 +30,8 @@ export function capturePublicationInput(): PublicationInput {
     sourceKey: getPublicationSourceKey(), modelRevision: state.reconstructionEditRevision,
     reconstruction: state.reconstruction, source: state.wasmReconstruction,
     dataset: { sourceType: state.sourceType, loadedFiles: state.loadedFiles, imageUrlBase: state.imageUrlBase,
-      maskUrlBase: state.maskUrlBase, imageNameToUrl: state.imageNameToUrl },
+      maskUrlBase: state.maskUrlBase, imageNameToUrl: state.imageNameToUrl,
+      sceneVfs: state.sceneVfs, mediaLayer: state.mediaLayer },
     transform: { ...transform.transform }, splatTransform: { ...transform.splatTransform },
     config: collectShareConfig(), viewState: structuredClone(useCameraStore.getState().currentViewState),
     activeSplatId: getPublicationSplatSource(state.loadedFiles)?.id ?? null, appVersion: __APP_VERSION__,

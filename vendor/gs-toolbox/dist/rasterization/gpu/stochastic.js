@@ -74,6 +74,9 @@ export class StochasticRasterModule {
             size: 256,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
+        // Persistent uniform scratch buffer (28 floats = 112 bytes)
+        this.uniformData = new Float32Array(28);
+        this.uniformIntView = new Uint32Array(this.uniformData.buffer);
     }
     configure(config) {
         this.count = config.count;
@@ -91,8 +94,8 @@ export class StochasticRasterModule {
     }
     setUniforms(uniforms) {
         // 112 bytes matching WGSL Uniforms struct
-        const data = new Float32Array(28);
-        const intView = new Uint32Array(data.buffer);
+        const data = this.uniformData;
+        const intView = this.uniformIntView;
         if (uniforms.projMatrix) {
             data.set(uniforms.projMatrix, 0);
         }
@@ -108,7 +111,7 @@ export class StochasticRasterModule {
         data[19] = uniforms.farPlane;
         intView[20] = (uniforms.antialiasing ?? true) ? 1 : 0;
         intView[21] = 0; // Always RGB mode for stochastic
-        intView[22] = uniforms.numGaussians;
+        intView[22] = uniforms.numGaussians ?? this.count;
         intView[23] = 0; // No reverse sort needed
         intView[24] = 1; // Always use depth test
         data[25] = uniforms.alphaThreshold ?? (1.0 / 255.0);

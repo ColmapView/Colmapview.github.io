@@ -16,6 +16,7 @@ import {
   getDropZoneInfoLineClass,
   getDropZonePanelOverlayStyle,
   getTouchDropZoneExploreButtonClass,
+  getTouchDropZoneSelectMediaButtonClass,
   getTouchDropZoneUrlButtonClass,
 } from './dropZonePanelViewModel';
 
@@ -29,7 +30,7 @@ describe('drop zone panel view model', () => {
 
   it('keeps desktop and touch panel copy together', () => {
     expect(DROP_ZONE_DESKTOP_MESSAGE).toBe(
-      'or drag and drop a COLMAP dataset or image-only folder',
+      'or drag and drop a COLMAP dataset, ZIP, photos, or videos',
     );
     expect(DROP_ZONE_TOUCH_TITLE).toBe('ColmapView');
     expect(DROP_ZONE_TOUCH_SUBTITLE).toBe('View COLMAP reconstructions and image galleries');
@@ -41,6 +42,8 @@ describe('drop zone panel view model', () => {
       loadUrl: 'Load URL',
       loadJson: 'Load manifest',
       loadFromUrl: 'Load from URL',
+      selectMedia: 'Select photos / videos',
+      loadDataset: 'Load dataset',
       explore: 'Explore Hub',
       dismiss: 'Dismiss',
     });
@@ -54,7 +57,7 @@ describe('drop zone panel view model', () => {
       { label: 'Drop folder or ZIP file', text: '- subfolders are scanned automatically' },
       { label: 'COLMAP:', text: 'cameras, images, points3D (.bin or .txt preferred)' },
       { label: 'Cameras + photos:', text: 'NeRF/Nerfstudio, 3DGS JSON, LLFF NPY, DTU NPZ, OpenSfM, OpenMVG or ordered Bundler' },
-      { label: 'Image-only:', text: 'jpg, png, webp, tiff folders are supported' },
+      { label: 'Photos & video:', text: 'jpg, png, webp, tiff, .mp4/.mov/.webm — run in-browser SfM (inspired by WebSfM)' },
       { label: 'Auto-detected:', text: 'sparse/0/, sparse/, or any subfolder' },
       { label: 'Optional:', text: 'source images, masks/, splats (.spz, .ply, .sog), config (.yaml)' },
       { text: 'ZIP: max 2GB, images loaded lazily on-demand', muted: true },
@@ -79,9 +82,11 @@ describe('drop zone panel view model', () => {
   });
 
   it('builds touch action button classes by action and loading state', () => {
+    expect(getTouchDropZoneSelectMediaButtonClass(false)).toContain(buttonStyles.variants.primary);
+    expect(getTouchDropZoneSelectMediaButtonClass(true)).toContain(buttonStyles.disabled);
     expect(getTouchDropZoneUrlButtonClass(false)).toContain(buttonStyles.variants.secondary);
     expect(getTouchDropZoneUrlButtonClass(true)).toContain(buttonStyles.disabled);
-    expect(getTouchDropZoneExploreButtonClass(false)).toContain(buttonStyles.variants.primary);
+    expect(getTouchDropZoneExploreButtonClass(false)).toContain(buttonStyles.variants.secondary);
     expect(getTouchDropZoneExploreButtonClass(true)).toContain(buttonStyles.disabled);
   });
 });

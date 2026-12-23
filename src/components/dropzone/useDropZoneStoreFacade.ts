@@ -1,8 +1,10 @@
 import { hasUrlToLoad, useReconstructionStore, useUIStore } from '../../store';
+import { getActiveMediaEntries } from '../../store/sceneLayers';
 
 export interface DropZoneStoreFacadeData {
   error: ReturnType<typeof useReconstructionStore.getState>['error'];
   reconstruction: ReturnType<typeof useReconstructionStore.getState>['reconstruction'];
+  hasScene: boolean;
   touchMode: ReturnType<typeof useUIStore.getState>['touchMode'];
   hasUrlLoadRequest: boolean;
 }
@@ -22,13 +24,19 @@ export function useDropZoneStoreFacade(): DropZoneStoreFacade {
   const setError = useReconstructionStore((s) => s.setError);
   const cancelLoading = useReconstructionStore((s) => s.cancelLoading);
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
   const urlError = useReconstructionStore((s) => s.urlError);
   const touchMode = useUIStore((s) => s.touchMode);
+
+  const hasMedia = Boolean(
+    mediaLayer && (getActiveMediaEntries(mediaLayer).length > 0 || mediaLayer.pendingVideos.length > 0),
+  );
 
   return {
     data: {
       error,
       reconstruction,
+      hasScene: Boolean(reconstruction || hasMedia),
       touchMode,
       // Failed shared links must expose the load page so users can sign in and retry.
       hasUrlLoadRequest: hasUrlToLoad() && !urlError,

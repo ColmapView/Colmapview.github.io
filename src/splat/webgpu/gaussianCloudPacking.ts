@@ -24,29 +24,7 @@ let packedGaussianCloudCache = new WeakMap<GaussianCloud, PackedWebGpuGaussianCl
 
 export function packGaussianCloudForWebGpu(cloud: GaussianCloud): Float32Array {
   validateGaussianCloud(cloud);
-
-  const gaussianData = new Float32Array(cloud.count * WEBGPU_GAUSSIAN_STRIDE_FLOATS);
-  for (let i = 0; i < cloud.count; i++) {
-    const offset = i * WEBGPU_GAUSSIAN_STRIDE_FLOATS;
-    gaussianData[offset + 0] = cloud.positions[i * 3];
-    gaussianData[offset + 1] = cloud.positions[i * 3 + 1];
-    gaussianData[offset + 2] = cloud.positions[i * 3 + 2];
-    gaussianData[offset + 3] = cloud.opacities[i];
-    gaussianData[offset + 4] = cloud.scales[i * 3];
-    gaussianData[offset + 5] = cloud.scales[i * 3 + 1];
-    gaussianData[offset + 6] = cloud.scales[i * 3 + 2];
-    gaussianData[offset + 7] = 0;
-    gaussianData[offset + 8] = cloud.rotations[i * 4];
-    gaussianData[offset + 9] = cloud.rotations[i * 4 + 1];
-    gaussianData[offset + 10] = cloud.rotations[i * 4 + 2];
-    gaussianData[offset + 11] = cloud.rotations[i * 4 + 3];
-    gaussianData[offset + 12] = cloud.sh0[i * 3];
-    gaussianData[offset + 13] = cloud.sh0[i * 3 + 1];
-    gaussianData[offset + 14] = cloud.sh0[i * 3 + 2];
-    gaussianData[offset + 15] = 0;
-  }
-
-  return gaussianData;
+  return packGaussianCloudForWebGpuWithBounds(cloud).gaussianData;
 }
 
 export function computeGaussianCloudBounds(cloud: GaussianCloud): WebGpuGaussianCloudBounds {
@@ -142,12 +120,19 @@ function validatePackedWebGpuGaussianCloud(
     );
   }
 
-  const expectedShBytes = getHigherOrderShData(cloud)?.byteLength ?? 0;
+  if (cloud.shDegree > 0 && !cloud.shN) {
+    throw new Error(`Invalid Gaussian cloud shN: required for SH degree ${cloud.shDegree}`);
+  }
+  const expectedShBytes = cloud.shDegree <= 0 ? 0 : cloud.shN!.byteLength;
   const actualShBytes = packed.shData?.byteLength ?? 0;
   if (actualShBytes !== expectedShBytes) {
     throw new Error(
       `Packed WebGPU SH data length does not match decoded cloud: expected ${expectedShBytes} bytes, got ${actualShBytes}`
     );
+  }
+  // Skip redundant full SH finite scan when packed.shData reuses the exact cloud.shN buffer.
+  if (cloud.shDegree > 0 && packed.shData !== cloud.shN) {
+    getHigherOrderShData(cloud);
   }
 }
 
@@ -158,6 +143,12 @@ function getHigherOrderShData(cloud: GaussianCloud): Float32Array | null {
 
   if (!cloud.shN) {
     throw new Error(`Invalid Gaussian cloud shN: required for SH degree ${cloud.shDegree}`);
+  }
+
+  for (let i = 0; i < cloud.shN.length; i++) {
+    if (!Number.isFinite(cloud.shN[i])) {
+      throw new Error(`Invalid Gaussian cloud shN at index ${i}: expected finite number`);
+    }
   }
 
   return cloud.shN;
@@ -190,22 +181,53 @@ function packGaussianCloudForWebGpuWithBounds(cloud: GaussianCloud): {
     const x = requireFinitePosition(positions[positionOffset], i, 'x');
     const y = requireFinitePosition(positions[positionOffset + 1], i, 'y');
     const z = requireFinitePosition(positions[positionOffset + 2], i, 'z');
+    const opacity = requireFiniteAttribute(opacities[i], 'opacity', i);
+    const sx = requireFiniteAttribute(scales[positionOffset], 'scale x', i);
+    const sy = requireFiniteAttribute(scales[positionOffset + 1], 'scale y', i);
+    const sz = requireFiniteAttribute(scales[positionOffset + 2], 'scale z', i);
+    const rw = requireFiniteAttribute(rotations[rotationOffset], 'rotation w', i);
+    const rx = requireFiniteAttribute(rotations[rotationOffset + 1], 'rotation x', i);
+    const ry = requireFiniteAttribute(rotations[rotationOffset + 2], 'rotation y', i);
+    const rz = requireFiniteAttribute(rotations[rotationOffset + 3], 'rotation z', i);
+    const sh0r = requireFiniteAttribute(sh0[positionOffset], 'sh0 r', i);
+    const sh0g = requireFiniteAttribute(sh0[positionOffset + 1], 'sh0 g', i);
+    const sh0b = requireFiniteAttribute(sh0[positionOffset + 2], 'sh0 b', i);
+
+    let nw = 1;
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    const qLenSq = rw * rw + rx * rx + ry * ry + rz * rz;
+    if (qLenSq > 1e-20) {
+      if (Math.abs(qLenSq - 1) < 1e-12) {
+        nw = rw;
+        nx = rx;
+        ny = ry;
+        nz = rz;
+      } else {
+        const invLen = 1 / Math.sqrt(qLenSq);
+        nw = rw * invLen;
+        nx = rx * invLen;
+        ny = ry * invLen;
+        nz = rz * invLen;
+      }
+    }
 
     gaussianData[outputOffset + 0] = x;
     gaussianData[outputOffset + 1] = y;
     gaussianData[outputOffset + 2] = z;
-    gaussianData[outputOffset + 3] = opacities[i];
-    gaussianData[outputOffset + 4] = scales[positionOffset];
-    gaussianData[outputOffset + 5] = scales[positionOffset + 1];
-    gaussianData[outputOffset + 6] = scales[positionOffset + 2];
+    gaussianData[outputOffset + 3] = opacity;
+    gaussianData[outputOffset + 4] = sx;
+    gaussianData[outputOffset + 5] = sy;
+    gaussianData[outputOffset + 6] = sz;
     gaussianData[outputOffset + 7] = 0;
-    gaussianData[outputOffset + 8] = rotations[rotationOffset];
-    gaussianData[outputOffset + 9] = rotations[rotationOffset + 1];
-    gaussianData[outputOffset + 10] = rotations[rotationOffset + 2];
-    gaussianData[outputOffset + 11] = rotations[rotationOffset + 3];
-    gaussianData[outputOffset + 12] = sh0[positionOffset];
-    gaussianData[outputOffset + 13] = sh0[positionOffset + 1];
-    gaussianData[outputOffset + 14] = sh0[positionOffset + 2];
+    gaussianData[outputOffset + 8] = nw;
+    gaussianData[outputOffset + 9] = nx;
+    gaussianData[outputOffset + 10] = ny;
+    gaussianData[outputOffset + 11] = nz;
+    gaussianData[outputOffset + 12] = sh0r;
+    gaussianData[outputOffset + 13] = sh0g;
+    gaussianData[outputOffset + 14] = sh0b;
     gaussianData[outputOffset + 15] = 0;
 
     minX = Math.min(minX, x);
@@ -259,6 +281,13 @@ export function clearPackedWebGpuGaussianCloudCacheForTests(): void {
 function requireFinitePosition(value: number, index: number, axis: 'x' | 'y' | 'z'): number {
   if (!Number.isFinite(value)) {
     throw new Error(`Invalid Gaussian cloud position ${axis} at index ${index}: expected finite number`);
+  }
+  return value;
+}
+
+function requireFiniteAttribute(value: number, name: string, index: number): number {
+  if (!Number.isFinite(value)) {
+    throw new Error(`Invalid Gaussian cloud ${name} at index ${index}: expected finite number`);
   }
   return value;
 }

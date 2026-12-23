@@ -56,9 +56,10 @@ function makeBuffer(label: string, size = 16, usage = 0): FakeBuffer {
   } as unknown as FakeBuffer;
 }
 
-function makeTexture(label: string): FakeTexture {
+function makeTexture(label: string, format?: GPUTextureFormat): FakeTexture {
   return {
     label,
+    format,
     createView: vi.fn(() => ({ label: `${label}: view` }) as unknown as GPUTextureView),
     destroy: vi.fn(),
   } as unknown as FakeTexture;
@@ -176,6 +177,7 @@ function createHarness(options: {
   validationError?: GPUError | null;
   canvasContext?: GPUCanvasContext | null;
   debugValidation?: boolean;
+  directRgba16Float?: boolean;
 } = {}) {
   const order: string[] = [];
   const projection = makeModule('projection', order);
@@ -192,6 +194,7 @@ function createHarness(options: {
     format: 'rgba8unorm',
     canvasContext: options.canvasContext,
     debugValidation: options.debugValidation,
+    directRgba16Float: options.directRgba16Float,
     deps: {
       createProjectionModule: vi.fn(() => projection as unknown as ReturnType<ProjectionModuleFactory>),
       createSortModule: vi.fn(() => sort as unknown as ReturnType<SortModuleFactory>),
@@ -238,7 +241,7 @@ describe('gaussian renderer session', () => {
     const emptyBuffers = createSplatRendererPipelineBuffers(device, 0);
     expect(device.createBuffer).toHaveBeenCalledWith(expect.objectContaining({
       label: 'webgpu splat renderer: splat data',
-      size: 16,
+      size: 48,
     }));
     expect(device.createBuffer).toHaveBeenCalledWith(expect.objectContaining({
       label: 'webgpu splat renderer: depths',
@@ -286,7 +289,7 @@ describe('gaussian renderer session', () => {
     });
     expect(modules.raster.configure).toHaveBeenCalledWith(expect.objectContaining({
       count: 5,
-      format: 'rgba8unorm',
+      format: 'rgba16float',
     }));
     expect(modules.output.configure).toHaveBeenCalledWith(expect.objectContaining({
       format: 'rgba8unorm',
@@ -296,8 +299,9 @@ describe('gaussian renderer session', () => {
   it('maps app camera frames to gs-toolbox projection, raster, and output uniforms', () => {
     const frame = makeFrame();
     const scene = makeScene({ count: 7, shDegree: 2 });
+    const projectionUniforms = createSplatProjectionUniforms(frame, scene);
 
-    expect(createSplatProjectionUniforms(frame, scene)).toMatchObject({
+    expect(projectionUniforms).toMatchObject({
       viewportWidth: 800,
       viewportHeight: 600,
       focalX: 800,
@@ -306,14 +310,25 @@ describe('gaussian renderer session', () => {
       shDegree: 2,
       nearPlane: expect.closeTo(2),
       farPlane: expect.closeTo(3),
+      cullNear: -0.2,
       cameraModel: 'pinhole',
       numGaussians: 7,
       linearOutput: false,
       writeIndices: true,
     });
+    expect(projectionUniforms.viewMatrix).toBe(frame.camera.viewMatrix);
+    expect(projectionUniforms.projMatrix).toBe(frame.camera.projectionMatrix);
     expect(createSplatProjectionUniforms(frame, scene, { writeIndices: false })).toMatchObject({
       writeIndices: false,
     });
+    const orthoFrame = makeFrame({
+      camera: {
+        ...frame.camera,
+        kind: 'orthographic',
+        near: -5,
+      },
+    });
+    expect(createSplatProjectionUniforms(orthoFrame, scene).cullNear).toBe(5);
     expect(createSplatRasterUniforms(frame, scene)).toMatchObject({
       viewportWidth: 800,
       viewportHeight: 600,
@@ -329,6 +344,66 @@ describe('gaussian renderer session', () => {
       backgroundColor: [0, 0, 0, 1],
       depthAware: false,
     });
+  });
+
+  it('clamps perspective depth range nearPlane to at least camera near', () => {
+    const frame = makeFrame({
+      camera: {
+        ...makeFrame().camera,
+        near: 0.5,
+      },
+    });
+    const range = createSplatDepthRange(frame, {
+      min: [0, 0, -5],
+      max: [0, 0, 10],
+      center: [0, 0, 2.5],
+      size: 15,
+    });
+    expect(range.nearPlane).toBe(0.5);
+    expect(range.farPlane).toBeGreaterThan(range.nearPlane);
+  });
+
+  it('bypasses RenderTargets and CompositeOutputModule for direct rgba16float targets with black background', async () => {
+    const target = makeTexture('direct-target', 'rgba16float');
+    const { session, modules, order, renderTargets } = createHarness({ directRgba16Float: true });
+
+    expect(renderTargets).toHaveLength(0);
+    expect(modules.output.configure).not.toHaveBeenCalled();
+    session.setCamera(makeFrame());
+    await session.renderToTexture(target, { completion: 'submitted' });
+
+    expect(renderTargets).toHaveLength(0);
+    expect(order).toEqual(['projection', 'sort', 'raster']);
+    expect(modules.output.execute).not.toHaveBeenCalled();
+    expect(modules.raster.configure).toHaveBeenCalledWith(expect.objectContaining({
+      format: 'rgba16float',
+    }));
+  });
+
+  it('reuses pipelines and render targets on setScene and only reallocates scratch buffers when growing', () => {
+    const initialScene = makeScene({ count: 10 });
+    const { session, device, modules, renderTargets, destroyedRenderTargets } = createHarness({ scene: initialScene });
+    session.setCamera(makeFrame());
+    const buffersCreatedBeforeSwap = vi.mocked(device.createBuffer).mock.calls.length;
+    const renderTargetsCreatedBeforeSwap = renderTargets.length;
+
+    const smallerScene = makeScene({ count: 6 });
+    session.setScene?.(smallerScene);
+    expect(initialScene.release).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(device.createBuffer).mock.calls.length).toBe(buffersCreatedBeforeSwap);
+    expect(renderTargets.length).toBe(renderTargetsCreatedBeforeSwap);
+    expect(destroyedRenderTargets.map((t) => `${t.width}x${t.height}`)).toEqual(['1x1']);
+    expect(modules.projection.configure).toHaveBeenLastCalledWith(expect.objectContaining({ count: 6 }));
+
+    const largerScene = makeScene({ count: 20 });
+    session.setScene?.(largerScene);
+    expect(smallerScene.release).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(device.createBuffer).mock.calls.length).toBe(buffersCreatedBeforeSwap + 3);
+    expect(renderTargets.length).toBe(renderTargetsCreatedBeforeSwap);
+    expect(modules.projection.configure).toHaveBeenLastCalledWith(expect.objectContaining({ count: 20 }));
+
+    session.dispose();
+    expect(largerScene.release).toHaveBeenCalledTimes(1);
   });
 
   it('projects scene bounds through camera rotation and model scale instead of using viewer clip planes', () => {
@@ -435,6 +510,74 @@ describe('gaussian renderer session', () => {
     expect(firstFrame).toHaveBeenCalledTimes(1);
     expect(getWebGpuSplatTelemetryEvents().filter((event) => event.name === 'render')).toHaveLength(2);
     expect(getWebGpuSplatTelemetryEvents().filter((event) => event.name === 'first-frame')).toHaveLength(1);
+  });
+
+  it('fuses projection and sort into one compute pass when both expose executeInPass', async () => {
+    const target = makeTexture('target');
+    const calls: string[] = [];
+    const computePass = {
+      end: vi.fn(() => calls.push('pass.end')),
+    } as unknown as GPUComputePassEncoder;
+    const { device, submittedCommand } = makeDevice();
+    const beginComputePass = vi.fn(() => {
+      calls.push('beginComputePass');
+      return computePass;
+    });
+    const encoder = {
+      beginComputePass,
+      finish: vi.fn(() => submittedCommand),
+    } as unknown as GPUCommandEncoder;
+    vi.mocked(device.createCommandEncoder).mockReturnValue(encoder);
+
+    const projection = {
+      ...makeModule('projection', calls),
+      executeInPass: vi.fn((pass: GPUComputePassEncoder) => {
+        expect(pass).toBe(computePass);
+        calls.push('projection.executeInPass');
+      }),
+    };
+    const sort = {
+      ...makeModule('sort', calls),
+      executeInPass: vi.fn((pass: GPUComputePassEncoder) => {
+        expect(pass).toBe(computePass);
+        calls.push('sort.executeInPass');
+      }),
+      copyBack: vi.fn((enc: GPUCommandEncoder) => {
+        expect(enc).toBe(encoder);
+        calls.push('sort.copyBack');
+      }),
+    };
+    const raster = makeModule('raster', calls);
+    const output = makeModule('output', calls);
+    const session = createSplatRenderSession({
+      device,
+      scene: makeScene({ device }),
+      format: 'rgba8unorm',
+      deps: {
+        createProjectionModule: vi.fn(() => projection as unknown as ReturnType<ProjectionModuleFactory>),
+        createSortModule: vi.fn(() => sort as unknown as ReturnType<SortModuleFactory>),
+        createRasterModule: vi.fn(() => raster as unknown as ReturnType<RasterModuleFactory>),
+        createOutputModule: vi.fn(() => output as unknown as ReturnType<OutputModuleFactory>),
+        createRenderTargets: vi.fn((_, width, height, format) => makeRenderTargets(width, height, format)),
+        destroyRenderTargets: vi.fn((targets) => targets.colorTexture.destroy()),
+      },
+    });
+
+    session.setCamera(makeFrame());
+    await session.renderToTexture(target, { completion: 'submitted' });
+
+    expect(beginComputePass).toHaveBeenCalledTimes(1);
+    expect(projection.execute).not.toHaveBeenCalled();
+    expect(sort.execute).not.toHaveBeenCalled();
+    expect(calls).toEqual([
+      'beginComputePass',
+      'projection.executeInPass',
+      'sort.executeInPass',
+      'pass.end',
+      'sort.copyBack',
+      'raster',
+      'output',
+    ]);
   });
 
   it('reuses sorted indices for translation-only camera updates', async () => {

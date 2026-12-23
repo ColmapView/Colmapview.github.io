@@ -513,10 +513,31 @@ function cameraPositionFromView(view) {
     const tx = view[12];
     const ty = view[13];
     const tz = view[14];
+    const a00 = view[0], a01 = view[4], a02 = view[8];
+    const a10 = view[1], a11 = view[5], a12 = view[9];
+    const a20 = view[2], a21 = view[6], a22 = view[10];
+    const co00 = a11 * a22 - a12 * a21;
+    const co01 = a12 * a20 - a10 * a22;
+    const co02 = a10 * a21 - a11 * a20;
+    const det = a00 * co00 + a01 * co01 + a02 * co02;
+    if (!(Math.abs(det) > 1e-20)) {
+        return [
+            -(a00 * tx + a10 * ty + a20 * tz),
+            -(a01 * tx + a11 * ty + a21 * tz),
+            -(a02 * tx + a12 * ty + a22 * tz),
+        ];
+    }
+    const invDet = -1 / det;
+    const co10 = a02 * a21 - a01 * a22;
+    const co11 = a00 * a22 - a02 * a20;
+    const co12 = a01 * a20 - a00 * a21;
+    const co20 = a01 * a12 - a02 * a11;
+    const co21 = a02 * a10 - a00 * a12;
+    const co22 = a00 * a11 - a01 * a10;
     return [
-        -(view[0] * tx + view[1] * ty + view[2] * tz),
-        -(view[4] * tx + view[5] * ty + view[6] * tz),
-        -(view[8] * tx + view[9] * ty + view[10] * tz),
+        (co00 * tx + co10 * ty + co20 * tz) * invDet,
+        (co01 * tx + co11 * ty + co21 * tz) * invDet,
+        (co02 * tx + co12 * ty + co22 * tz) * invDet,
     ];
 }
 function validatePositiveInteger(value, name) {

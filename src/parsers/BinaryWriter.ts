@@ -1,3 +1,7 @@
+const UTF8_ENCODER = new TextEncoder();
+const INITIAL_CHUNK_SIZE = 64 * 1024; // 64 KiB
+const MAX_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB
+
 /**
  * Binary writer utility for creating COLMAP binary files.
  * All COLMAP binary data is stored in little-endian byte order.
@@ -5,11 +9,12 @@
  * This is the counterpart to BinaryReader.ts for export functionality.
  */
 export class BinaryWriter {
-  private chunks: ArrayBuffer[] = [];
+  private chunks: Uint8Array<ArrayBuffer>[] = [];
+  private chunkBytes = 0;
   private currentBuffer: ArrayBuffer;
   private currentView: DataView;
   private offset = 0;
-  private readonly chunkSize = 65536; // 64KB chunks
+  private chunkSize = INITIAL_CHUNK_SIZE;
 
   constructor() {
     this.currentBuffer = new ArrayBuffer(this.chunkSize);
@@ -18,14 +23,17 @@ export class BinaryWriter {
 
   /**
    * Ensure there's enough space in the current chunk for the next write.
-   * If not, save the current chunk and allocate a new one.
+   * If not, seal the active subarray view (zero-copy) and allocate a larger chunk.
    */
   private ensureCapacity(bytes: number): void {
-    if (this.offset + bytes > this.chunkSize) {
-      // Save current chunk (trimmed to actual size used)
-      this.chunks.push(this.currentBuffer.slice(0, this.offset));
-      // Allocate new chunk
-      this.currentBuffer = new ArrayBuffer(this.chunkSize);
+    if (this.offset + bytes > this.currentBuffer.byteLength) {
+      if (this.offset > 0) {
+        this.chunks.push(new Uint8Array(this.currentBuffer, 0, this.offset));
+        this.chunkBytes += this.offset;
+      }
+      this.chunkSize = Math.min(MAX_CHUNK_SIZE, this.chunkSize * 2);
+      const nextSize = Math.max(this.chunkSize, bytes);
+      this.currentBuffer = new ArrayBuffer(nextSize);
       this.currentView = new DataView(this.currentBuffer);
       this.offset = 0;
     }
@@ -86,48 +94,50 @@ export class BinaryWriter {
    * Matches COLMAP's string format in binary files.
    */
   writeString(str: string): void {
-    for (const byte of new TextEncoder().encode(str)) this.writeUint8(byte);
-    this.writeUint8(0); // null terminator
+    const encoded = UTF8_ENCODER.encode(str);
+    this.ensureCapacity(encoded.byteLength + 1);
+    new Uint8Array(this.currentBuffer, this.offset, encoded.byteLength).set(encoded);
+    this.offset += encoded.byteLength;
+    this.currentView.setUint8(this.offset, 0); // null terminator
+    this.offset += 1;
   }
 
   /**
    * Get the final ArrayBuffer containing all written data.
-   * Merges all chunks into a single buffer.
+   * Non-mutating and idempotent: safe to call multiple times or keep writing afterwards.
    */
   toArrayBuffer(): ArrayBuffer {
-    // Add final chunk if it has data
-    if (this.offset > 0) {
-      this.chunks.push(this.currentBuffer.slice(0, this.offset));
-    }
-
-    // Calculate total size
-    const totalSize = this.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-
-    // Merge all chunks into single buffer
+    const totalSize = this.chunkBytes + this.offset;
     const result = new ArrayBuffer(totalSize);
     const resultView = new Uint8Array(result);
     let position = 0;
 
     for (const chunk of this.chunks) {
-      resultView.set(new Uint8Array(chunk), position);
+      resultView.set(chunk, position);
       position += chunk.byteLength;
+    }
+
+    if (this.offset > 0) {
+      resultView.set(new Uint8Array(this.currentBuffer, 0, this.offset), position);
     }
 
     return result;
   }
 
   /**
-   * Get as Blob for download
+   * Get as Blob for download without concatenating chunks into an intermediate buffer.
    */
   toBlob(): Blob {
-    return new Blob([this.toArrayBuffer()], { type: 'application/octet-stream' });
+    const parts: BlobPart[] = this.offset > 0
+      ? [...this.chunks, new Uint8Array(this.currentBuffer, 0, this.offset)]
+      : this.chunks;
+    return new Blob(parts, { type: 'application/octet-stream' });
   }
 
   /**
    * Get current total bytes written (across all chunks)
    */
   get bytesWritten(): number {
-    const chunksSize = this.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-    return chunksSize + this.offset;
+    return this.chunkBytes + this.offset;
   }
 }

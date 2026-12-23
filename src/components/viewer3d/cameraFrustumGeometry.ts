@@ -219,9 +219,53 @@ export function buildCameraFrustumItems({
   return result;
 }
 
-export function buildFrustumLineGeometryData(
+export interface FrustumLineColorData {
+  baseColors: Float32Array;
+  baseAlphas: Float32Array;
+}
+
+export function buildFrustumLinePositions(
   frustums: FrustumGeometryItem[],
-  cameraScale: number,
+  cameraScale: number
+): Float32Array {
+  const positions = new Float32Array(frustums.length * 48);
+  const apex = new THREE.Vector3();
+  const bl = new THREE.Vector3();
+  const br = new THREE.Vector3();
+  const tr = new THREE.Vector3();
+  const tl = new THREE.Vector3();
+
+  for (let index = 0; index < frustums.length; index++) {
+    const frustum = frustums[index];
+    const offset = index * 48;
+    const planeSize = getFrustumPlaneSize(frustum.camera, cameraScale);
+    const halfWidth = planeSize.width / 2;
+    const halfHeight = planeSize.height / 2;
+    const depth = planeSize.depth;
+    const centerX = planeSize.offsetX;
+    const centerY = planeSize.offsetY;
+
+    apex.set(0, 0, 0).applyQuaternion(frustum.quaternion).add(frustum.position);
+    bl.set(centerX - halfWidth, centerY - halfHeight, depth).applyQuaternion(frustum.quaternion).add(frustum.position);
+    br.set(centerX + halfWidth, centerY - halfHeight, depth).applyQuaternion(frustum.quaternion).add(frustum.position);
+    tr.set(centerX + halfWidth, centerY + halfHeight, depth).applyQuaternion(frustum.quaternion).add(frustum.position);
+    tl.set(centerX - halfWidth, centerY + halfHeight, depth).applyQuaternion(frustum.quaternion).add(frustum.position);
+
+    writeSegment(positions, offset + 0, apex, bl);
+    writeSegment(positions, offset + 6, apex, br);
+    writeSegment(positions, offset + 12, apex, tr);
+    writeSegment(positions, offset + 18, apex, tl);
+    writeSegment(positions, offset + 24, bl, br);
+    writeSegment(positions, offset + 30, br, tr);
+    writeSegment(positions, offset + 36, tr, tl);
+    writeSegment(positions, offset + 42, tl, bl);
+  }
+
+  return positions;
+}
+
+export function buildFrustumLineColors(
+  frustums: FrustumGeometryItem[],
   {
     frustumColorMode,
     frustumSingleColor,
@@ -233,8 +277,7 @@ export function buildFrustumLineGeometryData(
     imageFrameIndexMap: Map<ImageId, number>;
     splatPsnrByImage?: FrustumPsnrMetricSource;
   }
-): FrustumLineGeometryData {
-  const positions = new Float32Array(frustums.length * 48);
+): FrustumLineColorData {
   const baseColors = new Float32Array(frustums.length * 48);
   const baseAlphas = new Float32Array(frustums.length * 16);
   const color = new THREE.Color();
@@ -244,36 +287,10 @@ export function buildFrustumLineGeometryData(
     splatPsnrByImage
   );
 
-  frustums.forEach((frustum, index) => {
+  for (let index = 0; index < frustums.length; index++) {
+    const frustum = frustums[index];
     const offset = index * 48;
     const alphaOffset = index * 16;
-    const planeSize = getFrustumPlaneSize(frustum.camera, cameraScale);
-    const halfWidth = planeSize.width / 2;
-    const halfHeight = planeSize.height / 2;
-    const depth = planeSize.depth;
-    const centerX = planeSize.offsetX;
-    const centerY = planeSize.offsetY;
-
-    const apex = new THREE.Vector3(0, 0, 0);
-    const bl = new THREE.Vector3(centerX - halfWidth, centerY - halfHeight, depth);
-    const br = new THREE.Vector3(centerX + halfWidth, centerY - halfHeight, depth);
-    const tr = new THREE.Vector3(centerX + halfWidth, centerY + halfHeight, depth);
-    const tl = new THREE.Vector3(centerX - halfWidth, centerY + halfHeight, depth);
-
-    apex.applyQuaternion(frustum.quaternion).add(frustum.position);
-    bl.applyQuaternion(frustum.quaternion).add(frustum.position);
-    br.applyQuaternion(frustum.quaternion).add(frustum.position);
-    tr.applyQuaternion(frustum.quaternion).add(frustum.position);
-    tl.applyQuaternion(frustum.quaternion).add(frustum.position);
-
-    writeSegment(positions, offset + 0, apex, bl);
-    writeSegment(positions, offset + 6, apex, br);
-    writeSegment(positions, offset + 12, apex, tr);
-    writeSegment(positions, offset + 18, apex, tl);
-    writeSegment(positions, offset + 24, bl, br);
-    writeSegment(positions, offset + 30, br, tr);
-    writeSegment(positions, offset + 36, tr, tl);
-    writeSegment(positions, offset + 42, tl, bl);
 
     color.set(getFrustumBaseColor(
       frustumColorMode,
@@ -292,8 +309,23 @@ export function buildFrustumLineGeometryData(
       baseColors[offset + vertex * 3 + 2] = color.b;
       baseAlphas[alphaOffset + vertex] = 1.0;
     }
-  });
+  }
 
+  return { baseColors, baseAlphas };
+}
+
+export function buildFrustumLineGeometryData(
+  frustums: FrustumGeometryItem[],
+  cameraScale: number,
+  colorOptions: {
+    frustumColorMode: FrustumColorMode;
+    frustumSingleColor: string;
+    imageFrameIndexMap: Map<ImageId, number>;
+    splatPsnrByImage?: FrustumPsnrMetricSource;
+  }
+): FrustumLineGeometryData {
+  const positions = buildFrustumLinePositions(frustums, cameraScale);
+  const { baseColors, baseAlphas } = buildFrustumLineColors(frustums, colorOptions);
   return { positions, baseColors, baseAlphas };
 }
 

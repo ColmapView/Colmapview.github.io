@@ -10,14 +10,18 @@ import type {
   GaussianCloudWorkerResponse,
 } from './gaussianCloudLoaderWorkerProtocol';
 
+type WorkerDecodeRequest =
+  | GaussianCloudWorkerDecodeRequest
+  | (Omit<GaussianCloudWorkerDecodeRequest, 'buffer'> & { file: Blob; buffer?: undefined });
+
 type GaussianCloudLoaderWorkerGlobal = {
-  onmessage: ((event: MessageEvent<GaussianCloudWorkerDecodeRequest>) => void) | null;
+  onmessage: ((event: MessageEvent<WorkerDecodeRequest>) => void) | null;
   postMessage: (message: GaussianCloudWorkerResponse, transfer?: Transferable[]) => void;
 };
 
 const workerSelf = self as unknown as GaussianCloudLoaderWorkerGlobal;
 
-workerSelf.onmessage = (event: MessageEvent<GaussianCloudWorkerDecodeRequest>) => {
+workerSelf.onmessage = (event: MessageEvent<WorkerDecodeRequest>) => {
   const request = event.data;
   if (request.type !== 'decode') {
     return;
@@ -34,14 +38,21 @@ workerSelf.onmessage = (event: MessageEvent<GaussianCloudWorkerDecodeRequest>) =
     });
 };
 
-async function decodeGaussianCloudInWorker(request: GaussianCloudWorkerDecodeRequest): Promise<void> {
+async function decodeGaussianCloudInWorker(request: WorkerDecodeRequest): Promise<void> {
+  const buffer = 'file' in request && request.file
+    ? await request.file.arrayBuffer()
+    : request.buffer;
+  if (!buffer) {
+    throw new Error('Missing Gaussian cloud payload');
+  }
+
   workerSelf.postMessage({
     type: 'progress',
     id: request.id,
     phase: 'decoding',
   } satisfies GaussianCloudWorkerResponse);
 
-  const cloud = decodeGaussianCloudBuffer(request.format, request.buffer);
+  const cloud = decodeGaussianCloudBuffer(request.format, buffer);
 
   try {
     validateGaussianCloud(cloud);

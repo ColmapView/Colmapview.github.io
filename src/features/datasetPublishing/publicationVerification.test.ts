@@ -82,7 +82,7 @@ async function setupZip(visibility: PublicationVisibility, corruptInventory = fa
 describe('Hugging Face publication verification', () => {
   it.each(['model path', 'data revision', 'settings path'] as const)('rejects invalid Folder metadata before requesting settings: %s', async fault => {
     const { verify, request, manifest } = setup('private');
-    if (fault === 'model path') manifest.files.cameras = '';
+    if (fault === 'model path') manifest.files!.cameras = '';
     if (fault === 'data revision') manifest.baseUrl = manifest.baseUrl.replace(dataCommit, 'f'.repeat(40));
     if (fault === 'settings path') manifest.viewerStatePath = 'wrong.yaml';
     await expect(verify()).rejects.toThrow('published viewer manifest could not be verified');
@@ -91,7 +91,7 @@ describe('Hugging Face publication verification', () => {
 
   it('rejects a model file required by the manifest but absent from the repository inventory', async () => {
     const { verify, manifest } = setup('private');
-    manifest.files.rigs = 'sparse/0/rigs.bin';
+    manifest.files!.rigs = 'sparse/0/rigs.bin';
     await expect(verify()).rejects.toThrow('published reconstruction is incomplete');
   });
   it.each(['private', 'public'] as const)('verifies ZIP metadata, settings and bounded archive reads using %s access', async visibility => {

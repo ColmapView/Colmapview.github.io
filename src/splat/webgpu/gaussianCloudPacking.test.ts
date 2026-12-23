@@ -111,4 +111,30 @@ describe('WebGPU Gaussian cloud packing', () => {
       ]),
     }))).toThrow('Invalid Gaussian cloud position y at index 0: expected finite number');
   });
+
+  it('rejects non-finite non-position attributes and normalizes rotations with identity zero fallback', () => {
+    expect(() => packGaussianCloudForWebGpu(makeCloud({
+      scales: new Float32Array([0.1, Number.POSITIVE_INFINITY, 0.3, 1, 1, 1]),
+    }))).toThrow('Invalid Gaussian cloud scale y at index 0: expected finite number');
+    expect(() => packGaussianCloudForWebGpu(makeCloud({
+      opacities: new Float32Array([Number.NaN, 0.5]),
+    }))).toThrow('Invalid Gaussian cloud opacity at index 0: expected finite number');
+    expect(() => packGaussianCloudForWebGpu(makeCloud({
+      sh0: new Float32Array([0, 0, Number.NEGATIVE_INFINITY, 0, 0, 0]),
+    }))).toThrow('Invalid Gaussian cloud sh0 b at index 0: expected finite number');
+    expect(() => createPackedWebGpuGaussianCloud(makeCloud({
+      shDegree: 1,
+      shN: new Float32Array(18).fill(Number.NaN),
+    }))).toThrow('Invalid Gaussian cloud shN at index 0: expected finite number');
+
+    const packed = packGaussianCloudForWebGpu(makeCloud({
+      rotations: new Float32Array([
+        0, 0, 0, 0,
+        0, 3, 4, 0,
+      ]),
+    }));
+    expect(Array.from(packed.slice(8, 12))).toEqual([1, 0, 0, 0]);
+    expect(packed[16 + 9]).toBeCloseTo(0.6, 6);
+    expect(packed[16 + 10]).toBeCloseTo(0.8, 6);
+  });
 });

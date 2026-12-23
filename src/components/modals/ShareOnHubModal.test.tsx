@@ -89,6 +89,16 @@ describe('Share on Hub', () => {
     expect(screen.queryByRole('button', { name: 'Share on Hub' })).not.toBeInTheDocument();
     await waitFor(() => expect(fetch).toHaveBeenCalled());
   });
+  it('blocks Hub listing when local WebSfM sparse edits exist', async () => {
+    const reconstruction = useReconstructionStore.getState().reconstruction!;
+    useReconstructionStore.setState({
+      sparseLayer: { reconstruction, source: null, origin: 'websfm' },
+    });
+    render(<ShareOnHubModal isOpen onClose={vi.fn()} />);
+    expect(screen.getByText('Upload the current edits before sharing them on Hub.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Share on Hub' })).not.toBeInTheDocument();
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+  });
   it('lists the exact completed public upload using its captured preview and metadata', async () => {
     const target: PublicHubDataset = { viewerUrl: 'https://colmapview.opsiclear.com/?url=https://bucket.example/saved.zip',
       metadata: { title: 'Saved scene', description: 'Uploaded model', license: { name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' } },

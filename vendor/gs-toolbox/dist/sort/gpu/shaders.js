@@ -162,24 +162,9 @@ export const radixScatterSource = /* wgsl */ `
 // =================================
 // Part 3 of 3-stage radix sort (histogram -> scan -> scatter)
 //
-// Purpose: Move each element from its source position to its sorted destination
-// based on the offsets computed in the scan pass. Uses ping-pong buffers to
-// avoid read/write conflicts.
-//
-// Stability: Uses countBefore (not atomicAdd) to compute destinations, ensuring
-// elements with the same digit maintain their relative input order. This is
-// critical for multi-pass radix sort correctness.
-//
-// Algorithm:
-// 1. Load pre-computed offsets for this workgroup into shared memory
-// 2. For each batch of 256 elements:
-//    a. Load elements, compute digit, store digit in shared memory
-//    b. Each thread counts same-digit predecessors (countBefore) for stable position
-//    c. destIdx = baseOffset[digit] + countBefore (deterministic, stable)
-//    d. Write to global output
-//    e. Update baseOffset for next batch
-//
-// Performance: O(n/numWorkgroups) per workgroup
+// Stability: Uses an 8-word bitmask per digit + countOneBits (countBefore) to
+// compute deterministic, stable destinations within each 256-element batch.
+// Workgroup memory: localOffsets (1 KiB) + digitMasks (8 KiB) = 9 KiB (< 16 KiB).
 
 struct Uniforms {
     count: u32,
@@ -195,9 +180,8 @@ struct Uniforms {
 @group(0) @binding(4) var<storage, read_write> histograms: array<u32>;  // Pre-computed offsets per workgroup
 @group(0) @binding(5) var<uniform> uniforms: Uniforms;
 
-var<workgroup> localOffsets: array<u32, 256>;       // Running base offset per digit
-var<workgroup> localDigits: array<u32, 256>;        // Digit per thread in current batch
-var<workgroup> digitCounts: array<atomic<u32>, 256>; // Per-digit count in current batch
+var<workgroup> localOffsets: array<u32, 256>;            // Running base offset per digit (1 KiB)
+var<workgroup> digitMasks: array<atomic<u32>, 256 * 8>;  // 256-bit presence mask per digit (8 KiB)
 
 @compute
 @workgroup_size(256)
@@ -207,9 +191,15 @@ fn main(
     @builtin(workgroup_id) wg_id: vec3<u32>
 ) {
     let tid = local_id.x;
+    let myWord = tid >> 5u;
+    let myBitMask = 1u << (tid & 31u);
+    let lowerMask = myBitMask - 1u;
 
-    // Load workgroup's base offsets into shared memory
+    // Load workgroup's base offsets and clear presence masks before first batch
     localOffsets[tid] = histograms[wg_id.x * 256u + tid];
+    for (var w = 0u; w < 8u; w++) {
+        atomicStore(&digitMasks[w * 256u + tid], 0u);
+    }
     workgroupBarrier();
 
     // Each workgroup processes a contiguous chunk
@@ -225,11 +215,7 @@ fn main(
         let idx = batchStart + tid;
         let inBounds = tid < batchSize;
 
-        // Reset digit counts
-        atomicStore(&digitCounts[tid], 0u);
-        workgroupBarrier();
-
-        // Step 1: Load element, compute digit, store in shared memory
+        // Step 1: Load element, compute digit, set thread bit in digit mask
         var depth = 0u;
         var origIdx = 0u;
         var digit = 0u;
@@ -238,33 +224,43 @@ fn main(
             depth = depthsIn[idx];
             origIdx = indicesIn[idx];
             digit = (depth >> uniforms.shift) & 0xFFu;
-            atomicAdd(&digitCounts[digit], 1u);
+            atomicOr(&digitMasks[myWord * 256u + digit], myBitMask);
         }
-        // Use 256 as sentinel for out-of-bounds threads (no valid digit is 256)
-        localDigits[tid] = select(256u, digit, inBounds);
         workgroupBarrier();
 
-        // Step 2: Compute stable destination using countBefore
-        // countBefore = number of threads with same digit AND lower tid
-        // This guarantees deterministic, stable ordering within each digit
+        // Step 2: Stable destination via popcount of lower bits; count digit totals before barrier
+        var destIdx = 0u;
         if (inBounds) {
             var countBefore = 0u;
-            for (var t = 0u; t < tid; t++) {
-                if (localDigits[t] == digit) {
-                    countBefore++;
-                }
+            for (var w = 0u; w < myWord; w++) {
+                countBefore += countOneBits(atomicLoad(&digitMasks[w * 256u + digit]));
             }
-            let destIdx = localOffsets[digit] + countBefore;
+            countBefore += countOneBits(atomicLoad(&digitMasks[myWord * 256u + digit]) & lowerMask);
+            destIdx = localOffsets[digit] + countBefore;
+        }
+        let hasNextBatch = batchEnd < endIdx;
+        var batchDigitCount = 0u;
+        if (hasNextBatch) {
+            for (var w = 0u; w < 8u; w++) {
+                batchDigitCount += countOneBits(atomicLoad(&digitMasks[w * 256u + tid]));
+            }
+        }
+        if (inBounds) {
             depthsOut[destIdx] = depth;
             indicesOut[destIdx] = origIdx;
         }
-        workgroupBarrier();
 
-        // Step 3: Update base offsets for next batch
-        localOffsets[tid] += atomicLoad(&digitCounts[tid]);
-        workgroupBarrier();
+        // Step 3: Update base offsets and clear digit masks for next batch (skip on final batch)
+        if (hasNextBatch) {
+            workgroupBarrier();
+            localOffsets[tid] += batchDigitCount;
+            for (var w = 0u; w < 8u; w++) {
+                atomicStore(&digitMasks[w * 256u + tid], 0u);
+            }
+            workgroupBarrier();
+        }
 
-        batchStart += 256u;
+        batchStart = batchEnd;
     }
 }
 `;
@@ -284,10 +280,7 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read> countBuffer: array<u32>;
 
 var<workgroup> localHistogram: array<atomic<u32>, 256>;
-
-fn activeCount() -> u32 {
-    return min(countBuffer[0], uniforms.maxCount);
-}
+var<workgroup> s_activeCount: u32;
 
 fn activeWorkgroups(count: u32) -> u32 {
     if (count == 0u) {
@@ -302,14 +295,17 @@ fn main(
     @builtin(local_invocation_id) local_id: vec3<u32>,
     @builtin(workgroup_id) wg_id: vec3<u32>
 ) {
-    atomicStore(&localHistogram[local_id.x], 0u);
-    workgroupBarrier();
-
-    let count = activeCount();
+    if (local_id.x == 0u) {
+        s_activeCount = min(countBuffer[0], uniforms.maxCount);
+    }
+    let count = workgroupUniformLoad(&s_activeCount);
     let numWorkgroups = activeWorkgroups(count);
     if (wg_id.x >= numWorkgroups) {
         return;
     }
+
+    atomicStore(&localHistogram[local_id.x], 0u);
+    workgroupBarrier();
 
     let elementsPerWorkgroup = (count + numWorkgroups - 1u) / numWorkgroups;
     let startIdx = wg_id.x * elementsPerWorkgroup;
@@ -345,10 +341,7 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read> countBuffer: array<u32>;
 
 var<workgroup> temp: array<u32, 256>;
-
-fn activeCount() -> u32 {
-    return min(countBuffer[0], uniforms.maxCount);
-}
+var<workgroup> s_activeCount: u32;
 
 fn activeWorkgroups(count: u32) -> u32 {
     if (count == 0u) {
@@ -361,7 +354,10 @@ fn activeWorkgroups(count: u32) -> u32 {
 @workgroup_size(256)
 fn main(@builtin(local_invocation_id) local_id: vec3<u32>) {
     let digit = local_id.x;
-    let count = activeCount();
+    if (digit == 0u) {
+        s_activeCount = min(countBuffer[0], uniforms.maxCount);
+    }
+    let count = workgroupUniformLoad(&s_activeCount);
     let numWorkgroups = activeWorkgroups(count);
 
     var digitTotal = 0u;
@@ -407,6 +403,7 @@ fn main(@builtin(local_invocation_id) local_id: vec3<u32>) {
 `;
 export const radixIndirectScatterSource = /* wgsl */ `
 // Radix Sort - Indirect Count Stable Scatter Pass
+// Workgroup memory: localOffsets (1 KiB) + digitMasks (8 KiB) = 9 KiB (< 16 KiB).
 
 struct Uniforms {
     maxCount: u32,
@@ -423,13 +420,9 @@ struct Uniforms {
 @group(0) @binding(5) var<uniform> uniforms: Uniforms;
 @group(0) @binding(6) var<storage, read> countBuffer: array<u32>;
 
-var<workgroup> localOffsets: array<u32, 256>;
-var<workgroup> localDigits: array<u32, 256>;
-var<workgroup> digitCounts: array<atomic<u32>, 256>;
-
-fn activeCount() -> u32 {
-    return min(countBuffer[0], uniforms.maxCount);
-}
+var<workgroup> localOffsets: array<u32, 256>;            // Running base offset per digit (1 KiB)
+var<workgroup> digitMasks: array<atomic<u32>, 256 * 8>;  // 256-bit presence mask per digit (8 KiB)
+var<workgroup> s_activeCount: u32;
 
 fn activeWorkgroups(count: u32) -> u32 {
     if (count == 0u) {
@@ -445,13 +438,22 @@ fn main(
     @builtin(workgroup_id) wg_id: vec3<u32>
 ) {
     let tid = local_id.x;
-    let count = activeCount();
+    let myWord = tid >> 5u;
+    let myBitMask = 1u << (tid & 31u);
+    let lowerMask = myBitMask - 1u;
+    if (tid == 0u) {
+        s_activeCount = min(countBuffer[0], uniforms.maxCount);
+    }
+    let count = workgroupUniformLoad(&s_activeCount);
     let numWorkgroups = activeWorkgroups(count);
     if (wg_id.x >= numWorkgroups) {
         return;
     }
 
     localOffsets[tid] = histograms[wg_id.x * 256u + tid];
+    for (var w = 0u; w < 8u; w++) {
+        atomicStore(&digitMasks[w * 256u + tid], 0u);
+    }
     workgroupBarrier();
 
     let elementsPerWorkgroup = (count + numWorkgroups - 1u) / numWorkgroups;
@@ -465,9 +467,6 @@ fn main(
         let idx = batchStart + tid;
         let inBounds = tid < batchSize;
 
-        atomicStore(&digitCounts[tid], 0u);
-        workgroupBarrier();
-
         var depth = 0u;
         var origIdx = 0u;
         var digit = 0u;
@@ -476,28 +475,41 @@ fn main(
             depth = depthsIn[idx];
             origIdx = indicesIn[idx];
             digit = (depth >> uniforms.shift) & 0xFFu;
-            atomicAdd(&digitCounts[digit], 1u);
+            atomicOr(&digitMasks[myWord * 256u + digit], myBitMask);
         }
-        localDigits[tid] = select(256u, digit, inBounds);
         workgroupBarrier();
 
+        var destIdx = 0u;
         if (inBounds) {
             var countBefore = 0u;
-            for (var t = 0u; t < tid; t++) {
-                if (localDigits[t] == digit) {
-                    countBefore++;
-                }
+            for (var w = 0u; w < myWord; w++) {
+                countBefore += countOneBits(atomicLoad(&digitMasks[w * 256u + digit]));
             }
-            let destIdx = localOffsets[digit] + countBefore;
+            countBefore += countOneBits(atomicLoad(&digitMasks[myWord * 256u + digit]) & lowerMask);
+            destIdx = localOffsets[digit] + countBefore;
+        }
+        let hasNextBatch = batchEnd < endIdx;
+        var batchDigitCount = 0u;
+        if (hasNextBatch) {
+            for (var w = 0u; w < 8u; w++) {
+                batchDigitCount += countOneBits(atomicLoad(&digitMasks[w * 256u + tid]));
+            }
+        }
+        if (inBounds) {
             depthsOut[destIdx] = depth;
             indicesOut[destIdx] = origIdx;
         }
-        workgroupBarrier();
 
-        localOffsets[tid] += atomicLoad(&digitCounts[tid]);
-        workgroupBarrier();
+        if (hasNextBatch) {
+            workgroupBarrier();
+            localOffsets[tid] += batchDigitCount;
+            for (var w = 0u; w < 8u; w++) {
+                atomicStore(&digitMasks[w * 256u + tid], 0u);
+            }
+            workgroupBarrier();
+        }
 
-        batchStart += 256u;
+        batchStart = batchEnd;
     }
 }
 `;
@@ -699,16 +711,8 @@ export const radix4ScatterSource = /* wgsl */ `
 // ===================================
 // Part 3 of 3-stage 4-bit radix sort (histogram -> scan -> scatter)
 //
-// Purpose: Move each element to its sorted destination using 4-bit digits (16 bins).
-// Uses countBefore for stability (same proven approach as 8-bit scatter).
-//
-// Algorithm:
-// 1. Load pre-computed offsets (16 per workgroup) into shared memory
-// 2. For each batch of 256 elements:
-//    a. Load elements, compute 4-bit digit, store in shared memory
-//    b. Each thread counts same-digit predecessors (countBefore)
-//    c. destIdx = baseOffset[digit] + countBefore
-//    d. Write to output, update baseOffsets per batch
+// Stability: Uses an 8-word bitmask per digit + countOneBits (countBefore).
+// Workgroup memory: localOffsets (64 B) + digitMasks (512 B) = 576 B (< 16 KiB).
 
 struct Uniforms {
     count: u32,
@@ -724,9 +728,8 @@ struct Uniforms {
 @group(0) @binding(4) var<storage, read_write> histograms: array<u32>;  // Pre-computed offsets
 @group(0) @binding(5) var<uniform> uniforms: Uniforms;
 
-var<workgroup> localOffsets: array<u32, 16>;        // Running base offset per digit
-var<workgroup> localDigits: array<u32, 256>;        // Digit per thread in current batch
-var<workgroup> digitCounts: array<atomic<u32>, 16>; // Per-digit count in current batch
+var<workgroup> localOffsets: array<u32, 16>;           // Running base offset per digit (64 B)
+var<workgroup> digitMasks: array<atomic<u32>, 16 * 8>; // 256-bit presence mask per digit (512 B)
 
 @compute
 @workgroup_size(256)
@@ -735,6 +738,9 @@ fn main(
     @builtin(workgroup_id) wg_id: vec3<u32>
 ) {
     let tid = local_id.x;
+    let myWord = tid >> 5u;
+    let myBitMask = 1u << (tid & 31u);
+    let lowerMask = myBitMask - 1u;
 
     // Load workgroup's base offsets into shared memory (only first 16 threads)
     if (tid < 16u) {
@@ -755,13 +761,13 @@ fn main(
         let idx = batchStart + tid;
         let inBounds = tid < batchSize;
 
-        // Reset digit counts (only first 16 threads)
-        if (tid < 16u) {
-            atomicStore(&digitCounts[tid], 0u);
+        // Clear per-digit 256-bit presence masks (128 words cleared in parallel)
+        if (tid < 128u) {
+            atomicStore(&digitMasks[tid], 0u);
         }
         workgroupBarrier();
 
-        // Step 1: Load element, compute digit, store in shared memory
+        // Step 1: Load element, compute 4-bit digit, set thread bit in digit mask
         var depth = 0u;
         var origIdx = 0u;
         var digit = 0u;
@@ -770,20 +776,17 @@ fn main(
             depth = depthsIn[idx];
             origIdx = indicesIn[idx];
             digit = (depth >> uniforms.shift) & 0xFu;
-            atomicAdd(&digitCounts[digit], 1u);
+            atomicOr(&digitMasks[myWord * 16u + digit], myBitMask);
         }
-        // Use 16 as sentinel for out-of-bounds threads (no valid digit is 16)
-        localDigits[tid] = select(16u, digit, inBounds);
         workgroupBarrier();
 
-        // Step 2: Compute stable destination using countBefore
+        // Step 2: Stable destination via popcount of lower bits in same-digit mask
         if (inBounds) {
             var countBefore = 0u;
-            for (var t = 0u; t < tid; t++) {
-                if (localDigits[t] == digit) {
-                    countBefore++;
-                }
+            for (var w = 0u; w < myWord; w++) {
+                countBefore += countOneBits(atomicLoad(&digitMasks[w * 16u + digit]));
             }
+            countBefore += countOneBits(atomicLoad(&digitMasks[myWord * 16u + digit]) & lowerMask);
             let destIdx = localOffsets[digit] + countBefore;
             depthsOut[destIdx] = depth;
             indicesOut[destIdx] = origIdx;
@@ -792,7 +795,11 @@ fn main(
 
         // Step 3: Update base offsets for next batch (only first 16 threads)
         if (tid < 16u) {
-            localOffsets[tid] += atomicLoad(&digitCounts[tid]);
+            var batchDigitCount = 0u;
+            for (var w = 0u; w < 8u; w++) {
+                batchDigitCount += countOneBits(atomicLoad(&digitMasks[w * 16u + tid]));
+            }
+            localOffsets[tid] += batchDigitCount;
         }
         workgroupBarrier();
 
@@ -925,7 +932,7 @@ export const countPrefixSumSource = /* wgsl */ `
 
 @group(0) @binding(0) var<storage, read_write> histogram: array<u32>;  // 65536 entries (in-place)
 
-var<workgroup> threadTotals: array<u32, 256>;
+
 var<workgroup> temp: array<u32, 256>;
 
 @compute
@@ -946,7 +953,7 @@ fn main(
     }
 
     // Store thread total for parallel scan
-    threadTotals[tid] = runningSum;
+
     temp[tid] = runningSum;
     workgroupBarrier();
 

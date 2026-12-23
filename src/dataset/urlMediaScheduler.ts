@@ -12,6 +12,8 @@ interface TransferOptions {
   signal: AbortSignal;
   getPriority(): MediaPriority;
   maxBytes?: number;
+  headers?: HeadersInit;
+  validateResponse?: (response: Response) => Promise<void> | void;
 }
 interface Job {
   url: string;
@@ -125,7 +127,10 @@ export class UrlMediaScheduler {
   private async run(job: Job) {
     let retry = false;
     try {
-      const response = await fetchDatasetResource(job.url, undefined, { signal: job.options.signal });
+      const response = await fetchDatasetResource(job.url, undefined, {
+        signal: job.options.signal,
+        ...(job.options.headers ? { headers: job.options.headers } : {}),
+      });
       if (response.status === 429) {
         const now = Date.now();
         const serverDeadline = retryAfterDeadline(response.headers?.get('Retry-After') ?? null, now);
@@ -138,6 +143,9 @@ export class UrlMediaScheduler {
         await response.body?.cancel();
         job.settle(response.status === 404 || response.status === 410 ? { kind: 'absent' } : { kind: 'failure', status: response.status });
       } else {
+        if (job.options.validateResponse) {
+          await job.options.validateResponse(response);
+        }
         const blob = job.options.maxBytes === undefined ? await response.blob()
           : new Blob(await readBoundedResponseBytes(response, job.url, job.options.maxBytes, job.options.signal), { type: response.headers.get('content-type') ?? 'application/octet-stream' });
         job.settle(job.options.signal.aborted ? { kind: 'aborted' } : { kind: 'success', blob });

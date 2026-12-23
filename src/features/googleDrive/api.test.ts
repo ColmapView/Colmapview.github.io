@@ -83,9 +83,11 @@ describe('Google Drive archive API', () => {
     const source = await resolveGoogleDriveArchive(reference, { apiKey: 'app-key', getAccessToken, fetchImpl, signal });
     await source.options.fetchImpl!(source.url);
     expect(fetchImpl.mock.calls[0][2].headers.get('Authorization')).toBeNull();
+    expect(fetchImpl.mock.calls[1][2].signal).toBe(signal);
+    // The returned media fetchImpl must not stay bound to the one-shot metadata abort signal.
+    expect(fetchImpl.mock.calls[2][2].signal).toBeUndefined();
     for (const call of fetchImpl.mock.calls.slice(1)) {
       expect(call[2].headers.get('Authorization')).toBe('Bearer test-private-token');
-      expect(call[2].signal).toBe(signal);
       expect(call[2].credentials).toBe('omit');
     }
   });

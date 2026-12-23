@@ -199,6 +199,62 @@ describe.each(['local', 'url'] as const)('%s archive reader ownership', (source)
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it('loads an image-only archive with zero COLMAP files and keeps the reader open', async () => {
+    const photoA = buildArchiveEntry({ name: 'a.jpg' });
+    const photoB = buildArchiveEntry({ name: 'b.png' });
+    const close = vi.fn(async () => {});
+    const archive = buildArchiveReader({
+      getFilesArray: async () => [
+        { path: 'photos', file: photoA },
+        { path: 'photos', file: photoB },
+      ],
+      close,
+    });
+    openArchive.mockResolvedValue(archive);
+
+    const result = await load();
+
+    expect(result.archive).toBe(archive);
+    expect(result.colmapFiles.size).toBe(0);
+    expect(result.imageCount).toBe(2);
+    expect(result.imageIndex.get('photos/a.jpg')).toBe(photoA);
+    expect(result.imageIndex.get('photos/b.png')).toBe(photoB);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('loads a video-only archive with zero COLMAP files and keeps the reader open', async () => {
+    const clip = buildArchiveEntry({ name: 'walk.mp4' });
+    const close = vi.fn(async () => {});
+    const archive = buildArchiveReader({
+      getFilesArray: async () => [{ path: 'videos', file: clip }],
+      close,
+    });
+    openArchive.mockResolvedValue(archive);
+
+    const result = await load();
+
+    expect(result.archive).toBe(archive);
+    expect(result.colmapFiles.size).toBe(0);
+    expect(result.imageCount).toBe(0);
+    expect(result.videoCount).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('still rejects incomplete COLMAP files even when images are present', async () => {
+    const close = vi.fn(async () => {});
+    openArchive.mockResolvedValue(buildArchiveReader({
+      getFilesArray: async () => [
+        { path: 'a/sparse/0', file: buildArchiveEntry({ name: 'cameras.bin' }) },
+        { path: 'b/sparse/0', file: buildArchiveEntry({ name: 'images.bin' }) },
+        { path: 'images', file: buildArchiveEntry({ name: 'photo.jpg' }) },
+      ],
+      close,
+    }));
+
+    await expect(load()).rejects.toThrow(/does not contain valid COLMAP/);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('closes the reader if extraction progress throws', async () => {
     const close = vi.fn(async () => {});
     openArchive.mockResolvedValue(buildArchiveReader({

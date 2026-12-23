@@ -74,6 +74,40 @@ describe('parseRigsText', () => {
       },
     ]);
   });
+
+  it('parses COLMAP single-line string-enum rigs with inline sensors', () => {
+    const result = parseRigsText(`# Rig calib list with one line of data per calib:
+#   RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID, SENSORS[] as (SENSOR_TYPE, SENSOR_ID, HAS_POSE, [QW, QX, QY, QZ, TX, TY, TZ])
+# Number of rigs: 3
+1 1 CAMERA 1
+2 3 CAMERA 1 CAMERA 2 1 1 0 0 0 0.1 -0.2 0.3 IMU 1 0
+3 0`);
+
+    expect(result.size).toBe(3);
+    expect(result.get(1)).toEqual({
+      rigId: 1,
+      refSensorId: { type: SensorType.CAMERA, id: 1 },
+      sensors: [{ sensorId: { type: SensorType.CAMERA, id: 1 }, hasPose: false }],
+    });
+    expect(result.get(2)).toEqual({
+      rigId: 2,
+      refSensorId: { type: SensorType.CAMERA, id: 1 },
+      sensors: [
+        { sensorId: { type: SensorType.CAMERA, id: 1 }, hasPose: false },
+        {
+          sensorId: { type: SensorType.CAMERA, id: 2 },
+          hasPose: true,
+          pose: { qvec: [1, 0, 0, 0], tvec: [0.1, -0.2, 0.3] },
+        },
+        { sensorId: { type: SensorType.IMU, id: 1 }, hasPose: false },
+      ],
+    });
+    expect(result.get(3)).toEqual({
+      rigId: 3,
+      refSensorId: null,
+      sensors: [],
+    });
+  });
 });
 
 function createBinaryRigBuffer(refSensorType: number, additionalSensorType: number): ArrayBuffer {

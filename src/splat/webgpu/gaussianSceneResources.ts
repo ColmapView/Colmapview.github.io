@@ -21,9 +21,13 @@ import {
 export const WEBGPU_BUFFER_USAGE_COPY_DST = 0x0008;
 export const WEBGPU_BUFFER_USAGE_STORAGE = 0x0080;
 export const WEBGPU_MIN_STORAGE_BUFFER_BYTES = 16;
+export const WEBGPU_MIN_GAUSSIAN_STORAGE_BUFFER_BYTES = 64;
+export const WEBGPU_MIN_SPLAT_DATA_STORAGE_BUFFER_BYTES = 48;
 
 export interface WebGpuUploadedBuffer {
   destroy: () => void;
+  getMappedRange?: () => ArrayBuffer;
+  unmap?: () => void;
 }
 
 export interface WebGpuGaussianBufferUploader {
@@ -32,8 +36,10 @@ export interface WebGpuGaussianBufferUploader {
     label: string;
     size: number;
     usage: number;
+    mappedAtCreation?: boolean;
   }) => WebGpuUploadedBuffer;
   writeBuffer: (buffer: WebGpuUploadedBuffer, data: Float32Array, offsetBytes?: number) => void;
+  flushQueue?: () => void;
 }
 
 export interface WebGpuGaussianSceneResources {
@@ -55,10 +61,14 @@ export function createGpuDeviceBufferUploader(device: GPUDevice): WebGpuGaussian
         label: descriptor.label,
         size: descriptor.size,
         usage: descriptor.usage,
+        ...(descriptor.mappedAtCreation !== undefined ? { mappedAtCreation: descriptor.mappedAtCreation } : {}),
       });
     },
     writeBuffer(buffer, data, offsetBytes = 0) {
       device.queue.writeBuffer(buffer as GPUBuffer, offsetBytes, data as BufferSource);
+    },
+    flushQueue() {
+      device.queue.submit([]);
     },
   };
 }
@@ -68,6 +78,7 @@ export interface WebGpuGaussianSceneUploadAsyncOptions {
   maxChunkBytes?: number;
   yieldToMainThread?: () => Promise<void>;
   onProgress?: (progress: WebGpuGaussianSceneUploadProgress) => void;
+  signal?: AbortSignal;
 }
 
 export type WebGpuGaussianSceneUploadProgress =
@@ -113,25 +124,25 @@ export function uploadPackedWebGpuGaussianSceneResources(
   let releaseShBufferCounter = noopWebGpuSplatDebugCounterRelease;
 
   try {
-    gaussianBuffer = uploader.createBuffer({
-      label: `${labelPrefix}: gaussians`,
-      size: storageBufferSize(packed.gaussianData.byteLength),
-      usage: WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_DST,
-    });
-    releaseGaussianBufferCounter = trackWebGpuSplatDebugCounter('buffers');
-    writeBufferIfNotEmpty(uploader, gaussianBuffer, packed.gaussianData);
+    gaussianBuffer = createAndUploadSyncBuffer(
+      uploader,
+      `${labelPrefix}: gaussians`,
+      storageBufferSize(packed.gaussianData.byteLength, WEBGPU_MIN_GAUSSIAN_STORAGE_BUFFER_BYTES),
+      WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_DST,
+      packed.gaussianData,
+      () => { releaseGaussianBufferCounter = trackWebGpuSplatDebugCounter('buffers'); }
+    );
 
-    shBuffer = uploader.createBuffer({
-      label: `${labelPrefix}: sh`,
-      size: storageBufferSize(packed.shData?.byteLength ?? 0),
-      usage: packed.shData
+    shBuffer = createAndUploadSyncBuffer(
+      uploader,
+      `${labelPrefix}: sh`,
+      storageBufferSize(packed.shData?.byteLength ?? 0),
+      packed.shData
         ? WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_DST
         : WEBGPU_BUFFER_USAGE_STORAGE,
-    });
-    releaseShBufferCounter = trackWebGpuSplatDebugCounter('buffers');
-    if (packed.shData) {
-      writeBufferIfNotEmpty(uploader, shBuffer, packed.shData);
-    }
+      packed.shData,
+      () => { releaseShBufferCounter = trackWebGpuSplatDebugCounter('buffers'); }
+    );
   } catch (error) {
     gaussianBuffer?.destroy();
     shBuffer?.destroy();
@@ -190,6 +201,7 @@ export async function uploadPackedWebGpuGaussianSceneResourcesAsync(
   };
 
   try {
+    options.signal?.throwIfAborted();
     options.onProgress?.({
       phase: 'uploading',
       uploadedBytes: 0,
@@ -197,7 +209,7 @@ export async function uploadPackedWebGpuGaussianSceneResourcesAsync(
     });
     gaussianBuffer = uploader.createBuffer({
       label: `${labelPrefix}: gaussians`,
-      size: storageBufferSize(packed.gaussianData.byteLength),
+      size: storageBufferSize(packed.gaussianData.byteLength, WEBGPU_MIN_GAUSSIAN_STORAGE_BUFFER_BYTES),
       usage: WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_DST,
     });
     releaseGaussianBufferCounter = trackWebGpuSplatDebugCounter('buffers');
@@ -209,6 +221,7 @@ export async function uploadPackedWebGpuGaussianSceneResourcesAsync(
       reportUploadedBytes
     );
 
+    options.signal?.throwIfAborted();
     shBuffer = uploader.createBuffer({
       label: `${labelPrefix}: sh`,
       size: storageBufferSize(packed.shData?.byteLength ?? 0),
@@ -280,8 +293,36 @@ function recordSceneUploadTelemetry(
   });
 }
 
-function storageBufferSize(byteLength: number): number {
-  return Math.max(WEBGPU_MIN_STORAGE_BUFFER_BYTES, byteLength);
+function storageBufferSize(byteLength: number, minBytes = WEBGPU_MIN_STORAGE_BUFFER_BYTES): number {
+  return Math.max(minBytes, byteLength);
+}
+
+function createAndUploadSyncBuffer(
+  uploader: WebGpuGaussianBufferUploader,
+  label: string,
+  size: number,
+  usage: number,
+  data: Float32Array | null,
+  onCreated: () => void
+): WebGpuUploadedBuffer {
+  const hasData = data !== null && data.byteLength > 0;
+  const buffer = uploader.createBuffer({
+    label,
+    size,
+    usage,
+    ...(hasData ? { mappedAtCreation: true } : {}),
+  });
+  onCreated();
+  if (!hasData) {
+    return buffer;
+  }
+  if (typeof buffer.getMappedRange === 'function' && typeof buffer.unmap === 'function') {
+    new Float32Array(buffer.getMappedRange()).set(data);
+    buffer.unmap();
+  } else {
+    uploader.writeBuffer(buffer, data);
+  }
+  return buffer;
 }
 
 function assertUploaderMeetsCloudLimits(
@@ -305,15 +346,6 @@ function assertUploaderMeetsPackedCloudLimits(
   assertUploaderMeetsCloudLimits(uploader, packed);
 }
 
-function writeBufferIfNotEmpty(
-  uploader: WebGpuGaussianBufferUploader,
-  buffer: WebGpuUploadedBuffer,
-  data: Float32Array
-): void {
-  if (data.byteLength === 0) return;
-  uploader.writeBuffer(buffer, data);
-}
-
 async function writeBufferInChunksIfNotEmpty(
   uploader: WebGpuGaussianBufferUploader,
   buffer: WebGpuUploadedBuffer,
@@ -323,6 +355,7 @@ async function writeBufferInChunksIfNotEmpty(
 ): Promise<void> {
   if (data.byteLength === 0) return;
 
+  options.signal?.throwIfAborted();
   const chunkBytes = getUploadChunkBytes(options.maxChunkBytes);
   if (data.byteLength <= chunkBytes) {
     uploader.writeBuffer(buffer, data);
@@ -333,6 +366,7 @@ async function writeBufferInChunksIfNotEmpty(
   const chunkFloats = Math.max(1, Math.floor(chunkBytes / Float32Array.BYTES_PER_ELEMENT));
   const yieldToMainThread = options.yieldToMainThread ?? defaultYieldToMainThread;
   for (let start = 0; start < data.length; start += chunkFloats) {
+    options.signal?.throwIfAborted();
     const end = Math.min(data.length, start + chunkFloats);
     uploader.writeBuffer(
       buffer,
@@ -341,13 +375,15 @@ async function writeBufferInChunksIfNotEmpty(
     );
     onChunkUploaded?.((end - start) * Float32Array.BYTES_PER_ELEMENT);
     if (end < data.length) {
+      uploader.flushQueue?.();
       await yieldToMainThread();
+      options.signal?.throwIfAborted();
     }
   }
 }
 
 function getUploadChunkBytes(value: number | undefined): number {
-  const fallback = 16 * 1024 * 1024;
+  const fallback = 8 * 1024 * 1024;
   const bytes = Number.isInteger(value) && value !== undefined && value > 0 ? value : fallback;
   return Math.max(Float32Array.BYTES_PER_ELEMENT, bytes);
 }

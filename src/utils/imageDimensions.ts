@@ -11,14 +11,51 @@ const ascii = (view: DataView, offset: number, length: number) =>
 const orient = (size: ImageDimensions | null, orientation: number) => size && orientation >= 5 && orientation <= 8
   ? { width: size.height, height: size.width } : size;
 
+function readUint64Safe(view: DataView, offset: number, little: boolean): number | null {
+  const lo = view.getUint32(little ? offset : offset + 4, little);
+  const hi = view.getUint32(little ? offset + 4 : offset, little);
+  if (hi > 0x1fffff) return null;
+  return hi * 0x1_0000_0000 + lo;
+}
+
 /** Only the first IFD's scalar size/orientation tags are needed; offsets and table size are bounded. */
 async function readTiffMetadata(source: Blob | DataView): Promise<{ size: ImageDimensions | null; orientation: number } | null> {
   const inMemory = source instanceof DataView;
   const size = inMemory ? source.byteLength : source.size;
-  const header = inMemory ? source : new DataView(await source.slice(0, 8).arrayBuffer());
+  const header = inMemory ? source : new DataView(await source.slice(0, 16).arrayBuffer());
   if (header.byteLength < 8 || ![0x4949, 0x4d4d].includes(header.getUint16(0))) return null;
   const little = header.getUint16(0) === 0x4949;
-  if (header.getUint16(2, little) !== 42) return null;
+  const magic = header.getUint16(2, little);
+  if (magic === 43) {
+    if (header.byteLength < 16) return null;
+    if (header.getUint16(4, little) !== 8 || header.getUint16(6, little) !== 0) return null;
+    const offset = readUint64Safe(header, 8, little);
+    if (offset === null || offset < 16 || offset + 8 > size) return null;
+    const countView = inMemory ? new DataView(source.buffer, source.byteOffset + offset, 8)
+      : new DataView(await source.slice(offset, offset + 8).arrayBuffer());
+    const count = readUint64Safe(countView, 0, little);
+    if (count === null || count > 4096 || offset + 8 + count * 20 > size) return null;
+    const fields = inMemory ? source : new DataView(await source.slice(offset + 8, offset + 8 + count * 20).arrayBuffer());
+    const start = inMemory ? offset + 8 : 0;
+    let width = 0, height = 0, orientation = 1;
+    for (let entry = 0; entry < count; entry++) {
+      const at = start + entry * 20, tag = fields.getUint16(at, little), type = fields.getUint16(at + 2, little);
+      if (readUint64Safe(fields, at + 4, little) !== 1) continue;
+      let value: number;
+      if (type === 3) value = fields.getUint16(at + 12, little);
+      else if (type === 4) value = fields.getUint32(at + 12, little);
+      else if (type === 16) {
+        const long8 = readUint64Safe(fields, at + 12, little);
+        if (long8 === null) continue;
+        value = long8;
+      } else continue;
+      if (tag === 256) width = value;
+      if (tag === 257) height = value;
+      if (tag === 274 && value >= 1 && value <= 8) orientation = value;
+    }
+    return { size: dimensions(width, height), orientation };
+  }
+  if (magic !== 42) return null;
   const offset = header.getUint32(4, little);
   if (offset < 8 || offset + 2 > size) return null;
   const count = inMemory ? source.getUint16(offset, little)

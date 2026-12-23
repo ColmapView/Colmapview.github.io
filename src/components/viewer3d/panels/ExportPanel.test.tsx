@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDeletionStore, useNotificationStore, useReconstructionStore, useTransformStore } from '../../../store';
 import { withTrainedSplat } from '../../../store/trainedSplat';
+import type { MediaLayer } from '../../../store/sceneLayers';
 import { buildLoadedFiles, buildReconstruction } from '../../../test/builders';
+import { assertVfsPath } from '../../../vfs/paths';
+import type { SceneVfs } from '../../../vfs/types';
 import { downloadBlob } from '../../../utils/download';
 import { createIdentityEuler } from '../../../utils/sim3dTransforms';
 import { clearActiveSplatFile, getLoadedFilesWithActiveSplatSource } from '../../../utils/splatFileSourcePolicy';
@@ -138,5 +141,109 @@ describe('ExportPanel', () => {
     await waitFor(() => expect(requestConfirmationMock).toHaveBeenCalledOnce());
     expect(reloadFilesMock).not.toHaveBeenCalled();
     expect(useTransformStore.getState().transform).toEqual(transform);
+  });
+
+  it('guards Close scene with confirmCloseScene copy and resets session when confirmed', async () => {
+    const transform = { ...createIdentityEuler(), scale: 2 };
+    useTransformStore.setState({ transform });
+    requestConfirmationMock.mockResolvedValueOnce(false);
+    renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close scene' }));
+    await waitFor(() => expect(requestConfirmationMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Close scene?',
+      confirmLabel: 'Close scene',
+    })));
+    expect(useReconstructionStore.getState().reconstruction).not.toBeNull();
+
+    requestConfirmationMock.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Close scene' }));
+    await waitFor(() => expect(useReconstructionStore.getState().reconstruction).toBeNull());
+    expect(useTransformStore.getState().transform).toEqual(createIdentityEuler());
+  });
+
+  it('enables Export panel for unposed mediaLayer scenes while keeping COLMAP download disabled', () => {
+    const mediaPath = assertVfsPath('photos/001.jpg');
+    const mediaLayer: MediaLayer = {
+      entries: new Map([[mediaPath, {
+        path: mediaPath,
+        registeredName: 'photos/001.jpg',
+        orientation: 1,
+        sourceKind: 'photo',
+        registrationStatus: 'unposed',
+      }]]),
+      order: [mediaPath],
+      hasMasks: false,
+      pendingVideos: [],
+    };
+    useReconstructionStore.setState({ reconstruction: null, mediaLayer });
+    renderPanel();
+
+    expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Download COLMAP' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download Images' })).toBeEnabled();
+  });
+
+  it('retains sfmSessionLayer activeOutputPrefix and synthesizes mask bindings from mediaLayer', async () => {
+    const retainForDownload = vi.fn();
+    const sceneVfs = {
+      overlay: {
+        retainForDownload,
+        list: vi.fn(async () => []),
+      },
+    } as unknown as SceneVfs;
+    const outputPrefix = assertVfsPath('sfm/runs/run-1/sparse/0');
+    const photoPath = assertVfsPath('images/001.jpg');
+    const maskPath = assertVfsPath('masks/001.png');
+    const mediaLayer: MediaLayer = {
+      entries: new Map([[photoPath, {
+        path: photoPath,
+        registeredName: '001.jpg',
+        orientation: 1,
+        width: 800,
+        height: 600,
+        sourceKind: 'photo',
+        registrationStatus: 'registered',
+        mask: { path: maskPath, kind: 'file', role: 'validity', invert: false },
+      }]]),
+      order: [photoPath],
+      hasMasks: true,
+      pendingVideos: [],
+    };
+    useReconstructionStore.setState({
+      sceneVfs,
+      mediaLayer,
+      sparseLayer: {
+        reconstruction: buildReconstruction(),
+        source: null,
+        origin: 'websfm',
+      },
+      sfmSessionLayer: {
+        opfsDirectoryName: null,
+        detectSettingsFingerprint: 'fp',
+        settings: {} as never,
+        uuidToPath: new Map(),
+        pathToUuid: new Map(),
+        baseSnapshot: null,
+        secondaryModels: [],
+        activeOutputPrefix: outputPrefix,
+        extendable: false,
+      },
+    });
+    renderPanel();
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'zip-masks' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Download COLMAP' }));
+
+    await waitFor(() => expect(runReconstructionExport).toHaveBeenCalledOnce());
+    expect(retainForDownload).toHaveBeenCalledWith(outputPrefix);
+    const exportArgs = vi.mocked(runReconstructionExport).mock.calls[0][0];
+    expect(exportArgs.media?.getBinding?.('001.jpg')).toEqual({
+      sourceImagePath: photoPath,
+      width: 800,
+      height: 600,
+      frameIndex: 0,
+      mask: { kind: 'file', path: maskPath, role: 'validity', invert: false },
+    });
   });
 });

@@ -222,7 +222,11 @@ function convertOpencvFisheyeToRadialLike({
     maxError = Math.max(maxError, Math.abs(k3), Math.abs(k4));
   }
 
-  const { fOut, aspectWarning, aspectError } = getSingleFocalReduction(fx, fy, cx, cy);
+  const focal = getSingleFocalReduction(fx, fy, cx, cy);
+  if ('incompatibleReason' in focal) {
+    return { type: 'incompatible', reason: focal.incompatibleReason };
+  }
+  const { fOut, aspectWarning, aspectError } = focal;
   if (aspectWarning) {
     warnings.push(aspectWarning);
     maxError = Math.max(maxError, aspectError);
@@ -296,7 +300,11 @@ function convertThinPrismFisheyeToRadialLike({
     maxError = Math.max(maxError, Math.abs(sx1), Math.abs(sy1));
   }
 
-  const { fOut, aspectWarning, aspectError } = getSingleFocalReduction(fx, fy, cx, cy);
+  const focal = getSingleFocalReduction(fx, fy, cx, cy);
+  if ('incompatibleReason' in focal) {
+    return { type: 'incompatible', reason: focal.incompatibleReason };
+  }
+  const { fOut, aspectWarning, aspectError } = focal;
   if (aspectWarning) {
     warnings.push(aspectWarning);
     maxError = Math.max(maxError, aspectError);
@@ -322,8 +330,13 @@ function getSingleFocalReduction(
   fy: number,
   cx: number,
   cy: number
-): { fOut: number; aspectWarning: string | null; aspectError: number } {
-  const aspectDiff = Math.abs(fx - fy) / fx;
+): { fOut: number; aspectWarning: string | null; aspectError: number } | { incompatibleReason: string } {
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || fx === 0 || fy === 0 || Math.sign(fx) !== Math.sign(fy)) {
+    return {
+      incompatibleReason: `Invalid focal lengths for single-focal conversion: fx=${fx}, fy=${fy}`,
+    };
+  }
+  const aspectDiff = Math.abs(fx - fy) / Math.max(Math.abs(fx), Math.abs(fy));
   const fOut = aspectDiff > ASPECT_RATIO_THRESHOLD ? (fx + fy) / 2 : fx;
 
   if (aspectDiff <= ASPECT_RATIO_THRESHOLD) {
@@ -333,7 +346,7 @@ function getSingleFocalReduction(
   return {
     fOut,
     aspectWarning: `Using mean f=${fOut.toFixed(2)} (fx=${fx.toFixed(2)}, fy=${fy.toFixed(2)})`,
-    aspectError: (Math.abs(fx - fOut) / fOut) * Math.max(cx, cy),
+    aspectError: (Math.abs(fx - fOut) / Math.abs(fOut)) * Math.max(Math.abs(cx), Math.abs(cy)),
   };
 }
 

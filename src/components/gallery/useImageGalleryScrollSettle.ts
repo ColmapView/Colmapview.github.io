@@ -1,6 +1,5 @@
 import { useEffect, useReducer, useRef } from 'react';
 import { pauseThumbnailCache, resumeThumbnailCache } from '../../hooks/useThumbnail';
-import { TIMING } from '../../theme';
 import {
   createInitialGalleryScrollSettleState,
   getNextGalleryScrollSettleState,
@@ -24,9 +23,11 @@ function galleryScrollSettleReducer(
   return getNextGalleryScrollSettleState(state, action.currentIsScrolling);
 }
 
+export const GALLERY_SCROLL_SETTLE_DELAY_MS = 75;
+
 export function useImageGalleryScrollSettle(
   currentIsScrolling: boolean,
-  settleDelay: number = TIMING.transitionBase
+  settleDelay: number = GALLERY_SCROLL_SETTLE_DELAY_MS
 ): boolean {
   const scrollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scrollState, dispatchScrollState] = useReducer(

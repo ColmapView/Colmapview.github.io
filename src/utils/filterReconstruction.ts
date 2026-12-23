@@ -1,5 +1,6 @@
 import type { Reconstruction, Image, Camera, ImageStats, ConnectedImagesIndex, ImageToPoint3DIdsMap, Point3D, Point3DId } from '../types/colmap';
 import type { Frame, FrameId } from '../types/rig';
+import { SensorType } from '../types/rig';
 
 /**
  * Pure function: Filter a reconstruction to remove specified images.
@@ -23,10 +24,41 @@ export function filterReconstructionByImageIds(
     }
   }
 
-  // Filter cameras - only keep cameras that are still used by remaining images
+  // Filter rig frames: each frame.dataIds maps sensors to data IDs. Only
+  // CAMERA sensor entries reference image IDs; non-CAMERA sensors (e.g. IMU)
+  // are preserved. Frames that lose all mappings are removed entirely. Rigs
+  // (sensor definitions) stay untouched.
+  let newRigData = reconstruction.rigData;
+  if (reconstruction.rigData) {
+    const newFrames = new Map<FrameId, Frame>();
+    for (const [frameId, frame] of reconstruction.rigData.frames) {
+      const keptDataIds = frame.dataIds.filter(
+        d => d.sensorId.type !== SensorType.CAMERA || !imageIdsToRemove.has(d.dataId)
+      );
+      if (keptDataIds.length > 0) {
+        newFrames.set(frameId, { ...frame, dataIds: keptDataIds });
+      }
+    }
+    newRigData = { rigs: reconstruction.rigData.rigs, frames: newFrames };
+  }
+
+  // Filter cameras - keep cameras that are still used by remaining images or
+  // referenced by surviving rigs.
   const usedCameraIds = new Set<number>();
   for (const image of newImages.values()) {
     usedCameraIds.add(image.cameraId);
+  }
+  if (newRigData) {
+    for (const rig of newRigData.rigs.values()) {
+      if (rig.refSensorId?.type === SensorType.CAMERA) {
+        usedCameraIds.add(rig.refSensorId.id);
+      }
+      for (const sensor of rig.sensors) {
+        if (sensor.sensorId.type === SensorType.CAMERA) {
+          usedCameraIds.add(sensor.sensorId.id);
+        }
+      }
+    }
   }
   const newCameras = new Map<number, Camera>();
   for (const [id, camera] of reconstruction.cameras) {
@@ -81,36 +113,6 @@ export function filterReconstructionByImageIds(
         track: newTrack,
       });
     }
-
-    // Also update imageToPoint3DIds to remove orphaned point references
-    for (const [imageId, pointIds] of newImageToPoint3DIds) {
-      const filteredPointIds = new Set<Point3DId>();
-      for (const pointId of pointIds) {
-        if (newPoints3D.has(pointId)) {
-          filteredPointIds.add(pointId);
-        }
-      }
-      if (filteredPointIds.size > 0) {
-        newImageToPoint3DIds.set(imageId, filteredPointIds);
-      } else {
-        newImageToPoint3DIds.delete(imageId);
-      }
-    }
-  }
-
-  // Filter rig frames: each frame.dataIds maps sensors to image IDs. Drop
-  // mappings whose dataId was deleted. Frames that lose all mappings are
-  // removed entirely. Rigs (sensor definitions) stay untouched.
-  let newRigData = reconstruction.rigData;
-  if (reconstruction.rigData) {
-    const newFrames = new Map<FrameId, Frame>();
-    for (const [frameId, frame] of reconstruction.rigData.frames) {
-      const keptDataIds = frame.dataIds.filter(d => !imageIdsToRemove.has(d.dataId));
-      if (keptDataIds.length > 0) {
-        newFrames.set(frameId, { ...frame, dataIds: keptDataIds });
-      }
-    }
-    newRigData = { rigs: reconstruction.rigData.rigs, frames: newFrames };
   }
 
   // Create the new reconstruction object

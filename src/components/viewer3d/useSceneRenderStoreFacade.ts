@@ -17,6 +17,7 @@ import { getSceneFrameloop, hasSceneStateChange, needsContinuousSelectionFrames 
 
 export function useSceneRenderStoreFacade(): { frameloop: 'always' | 'demand' } {
   const hasSplat = useReconstructionStore((s) => Boolean(s.loadedFiles?.splatFile));
+  const splatBackend = useSplatBackendStore((s) => s.resolution.backend);
   // Page commits wake the canvas, and Spark's onDirty wakes it again after sorting.
   const pagedSpark = useSplatBackendStore((s) =>
     s.availability.activeSplatPaged === true && s.resolution.backend === 'spark'
@@ -27,18 +28,15 @@ export function useSceneRenderStoreFacade(): { frameloop: 'always' | 'demand' } 
   const recording = useExportStore((s) => s.isRecordingGif);
   const autoRotate = useCameraStore((s) => s.cameraMode === 'orbit' && s.autoRotateMode !== 'off');
   const selected = useCameraStore((s) => s.selectedImageId !== null);
-  // Keep the first animated selection on an already-running loop. Static image
-  // selection and reconstructions without selectable images remain demand-eligible.
-  const hasSelectableImages = useReconstructionStore((s) => (s.reconstruction?.images.size ?? 0) > 0);
   const selectionColorMode = useCameraStore((s) => s.selectionColorMode);
   const animatedMatches = useUIStore((s) => s.showMatches && s.matchesDisplayMode === 'blink');
   const animatedRigs = useRigStore((s) => s.showRig && s.rigDisplayMode === 'blink');
   const floorPulse = useFloorPlaneStore((s) => s.detectedPlane !== null);
 
   const frameloop = getSceneFrameloop({
-    splat: hasSplat && (!pagedSpark || animatedSplatPoints),
+    splat: hasSplat && splatBackend !== 'webgpu' && (!pagedSpark || animatedSplatPoints),
     recording, autoRotate,
-    animatedSelection: needsContinuousSelectionFrames(hasSelectableImages, selectionColorMode),
+    animatedSelection: needsContinuousSelectionFrames(selected, selectionColorMode),
     animatedMatches: selected && animatedMatches,
     animatedRigs, floorPulse,
   });
@@ -62,6 +60,7 @@ export function subscribeSceneRenderStores(wake: () => void): () => void {
     useRigStore.subscribe(wake),
     useImageMetricsStore.subscribe(wake),
     useExportStore.subscribe(wake),
+    useSplatBackendStore.subscribe(wake),
   ];
   return () => subscriptions.forEach((unsubscribe) => unsubscribe());
 }

@@ -114,7 +114,12 @@ export async function resolveGoogleDriveArchive(reference: GoogleDriveFileRefere
   };
   let useAccount = false;
   /** The answer, with the account token the request sent (null for an anonymous request). */
-  const request = async (url: string, timeout?: number, init?: RequestInit): Promise<[Response, string | null]> => {
+  const request = async (
+    url: string,
+    timeout?: number,
+    init?: RequestInit,
+    abortSignal?: AbortSignal,
+  ): Promise<[Response, string | null]> => {
     assertHosting();
     const headers = new Headers();
     const range = new Headers(init?.headers).get('range');
@@ -132,7 +137,9 @@ export async function resolveGoogleDriveArchive(reference: GoogleDriveFileRefere
       if (!sentToken) throw driveError(reference, 'Sign in with Google Drive, then choose this archive in the Drive picker.', true);
       headers.set('Authorization', `Bearer ${sentToken}`);
     }
-    const signal = init?.signal ? (deps.signal ? anySignal([deps.signal, init.signal]) : init.signal) : deps.signal;
+    const signal = init?.signal
+      ? (abortSignal ? anySignal([abortSignal, init.signal]) : init.signal)
+      : abortSignal;
     return [await fetchImpl(url, timeout, { headers, credentials: 'omit', signal }), sentToken];
   };
   // The API key is required for both public reads and files authorized for this app.
@@ -179,20 +186,20 @@ export async function resolveGoogleDriveArchive(reference: GoogleDriveFileRefere
     }
     return { ...data, name: data.name, size: data.size };
   };
-  let [response, metadataToken] = await request(makeUrl(false));
+  let [response, metadataToken] = await request(makeUrl(false), undefined, undefined, deps.signal);
   // Public files stay anonymous. drive.file permits the private fallback only for app-created/selected files.
   if (!useAccount && [403, 404].includes(response.status) && getAccessToken()) {
     await response.body?.cancel().catch(() => {});
     deps.signal?.throwIfAborted();
     useAccount = true;
-    [response, metadataToken] = await request(makeUrl(false));
+    [response, metadataToken] = await request(makeUrl(false), undefined, undefined, deps.signal);
   }
   let data = await readMetadata(response, metadataToken);
   // canDownload describes the requester: a connected owner may download a file its anonymous readers cannot.
   if (!useAccount && !data.trashed && data.capabilities?.canDownload === false && getAccessToken()) {
     deps.signal?.throwIfAborted();
     useAccount = true;
-    [response, metadataToken] = await request(makeUrl(false));
+    [response, metadataToken] = await request(makeUrl(false), undefined, undefined, deps.signal);
     data = await readMetadata(response, metadataToken);
   }
   if (data.trashed || data.capabilities?.canDownload === false) {
@@ -210,6 +217,8 @@ export async function resolveGoogleDriveArchive(reference: GoogleDriveFileRefere
     fetchImpl: async (url, timeout, init) => {
       // The downloader receives only this fixed media endpoint; credentials cannot be sent to arbitrary URLs.
       if (url !== makeUrl(true)) throw driveError(reference, 'Unexpected Google Drive download URL.');
+      // Do NOT bind the initial metadata/load signal here: range-backed archives
+      // keep reading entries via this fetchImpl after finishUrlLoad() aborts load.signal.
       const [media, mediaToken] = await request(url, timeout, init);
       await checkResponse(media, mediaToken);
       if (new Headers(init?.headers).has('range') && (media.status === 200 || media.status === 206)) return media;

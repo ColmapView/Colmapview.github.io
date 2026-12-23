@@ -246,7 +246,8 @@ export function handleTrackballTouchMove({
 
       if (shouldApplyPinchScale(scale, TOUCH.pinchThreshold)) {
         if (camera instanceof THREE.OrthographicCamera) {
-          orthoZoomRef.current = getPinchZoomValue(initialPinchZoomRef.current, scale, 0.1, 10);
+          // scale = initialDistance / currentDistance; spread fingers (scale < 1) zooms IN (higher zoom).
+          orthoZoomRef.current = getPinchZoomValue(initialPinchZoomRef.current, scale > 0 ? 1 / scale : 1, 0.1, 10);
           setOrthographicZoom(camera, orthoZoomRef.current);
         } else if (cameraMode === 'fly') {
           const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraQuatRef.current);

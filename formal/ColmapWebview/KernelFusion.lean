@@ -1,0 +1,566 @@
+import ColmapWebview.Algebra
+
+/-!
+# Kernel Fusion, Bit-Packing & WGSL ABI Formalization
+
+Pure Lean 4.37.1 (zero external dependencies) formalizations of:
+1. Signed base-1024 carry triple bijection (`projection.wgsl` `unpackTriple` & `raster.ts`).
+2. Signed-wrap 32-bit carry detection & exact integer sum preservation (`raster.ts` `publish`).
+3. Lexicographic `(tileId <<< 16) ||| depth16` sort key & positive IEEE-754 f32 bit monotonicity.
+4. Epipolar affine factoring equivalence (`stereo.wgsl`).
+5. Exact WGSL ↔ Host struct ABI offsets, alignments, and byte sizes.
+-/
+
+namespace ColmapWebview.KernelFusion
+
+open ColmapWebview.Algebra
+
+/-! ## 1. Signed Base-1024 Carry Triple Bijection -/
+
+def packCarryTriple (c0 c1 c2 : Int) : Int :=
+  (c0 + 512) + 1024 * (c1 + 512) + 1048576 * (c2 + 512)
+
+def unpackCarryTriple (biased : Nat) : Int × Int × Int :=
+  let c0 : Int := (biased &&& 1023 : Nat) - 512
+  let c1 : Int := ((biased >>> 10) &&& 1023 : Nat) - 512
+  let c2 : Int := ((biased >>> 20) &&& 1023 : Nat) - 512
+  (c0, c1, c2)
+
+/-- Every signed carry triple in `[-512, 511]³` encodes into 30 unsigned bits (`< 2^30`). -/
+theorem packCarryTriple_in_u30 (c0 c1 c2 : Int)
+    (h0l : -512 ≤ c0) (h0u : c0 ≤ 511)
+    (h1l : -512 ≤ c1) (h1u : c1 ≤ 511)
+    (h2l : -512 ≤ c2) (h2u : c2 ≤ 511) :
+    0 ≤ packCarryTriple c0 c1 c2 ∧ packCarryTriple c0 c1 c2 < 2 ^ 30 := by
+  simp only [packCarryTriple]
+  omega
+
+/-- Exact WGSL `unpackTriple` roundtrip bijection on `[-512, 511]³`. -/
+theorem carryTriple_roundtrip (c0 c1 c2 : Int)
+    (h0l : -512 ≤ c0) (h0u : c0 ≤ 511)
+    (h1l : -512 ≤ c1) (h1u : c1 ≤ 511)
+    (h2l : -512 ≤ c2) (h2u : c2 ≤ 511) :
+    unpackCarryTriple (packCarryTriple c0 c1 c2).toNat = (c0, c1, c2) := by
+  let d0 : Nat := (c0 + 512).toNat
+  let d1 : Nat := (c1 + 512).toNat
+  let d2 : Nat := (c2 + 512).toNat
+  have hd0 : d0 < 1024 := by dsimp [d0]; omega
+  have hd1 : d1 < 1024 := by dsimp [d1]; omega
+  have hd2 : d2 < 1024 := by dsimp [d2]; omega
+  have hpack : (packCarryTriple c0 c1 c2).toNat = d0 + 1024 * d1 + 1048576 * d2 := by
+    simp only [packCarryTriple, d0, d1, d2]; omega
+  rw [hpack]
+  have hand : ∀ n : Nat, n &&& 1023 = n % 1024 := fun n => by
+    show n &&& (2 ^ 10 - 1) = n % 2 ^ 10
+    exact Nat.and_two_pow_sub_one_eq_mod n 10
+  have hshr10 : ∀ n : Nat, n >>> 10 = n / 1024 := fun n => by
+    rw [Nat.shiftRight_eq_div_pow]
+  have hshr20 : ∀ n : Nat, n >>> 20 = n / 1048576 := fun n => by
+    rw [Nat.shiftRight_eq_div_pow]
+  simp only [unpackCarryTriple, hand, hshr10, hshr20]
+  have hm0 : (d0 + 1024 * d1 + 1048576 * d2) % 1024 = d0 := by omega
+  have hm1 : (d0 + 1024 * d1 + 1048576 * d2) / 1024 % 1024 = d1 := by omega
+  have hm2 : (d0 + 1024 * d1 + 1048576 * d2) / 1048576 % 1024 = d2 := by omega
+  rw [hm0, hm1, hm2]
+  have hc0 : (d0 : Int) - 512 = c0 := by dsimp [d0]; omega
+  have hc1 : (d1 : Int) - 512 = c1 := by dsimp [d1]; omega
+  have hc2 : (d2 : Int) - 512 = c2 := by dsimp [d2]; omega
+  simp [hc0, hc1, hc2]
+
+/-- Injectivity of `packCarryTriple` on `[-512, 511]³`. -/
+theorem packCarryTriple_injective
+    (a0 a1 a2 b0 b1 b2 : Int)
+    (ha0l : -512 ≤ a0) (ha0u : a0 ≤ 511) (ha1l : -512 ≤ a1) (ha1u : a1 ≤ 511)
+    (hb0l : -512 ≤ b0) (hb0u : b0 ≤ 511) (hb1l : -512 ≤ b1) (hb1u : b1 ≤ 511)
+    (heq : packCarryTriple a0 a1 a2 = packCarryTriple b0 b1 b2) :
+    a0 = b0 ∧ a1 = b1 ∧ a2 = b2 := by
+  simp only [packCarryTriple] at heq
+  omega
+
+/-- Surjectivity of `packCarryTriple` onto `[0, 2^30 - 1]` (completing the bijection). -/
+theorem carryTriple_surjective (biased : Nat) (h : biased < 2 ^ 30) :
+    let (c0, c1, c2) := unpackCarryTriple biased
+    (-512 ≤ c0 ∧ c0 ≤ 511) ∧
+    (-512 ≤ c1 ∧ c1 ≤ 511) ∧
+    (-512 ≤ c2 ∧ c2 ≤ 511) ∧
+    packCarryTriple c0 c1 c2 = biased := by
+  have hand : ∀ n : Nat, n &&& 1023 = n % 1024 := fun n => by
+    show n &&& (2 ^ 10 - 1) = n % 2 ^ 10
+    exact Nat.and_two_pow_sub_one_eq_mod n 10
+  have hshr10 : ∀ n : Nat, n >>> 10 = n / 1024 := fun n => by
+    rw [Nat.shiftRight_eq_div_pow]
+  have hshr20 : ∀ n : Nat, n >>> 20 = n / 1048576 := fun n => by
+    rw [Nat.shiftRight_eq_div_pow]
+  simp only [unpackCarryTriple, packCarryTriple, hand, hshr10, hshr20]
+  omega
+
+/-! ## 2. Signed-Wrap 32-Bit Carry Detection (`raster.ts` `publish`) -/
+
+def I32_BASE : Int := 2 ^ 32
+def I32_HALF : Int := 2 ^ 31
+
+/-- Two's-complement 32-bit signed wrapping addition of two `i32` values. -/
+def wrapI32 (s : Int) : Int :=
+  if s ≥ I32_HALF then s - I32_BASE
+  else if s < -I32_HALF then s + I32_BASE
+  else s
+
+def addI32 (old delta : Int) : Int := wrapI32 (old + delta)
+
+/-- Branch carry rule from signed overflow / underflow. -/
+def wrapCarry (old delta : Int) : Int :=
+  let next := addI32 old delta
+  if old ≥ 0 ∧ delta > 0 ∧ next < 0 then 1
+  else if old < 0 ∧ delta < 0 ∧ next ≥ 0 then -1
+  else 0
+
+/-- Exact integer sum preservation: `old + delta = next + carry * 2³²`. -/
+theorem wrapCarry_preserves_sum (old delta : Int)
+    (holdL : -I32_HALF ≤ old) (holdU : old < I32_HALF)
+    (hdelL : -I32_HALF ≤ delta) (hdelU : delta < I32_HALF) :
+    old + delta = addI32 old delta + wrapCarry old delta * I32_BASE := by
+  simp only [addI32, wrapCarry, wrapI32, I32_BASE, I32_HALF] at *
+  by_cases h1 : old + delta ≥ 2 ^ 31
+  · simp only [h1, ↓reduceIte]
+    have hpos : old ≥ 0 ∧ delta > 0 ∧ old + delta - 2 ^ 32 < 0 := by omega
+    simp only [hpos, and_self, ↓reduceIte]; omega
+  · by_cases h2 : old + delta < -2 ^ 31
+    · simp only [h1, h2, ↓reduceIte]
+      have hneg : ¬ (old ≥ 0 ∧ delta > 0 ∧ old + delta + 2 ^ 32 < 0) := by omega
+      have hneg2 : old < 0 ∧ delta < 0 ∧ old + delta + 2 ^ 32 ≥ 0 := by omega
+      simp only [hneg, hneg2, and_self, ↓reduceIte]; omega
+    · simp only [h1, h2, ↓reduceIte]
+      have hno1 : ¬ (old ≥ 0 ∧ delta > 0 ∧ old + delta < 0) := by omega
+      have hno2 : ¬ (old < 0 ∧ delta < 0 ∧ old + delta ≥ 0) := by omega
+      simp only [hno1, hno2, ↓reduceIte]; omega
+
+/-- Equivalence between `raster.ts`'s sign-flip test `((sum ^ old) & (sum ^ delta)) < 0`
+    and the explicit branch carry condition on `i32` values. -/
+theorem sign_flip_equiv_branch (old delta : Int)
+    (holdL : -I32_HALF ≤ old) (holdU : old < I32_HALF)
+    (hdelL : -I32_HALF ≤ delta) (hdelU : delta < I32_HALF) :
+    let next := addI32 old delta
+    ((next < 0) ≠ (old < 0) ∧ (next < 0) ≠ (delta < 0))
+    ↔ (old ≥ 0 ∧ delta > 0 ∧ next < 0) ∨ (old < 0 ∧ delta < 0 ∧ next ≥ 0) := by
+  simp only [addI32, wrapI32, I32_BASE, I32_HALF] at *
+  by_cases h1 : old + delta ≥ 2 ^ 31
+  · simp only [h1, ↓reduceIte]
+    have hge : old ≥ 0 := by omega
+    have hgt : delta > 0 := by omega
+    have hno1 : ¬ (old < 0) := by omega
+    have hno2 : ¬ (delta < 0) := by omega
+    simp [hge, hgt, hno1, hno2]; omega
+  · by_cases h2 : old + delta < -2 ^ 31
+    · simp only [h1, h2, ↓reduceIte]
+      have ho : old < 0 := by omega
+      have hd : delta < 0 := by omega
+      simp [ho, hd]; omega
+    · simp only [h1, h2, ↓reduceIte]
+      by_cases hn : old + delta < 0 <;> by_cases ho : old < 0 <;> by_cases hd : delta < 0 <;>
+        simp [hn, ho, hd] <;> omega
+
+/-- Bit-level `BitVec 32` verification of `((sum ^^^ old) &&& (sum ^^^ delta)).msb`:
+    matches exact `raster.ts` WGSL expression `((sum ^ old) & (sum ^ fixed)) < 0`. -/
+theorem bitvec_sign_flip_iff_msb (old delta : BitVec 32) :
+    let sum := old + delta
+    ((sum ^^^ old) &&& (sum ^^^ delta)).msb = true
+    ↔ (sum.msb ≠ old.msb ∧ sum.msb ≠ delta.msb) := by
+  intro sum
+  simp only [BitVec.msb_and, BitVec.msb_xor, Bool.and_eq_true]
+  generalize sum.msb = s
+  generalize old.msb = o
+  generalize delta.msb = d
+  cases s <;> cases o <;> cases d <;> decide
+
+/-! ## 3. Lexicographic `(tileId <<< 16) ||| depth16` Key & IEEE-754 Positive f32 Order -/
+
+def packTileDepthKey (tileId depth16 : Nat) : Nat :=
+  (tileId <<< 16) ||| depth16
+
+private theorem nat_shift_or_eq_mul_add (t d k : Nat) (hd : d < 2 ^ k) :
+    (t <<< k) ||| d = t * 2 ^ k + d := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_or, Nat.testBit_shiftLeft]
+  by_cases hi : i < k
+  · have hge : ¬ (k ≤ i) := by omega
+    simp only [hge, decide_false, Bool.false_and, Bool.false_or]
+    have hmul : (t * 2 ^ k + d).testBit i = d.testBit i := by
+      have hdiv : (t * 2 ^ k + d) / 2 ^ i % 2 = d / 2 ^ i % 2 := by
+        have hpow : 2 ^ k = 2 ^ i * 2 ^ (k - i) := by
+          rw [← Nat.pow_add]; congr 1; omega
+        rw [hpow]
+        have hrew : t * (2 ^ i * 2 ^ (k - i)) + d = d + (t * 2 ^ (k - i)) * 2 ^ i := by
+          rw [Nat.mul_assoc, Nat.mul_comm (2 ^ i), ← Nat.mul_assoc, Nat.add_comm]
+        rw [hrew, Nat.add_mul_div_right _ _ (Nat.pow_pos (by omega))]
+        have heven : 2 ∣ 2 ^ (k - i) := by
+          have : k - i = (k - i - 1) + 1 := by omega
+          rw [this, Nat.pow_succ]; exact Nat.dvd_mul_left 2 _
+        obtain ⟨q, hq⟩ := heven
+        rw [hq]
+        have : d / 2 ^ i + t * (2 * q) = d / 2 ^ i + 2 * (t * q) := by
+          rw [Nat.mul_left_comm]
+        rw [this, Nat.add_mul_mod_self_left]
+      simp only [Nat.testBit_eq_decide_div_mod_eq, hdiv]
+    exact hmul.symm
+  · have hge : k ≤ i := by omega
+    have hdb : d.testBit i = false := by
+      apply Nat.testBit_lt_two_pow
+      exact Nat.lt_of_lt_of_le hd (Nat.pow_le_pow_right (by omega) hge)
+    simp only [hge, decide_true, Bool.true_and, hdb, Bool.or_false]
+    have hdiv : (t * 2 ^ k + d) / 2 ^ i = t / 2 ^ (i - k) := by
+      have hpow : 2 ^ i = 2 ^ k * 2 ^ (i - k) := by
+        rw [← Nat.pow_add]; congr 1; omega
+      rw [hpow, ← Nat.div_div_eq_div_mul]
+      have h1 : (t * 2 ^ k + d) / 2 ^ k = t := by
+        rw [Nat.mul_comm t (2 ^ k), Nat.mul_add_div (Nat.pow_pos (by omega)),
+            Nat.div_eq_of_lt hd, Nat.add_zero]
+      rw [h1]
+    simp only [Nat.testBit_eq_decide_div_mod_eq, hdiv]
+
+/-- Exact lexicographic ordering of `(tileId <<< 16) ||| depth16` keys. -/
+theorem packTileDepthKey_lt_iff (t1 t2 d1 d2 : Nat)
+    (hd1 : d1 < 2 ^ 16) (hd2 : d2 < 2 ^ 16) :
+    packTileDepthKey t1 d1 < packTileDepthKey t2 d2
+    ↔ t1 < t2 ∨ (t1 = t2 ∧ d1 < d2) := by
+  simp only [packTileDepthKey,
+    nat_shift_or_eq_mul_add t1 d1 16 hd1,
+    nat_shift_or_eq_mul_add t2 d2 16 hd2]
+  omega
+
+/-- Simplified non-negative IEEE-754 single-precision representation `(exp, mant)`
+    with `exp < 255` (finite values) and `mant < 2²³`. -/
+structure PosF32 where
+  exp : Nat
+  mant : Nat
+  exp_lt : exp < 255
+  mant_lt : mant < 2 ^ 23
+
+/-- Exact unnormalized magnitude proportional to the IEEE-754 positive float value:
+    subnormals (`exp = 0`) represent `mant * 2^1`, normals (`exp ≥ 1`) represent
+    `(2^23 + mant) * 2^exp`. Multiplying both by `2^(-150)` yields the exact real value. -/
+def PosF32.mag (f : PosF32) : Nat :=
+  if f.exp = 0 then f.mant * 2
+  else (2 ^ 23 + f.mant) * 2 ^ f.exp
+
+def PosF32.bits (f : PosF32) : Nat :=
+  f.exp * 2 ^ 23 + f.mant
+
+private theorem pow2_le_of_le {a b : Nat} (h : a ≤ b) : 2 ^ a ≤ 2 ^ b :=
+  Nat.pow_le_pow_right (by omega) h
+
+/-- Positive finite IEEE-754 f32 unsigned bit pattern order strictly matches magnitude order. -/
+theorem posF32_bits_lt_iff_mag_lt (a b : PosF32) :
+    a.bits < b.bits ↔ a.mag < b.mag := by
+  have hma := a.mant_lt
+  have hmb := b.mant_lt
+  have hpow : ∀ e : Nat, 2 ^ (e + 1) = 2 * 2 ^ e := fun e => by
+    rw [Nat.pow_succ]; omega
+  constructor
+  · intro hlt
+    simp only [PosF32.bits] at hlt
+    by_cases heq : a.exp = b.exp
+    · simp only [PosF32.mag, heq]
+      by_cases hz : b.exp = 0
+      · simp only [hz, ↓reduceIte]; omega
+      · simp only [hz, ↓reduceIte]
+        have hm : a.mant < b.mant := by omega
+        have hp : 0 < 2 ^ b.exp := Nat.pow_pos (by omega)
+        exact Nat.mul_lt_mul_of_pos_right (by omega) hp
+    · have hexp : a.exp < b.exp := by omega
+      simp only [PosF32.mag]
+      by_cases haz : a.exp = 0
+      · have hbz : b.exp ≠ 0 := by omega
+        simp only [haz, hbz, ↓reduceIte]
+        have hp : 2 ^ 1 ≤ 2 ^ b.exp := pow2_le_of_le (by omega)
+        have hstep1 : a.mant * 2 < 2 ^ 23 * 2 ^ 1 := by omega
+        have hstep2 : 2 ^ 23 * 2 ^ 1 ≤ (2 ^ 23 + b.mant) * 2 ^ b.exp :=
+          Nat.mul_le_mul (by omega) hp
+        omega
+      · have hbz : b.exp ≠ 0 := by omega
+        simp only [haz, hbz, ↓reduceIte]
+        have hsucc : 2 ^ (a.exp + 1) ≤ 2 ^ b.exp := pow2_le_of_le (by omega)
+        have hstep1 : (2 ^ 23 + a.mant) * 2 ^ a.exp < (2 ^ 23 + 2 ^ 23) * 2 ^ a.exp :=
+          Nat.mul_lt_mul_of_pos_right (by omega) (Nat.pow_pos (by omega))
+        have hstep2 : (2 ^ 23 + 2 ^ 23) * 2 ^ a.exp = 2 ^ 23 * 2 ^ (a.exp + 1) := by
+          rw [hpow a.exp]; omega
+        have hstep3 : 2 ^ 23 * 2 ^ (a.exp + 1) ≤ (2 ^ 23 + b.mant) * 2 ^ b.exp :=
+          Nat.mul_le_mul (by omega) hsucc
+        omega
+  · intro hmag
+    simp only [PosF32.bits]
+    by_cases heq : a.exp = b.exp
+    · simp only [PosF32.mag, heq] at hmag
+      by_cases hz : b.exp = 0
+      · simp only [hz, ↓reduceIte] at hmag; omega
+      · simp only [hz, ↓reduceIte] at hmag
+        have hm : a.mant < b.mant := by
+          have := Nat.lt_of_mul_lt_mul_right hmag
+          omega
+        omega
+    · by_cases hexp : a.exp < b.exp
+      · omega
+      · exfalso
+        have hgt : b.exp < a.exp := by omega
+        simp only [PosF32.mag] at hmag
+        by_cases hbz : b.exp = 0
+        · have haz : a.exp ≠ 0 := by omega
+          simp only [haz, hbz, ↓reduceIte] at hmag
+          have hp : 2 ^ 1 ≤ 2 ^ a.exp := pow2_le_of_le (by omega)
+          have h1 : b.mant * 2 < 2 ^ 23 * 2 ^ 1 := by omega
+          have h2 : 2 ^ 23 * 2 ^ 1 ≤ (2 ^ 23 + a.mant) * 2 ^ a.exp :=
+            Nat.mul_le_mul (by omega) hp
+          omega
+        · have haz : a.exp ≠ 0 := by omega
+          simp only [haz, hbz, ↓reduceIte] at hmag
+          have hsucc : 2 ^ (b.exp + 1) ≤ 2 ^ a.exp := pow2_le_of_le (by omega)
+          have h1 : (2 ^ 23 + b.mant) * 2 ^ b.exp < (2 ^ 23 + 2 ^ 23) * 2 ^ b.exp :=
+            Nat.mul_lt_mul_of_pos_right (by omega) (Nat.pow_pos (by omega))
+          have h2 : (2 ^ 23 + 2 ^ 23) * 2 ^ b.exp = 2 ^ 23 * 2 ^ (b.exp + 1) := by
+            rw [hpow b.exp]; omega
+          have h3 : 2 ^ 23 * 2 ^ (b.exp + 1) ≤ (2 ^ 23 + a.mant) * 2 ^ a.exp :=
+            Nat.mul_le_mul (by omega) hsucc
+          omega
+
+/-! ## 4. Epipolar Affine Factoring Equivalence (`stereo.wgsl`) -/
+
+/-- Rational affine factoring identity:
+    `((a0 + step * a1) / (r0 + step * r1))` equals the unhoisted per-step quotient. -/
+theorem epipolar_affine_ratio_equiv
+    (a0 a1 r0 r1 step : Rat) :
+    (a0 + step * a1) / (r0 + step * r1)
+    = a0 / (r0 + step * r1) + step * (a1 / (r0 + step * r1)) := by
+  simp only [Rat.div_def]
+  grind
+
+/-- Exact `stereo.wgsl` epipolar window warp factoring equivalence:
+    Hoisting `ratio0`, `ratioStep`, `au`, `bu` out of the disparity loop
+    produces the exact same warp vector as evaluating
+    `q = start + d * dir`, `ratio = (1 - tz * d / span) / rz`,
+    `uv = (q - c) / f`, `dx = (du - duz * uv) * ratio * f` per step. -/
+theorem epipolar_warp_hoisting_equiv
+    (startX cX fx dirX duX duZ tz rz span d : Rat)
+    (hfx : fx ≠ 0) (hrz : rz ≠ 0) (hspan : span ≠ 0) :
+    let q := startX + d * dirX
+    let ratio := (1 - tz * d / span) / rz
+    let uv := (q - cX) / fx
+    let unhoisted := (duX - duZ * uv) * ratio * fx
+    let ratio0 := 1 / rz
+    let ratioStep := -tz / (span * rz)
+    let au := fx * duX - duZ * (startX - cX)
+    let bu := -duZ * dirX
+    let hoisted := (au + d * bu) * (ratio0 + d * ratioStep)
+    hoisted = unhoisted := by
+  intro q ratio uv unhoisted ratio0 ratioStep au bu hoisted
+  have hrat : ratio0 + d * ratioStep = ratio := by
+    simp only [ratio0, ratioStep, ratio, Rat.div_def]
+    rw [rat_mul_inv_rev span rz hspan hrz]
+    grind
+  have hlin : au + d * bu = (duX - duZ * uv) * fx := by
+    simp only [au, bu, uv, q, Rat.div_def]
+    calc fx * duX - duZ * (startX - cX) + d * (-duZ * dirX)
+        = duX * fx - duZ * (startX + d * dirX - cX) := by grind
+      _ = duX * fx - duZ * (startX + d * dirX - cX) * 1 := by grind
+      _ = duX * fx - duZ * (startX + d * dirX - cX) * (fx⁻¹ * fx) := by
+            rw [Rat.inv_mul_cancel fx hfx]
+      _ = (duX - duZ * ((startX + d * dirX - cX) * fx⁻¹)) * fx := by grind
+  simp only [hoisted, unhoisted]
+  rw [hrat, hlin]
+  grind
+
+/-! ## 5. WGSL ↔ Host Struct ABI Layout Calculator & Exact Proofs -/
+
+def alignUp (offset align : Nat) : Nat :=
+  if align = 0 then offset
+  else ((offset + align - 1) / align) * align
+
+structure FieldSpec where
+  name : String
+  size : Nat
+  align : Nat
+  deriving Repr, DecidableEq
+
+structure StructLayout where
+  offsets : List (String × Nat)
+  structAlign : Nat
+  structSize : Nat
+  deriving Repr, DecidableEq
+
+def computeLayoutGo (cursor maxAlign : Nat) (acc : List (String × Nat)) :
+    List FieldSpec → StructLayout
+  | [] =>
+    { offsets := acc.reverse
+      structAlign := maxAlign
+      structSize := alignUp cursor maxAlign }
+  | f :: rest =>
+    let off := alignUp cursor f.align
+    computeLayoutGo (off + f.size) (max maxAlign f.align) ((f.name, off) :: acc) rest
+
+def computeLayout (fields : List FieldSpec) : StructLayout :=
+  computeLayoutGo 0 1 [] fields
+
+-- WGSL scalar & vector primitive specs
+def f32F (name : String) : FieldSpec := ⟨name, 4, 4⟩
+def u32F (name : String) : FieldSpec := ⟨name, 4, 4⟩
+def i32F (name : String) : FieldSpec := ⟨name, 4, 4⟩
+def vec2fF (name : String) : FieldSpec := ⟨name, 8, 8⟩
+def vec2uF (name : String) : FieldSpec := ⟨name, 8, 8⟩
+def vec3fF (name : String) : FieldSpec := ⟨name, 12, 16⟩
+def vec4fF (name : String) : FieldSpec := ⟨name, 16, 16⟩
+def vec4uF (name : String) : FieldSpec := ⟨name, 16, 16⟩
+def vec4iF (name : String) : FieldSpec := ⟨name, 16, 16⟩
+def subF (name : String) (l : StructLayout) : FieldSpec := ⟨name, l.structSize, l.structAlign⟩
+
+-- `Camera` (`src/splat/training/stereo.wgsl`)
+def cameraLayout : StructLayout := computeLayout [
+  vec4fF "right", vec4fF "down", vec4fF "forward", vec4fF "lens",
+  vec2fF "size", i32F "layer"
+]
+
+theorem camera_size_80 : cameraLayout.structSize = 80 := by decide
+theorem camera_align_16 : cameraLayout.structAlign = 16 := by decide
+theorem camera_offsets :
+    cameraLayout.offsets =
+      [("right", 0), ("down", 16), ("forward", 32), ("lens", 48), ("size", 64), ("layer", 72)] := by
+  decide
+
+-- `Rig` (`src/splat/training/stereo.wgsl`)
+def rigLayout : StructLayout := computeLayout [
+  subF "anchor" cameraLayout, subF "partner" cameraLayout, subF "witness" cameraLayout,
+  vec4fF "sphere", vec2uF "grid", u32F "start", f32F "maxDepth"
+]
+
+theorem rig_size_272 : rigLayout.structSize = 272 := by decide
+theorem rig_align_16 : rigLayout.structAlign = 16 := by decide
+theorem rig_offsets :
+    rigLayout.offsets =
+      [("anchor", 0), ("partner", 80), ("witness", 160), ("sphere", 240),
+       ("grid", 256), ("start", 264), ("maxDepth", 268)] := by
+  decide
+
+-- `Gaussian` (`src/splat/training/kernels.ts`, `CORE_FLOATS = 16`)
+-- Live codebase: `Gaussian` is 64B (4×vec4f) and `Projected` is 48B (3×vec4f).
+def gaussianLayout : StructLayout := computeLayout [
+  vec4fF "position", vec4fF "scale", vec4fF "rotation", vec4fF "color"
+]
+
+theorem gaussian_size_64 : gaussianLayout.structSize = 64 := by decide
+theorem gaussian_align_16 : gaussianLayout.structAlign = 16 := by decide
+theorem gaussian_offsets :
+    gaussianLayout.offsets =
+      [("position", 0), ("scale", 16), ("rotation", 32), ("color", 48)] := by
+  decide
+
+-- `Projected` (`src/splat/training/kernels.ts`, `capacity * 48`)
+def projectedLayout : StructLayout := computeLayout [
+  vec4fF "center", vec4fF "conic", vec4fF "color"
+]
+
+theorem projected_size_48 : projectedLayout.structSize = 48 := by decide
+theorem projected_align_16 : projectedLayout.structAlign = 16 := by decide
+theorem projected_offsets :
+    projectedLayout.offsets =
+      [("center", 0), ("conic", 16), ("color", 32)] := by
+  decide
+
+-- `Moments` (`src/splat/training/projection.wgsl`)
+def momentsLayout : StructLayout := computeLayout [
+  vec4uF "position", vec4uF "scale", vec4uF "rotation", vec4uF "color"
+]
+
+theorem moments_size_64 : momentsLayout.structSize = 64 := by decide
+theorem moments_align_16 : momentsLayout.structAlign = 16 := by decide
+theorem moments_offsets :
+    momentsLayout.offsets =
+      [("position", 0), ("scale", 16), ("rotation", 32), ("color", 48)] := by
+  decide
+
+-- `History` current layout (`src/splat/training/projection.wgsl`, 48B, align 16)
+def historyCurrentLayout : StructLayout := computeLayout [
+  f32F "absGradient", u32F "views", f32F "blend", u32F "updates",
+  u32F "total", u32F "high", u32F "low", u32F "pad",
+  vec3fF "eta", f32F "reserved"
+]
+
+theorem historyCurrent_size_48 : historyCurrentLayout.structSize = 48 := by decide
+theorem historyCurrent_align_16 : historyCurrentLayout.structAlign = 16 := by decide
+
+-- `History` packed layout (40B, align 4: `etaX, etaY, etaZ` replacing `pad/eta/reserved`)
+def historyLayout : StructLayout := computeLayout [
+  f32F "absGradient", u32F "views", f32F "blend", u32F "updates",
+  u32F "total", u32F "high", u32F "low",
+  f32F "etaX", f32F "etaY", f32F "etaZ"
+]
+
+theorem history_size_40 : historyLayout.structSize = 40 := by decide
+theorem history_align_4 : historyLayout.structAlign = 4 := by decide
+theorem history_offsets :
+    historyLayout.offsets =
+      [("absGradient", 0), ("views", 4), ("blend", 8), ("updates", 12),
+       ("total", 16), ("high", 20), ("low", 24),
+       ("etaX", 28), ("etaY", 32), ("etaZ", 36)] := by
+  decide
+theorem history_saves_8_bytes : historyLayout.structSize + 8 = historyCurrentLayout.structSize := by
+  decide
+
+-- `AdamRates` & `Coast` (`src/splat/training/projection.wgsl`)
+def adamRatesLayout : StructLayout := computeLayout [
+  f32F "position", f32F "scale", f32F "rotation", f32F "opacity",
+  f32F "color", f32F "rest", f32F "epsilon", vec2fF "bounds"
+]
+
+theorem adamRates_size_40 : adamRatesLayout.structSize = 40 := by decide
+theorem adamRates_align_8 : adamRatesLayout.structAlign = 8 := by decide
+
+def coastLayout : StructLayout := computeLayout [
+  f32F "decayM", f32F "decayV", f32F "floorFactor", f32F "pad",
+  subF "rates" adamRatesLayout
+]
+
+theorem coast_size_56 : coastLayout.structSize = 56 := by decide
+theorem coast_align_8 : coastLayout.structAlign = 8 := by decide
+theorem coast_offsets :
+    coastLayout.offsets =
+      [("decayM", 0), ("decayV", 4), ("floorFactor", 8), ("pad", 12), ("rates", 16)] := by
+  decide
+theorem coast_fits_64B_host_stride : coastLayout.structSize ≤ 64 := by decide
+
+-- `PackedGradient` (`src/splat/training/projection.wgsl`)
+def packedGradientLayout : StructLayout := computeLayout [
+  vec4iF "centerConic", vec4iF "conicRgb", vec4iF "peakStats", vec4iF "carries"
+]
+
+theorem packedGradient_size_64 : packedGradientLayout.structSize = 64 := by decide
+theorem packedGradient_align_16 : packedGradientLayout.structAlign = 16 := by decide
+theorem packedGradient_offsets :
+    packedGradientLayout.offsets =
+      [("centerConic", 0), ("conicRgb", 16), ("peakStats", 32), ("carries", 48)] := by
+  decide
+
+-- `Bands` (`array<vec4f, 6>`, `src/splat/training/kernels.ts`)
+def bandsLayout : StructLayout := computeLayout [
+  vec4fF "b0", vec4fF "b1", vec4fF "b2", vec4fF "b3", vec4fF "b4", vec4fF "b5"
+]
+
+theorem bands_size_96 : bandsLayout.structSize = 96 := by decide
+theorem bands_align_16 : bandsLayout.structAlign = 16 := by decide
+theorem bands_offsets :
+    bandsLayout.offsets =
+      [("b0", 0), ("b1", 16), ("b2", 32), ("b3", 48), ("b4", 64), ("b5", 80)] := by
+  decide
+
+-- `TileSplat` (`src/splat/training/raster.ts`: `qLimit` packed into offset 12 padding)
+def tileSplatLayout : StructLayout := computeLayout [
+  vec2fF "center", f32F "halfLimit", f32F "qLimit",
+  vec3fF "lower", u32F "id", vec4fF "color"
+]
+
+theorem tileSplat_size_48 : tileSplatLayout.structSize = 48 := by decide
+theorem tileSplat_align_16 : tileSplatLayout.structAlign = 16 := by decide
+theorem tileSplat_offsets :
+    tileSplatLayout.offsets =
+      [("center", 0), ("halfLimit", 8), ("qLimit", 12),
+       ("lower", 16), ("id", 28), ("color", 32)] := by
+  decide
+
+end ColmapWebview.KernelFusion

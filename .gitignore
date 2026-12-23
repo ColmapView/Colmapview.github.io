@@ -67,3 +67,6 @@ playwright/.auth/
 # WASM build source (private - only built assets in public/wasm/ are committed)
 colmap-wasm/
 .gstack/
+
+# Lean 4 Lake build cache
+formal/.lake/

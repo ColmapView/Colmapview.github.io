@@ -87,6 +87,18 @@ interface ReadOptions {
   onProgress?: (loaded: number, total: number) => void;
 }
 
+async function readBlobBytes(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer();
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read downloaded Blob.'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 /** Consume a successful provider response without trusting its advertised size. */
 export async function readSceneFile(response: Response, name: string, options: ReadOptions & {
   lastModified?: number;
@@ -96,12 +108,18 @@ export async function readSceneFile(response: Response, name: string, options: R
   const temporaryName = 'temporaryName' in source ? source.temporaryName : undefined;
   try {
     options.signal?.throwIfAborted();
-    // Small transfers already have byte parts. Construct the File directly:
-    // an intermediate Blob can be stringified by a different File implementation.
-    const file = new File('chunks' in source ? source.chunks : [source.blob], name, {
+    const fileOptions: FilePropertyBag = {
       type: response.headers.get('content-type') ?? ('blob' in source ? source.blob.type : ''),
       lastModified: options.lastModified,
-    });
+    };
+    // Small transfers already have byte parts. Construct the File directly:
+    // an intermediate Blob can be stringified by a different File implementation.
+    let file = new File('chunks' in source ? source.chunks : [source.blob], name, fileOptions);
+    if ('blob' in source && file.size !== source.blob.size) {
+      const bytes = await readBlobBytes(source.blob);
+      options.signal?.throwIfAborted();
+      file = new File([bytes], name, fileOptions);
+    }
     if (temporaryName) leases.set(file, { name: temporaryName, installed: false, reload: false, readers: 0, keepUntil: 0 });
     return file;
   } catch (error) {

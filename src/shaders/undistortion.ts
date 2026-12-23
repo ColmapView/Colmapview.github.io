@@ -92,18 +92,18 @@ vec2 uvToDistortedNormalized(vec2 uv) {
 }
 
 // Fisheye angle-space coord (radius == theta) -> pinhole-normalized coord.
-// valid=false for theta >= ~90deg: tan(theta) diverges at 90deg and flips sign
-// beyond it, so such rays cannot be placed on a flat pinhole plane. Mirrors
-// COLMAP NormalFromFisheye's domain guard. See src/utils/cameraUndistortion.ts.
+// valid=false for theta < 0, NaN, or >= ~90deg: tan(theta) diverges at 90deg and
+// flips sign beyond it, so such rays cannot be placed on a flat pinhole plane.
+// Using theta directly (instead of periodic cos(theta)) rejects angles >= 270deg.
 vec2 fisheyeToPinhole(vec2 uu, out bool valid) {
   valid = true;
   float theta = length(uu);
+  if (!(theta >= 0.0) || theta >= 1.5707963 - 0.001) {
+    valid = false; // theta < 0, NaN, or >= ~90deg: unrepresentable on a flat plane
+    return uu;
+  }
   if (theta < 0.00001) {
     return uu; // near optical axis, scale ~ 1
-  }
-  if (cos(theta) <= 0.001) {
-    valid = false; // theta >= ~90deg: unrepresentable on a flat plane
-    return uu;
   }
   return uu * (tan(theta) / theta);
 }
@@ -144,7 +144,29 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
 
       // Solve: distorted = fisheyeUndist * (1 + radial)
       // So: fisheyeUndist = distorted / (1 + radial)
+      if (abs(1.0 + radial) < 1e-12) {
+        valid = false;
+        return distorted;
+      }
       fisheyeUndist = distorted / (1.0 + radial);
+    }
+
+    // Verify residual convergence before projecting to pinhole.
+    float fTheta2 = dot(fisheyeUndist, fisheyeUndist);
+    float fTheta4 = fTheta2 * fTheta2;
+    float fTheta6 = fTheta4 * fTheta2;
+    float fTheta8 = fTheta4 * fTheta4;
+    float fRadial = 0.0;
+    if (modelId == OPENCV_FISHEYE) {
+      fRadial = k1 * fTheta2 + k2 * fTheta4 + k3 * fTheta6 + k4 * fTheta8;
+    } else if (modelId == SIMPLE_RADIAL_FISHEYE) {
+      fRadial = k1 * fTheta2;
+    } else if (modelId == RADIAL_FISHEYE) {
+      fRadial = k1 * fTheta2 + k2 * fTheta4;
+    }
+    if (!(length(fisheyeUndist * (1.0 + fRadial) - distorted) <= 0.001)) {
+      valid = false;
+      return distorted;
     }
 
     // Step 2: Convert from fisheye to pinhole (NormalFromFisheye in COLMAP)
@@ -175,8 +197,29 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
       float dy = p1 * (r2d + 2.0 * y * y) + 2.0 * p2 * x * y + sy1 * r2d;
 
       // Remove tangential/thin prism, then remove radial
+      if (abs(1.0 + radial) < 1e-12) {
+        valid = false;
+        return distorted;
+      }
       vec2 withoutTangential = distorted - vec2(dx, dy);
       fisheyeUndist = withoutTangential / (1.0 + radial);
+    }
+
+    // Verify residual convergence before projecting to pinhole.
+    {
+      float theta2 = dot(fisheyeUndist, fisheyeUndist);
+      float theta4 = theta2 * theta2;
+      float theta6 = theta4 * theta2;
+      float theta8 = theta4 * theta4;
+      float radial = k1 * theta2 + k2 * theta4 + k3 * theta6 + k4 * theta8;
+      float x = fisheyeUndist.x;
+      float y = fisheyeUndist.y;
+      float dx = x * radial + 2.0 * p1 * x * y + p2 * (theta2 + 2.0 * x * x) + sx1 * theta2;
+      float dy = y * radial + p1 * (theta2 + 2.0 * y * y) + 2.0 * p2 * x * y + sy1 * theta2;
+      if (!(length(vec2(x + dx, y + dy) - distorted) <= 0.001)) {
+        valid = false;
+        return distorted;
+      }
     }
 
     return fisheyeToPinhole(fisheyeUndist, valid);
@@ -214,7 +257,38 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
         2.0 * p1 * xy + p2 * (r2 + 2.0 * y2) + sx2 * r2 + sy2 * r4
       );
       // Solve: distorted = thRadial * uu + delta  =>  uu = (distorted - delta) / thRadial
+      if (abs(thRadial) < 1e-12) {
+        valid = false;
+        return distorted;
+      }
       uu = (distorted - delta) / thRadial;
+    }
+
+    // Verify residual convergence before projecting to pinhole.
+    {
+      float theta2 = dot(uu, uu);
+      float theta4 = theta2 * theta2;
+      float theta6 = theta4 * theta2;
+      float theta8 = theta4 * theta4;
+      float theta10 = theta8 * theta2;
+      float theta12 = theta10 * theta2;
+      float thRadial = 1.0 + k1 * theta2 + k2 * theta4 + k3 * theta6
+                           + k4 * theta8 + k5 * theta10 + k6 * theta12;
+      float x = thRadial * uu.x;
+      float y = thRadial * uu.y;
+      float x2 = x * x;
+      float y2 = y * y;
+      float xy = x * y;
+      float r2 = x2 + y2;
+      float r4 = r2 * r2;
+      vec2 delta = vec2(
+        p1 * (r2 + 2.0 * x2) + 2.0 * p2 * xy + sx1 * r2 + sy1 * r4,
+        2.0 * p1 * xy + p2 * (r2 + 2.0 * y2) + sx2 * r2 + sy2 * r4
+      );
+      if (!(length(vec2(x, y) + delta - distorted) <= 0.001)) {
+        valid = false;
+        return distorted;
+      }
     }
 
     return fisheyeToPinhole(uu, valid);
@@ -222,17 +296,22 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
 
   // FOV model: exact closed-form inverse (COLMAP FOVCameraModel::Undistortion).
   if (modelId == FOV) {
-    float rd = length(distorted);
     // omega -> 0 is the no-distortion limit; guard the 0/0 division.
-    if (rd < 0.00001 || abs(omega) < 0.00001) {
+    if (abs(omega) < 0.00001) {
       return distorted;
     }
+    float tanHalfOmega = tan(omega / 2.0);
+    float rd = length(distorted);
+    if (rd < 0.00001) {
+      // Exact L'Hopital limit as rd -> 0: omega / (2 * tan(omega / 2))
+      return distorted * (omega / (2.0 * tanHalfOmega));
+    }
     float arg = rd * omega;
-    if (arg >= 1.5707963 - 0.00001) {
+    if (!(abs(arg) < 1.5707963 - 0.00001)) {
       valid = false; // past the tan() singularity
       return distorted;
     }
-    return distorted * (tan(arg) / (rd * 2.0 * tan(omega / 2.0)));
+    return distorted * (tan(arg) / (rd * 2.0 * tanHalfOmega));
   }
 
   // DIVISION / SIMPLE_DIVISION: exact closed-form inverse (COLMAP CamFromImg w=1).
@@ -280,11 +359,15 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
   // (A plain fixed-point iteration converges only linearly and diverges for
   // strong barrel distortion; Newton is quadratic and stays accurate.)
   vec2 u = distorted;
-  float resid = 1.0; // |f(u) - distorted| at the latest evaluated u
+  bool denValid = true;
   for (int i = 0; i < 15; i++) {
     float x = u.x;
     float y = u.y;
     float r2 = x * x + y * y;
+    if (!(r2 < 1e12)) {
+      denValid = false;
+      break;
+    }
 
     float R = 0.0;   // radial factor: delta_radial = u * R
     float Rp = 0.0;  // dR/d(r2)
@@ -302,6 +385,10 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
       float r6 = r4 * r2;
       float num = 1.0 + k1 * r2 + k2 * r4 + k3 * r6;
       float den = 1.0 + k4 * r2 + k5 * r4 + k6 * r6;
+      if (abs(den) < 1e-12) {
+        denValid = false;
+        break;
+      }
       R = num / den - 1.0;
       float numP = k1 + 2.0 * k2 * r2 + 3.0 * k3 * r4;
       float denP = k4 + 2.0 * k5 * r2 + 3.0 * k6 * r4;
@@ -325,18 +412,70 @@ vec2 inverseDistort(vec2 distorted, out bool valid) {
     }
 
     vec2 g = vec2(x + dx, y + dy) - distorted;
-    resid = length(g);
     float det = j11 * j22 - j12 * j21;
     if (abs(det) > 0.000001) {
       vec2 stepv = vec2(j22 * g.x - j12 * g.y, j11 * g.y - j21 * g.x) / det;
       u -= stepv;
+      if (dot(stepv, stepv) < 1e-12) {
+        break;
+      }
+    } else {
+      break;
     }
   }
 
-  // Reject a non-physical root: strong barrel distortion can fold the forward map
-  // so Newton converges to a wrong root. A large residual means u is not a true
-  // inverse -> blank the ray (matches the CPU reference).
-  if (resid > 0.001) {
+  if (!denValid) {
+    valid = false;
+    return distorted;
+  }
+
+  // Evaluate residual and orientation-preserving Jacobian AFTER the final Newton
+  // update. Rejects non-physical roots, NaN, and 180-deg-inverted branches.
+  float fx = u.x;
+  float fy = u.y;
+  float fr2 = fx * fx + fy * fy;
+  float fR = 0.0;
+  float fRp = 0.0;
+  if (modelId == SIMPLE_RADIAL) {
+    fR = k1 * fr2;
+    fRp = k1;
+  } else if (modelId == RADIAL) {
+    fR = k1 * fr2 + k2 * fr2 * fr2;
+    fRp = k1 + 2.0 * k2 * fr2;
+  } else if (modelId == OPENCV) {
+    fR = k1 * fr2 + k2 * fr2 * fr2;
+    fRp = k1 + 2.0 * k2 * fr2;
+  } else if (modelId == FULL_OPENCV) {
+    float fr4 = fr2 * fr2;
+    float fr6 = fr4 * fr2;
+    float num = 1.0 + k1 * fr2 + k2 * fr4 + k3 * fr6;
+    float den = 1.0 + k4 * fr2 + k5 * fr4 + k6 * fr6;
+    if (abs(den) < 1e-12) {
+      valid = false;
+      return distorted;
+    }
+    fR = num / den - 1.0;
+    float numP = k1 + 2.0 * k2 * fr2 + 3.0 * k3 * fr4;
+    float denP = k4 + 2.0 * k5 * fr2 + 3.0 * k6 * fr4;
+    fRp = (numP * den - num * denP) / (den * den);
+  }
+  float fdx = fx * fR;
+  float fdy = fy * fR;
+  float fj11 = 1.0 + fR + 2.0 * fx * fx * fRp;
+  float fj12 = 2.0 * fx * fy * fRp;
+  float fj21 = 2.0 * fx * fy * fRp;
+  float fj22 = 1.0 + fR + 2.0 * fy * fy * fRp;
+  if (modelId == OPENCV || modelId == FULL_OPENCV) {
+    fdx += 2.0 * p1 * fx * fy + p2 * (fr2 + 2.0 * fx * fx);
+    fdy += p1 * (fr2 + 2.0 * fy * fy) + 2.0 * p2 * fx * fy;
+    fj11 += 2.0 * p1 * fy + 6.0 * p2 * fx;
+    fj12 += 2.0 * p1 * fx + 2.0 * p2 * fy;
+    fj21 += 2.0 * p1 * fx + 2.0 * p2 * fy;
+    fj22 += 6.0 * p1 * fy + 2.0 * p2 * fx;
+  }
+  float resid = length(vec2(fx + fdx, fy + fdy) - distorted);
+  float fdet = fj11 * fj22 - fj12 * fj21;
+  if (!(resid <= 0.001) || !(fdet > 0.0 && fj11 > 0.0 && fj22 > 0.0)) {
     valid = false;
   }
   return u;
@@ -490,7 +629,7 @@ vec2 distortOpenCV(vec2 p) {
 }
 
 // FULL_OPENCV: rational polynomial model
-vec2 distortFullOpenCV(vec2 p) {
+vec2 distortFullOpenCV(vec2 p, out bool valid) {
   float x = p.x;
   float y = p.y;
   float r2 = x * x + y * y;
@@ -500,6 +639,11 @@ vec2 distortFullOpenCV(vec2 p) {
   // Rational polynomial
   float num = 1.0 + k1 * r2 + k2 * r4 + k3 * r6;
   float denom = 1.0 + k4 * r2 + k5 * r4 + k6 * r6;
+  if (!(abs(denom) >= 1e-12)) {
+    valid = false;
+    return vec2(0.0);
+  }
+  valid = true;
   float radial = num / denom - 1.0;
 
   // Tangential distortion
@@ -511,11 +655,16 @@ vec2 distortFullOpenCV(vec2 p) {
 
 // FOV model distortion
 vec2 distortFOV(vec2 p) {
-  float r = length(p);
   // omega -> 0 is the no-distortion limit; guard the 0/0 division.
-  if (r < 0.00001 || abs(omega) < 0.00001) return vec2(0.0);
+  if (abs(omega) < 0.00001) return vec2(0.0);
+  float twoTanHalf = 2.0 * tan(omega / 2.0);
+  float r = length(p);
+  if (r < 0.00001) {
+    // Exact L'Hopital limit as r -> 0: 2 * tan(omega / 2) / omega
+    return p * (twoTanHalf / omega - 1.0);
+  }
 
-  float rd = atan(r * 2.0 * tan(omega / 2.0)) / omega;
+  float rd = atan(r * twoTanHalf) / omega;
   float factor = rd / r - 1.0;
 
   return p * factor;
@@ -639,11 +788,16 @@ vec2 distortRadTanFisheye(vec2 p) {
 // DIVISION / SIMPLE_DIVISION: exact closed-form forward (COLMAP ImgFromCam w=1).
 //   distorted = r·p,  r = 2 / (1 + sqrt(1 − 4·rho2·kDiv))
 // Returns the distortion delta (distorted − undistorted) = (r − 1)·p.
-// If disc2 < 0 (outside the model's valid domain), returns vec2(0.0) (no distortion).
-vec2 distortDivision(vec2 p) {
+// If disc2 < 0 (outside the model's valid domain), sets valid = false so the
+// fragment shader discards the pixel instead of snapping back to identity.
+vec2 distortDivision(vec2 p, out bool valid) {
   float rho2 = dot(p, p);
   float disc2 = 1.0 - 4.0 * rho2 * kDiv;
-  if (disc2 < 0.0) return vec2(0.0);
+  if (disc2 < 0.0) {
+    valid = false;
+    return vec2(0.0);
+  }
+  valid = true;
   float r = 2.0 / (1.0 + sqrt(disc2));
   return p * (r - 1.0);
 }
@@ -659,7 +813,8 @@ vec2 distortEUCM(vec2 p) {
 }
 
 // Apply distortion based on model ID
-vec2 applyDistortion(vec2 p) {
+vec2 applyDistortion(vec2 p, out bool valid) {
+  valid = true;
   if (modelId == SIMPLE_PINHOLE || modelId == PINHOLE) {
     return vec2(0.0); // No distortion
   } else if (modelId == SIMPLE_RADIAL) {
@@ -671,7 +826,7 @@ vec2 applyDistortion(vec2 p) {
   } else if (modelId == OPENCV_FISHEYE) {
     return distortOpenCVFisheye(p);
   } else if (modelId == FULL_OPENCV) {
-    return distortFullOpenCV(p);
+    return distortFullOpenCV(p, valid);
   } else if (modelId == FOV) {
     return distortFOV(p);
   } else if (modelId == SIMPLE_RADIAL_FISHEYE) {
@@ -683,7 +838,7 @@ vec2 applyDistortion(vec2 p) {
   } else if (modelId == RAD_TAN_THIN_PRISM_FISHEYE) {
     return distortRadTanFisheye(p);
   } else if (modelId == SIMPLE_DIVISION || modelId == DIVISION) {
-    return distortDivision(p);
+    return distortDivision(p, valid);
   } else if (modelId == SIMPLE_FISHEYE || modelId == FISHEYE) {
     // Pure equidistant fisheye (no polynomial distortion coefficients).
     // distortOpenCVFisheye with k1=k2=k3=k4=0 reduces to thetad=theta,
@@ -705,7 +860,8 @@ vec2 applyDistortion(vec2 p) {
 // the perspective view will sample from the center of the fisheye image,
 // and much of the fisheye image won't be visible. This is a fundamental
 // limitation of projecting fisheye onto a flat perspective plane.
-vec2 perspectiveToDistorted(vec2 undistorted) {
+vec2 perspectiveToDistorted(vec2 undistorted, out bool valid) {
+  valid = true;
   // For no-distortion models, return as-is
   if (modelId == SIMPLE_PINHOLE || modelId == PINHOLE) {
     return undistorted;
@@ -713,7 +869,7 @@ vec2 perspectiveToDistorted(vec2 undistorted) {
 
   // COLMAP's distortion model: distorted = undistorted + delta(undistorted)
   // This is a direct computation, no iteration needed.
-  return undistorted + applyDistortion(undistorted);
+  return undistorted + applyDistortion(undistorted, valid);
 }
 
 void main() {
@@ -724,14 +880,19 @@ void main() {
     vec2 normalized = uvToNormalized(vUv);
 
     // Find where to sample in the distorted image
-    vec2 distortedNormalized = perspectiveToDistorted(normalized);
+    bool valid = true;
+    vec2 distortedNormalized = perspectiveToDistorted(normalized, valid);
+    if (!valid) {
+      gl_FragColor = vec4(color, 0.0);
+      return;
+    }
 
     // Convert back to UV
     sampleUv = normalizedToUv(distortedNormalized);
 
-    // Check bounds - if outside image, render as transparent
-    // This is common for fisheye undistortion where perspective FOV exceeds fisheye coverage
-    if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) {
+    // Check bounds - NaN-rejecting check: if outside image or NaN, render as transparent.
+    // This is common for fisheye undistortion where perspective FOV exceeds fisheye coverage.
+    if (!(sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0)) {
       gl_FragColor = vec4(color, 0.0);
       return;
     }
@@ -822,6 +983,7 @@ function _glslFullOpenCV(p: Vec2, i: CameraIntrinsics): Vec2 {
   const r6 = r4 * r2;
   const num   = 1.0 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
   const denom = 1.0 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
+  if (!(Math.abs(denom) >= 1e-12)) return { x: NaN, y: NaN };
   const radial = num / denom - 1.0;
   const dx = 2.0 * i.p1 * x * y + i.p2 * (r2 + 2.0 * x * x);
   const dy = i.p1 * (r2 + 2.0 * y * y) + 2.0 * i.p2 * x * y;
@@ -830,9 +992,14 @@ function _glslFullOpenCV(p: Vec2, i: CameraIntrinsics): Vec2 {
 
 // Mirrors distortFOV().
 function _glslFOV(p: Vec2, i: CameraIntrinsics): Vec2 {
+  if (Math.abs(i.omega) < 0.00001) return { x: p.x, y: p.y };
+  const twoTanHalf = 2.0 * Math.tan(i.omega / 2.0);
   const r = Math.hypot(p.x, p.y);
-  if (r < 0.00001 || Math.abs(i.omega) < 0.00001) return { x: p.x, y: p.y };
-  const rd = Math.atan(r * 2.0 * Math.tan(i.omega / 2.0)) / i.omega;
+  if (r < 0.00001) {
+    const f = twoTanHalf / i.omega;
+    return { x: p.x * f, y: p.y * f };
+  }
+  const rd = Math.atan(r * twoTanHalf) / i.omega;
   const factor = rd / r - 1.0;
   return { x: p.x + p.x * factor, y: p.y + p.y * factor };
 }
@@ -890,7 +1057,7 @@ function _glslRadTanFisheye(p: Vec2, i: CameraIntrinsics): Vec2 {
 function _glslDivision(p: Vec2, i: CameraIntrinsics): Vec2 {
   const rho2 = p.x * p.x + p.y * p.y;
   const disc2 = 1.0 - 4.0 * rho2 * i.kDiv;
-  if (disc2 < 0.0) return { x: p.x, y: p.y }; // disc2 < 0 → GLSL delta = vec2(0) → distorted = p
+  if (disc2 < 0.0) return { x: NaN, y: NaN }; // disc2 < 0 → invalid (GLSL sets valid = false and discards)
   const r = 2.0 / (1.0 + Math.sqrt(disc2));
   return { x: p.x * r, y: p.y * r };
 }
@@ -951,14 +1118,22 @@ function _glslInverseDistortPerspectiveRadial(
 ): { x: number; y: number; valid: boolean } {
   let ux = distorted.x;
   let uy = distorted.y;
-  let resid = 1.0;
+  let denValid = true;
   for (let iter = 0; iter < 15; iter++) {
     const x = ux, y = uy;
     const r2 = x * x + y * y;
+    if (!(r2 < 1e12)) {
+      denValid = false;
+      break;
+    }
     const r4 = r2 * r2;
     const r6 = r4 * r2;
     const num = 1.0 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
     const den = 1.0 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
+    if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
+      denValid = false;
+      break;
+    }
     const R = num / den - 1.0;
     const numP = i.k1 + 2.0 * i.k2 * r2 + 3.0 * i.k3 * r4;
     const denP = i.k4 + 2.0 * i.k5 * r2 + 3.0 * i.k6 * r4;
@@ -979,16 +1154,46 @@ function _glslInverseDistortPerspectiveRadial(
     j22 += 6.0 * i.p1 * y + 2.0 * i.p2 * x;
     const gx = x + dx - distorted.x;
     const gy = y + dy - distorted.y;
-    resid = Math.hypot(gx, gy);
     const det = j11 * j22 - j12 * j21;
     if (Math.abs(det) > 0.000001) {
       const stepX = (j22 * gx - j12 * gy) / det;
       const stepY = (j11 * gy - j21 * gx) / det;
       ux -= stepX;
       uy -= stepY;
+      if (stepX * stepX + stepY * stepY < 1e-12) {
+        break;
+      }
+    } else {
+      break;
     }
   }
-  return { x: ux, y: uy, valid: resid <= 0.001 };
+  if (!denValid) {
+    return { x: distorted.x, y: distorted.y, valid: false };
+  }
+  // Post-update residual & orientation-preserving branch verification
+  const fx = ux, fy = uy;
+  const fr2 = fx * fx + fy * fy;
+  const fr4 = fr2 * fr2;
+  const fr6 = fr4 * fr2;
+  const num = 1.0 + i.k1 * fr2 + i.k2 * fr4 + i.k3 * fr6;
+  const den = 1.0 + i.k4 * fr2 + i.k5 * fr4 + i.k6 * fr6;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
+    return { x: distorted.x, y: distorted.y, valid: false };
+  }
+  const fR = num / den - 1.0;
+  const numP = i.k1 + 2.0 * i.k2 * fr2 + 3.0 * i.k3 * fr4;
+  const denP = i.k4 + 2.0 * i.k5 * fr2 + 3.0 * i.k6 * fr4;
+  const fRp = (numP * den - num * denP) / (den * den);
+  const fdx = fx * fR + 2.0 * i.p1 * fx * fy + i.p2 * (fr2 + 2.0 * fx * fx);
+  const fdy = fy * fR + i.p1 * (fr2 + 2.0 * fy * fy) + 2.0 * i.p2 * fx * fy;
+  const fj11 = 1.0 + fR + 2.0 * fx * fx * fRp + 2.0 * i.p1 * fy + 6.0 * i.p2 * fx;
+  const fj12 = 2.0 * fx * fy * fRp + 2.0 * i.p1 * fx + 2.0 * i.p2 * fy;
+  const fj21 = 2.0 * fx * fy * fRp + 2.0 * i.p1 * fx + 2.0 * i.p2 * fy;
+  const fj22 = 1.0 + fR + 2.0 * fy * fy * fRp + 6.0 * i.p1 * fy + 2.0 * i.p2 * fx;
+  const resid = Math.hypot(fx + fdx - distorted.x, fy + fdy - distorted.y);
+  const fdet = fj11 * fj22 - fj12 * fj21;
+  const valid = resid <= 0.001 && fdet > 0.0 && fj11 > 0.0 && fj22 > 0.0;
+  return { x: ux, y: uy, valid };
 }
 
 // Mirrors the FOV branch of inverseDistort().
@@ -996,15 +1201,20 @@ function _glslInverseDistortFOV(
   distorted: Vec2,
   i: CameraIntrinsics,
 ): { x: number; y: number; valid: boolean } {
-  const rd = Math.hypot(distorted.x, distorted.y);
-  if (rd < 0.00001 || Math.abs(i.omega) < 0.00001) {
+  if (Math.abs(i.omega) < 0.00001) {
     return { x: distorted.x, y: distorted.y, valid: true };
   }
+  const tanHalfOmega = Math.tan(i.omega / 2.0);
+  const rd = Math.hypot(distorted.x, distorted.y);
+  if (rd < 0.00001) {
+    const scale = i.omega / (2.0 * tanHalfOmega);
+    return { x: distorted.x * scale, y: distorted.y * scale, valid: true };
+  }
   const arg = rd * i.omega;
-  if (arg >= 1.5707963 - 0.00001) {
+  if (!(Math.abs(arg) < 1.5707963 - 0.00001)) {
     return { x: distorted.x, y: distorted.y, valid: false }; // past the tan() singularity
   }
-  const scale = Math.tan(arg) / (rd * 2.0 * Math.tan(i.omega / 2.0));
+  const scale = Math.tan(arg) / (rd * 2.0 * tanHalfOmega);
   return { x: distorted.x * scale, y: distorted.y * scale, valid: true };
 }
 

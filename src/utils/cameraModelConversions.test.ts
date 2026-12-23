@@ -93,9 +93,9 @@ describe('canConvertModel', () => {
     });
   });
 
-  describe('FULL_OPENCV incompatibilities', () => {
-    it('returns approximate for OPENCV -> FULL_OPENCV', () => {
-      expect(canConvertModel(CameraModelId.OPENCV, CameraModelId.FULL_OPENCV)).toBe('approximate');
+  describe('FULL_OPENCV exact expansions', () => {
+    it('returns exact for OPENCV -> FULL_OPENCV', () => {
+      expect(canConvertModel(CameraModelId.OPENCV, CameraModelId.FULL_OPENCV)).toBe('exact');
     });
 
     it('returns incompatible for FULL_OPENCV -> any other', () => {
@@ -103,12 +103,11 @@ describe('canConvertModel', () => {
       expect(canConvertModel(CameraModelId.FULL_OPENCV, CameraModelId.RADIAL)).toBe('incompatible');
     });
 
-    it('returns approximate for perspective pinhole/radial -> FULL_OPENCV', () => {
-      // All perspective pinhole/radial models can be converted to FULL_OPENCV (approximate)
-      expect(canConvertModel(CameraModelId.SIMPLE_PINHOLE, CameraModelId.FULL_OPENCV)).toBe('approximate');
-      expect(canConvertModel(CameraModelId.PINHOLE, CameraModelId.FULL_OPENCV)).toBe('approximate');
-      expect(canConvertModel(CameraModelId.SIMPLE_RADIAL, CameraModelId.FULL_OPENCV)).toBe('approximate');
-      expect(canConvertModel(CameraModelId.RADIAL, CameraModelId.FULL_OPENCV)).toBe('approximate');
+    it('returns exact for perspective pinhole/radial -> FULL_OPENCV', () => {
+      expect(canConvertModel(CameraModelId.SIMPLE_PINHOLE, CameraModelId.FULL_OPENCV)).toBe('exact');
+      expect(canConvertModel(CameraModelId.PINHOLE, CameraModelId.FULL_OPENCV)).toBe('exact');
+      expect(canConvertModel(CameraModelId.SIMPLE_RADIAL, CameraModelId.FULL_OPENCV)).toBe('exact');
+      expect(canConvertModel(CameraModelId.RADIAL, CameraModelId.FULL_OPENCV)).toBe('exact');
     });
 
     it('returns incompatible for FOV -> FULL_OPENCV', () => {
@@ -287,14 +286,13 @@ describe('convertCameraModel', () => {
     });
   });
 
-  describe('OPENCV -> FULL_OPENCV approximate conversion', () => {
-    it('marks as approximate with formula warning', () => {
+  describe('OPENCV -> FULL_OPENCV exact expansion', () => {
+    it('marks as exact with zeroed extra parameters', () => {
       const camera = makeCamera(CameraModelId.OPENCV, [1000, 1000, 960, 540, 0.1, 0.05, 0.01, 0.01]);
       const result = convertCameraModel(camera, CameraModelId.FULL_OPENCV);
 
-      expect(result.type).toBe('approximate');
-      if (result.type === 'approximate') {
-        expect(result.warning).toContain('rational polynomial');
+      expect(result.type).toBe('exact');
+      if (result.type === 'exact') {
         expect(result.params).toEqual([1000, 1000, 960, 540, 0.1, 0.05, 0.01, 0.01, 0, 0, 0, 0]);
       }
     });
@@ -328,39 +326,40 @@ describe('convertCameraModel', () => {
   describe('FOV model conversions', () => {
     it('converts FOV -> RADIAL with Taylor approximation', () => {
       const omega = 0.1; // Small omega for good approximation
+      const a = 2 * Math.tan(omega / 2);
       const camera = makeCamera(CameraModelId.FOV, [1000, 1000, 960, 540, omega]);
       const result = convertCameraModel(camera, CameraModelId.RADIAL);
 
       expect(result.type).toBe('approximate');
       if (result.type === 'approximate') {
-        // k1 ≈ omega² / 3
-        const expectedK1 = (omega * omega) / 3;
-        expect(result.params[3]).toBeCloseTo(expectedK1, 6);
-        expect(result.params[4]).toBe(0); // k2 = 0
+        expect(result.params[0]).toBeCloseTo(1000 * (a / omega), 8);
+        expect(result.params[3]).toBeCloseTo(-(a * a) / 3, 8);
+        expect(result.params[4]).toBeCloseTo((a * a * a * a) / 5, 8);
         expect(result.warning).toContain('Taylor');
       }
     });
 
-    it('converts SIMPLE_RADIAL -> FOV with positive k', () => {
-      const k = 0.01;
+    it('converts SIMPLE_RADIAL -> FOV with negative barrel k', () => {
+      const k = -0.01;
+      const a = Math.sqrt(-3 * k);
+      const expectedOmega = 2 * Math.atan(a / 2);
       const camera = makeCamera(CameraModelId.SIMPLE_RADIAL, [1000, 960, 540, k]);
       const result = convertCameraModel(camera, CameraModelId.FOV);
 
       expect(result.type).toBe('approximate');
       if (result.type === 'approximate') {
-        // omega ≈ sqrt(3 * k1)
-        const expectedOmega = Math.sqrt(3 * k);
-        expect(result.params[4]).toBeCloseTo(expectedOmega, 6);
+        expect(result.params[0]).toBeCloseTo(1000 * (expectedOmega / a), 8);
+        expect(result.params[4]).toBeCloseTo(expectedOmega, 8);
       }
     });
 
-    it('rejects SIMPLE_RADIAL -> FOV with negative k', () => {
-      const camera = makeCamera(CameraModelId.SIMPLE_RADIAL, [1000, 960, 540, -0.1]);
+    it('rejects SIMPLE_RADIAL -> FOV with positive k', () => {
+      const camera = makeCamera(CameraModelId.SIMPLE_RADIAL, [1000, 960, 540, 0.1]);
       const result = convertCameraModel(camera, CameraModelId.FOV);
 
       expect(result.type).toBe('incompatible');
       if (result.type === 'incompatible') {
-        expect(result.reason).toContain('positive');
+        expect(result.reason).toContain('negative barrel');
       }
     });
   });
@@ -592,13 +591,12 @@ describe('getValidTargetModels', () => {
     const exactTargets = targets.filter((t) => t.compatibility === 'exact');
     const approxTargets = targets.filter((t) => t.compatibility === 'approximate');
 
-    // Exact: PINHOLE, SIMPLE_RADIAL, RADIAL, OPENCV
+    // Exact: PINHOLE, SIMPLE_RADIAL, RADIAL, OPENCV, FULL_OPENCV
     expect(exactTargets.map((t) => t.modelId)).toContain(CameraModelId.PINHOLE);
     expect(exactTargets.map((t) => t.modelId)).toContain(CameraModelId.RADIAL);
     expect(exactTargets.map((t) => t.modelId)).toContain(CameraModelId.OPENCV);
-
-    // Approximate: FULL_OPENCV
-    expect(approxTargets.map((t) => t.modelId)).toContain(CameraModelId.FULL_OPENCV);
+    expect(exactTargets.map((t) => t.modelId)).toContain(CameraModelId.FULL_OPENCV);
+    expect(approxTargets.length).toBe(0);
   });
 
   it('returns correct targets for OPENCV_FISHEYE', () => {
@@ -701,14 +699,15 @@ describe('getConversionPreview', () => {
     expect(preview!.warning).toContain('Taylor');
   });
 
-  it('returns approximation characterization for OPENCV -> FULL_OPENCV', () => {
+  it('returns expansion characterization for OPENCV -> FULL_OPENCV', () => {
     const camera = makeCamera(CameraModelId.OPENCV, [500, 500, 320, 240, 0.1, 0.05, 0, 0]);
     const preview = getConversionPreview(camera, CameraModelId.FULL_OPENCV);
 
     expect(preview).not.toBeNull();
-    expect(preview!.characterization).toBe('approximation');
+    expect(preview!.characterization).toBe('expansion');
     expect(preview!.isExpansion).toBe(true);
-    expect(preview!.warning).toContain('rational polynomial');
+    expect(preview!.isLossy).toBe(false);
+    expect(preview!.warning).toBeUndefined();
   });
 
   it('includes correct source and target parameter names', () => {

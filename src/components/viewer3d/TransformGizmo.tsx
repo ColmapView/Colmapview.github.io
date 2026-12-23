@@ -66,6 +66,10 @@ export function TransformGizmo({ center, size }: TransformGizmoProps) {
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const dragRef = useRef<TransformDragState | null>(null);
+  const dragRectRef = useRef<DOMRect | null>(null);
+  const scratchRaycasterRef = useRef(new THREE.Raycaster());
+  const scratchNdcRef = useRef(new THREE.Vector2());
+  const scratchIntersectionRef = useRef(new THREE.Vector3());
 
   const groupRef = useRef<THREE.Group>(null);
 
@@ -79,13 +83,16 @@ export function TransformGizmo({ center, size }: TransformGizmoProps) {
 
   // Get world position from pointer (accepts clientX/clientY directly)
   const getWorldPosition = useCallback(
-    (clientX: number, clientY: number, plane: THREE.Plane): THREE.Vector3 | null => {
+    (clientX: number, clientY: number, plane: THREE.Plane, rect?: DOMRect | null): THREE.Vector3 | null => {
       return getPointerWorldPosition({
         clientX,
         clientY,
-        rect: gl.domElement.getBoundingClientRect(),
+        rect: rect ?? gl.domElement.getBoundingClientRect(),
         camera,
         plane,
+        raycaster: scratchRaycasterRef.current,
+        ndc: scratchNdcRef.current,
+        out: scratchIntersectionRef.current,
       });
     },
     [camera, gl]
@@ -106,10 +113,13 @@ export function TransformGizmo({ center, size }: TransformGizmoProps) {
       // Disable camera controls immediately to block orbit
       setTrackballControlsEnabled(controls, false);
 
+      const rect = gl.domElement.getBoundingClientRect();
+      dragRectRef.current = rect;
       const plane = getDragPlane(axis, mode);
-      const startPoint = getWorldPosition(e.nativeEvent.clientX, e.nativeEvent.clientY, plane);
+      const startPoint = getWorldPosition(e.nativeEvent.clientX, e.nativeEvent.clientY, plane, rect);
 
       if (!startPoint) {
+        dragRectRef.current = null;
         // Re-enable if we can't start drag
         setTrackballControlsEnabled(controls, true);
         return;
@@ -137,7 +147,7 @@ export function TransformGizmo({ center, size }: TransformGizmoProps) {
       if (!dragging || !dragRef.current) return;
 
       const { plane } = dragRef.current;
-      const currentPoint = getWorldPosition(e.clientX, e.clientY, plane);
+      const currentPoint = getWorldPosition(e.clientX, e.clientY, plane, dragRectRef.current);
 
       if (!currentPoint) return;
 
@@ -146,18 +156,21 @@ export function TransformGizmo({ center, size }: TransformGizmoProps) {
     [dragging, getWorldPosition, setTransform]
   );
 
-  const handlePointerUp = useCallback(
+  const handlePointerEnd = useCallback(
     (e: PointerEvent) => {
-      if (dragging) {
-        setDragging(false);
-        // Clear hover state since onPointerOut may not fire if pointer is still over the element
-        setHoveredAxis(null);
-        setHoveredMode(null);
-        // Re-enable camera controls
-        setTrackballControlsEnabled(controls, true);
-        dragRef.current = null;
-        setActiveDragHandle(null);
-        gl.domElement.releasePointerCapture(e.pointerId);
+      if (!dragging) return;
+      setDragging(false);
+      // Clear hover state since onPointerOut may not fire if pointer is still over the element
+      setHoveredAxis(null);
+      setHoveredMode(null);
+      // Re-enable camera controls
+      setTrackballControlsEnabled(controls, true);
+      dragRef.current = null;
+      dragRectRef.current = null;
+      setActiveDragHandle(null);
+      const canvas = gl.domElement;
+      if (typeof canvas.hasPointerCapture === 'function' ? canvas.hasPointerCapture(e.pointerId) : true) {
+        canvas.releasePointerCapture(e.pointerId);
       }
     },
     [dragging, gl, controls]
@@ -169,13 +182,18 @@ export function TransformGizmo({ center, size }: TransformGizmoProps) {
 
     const canvas = gl.domElement;
     canvas.addEventListener('pointermove', handlePointerMove);
-    canvas.addEventListener('pointerup', handlePointerUp);
+    canvas.addEventListener('pointerup', handlePointerEnd);
+    canvas.addEventListener('pointercancel', handlePointerEnd);
+    canvas.addEventListener('lostpointercapture', handlePointerEnd);
 
     return () => {
       canvas.removeEventListener('pointermove', handlePointerMove);
-      canvas.removeEventListener('pointerup', handlePointerUp);
+      canvas.removeEventListener('pointerup', handlePointerEnd);
+      canvas.removeEventListener('pointercancel', handlePointerEnd);
+      canvas.removeEventListener('lostpointercapture', handlePointerEnd);
+      setTrackballControlsEnabled(controls, true);
     };
-  }, [dragging, gl, handlePointerMove, handlePointerUp]);
+  }, [dragging, gl, controls, handlePointerMove, handlePointerEnd]);
 
 
   const arcRadius = size * 0.35;

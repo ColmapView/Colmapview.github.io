@@ -177,7 +177,11 @@ Promise<{ result: T; blob: Blob }> {
     bytes += chunk.byteLength;
     if (bytes > limit) throw new Error(STORAGE_REQUIRED);
     options.onChunk?.(chunk);
-    chunks.push(new Uint8Array(chunk));
+    chunks.push(
+      chunk.buffer instanceof ArrayBuffer && chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength
+        ? (chunk as Uint8Array<ArrayBuffer>)
+        : new Uint8Array(chunk)
+    );
   } }), signal);
   signal.throwIfAborted();
   return { result, blob: new Blob(chunks, { type: options.type }) };

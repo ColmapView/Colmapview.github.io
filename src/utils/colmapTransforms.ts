@@ -11,17 +11,26 @@ import * as THREE from 'three';
 import type { Image } from '../types/colmap';
 
 /**
+ * Convert COLMAP qvec [w, x, y, z] to a normalized THREE.Quaternion (x, y, z, w).
+ * Falls back to identity if the quaternion has zero or non-finite norm.
+ */
+export function qvecToQuaternion(qvec: [number, number, number, number]): THREE.Quaternion {
+  const [w, x, y, z] = qvec;
+  const normSq = w * w + x * x + y * y + z * z;
+  if (!(normSq > 0) || !Number.isFinite(normSq)) {
+    return new THREE.Quaternion(0, 0, 0, 1);
+  }
+  const invNorm = 1 / Math.sqrt(normSq);
+  return new THREE.Quaternion(x * invNorm, y * invNorm, z * invNorm, w * invNorm);
+}
+
+/**
  * Convert COLMAP qvec to THREE.Quaternion.
  * COLMAP uses (w, x, y, z) format, THREE uses (x, y, z, w).
- * The result is inverted to convert from world-to-camera to camera-to-world.
+ * The result is normalized and inverted to convert from world-to-camera to camera-to-world.
  */
 export function getImageWorldQuaternion(image: Image): THREE.Quaternion {
-  return new THREE.Quaternion(
-    image.qvec[1],  // x
-    image.qvec[2],  // y
-    image.qvec[3],  // z
-    image.qvec[0]   // w
-  ).invert();
+  return qvecToQuaternion(image.qvec).invert();
 }
 
 /**

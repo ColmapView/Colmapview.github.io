@@ -8,6 +8,7 @@ export interface TouchStatusBarStoreFacade {
   showAutoHideEditor: ReturnType<typeof useUIStore.getState>['showAutoHideEditor'];
   urlLoading: ReturnType<typeof useReconstructionStore.getState>['urlLoading'];
   reconstruction: ReturnType<typeof useReconstructionStore.getState>['reconstruction'];
+  hasMediaLayer: boolean;
   /**
    * Opens the shared keyboard-shortcuts / About panel (HotkeyHelpModal). The
    * flag it sets is transient — deliberately absent from the uiStore persist
@@ -24,6 +25,7 @@ export function useTouchStatusBarStoreFacade(): TouchStatusBarStoreFacade {
   const setShowHotkeyHelp = useUIStore((s) => s.setShowHotkeyHelp);
   const urlLoading = useReconstructionStore((s) => s.urlLoading);
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const hasMediaLayer = useReconstructionStore((s) => Boolean(s.mediaLayer));
 
   return {
     touchUI,
@@ -32,6 +34,7 @@ export function useTouchStatusBarStoreFacade(): TouchStatusBarStoreFacade {
     showAutoHideEditor,
     urlLoading,
     reconstruction,
+    hasMediaLayer,
     setShowHotkeyHelp,
   };
 }

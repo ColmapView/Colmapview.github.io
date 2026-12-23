@@ -104,6 +104,65 @@ describe('image dimensions from headers', () => {
   });
 
   it.each([
+    { label: 'little-endian BigTIFF with SHORT/LONG/LONG8', little: true, widthType: 16, heightType: 4, orientation: 6 },
+    { label: 'big-endian BigTIFF with LONG/SHORT/LONG8', little: false, widthType: 4, heightType: 16, orientation: 8 },
+  ])('reads $label dimensions and orientation', async ({ little, widthType, heightType, orientation }) => {
+    const writeU64 = (view: DataView, offset: number, value: number) => {
+      const lo = value >>> 0;
+      const hi = Math.floor(value / 0x1_0000_0000);
+      view.setUint32(little ? offset : offset + 4, lo, little);
+      view.setUint32(little ? offset + 4 : offset, hi, little);
+    };
+    const bytes = new Uint8Array(16 + 8 + 3 * 20);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(0, little ? 0x4949 : 0x4d4d);
+    view.setUint16(2, 43, little);
+    view.setUint16(4, 8, little);
+    view.setUint16(6, 0, little);
+    writeU64(view, 8, 16);
+    writeU64(view, 16, 3);
+    const entries: Array<[number, number, number]> = [
+      [256, widthType, 4096],
+      [257, heightType, 2048],
+      [274, 3, orientation],
+    ];
+    for (const [index, [tag, type, value]] of entries.entries()) {
+      const at = 24 + index * 20;
+      view.setUint16(at, tag, little);
+      view.setUint16(at + 2, type, little);
+      writeU64(view, at + 4, 1);
+      if (type === 3) view.setUint16(at + 12, value, little);
+      else if (type === 4) view.setUint32(at + 12, value, little);
+      else writeU64(view, at + 12, value);
+    }
+
+    await expect(readImageDimensions(blob(bytes))).resolves.toEqual({ width: 4096, height: 2048 });
+    await expect(readImageDimensions(blob(bytes), { applyOrientation: true })).resolves.toEqual({ width: 2048, height: 4096 });
+    await expect(readImageOrientation(blob(bytes))).resolves.toBe(orientation);
+  });
+
+  it('rejects malformed BigTIFF headers and out-of-bounds IFDs', async () => {
+    const bytes = new Uint8Array(16 + 8 + 20);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(0, 0x4949);
+    view.setUint16(2, 43, true);
+    view.setUint16(4, 4, true); // invalid offset size
+    await expect(readImageDimensions(blob(bytes))).resolves.toBeNull();
+
+    view.setUint16(4, 8, true);
+    view.setUint16(6, 1, true); // invalid reserved field
+    await expect(readImageDimensions(blob(bytes))).resolves.toBeNull();
+
+    view.setUint16(6, 0, true);
+    view.setUint32(8, 16, true);
+    view.setUint32(16, 5000, true); // count > 4096
+    await expect(readImageDimensions(blob(bytes))).resolves.toBeNull();
+
+    // Truncated BigTIFF header (< 16 bytes)
+    await expect(readImageDimensions(blob(bytes.slice(0, 12)))).resolves.toBeNull();
+  });
+
+  it.each([
     ['unrecognized bytes', new TextEncoder().encode('not an image at all, just text')],
     ['a truncated PNG', pngHeader(10, 10).slice(0, 20)],
     ['a JPEG without a frame header', new Uint8Array([0xff, 0xd8, 0xff, 0xd9])],

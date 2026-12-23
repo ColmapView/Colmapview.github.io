@@ -84,6 +84,9 @@ export class TiledRasterModule {
         this.needsRebuild = false;
         this.device = device;
         this.tileSize = options?.tileSize ?? 16;
+        if (this.tileSize !== 16) {
+            throw new Error(`[Tiled] tileSize must be 16 (got ${this.tileSize}); tiledRasterSource hardcodes @workgroup_size(16, 16)`);
+        }
         this.intersectionRatio = options?.intersectionRatio ?? 8;
         const shaderNames = ['clear', 'intersect', 'offsetEncode', 'offsetFix', 'raster', 'blit'];
         const shaderSources = [tileClearSource, tileIntersectSource, offsetEncodeSource, offsetFixSource, tiledRasterSource, blitSource];
@@ -144,6 +147,14 @@ export class TiledRasterModule {
             size: 16,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
+        // Persistent uniform scratch buffers (zero per-frame allocations)
+        this.clearUniformData = new Uint32Array(4);
+        this.intersectUniformData = new Float32Array(8);
+        this.intersectUniformIntView = new Uint32Array(this.intersectUniformData.buffer);
+        this.rasterUniformData = new Float32Array(12);
+        this.rasterUniformIntView = new Uint32Array(this.rasterUniformData.buffer);
+        this.offsetFixUniformData = new Uint32Array(4);
+        this.blitUniformData = new Uint32Array(4);
     }
     configure(config) {
         this.count = config.count;
@@ -160,7 +171,21 @@ export class TiledRasterModule {
                 fragment: {
                     module: this.blitShaderModule,
                     entryPoint: 'fs_blit',
-                    targets: [{ format: config.format }],
+                    targets: [{
+                        format: config.format,
+                        blend: {
+                            color: {
+                                srcFactor: 'one',
+                                dstFactor: 'one-minus-src-alpha',
+                                operation: 'add',
+                            },
+                            alpha: {
+                                srcFactor: 'one',
+                                dstFactor: 'one-minus-src-alpha',
+                                operation: 'add',
+                            },
+                        },
+                    }],
                 },
                 primitive: { topology: 'triangle-list' },
             });
@@ -191,6 +216,9 @@ export class TiledRasterModule {
         const tw = Math.ceil(vw / this.tileSize);
         const th = Math.ceil(vh / this.tileSize);
         const numTiles = tw * th;
+        if (numTiles > 65535) {
+            throw new Error(`[Tiled] Tile count ${numTiles} (${tw}x${th}) exceeds maximum 65535 for 16-bit tile keys`);
+        }
         if (vw !== this.viewportWidth || vh !== this.viewportHeight) {
             this.viewportWidth = vw;
             this.viewportHeight = vh;
@@ -219,21 +247,26 @@ export class TiledRasterModule {
             this.createBindGroups();
             this.needsRebuild = false;
         }
-        const clearData = new Uint32Array([this.maxIsects, numTiles + 1, 0, 0]);
+        const clearData = this.clearUniformData;
+        clearData[0] = this.maxIsects;
+        clearData[1] = numTiles + 1;
         this.device.queue.writeBuffer(this.clearUniformBuffer, 0, clearData);
-        const intersectData = new Float32Array(8);
-        const intersectIntView = new Uint32Array(intersectData.buffer);
-        intersectIntView[0] = this.count;
+        const intersectData = this.intersectUniformData;
+        const intersectIntView = this.intersectUniformIntView;
+        const activeCount = uniforms.numGaussians !== undefined
+            ? Math.min(this.count, uniforms.numGaussians)
+            : this.count;
+        intersectIntView[0] = activeCount;
         intersectIntView[1] = tw;
         intersectIntView[2] = th;
         intersectIntView[3] = this.maxIsects;
         intersectData[4] = uniforms.farPlane;
         intersectIntView[5] = this.tileSize;
-        intersectIntView[6] = 0;
+        intersectData[6] = uniforms.nearPlane;
         intersectIntView[7] = 0;
         this.device.queue.writeBuffer(this.intersectUniformBuffer, 0, intersectData);
-        const rasterData = new Float32Array(12);
-        const rasterIntView = new Uint32Array(rasterData.buffer);
+        const rasterData = this.rasterUniformData;
+        const rasterIntView = this.rasterUniformIntView;
         rasterIntView[0] = vw;
         rasterIntView[1] = vh;
         rasterIntView[2] = tw;
@@ -247,9 +280,12 @@ export class TiledRasterModule {
         rasterIntView[10] = 0;
         rasterIntView[11] = 0;
         this.device.queue.writeBuffer(this.rasterUniformBuffer, 0, rasterData);
-        const fixData = new Uint32Array([numTiles, 0, 0, 0]);
+        const fixData = this.offsetFixUniformData;
+        fixData[0] = numTiles;
         this.device.queue.writeBuffer(this.offsetFixUniformBuffer, 0, fixData);
-        const blitData = new Uint32Array([vw, vh, 0, 0]);
+        const blitData = this.blitUniformData;
+        blitData[0] = vw;
+        blitData[1] = vh;
         this.device.queue.writeBuffer(this.blitUniformBuffer, 0, blitData);
     }
     execute(encoder, colorTarget, depthTarget, clearColor, loadOp) {

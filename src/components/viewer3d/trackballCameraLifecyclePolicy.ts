@@ -44,6 +44,24 @@ export function syncPerspectiveCameraFov(camera: THREE.Camera, fov: number): voi
   }
 }
 
+export function syncOrthographicCameraAspect(
+  camera: THREE.Camera,
+  width: number,
+  height: number
+): boolean {
+  if (!(camera instanceof THREE.OrthographicCamera) || height <= 0) return false;
+  const aspect = width / height;
+  const halfHeight = Math.abs(camera.top - camera.bottom) * 0.5;
+  if (!Number.isFinite(halfHeight) || halfHeight <= 0) return false;
+  const nextLeft = -halfHeight * aspect;
+  const nextRight = halfHeight * aspect;
+  if (camera.left === nextLeft && camera.right === nextRight) return false;
+  camera.left = nextLeft;
+  camera.right = nextRight;
+  camera.updateProjectionMatrix();
+  return true;
+}
+
 export interface CreateTrackballProjectionCameraOptions {
   projection: CameraProjection;
   cameraFov: number;
@@ -72,14 +90,17 @@ export function createTrackballProjectionCamera({
 
 function createOrthographicTrackballCamera(distance: number, aspect: number): THREE.OrthographicCamera {
   const orthoFar = CAMERA.farPlane * 10;
-  return new THREE.OrthographicCamera(
+  const camera = new THREE.OrthographicCamera(
     -distance * aspect,
     distance * aspect,
     distance,
     -distance,
     -orthoFar,
     orthoFar
-  );
+  ) as THREE.OrthographicCamera & { manual?: boolean };
+  // Prevent R3F's resize handler from overwriting world-unit frustum bounds with pixel coords.
+  camera.manual = true;
+  return camera;
 }
 
 export interface TrackballModeTransitionOptions {

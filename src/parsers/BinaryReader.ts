@@ -1,3 +1,5 @@
+const UTF8_DECODER = new TextDecoder();
+
 /**
  * Binary reader utility for parsing COLMAP binary files.
  * All COLMAP binary data is stored in little-endian byte order.
@@ -47,7 +49,11 @@ export class BinaryReader {
   }
 
   readUint64AsNumber(): number {
-    return Number(this.readUint64());
+    const val = this.readUint64();
+    if (val > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError(`uint64 value ${val.toString()} exceeds Number.MAX_SAFE_INTEGER`);
+    }
+    return Number(val);
   }
 
   readInt64(): bigint {
@@ -67,10 +73,15 @@ export class BinaryReader {
    */
   readString(): string {
     const start = this.offset;
-    while (this.view.getUint8(this.offset) !== 0) this.offset++;
+    while (this.offset < this.view.byteLength && this.view.getUint8(this.offset) !== 0) {
+      this.offset++;
+    }
+    if (this.offset >= this.view.byteLength) {
+      throw new RangeError('Unterminated null-terminated string in binary stream');
+    }
     const bytes = new Uint8Array(this.view.buffer, this.view.byteOffset + start, this.offset - start);
     this.offset++;
-    return new TextDecoder().decode(bytes);
+    return UTF8_DECODER.decode(bytes);
   }
 
   skip(bytes: number): void {

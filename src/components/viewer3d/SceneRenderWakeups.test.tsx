@@ -80,18 +80,20 @@ describe('scene frame mode inside the canvas', () => {
     expect(ownerRender).toHaveBeenCalledOnce();
   });
 
-  it('keeps the configured animation loop running through first selection and deselection', () => {
+  it('runs the configured selection animation only while an image is selected', () => {
     useCameraStore.setState({ selectionColorMode: 'rainbow' });
     useReconstructionStore.setState({ reconstruction: buildReconstruction() });
     render(<SceneRenderWakeups />);
     const { setFrameloop } = scene.getState();
-    expect(scene.getState().frameloop).toBe('always');
-    expect(setFrameloop).toHaveBeenCalledExactlyOnceWith('always');
+    expect(scene.getState().frameloop).toBe('demand');
+    expect(setFrameloop).not.toHaveBeenCalled();
 
     act(() => useCameraStore.setState({ selectedImageId: 1 }));
-    act(() => useCameraStore.setState({ selectedImageId: null }));
     expect(scene.getState().frameloop).toBe('always');
-    expect(setFrameloop).toHaveBeenCalledTimes(1);
+    expect(setFrameloop).toHaveBeenCalledExactlyOnceWith('always');
+    act(() => useCameraStore.setState({ selectedImageId: null }));
+    expect(scene.getState().frameloop).toBe('demand');
+    expect(setFrameloop).toHaveBeenCalledTimes(2);
   });
 
   it('starts loaded splats continuously before sibling layout work and restores the mode after Canvas reconfiguration', () => {
@@ -137,7 +139,7 @@ describe('scene frame mode inside the canvas', () => {
     expect(invalidate).toHaveBeenCalled();
 
     act(() => backend.setWebGpuBackendState('ready'));
-    expect(scene.getState().frameloop).toBe('always');
+    expect(scene.getState().frameloop).toBe('demand');
     act(() => backend.setRequestedBackend('spark'));
     expect(scene.getState().frameloop).toBe('demand');
     act(() => useReconstructionStore.setState({ loadedFiles: buildLoadedFiles({ splatFile: buildFile('small.ply') }) }));

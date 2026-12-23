@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ReloadIcon, SplatTrainingIcon } from '../../icons';
 import { DEFAULT_TRAINING_SETTINGS } from '../../splat/training/settings';
 import type { trainGaussians } from '../../splat/training/train';
+import { useReconstructionStore } from '../../store';
 import { ControlButton } from './ControlComponents';
 import { TrainingPanel } from './panels/TrainingPanel';
+import { subscribeOpenAndStartTraining } from './trainingTrigger';
 import { useTrainingStoreFacade } from './useTrainingStoreFacade';
 import type { ViewerControlPanelState } from './useViewerControlPanelState';
 
@@ -23,7 +25,64 @@ export function TrainingControl({ activePanel, setActivePanel }: ViewerControlPa
   // The portal unmounts on pointer leave. Only the toolbar owns the job and its settings.
   const { available, loading, job, run, reset } = useTrainingStoreFacade();
   const [settings, setSettings] = useState(DEFAULT_TRAINING_SETTINGS);
+  const [pendingAutoStart, setPendingAutoStart] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const pendingAnchorRef = useRef<{
+    vfs: ReturnType<typeof useReconstructionStore.getState>['sceneVfs'];
+    rec: ReturnType<typeof useReconstructionStore.getState>['reconstruction'];
+  } | null>(null);
+  const setActivePanelRef = useRef(setActivePanel);
+  useEffect(() => {
+    setActivePanelRef.current = setActivePanel;
+  });
+
+  const cancelPendingAutoStart = useCallback(() => {
+    pendingAnchorRef.current = null;
+    setPendingAutoStart(false);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribeTrigger = subscribeOpenAndStartTraining(() => {
+      const state = useReconstructionStore.getState();
+      pendingAnchorRef.current = { vfs: state.sceneVfs, rec: state.reconstruction };
+      setPendingAutoStart(true);
+      setActivePanelRef.current('training');
+    });
+    const unsubscribeStore = useReconstructionStore.subscribe((state) => {
+      const anchor = pendingAnchorRef.current;
+      if (!anchor) return;
+      if (state.sceneVfs !== anchor.vfs) {
+        cancelPendingAutoStart();
+        return;
+      }
+      if (anchor.rec !== null && state.reconstruction !== anchor.rec) {
+        cancelPendingAutoStart();
+      }
+    });
+    return () => {
+      unsubscribeTrigger();
+      unsubscribeStore();
+      pendingAnchorRef.current = null;
+    };
+  }, [cancelPendingAutoStart]);
+
+  useEffect(() => {
+    if (!pendingAutoStart) return;
+    if (job) {
+      queueMicrotask(cancelPendingAutoStart);
+      return;
+    }
+    if (!available || loading) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      cancelPendingAutoStart();
+      setActivePanelRef.current('training');
+      void run(trainLocally, settings);
+    });
+    return () => { active = false; };
+  }, [available, cancelPendingAutoStart, job, loading, pendingAutoStart, run, settings]);
+
   if (!available) return null;
 
   const busy = job?.status === 'running' || job?.status === 'preparing';
@@ -73,6 +132,7 @@ export function TrainingControl({ activePanel, setActivePanel }: ViewerControlPa
         }}
         onCancel={() => {
           trigger.current?.focus({ preventScroll: true });
+          cancelPendingAutoStart();
           reset();
         }}
       />

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DatasetAccessOptions } from '../../dataset/types';
+import type { MediaLayer } from '../../store/sceneLayers';
 import type { Reconstruction } from '../../types/colmap';
 import { getCachedThumbnailUrl } from '../../hooks/useThumbnail';
 import type { GalleryThumbnailDisplayMode, ImageData, ViewMode } from './useImageGalleryViewModel';
@@ -24,6 +25,7 @@ type ImageGalleryFetchVirtualizer = {
 interface UseImageGalleryVisibleImageFetchOptions {
   dataset: ImageGalleryFetchDataset;
   reconstruction: Reconstruction | null;
+  mediaLayer?: MediaLayer | null;
   viewMode: ViewMode;
   rows: Pick<ImageData, 'name'>[][];
   images: Pick<ImageData, 'name'>[];
@@ -38,6 +40,7 @@ interface UseImageGalleryVisibleImageFetchOptions {
 export function useImageGalleryVisibleImageFetch({
   dataset,
   reconstruction,
+  mediaLayer = null,
   viewMode,
   rows,
   images,
@@ -51,7 +54,7 @@ export function useImageGalleryVisibleImageFetch({
   const shouldFetchImages = thumbnailDisplayMode !== 'mask' && dataset.hasImages();
   const shouldFetchMasks = thumbnailDisplayMode !== 'image' && dataset.hasMasks();
   const needsSourcePixels = thumbnailDisplayMode === 'maskedImage' || thumbnailDisplayMode === 'inverseMaskedImage';
-  const enabled = reconstruction !== null && !debouncedIsScrolling && !isSettling
+  const enabled = (reconstruction !== null || mediaLayer !== null) && !debouncedIsScrolling && !isSettling
     && (shouldFetchImages || shouldFetchMasks);
   const visibleItems = enabled
     ? (viewMode === 'gallery' ? rowVirtualizer.getVirtualItems() : listVirtualizer.getVirtualItems())
@@ -65,8 +68,8 @@ export function useImageGalleryVisibleImageFetch({
     visibleIndexes: visibleItems.map(item => item.index),
     hasCachedImage: () => false,
   }).sort());
-  const identity = useMemo(() => ({ dataset, reconstruction, visibleNamesKey, shouldFetchImages, shouldFetchMasks, needsSourcePixels }),
-    [dataset, reconstruction, visibleNamesKey, shouldFetchImages, shouldFetchMasks, needsSourcePixels]);
+  const identity = useMemo(() => ({ dataset, reconstruction, mediaLayer, visibleNamesKey, shouldFetchImages, shouldFetchMasks, needsSourcePixels }),
+    [dataset, reconstruction, mediaLayer, visibleNamesKey, shouldFetchImages, shouldFetchMasks, needsSourcePixels]);
   const [failures, setFailures] = useState(() => ({ identity, keys: new Set<string>() }));
   if (failures.identity !== identity) setFailures({ identity, keys: new Set() });
   const [attempt, setAttempt] = useState(0);
@@ -150,6 +153,7 @@ export function useImageGalleryVisibleImageFetch({
   }, [
     dataset,
     reconstruction,
+    mediaLayer,
     enabled,
     visibleNamesKey,
     shouldFetchImages,

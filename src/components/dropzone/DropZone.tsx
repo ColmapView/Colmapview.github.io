@@ -12,17 +12,28 @@ import { requestConfirmation } from '../../utils/confirmation';
 import { containsEventTarget } from '../../utils/domTargetGuards';
 import { downloadBlob } from '../../utils/download';
 import { DesktopDropZonePanel, TouchDropZonePanel } from './DropZonePanels';
+import { DROP_ZONE_ACTION_LABELS, getDropZonePanelOverlayStyle } from './dropZonePanelViewModel';
 import { getDropZoneProgressFillStyle } from './dropZoneLoadingViewModel';
-import { createExampleManifest, parseManifestContent } from './dropZoneManifestPolicy';
+import { createExampleManifest, extractDroppedManifestFile, parseManifestContent } from './dropZoneManifestPolicy';
 import { useDropZoneStoreFacade } from './useDropZoneStoreFacade';
 import { CloseIcon, PlusIcon } from '../../icons';
 import { StorageAccessPrompt } from './StorageAccessPrompt';
 
 const LazyUrlInputModal = lazy(() => import('../modals/UrlInputModal').then((m) => ({ default: m.UrlInputModal })));
 const LazyGoogleDriveOpenWith = lazy(() => import('./GoogleDriveOpenWith').then((m) => ({ default: m.GoogleDriveOpenWith })));
+// Mirrors ADD_MEDIA_ACCEPT in imageFileLookupPolicy (which UI components may not import directly).
+const ADD_MEDIA_ACCEPT = 'image/*,video/mp4,video/quicktime,video/webm,.tif,.tiff,.mov,.m4v';
 
 interface DropZoneProps {
   children: React.ReactNode;
+}
+
+function hasDirectoryItem(items: DataTransferItemList | undefined): boolean {
+  if (!items) return false;
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i]?.webkitGetAsEntry?.()?.isDirectory) return true;
+  }
+  return false;
 }
 
 /** An open dialog covers the page: files dropped on it are not a dataset for the scene underneath. */
@@ -36,12 +47,12 @@ export function DropZone({ children }: DropZoneProps) {
   const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
   const [hasOpenedUrlModal, setHasOpenedUrlModal] = useState(false);
   const [driveOpenWith] = useState(() => isGoogleDriveOpenWithSearch(getViewerStartupUrl().search));
-  const { handleDrop, handleDragOver, handleBrowse } = useFileDropzone();
+  const { handleDrop, handleDragOver, handleBrowse, handleSelectFiles } = useFileDropzone();
   const { loadFromUrl, loadFromManifest, urlLoading, urlProgress, setUrlLoading, setUrlProgress } = useUrlLoader();
   const {
     data: {
       error,
-      reconstruction,
+      hasScene,
       touchMode,
       hasUrlLoadRequest,
     },
@@ -52,6 +63,7 @@ export function DropZone({ children }: DropZoneProps) {
   } = useDropZoneStoreFacade();
   const configInputRef = useRef<HTMLInputElement>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
 
   const prepareUrlLoad = useCallback((message: string, prepare: UrlLoadPreparation) =>
     runUrlLoadPreparation({ setError, setUrlLoading, setUrlProgress }, message, prepare), [setError, setUrlLoading, setUrlProgress]);
@@ -68,29 +80,41 @@ export function DropZone({ children }: DropZoneProps) {
       () => loadFromUrl(url, { initialSplatSelectionRevision }));
   }, [loadFromUrl, prepareUrlLoad]);
 
+  const loadManifestFile = useCallback(async (file: File) => {
+    await prepareUrlLoad('Loading manifest...', async (assertCurrent, initialSplatSelectionRevision) => {
+      let content: string;
+      try {
+        content = await file.text();
+      } catch (err) {
+        throw new Error(`Failed to load manifest: ${err instanceof Error ? err.message : 'Unknown error'}`, { cause: err });
+      }
+      assertCurrent();
+      const result = parseManifestContent(content);
+      if (!result.success) throw new Error(result.errorMessage);
+      return () => loadFromManifest(result.manifest, { initialSplatSelectionRevision });
+    });
+  }, [loadFromManifest, prepareUrlLoad]);
+
   // Handle manifest JSON file selection
   const handleManifestFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     try {
-      await prepareUrlLoad('Loading manifest...', async (assertCurrent, initialSplatSelectionRevision) => {
-        let content: string;
-        try {
-          content = await file.text();
-        } catch (err) {
-          throw new Error(`Failed to load manifest: ${err instanceof Error ? err.message : 'Unknown error'}`, { cause: err });
-        }
-        assertCurrent();
-        const result = parseManifestContent(content);
-        if (!result.success) throw new Error(result.errorMessage);
-        return () => loadFromManifest(result.manifest, { initialSplatSelectionRevision });
-      });
+      await loadManifestFile(file);
     } finally {
       // Reset input so same file can be selected again.
       e.target.value = '';
     }
-  }, [loadFromManifest, prepareUrlLoad]);
+  }, [loadManifestFile]);
+
+  // Handle photo/video file selection from touch panel
+  const handleMediaFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (selected.length === 0) return;
+    await handleSelectFiles?.(selected);
+  }, [handleSelectFiles]);
 
   // Download example manifest.json
   const handleDownloadExampleJson = useCallback(() => {
@@ -165,8 +189,17 @@ export function DropZone({ children }: DropZoneProps) {
       e.stopPropagation();
       return;
     }
+    if (!hasDirectoryItem(e.dataTransfer.items)) {
+      const manifestFile = extractDroppedManifestFile(e.dataTransfer.files);
+      if (manifestFile) {
+        e.preventDefault();
+        e.stopPropagation();
+        await loadManifestFile(manifestFile);
+        return;
+      }
+    }
     await handleDrop(e);
-  }, [handleDrop]);
+  }, [handleDrop, loadManifestFile]);
 
   return (
     <div
@@ -187,7 +220,7 @@ export function DropZone({ children }: DropZoneProps) {
               Drop dataset folder or ZIP here
             </div>
             <div className={dragOverlayStyles.subtitle}>
-              COLMAP binaries, image-only folders, and optional splats are supported
+              Photos, videos (.mp4/.mov/.webm), ZIPs, COLMAP datasets, and optional splats are supported
             </div>
           </div>
         </div>
@@ -209,7 +242,16 @@ export function DropZone({ children }: DropZoneProps) {
         onChange={handleManifestFileChange}
       />
 
-      {!reconstruction && !urlLoading && !hasUrlLoadRequest && !isDragOver && !isPanelDismissed && !touchMode && (
+      <input
+        ref={mediaInputRef}
+        type="file"
+        multiple
+        accept={ADD_MEDIA_ACCEPT}
+        className="hidden"
+        onChange={handleMediaFileChange}
+      />
+
+      {!hasScene && !urlLoading && !hasUrlLoadRequest && !isDragOver && !isPanelDismissed && !touchMode && (
         <DesktopDropZonePanel
           urlLoading={urlLoading}
           onOpenUrlModal={handleOpenUrlModal}
@@ -223,13 +265,30 @@ export function DropZone({ children }: DropZoneProps) {
         />
       )}
 
-      {!reconstruction && !urlLoading && !hasUrlLoadRequest && !isPanelDismissed && touchMode && (
+      {!hasScene && !urlLoading && !hasUrlLoadRequest && !isPanelDismissed && touchMode && (
         <TouchDropZonePanel
           urlLoading={urlLoading}
           onOpenUrlModal={handleOpenUrlModal}
           onLoadRemoteDataset={handleUrlLoad}
+          onSelectMedia={() => mediaInputRef.current?.click()}
           onDismiss={() => setIsPanelDismissed(true)}
         />
+      )}
+
+      {!hasScene && !urlLoading && !hasUrlLoadRequest && !isDragOver && isPanelDismissed && (
+        <div
+          className="pointer-events-none absolute top-3 left-3"
+          style={getDropZonePanelOverlayStyle()}
+        >
+          <button
+            type="button"
+            className={`${buttonStyles.base} ${buttonStyles.sizes.md} ${buttonStyles.variants.tertiary} pointer-events-auto`}
+            onClick={() => setIsPanelDismissed(false)}
+          >
+            <PlusIcon className="w-4 h-4" />
+            {DROP_ZONE_ACTION_LABELS.loadDataset}
+          </button>
+        </div>
       )}
 
       {urlLoading && urlProgress && (

@@ -189,4 +189,23 @@ describe('file-backed image observations', () => {
     new DataView(file.parts[0][1].buffer).setBigUint64(0, 2n ** 60n, true);
     await expect(indexImageFile(file as unknown as Blob)).rejects.toThrow('count');
   });
+
+  it('decodes point3DId as unsigned uint64 and maps only UINT64_MAX to -1n', () => {
+    const highId = 0x8000000000000001n;
+    const buffer = new ArrayBuffer(48);
+    const view = new DataView(buffer);
+    view.setFloat64(0, 1.25, true);
+    view.setFloat64(8, 2.5, true);
+    view.setBigUint64(16, highId, true);
+    view.setFloat64(24, 3.75, true);
+    view.setFloat64(32, 4.5, true);
+    view.setBigUint64(40, 0xFFFFFFFFFFFFFFFFn, true);
+
+    const visited: Array<[number, bigint, number, number]> = [];
+    visitObservationBuffer(buffer, { offset: 0, count: 2 }, (i, id, x, y) => visited.push([i, id, x, y]));
+    expect(visited).toEqual([
+      [0, highId, 1.25, 2.5],
+      [1, -1n, 3.75, 4.5],
+    ]);
+  });
 });

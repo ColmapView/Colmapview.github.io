@@ -80,4 +80,29 @@ describe('ImageGalleryItemHoverCard', () => {
     expect(screen.getByText('Left: select')).toBeInTheDocument();
     expect(screen.getByText('Right: back')).toBeInTheDocument();
   });
+
+  it('hides #-1, posed stats, and fly-to hint for unposed or unregistered items', () => {
+    render(
+      <ImageGalleryItemHoverCard
+        img={createImage({
+          imageId: -1,
+          cameraId: -1,
+          registrationStatus: 'unregistered',
+        })}
+        multiCamera
+        isSelected={false}
+        isMatched={false}
+        wouldGoBack={false}
+        mousePos={{ x: 10, y: 20 }}
+      />
+    );
+
+    expect(screen.getByText('image-7.jpg')).toBeInTheDocument();
+    expect(screen.getByText('Unregistered')).toBeInTheDocument();
+    expect(screen.queryByText(/#-1/)).toBeNull();
+    expect(screen.queryByText(/3D points/)).toBeNull();
+    expect(screen.queryByText(/2D points/)).toBeNull();
+    expect(screen.queryByText(/Right: fly to/)).toBeNull();
+    expect(screen.getByText('Left: select')).toBeInTheDocument();
+  });
 });

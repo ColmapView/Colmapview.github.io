@@ -26,6 +26,19 @@ const RENDER_MODE_MAP = {
     'depth': 1,
     'rgbd': 2,
 };
+// Per-device cache for compiled shader modules and render pipelines
+const billboardDeviceCache = new WeakMap();
+function getBillboardDeviceCache(device) {
+    let cache = billboardDeviceCache.get(device);
+    if (!cache) {
+        cache = {
+            shaderModule: device.createShaderModule({ code: billboardShaderSource }),
+            pipelines: new Map(),
+        };
+        billboardDeviceCache.set(device, cache);
+    }
+    return cache;
+}
 /**
  * GPU billboard rasterization module for Gaussian splatting.
  *
@@ -71,11 +84,15 @@ export class BillboardRasterModule {
         this.blend = options?.blend ?? 'front-to-back';
         this.reverseSort = this.blend === 'back-to-front';
         this.name = this.blend === 'front-to-back' ? 'Billboard FTB' : 'Billboard BTF';
-        this.shaderModule = device.createShaderModule({ code: billboardShaderSource });
+        this.deviceCache = getBillboardDeviceCache(device);
+        this.shaderModule = this.deviceCache.shaderModule;
         this.uniformBuffer = device.createBuffer({
             size: 256,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
+        // Persistent uniform scratch buffer (28 floats = 112 bytes)
+        this.uniformData = new Float32Array(28);
+        this.uniformIntView = new Uint32Array(this.uniformData.buffer);
     }
     configure(config) {
         this.count = config.count;
@@ -92,12 +109,13 @@ export class BillboardRasterModule {
     }
     setUniforms(uniforms) {
         // 112 bytes matching WGSL Uniforms struct
-        const data = new Float32Array(28);
-        const intView = new Uint32Array(data.buffer);
+        const data = this.uniformData;
+        const intView = this.uniformIntView;
         if (uniforms.projMatrix) {
             data.set(uniforms.projMatrix, 0);
         }
         else {
+            data.fill(0, 0, 16);
             data[0] = 1;
             data[5] = 1;
             data[10] = 1;
@@ -109,7 +127,7 @@ export class BillboardRasterModule {
         data[19] = uniforms.farPlane;
         intView[20] = (uniforms.antialiasing ?? true) ? 1 : 0;
         intView[21] = RENDER_MODE_MAP[uniforms.renderMode ?? 'rgb'];
-        intView[22] = uniforms.numGaussians;
+        intView[22] = uniforms.numGaussians ?? this.count;
         intView[23] = this.reverseSort ? 1 : 0;
         intView[24] = (uniforms.useDepthTest ?? false) ? 1 : 0;
         data[25] = uniforms.alphaThreshold ?? (1.0 / 255.0);
@@ -139,7 +157,7 @@ export class BillboardRasterModule {
         const pass = encoder.beginRenderPass(descriptor);
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.bindGroup);
-        pass.draw(6 * this.count);
+        pass.draw(4, this.count);
         pass.end();
     }
     destroy() {
@@ -150,6 +168,12 @@ export class BillboardRasterModule {
     }
     // ---- Private helpers ----
     createPipeline(format, depthFormat) {
+        const key = `${this.blend}|${format}|${depthFormat ?? ''}`;
+        const cached = this.deviceCache.pipelines.get(key);
+        if (cached) {
+            this.pipeline = cached;
+            return;
+        }
         const blendState = this.getBlendState();
         const descriptor = {
             layout: 'auto',
@@ -163,18 +187,20 @@ export class BillboardRasterModule {
                 targets: [{ format, blend: blendState }],
             },
             primitive: {
-                topology: 'triangle-list',
+                topology: 'triangle-strip',
                 cullMode: 'none',
             },
         };
         if (depthFormat) {
             descriptor.depthStencil = {
                 format: depthFormat,
-                depthWriteEnabled: true,
+                depthWriteEnabled: false,
                 depthCompare: 'less',
             };
         }
-        this.pipeline = this.device.createRenderPipeline(descriptor);
+        const pipeline = this.device.createRenderPipeline(descriptor);
+        this.deviceCache.pipelines.set(key, pipeline);
+        this.pipeline = pipeline;
     }
     createBindGroup(buffers) {
         if (!this.pipeline)

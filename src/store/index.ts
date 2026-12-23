@@ -8,7 +8,29 @@ export {
   hasUrlToLoad,
   abandonUrlAutoLoadRequest,
   restorePointDisplayWithoutSplat,
+  isTrainedSplatFile,
+  type MediaEffectiveCopyUpdate,
 } from './reconstructionStore';
+
+// Scene layers
+export {
+  createEmptyMediaLayer,
+  markMediaRegistration,
+  markMediaDeleted,
+  setMediaEffectiveCopy,
+  pruneDeletedFromSfmSession,
+  invalidateSfmSessionExtendability,
+  getActiveMediaEntries,
+  type MediaMaskBinding,
+  type MediaExifSummary,
+  type MediaVideoProvenance,
+  type MediaEntry,
+  type PendingVideoEntry,
+  type MediaLayer,
+  type SfmSessionLayer,
+  type SparseLayer,
+  type Derived3DLayer,
+} from './sceneLayers';
 
 // Domain stores
 export { usePointCloudStore, type PointCloudState } from './stores/pointCloudStore';
@@ -84,6 +106,7 @@ export {
   clearTransientState,
   closeAllModals,
   confirmReload,
+  confirmCloseScene,
   hasUnsavedReloadState,
   // Deletion actions
   applyDeletionsToData,

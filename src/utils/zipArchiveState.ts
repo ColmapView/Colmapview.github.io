@@ -54,6 +54,13 @@ export function setActiveZipArchive(
 }
 
 /**
+ * Get the active ZIP archive reader.
+ */
+export function getActiveZipArchive(): ArchiveReader | null {
+  return activeArchive;
+}
+
+/**
  * Get the active ZIP image index.
  */
 export function getActiveZipImageIndex(): Map<string, ArchiveEntry> | null {

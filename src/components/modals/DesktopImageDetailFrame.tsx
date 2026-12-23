@@ -60,12 +60,16 @@ interface DesktopImageDetailFrameProps {
   image: Image;
   imageContainerRef: RefObject<HTMLDivElement | null>;
   imageCount: number;
+  currentIndex?: number;
   imageDetailId: ImageId;
   imageExists: (imageId: ImageId) => boolean;
   imageSrc: string | null;
   isEditingOpacity: boolean;
   isMarkedForDeletion: boolean;
   isMatchViewMode: boolean;
+  isUnposed?: boolean;
+  registrationStatus?: 'unposed' | 'unregistered';
+  hasKnownDimensions?: boolean;
   maskMode: MaskMode;
   maskSrc: string | null;
   matchLineOpacity: number;
@@ -97,6 +101,8 @@ interface DesktopImageDetailFrameProps {
   onOpenImageId: (imageId: ImageId) => void;
   onOpacityBlur: () => void;
   onPrev: () => void;
+  onRemovePhoto?: () => void;
+  onNaturalDimensions?: (width: number, height: number) => void;
 }
 
 export function DesktopImageDetailFrame({
@@ -131,12 +137,16 @@ export function DesktopImageDetailFrame({
   image,
   imageContainerRef,
   imageCount,
+  currentIndex = 0,
   imageDetailId,
   imageExists,
   imageSrc,
   isEditingOpacity,
   isMarkedForDeletion,
   isMatchViewMode,
+  isUnposed = false,
+  registrationStatus,
+  hasKnownDimensions = true,
   maskMode,
   maskSrc,
   matchLineOpacity,
@@ -168,6 +178,8 @@ export function DesktopImageDetailFrame({
   onOpenImageId,
   onOpacityBlur,
   onPrev,
+  onRemovePhoto,
+  onNaturalDimensions,
 }: DesktopImageDetailFrameProps) {
   const frameHintState = getImageDetailFrameHintState({
     showMatchesInModal,
@@ -205,14 +217,33 @@ export function DesktopImageDetailFrame({
             imageDetailId={imageDetailId}
             isMarkedForDeletion={isMarkedForDeletion}
             isMatchViewMode={isMatchViewMode}
+            isUnposed={isUnposed}
+            registrationStatus={registrationStatus}
             matchedImage={matchedImage}
             multiCamera={multiCamera}
+            onRemovePhoto={onRemovePhoto}
           />
 
           <div className="flex flex-col flex-1 overflow-hidden px-4 pt-1 pb-3 gap-2">
             {loadErrors}
             <div className="flex-shrink-0 overflow-x-auto py-1">
-              <CameraPoseInfoDisplay camera={camera} qvec={image.qvec} tvec={image.tvec} />
+              {isUnposed ? (
+                <div className="flex items-center gap-2 text-xs text-ds-secondary">
+                  <span data-testid="unposed-metadata-badge">
+                    {registrationStatus === 'unregistered' ? 'Unregistered' : 'Unposed'}
+                  </span>
+                  {hasKnownDimensions && camera.width > 0 && camera.height > 0 && (
+                    <>
+                      <span className="text-ds-muted">|</span>
+                      <span className="font-mono text-ds-primary">
+                        {camera.width}<span className="text-ds-muted">×</span>{camera.height}
+                      </span>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <CameraPoseInfoDisplay camera={camera} qvec={image.qvec} tvec={image.tvec} />
+              )}
             </div>
 
             <div className="flex-1 min-h-0 flex flex-col">
@@ -261,12 +292,14 @@ export function DesktopImageDetailFrame({
                     onMaskClick={cycleMaskMode}
                     onMaskMouseMove={handleMaskMouseMove}
                     onMaskMouseLeave={handleMaskMouseLeave}
+                    onNaturalDimensions={onNaturalDimensions}
                   />
                 ))}
               </div>
 
               <DesktopImageControls
                 mediaActive={Boolean(videoPlayer)}
+                isUnposed={isUnposed}
                 isMarkedForDeletion={isMarkedForDeletion}
                 showPoints2D={showPoints2D}
                 showPoints3D={showPoints3D}
@@ -278,6 +311,7 @@ export function DesktopImageDetailFrame({
                 matchLineOpacity={matchLineOpacity}
                 hasPrev={hasPrev}
                 hasNext={hasNext}
+                currentIndex={currentIndex}
                 imageDetailId={imageDetailId}
                 imageCount={imageCount}
                 isEditingOpacity={isEditingOpacity}

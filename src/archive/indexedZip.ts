@@ -128,15 +128,28 @@ export class IndexedZipBackend extends IndexedArchiveBackend<ZipEntry> {
       if (bytes.length) pending.push(bytes);
     };
     const inflater = entry.method === 8 ? new Inflate(accept) : null;
-    // Bound the decoder's synchronous output even for very high compression ratios.
-    const step = inflater ? 16384 : 1024 * 1024;
-    for (let offset = 0; offset < entry.compressedSize; offset += step) {
+    // Read larger deflated chunks (256 KiB) to cut HTTP range / IPC round trips 16x,
+    // while still feeding 16 KiB slices to Inflate to bound synchronous output.
+    const readStep = inflater ? 256 * 1024 : 1024 * 1024;
+    const inflateSlice = 16384;
+    for (let offset = 0; offset < entry.compressedSize; offset += readStep) {
       signal.throwIfAborted();
-      const bytes = await this.source.read(start + offset, Math.min(step, entry.compressedSize - offset));
+      const bytes = await this.source.read(start + offset, Math.min(readStep, entry.compressedSize - offset));
       signal.throwIfAborted();
-      if (inflater) inflater.push(bytes, offset + bytes.length === entry.compressedSize); else accept(bytes);
-      for (const chunk of pending) yield chunk;
-      pending.length = 0;
+      if (inflater) {
+        const isLastBlock = offset + bytes.length === entry.compressedSize;
+        for (let inner = 0; inner < bytes.length; inner += inflateSlice) {
+          signal.throwIfAborted();
+          const end = Math.min(inner + inflateSlice, bytes.length);
+          inflater.push(bytes.subarray(inner, end), isLastBlock && end === bytes.length);
+          for (const chunk of pending) yield chunk;
+          pending.length = 0;
+        }
+      } else {
+        accept(bytes);
+        for (const chunk of pending) yield chunk;
+        pending.length = 0;
+      }
     }
     signal.throwIfAborted();
     if (loaded !== entry.size || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) throw new Error('ZIP entry failed its size or CRC integrity check.');

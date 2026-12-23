@@ -1,0 +1,31 @@
+{
+  "name": "websfm-core",
+  "version": "1.1.1-colmapview.1",
+  "description": "Vendored core SfM, feature, matching, and WASM subset of fdahle/websfm (v1.1.1, commit 8c9e20b5a754).",
+  "type": "module",
+  "license": "MIT",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./sfm": "./src/core/sfm/sfm.js",
+    "./features/*": "./src/core/features/*.js",
+    "./gpu-match": "./src/workers/gpu/matchGpu.js",
+    "./video-frames": "./src/core/io/videoFrames.js",
+    "./metadata": "./src/core/io/metadata.js",
+    "./sensor": "./src/core/io/sensor.js",
+    "./i18n": "./src/core/i18n/msg.js",
+    "./i18n-en": "./i18nEn.js",
+    "./wasm/detection": "./src/wasm/detection/sift.js",
+    "./wasm/matching": "./src/wasm/matching/matching.js",
+    "./wasm/reconstruction": "./src/wasm/reconstruction/reconstruction.js",
+    "./wasm/reconstruction-mt": "./src/wasm/reconstruction-mt/reconstruction.js",
+    "./wasm/imagecodec": "./src/wasm/imagecodec/imagecodec.js",
+    "./src/*": "./src/*"
+  },
+  "dependencies": {
+    "exifr": "^7.1.3"
+  }
+}

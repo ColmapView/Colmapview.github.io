@@ -14,6 +14,7 @@
  * 6. Generation tracking - invalidates stale requests when cache is cleared
  */
 
+import { useLayoutEffect } from 'react';
 import { SIZE, TIMING } from '../theme';
 import { appLogger } from '../utils/logger';
 import { prefetchAsyncImages } from './asyncImageCachePrefetch';
@@ -67,6 +68,10 @@ export interface ImageCacheConfig<T> {
   idleTimeout?: number;
   /** Fallback delay for browsers without requestIdleCallback (ms) */
   idleFallback?: number;
+  /** Optional byte budget for LRU eviction of inactive entries (refCount === 0). */
+  maxBytes?: number;
+  /** Optional byte-size estimator used when enforcing maxBytes. */
+  estimateSize?: (item: T) => number;
 }
 
 /**
@@ -74,10 +79,70 @@ export interface ImageCacheConfig<T> {
  * Each cache instance maintains its own state and can be cleared independently.
  */
 export function createImageCache<T>(config: ImageCacheConfig<T>) {
-  const { maxSize, processCanvas, dispose, idleTimeout = TIMING.textureUploadTimeout, idleFallback = TIMING.textureUploadFallback } = config;
+  const {
+    maxSize,
+    processCanvas,
+    dispose,
+    idleTimeout = TIMING.textureUploadTimeout,
+    idleFallback = TIMING.textureUploadFallback,
+    maxBytes,
+    estimateSize,
+  } = config;
 
   // Instance state
   const state = createAsyncImageCacheState<T>();
+  const entryBytes = new Map<string, number>();
+  const refCounts = new Map<string, number>();
+  let totalBytes = 0;
+
+  function touch(cacheKey: string): void {
+    if (maxBytes === undefined) return;
+    const value = state.cache.get(cacheKey);
+    if (value === undefined) return;
+    state.cache.delete(cacheKey);
+    state.cache.set(cacheKey, value);
+  }
+
+  function evictIfOverBudget(protectedKey?: string): void {
+    if (maxBytes === undefined || totalBytes <= maxBytes) return;
+    for (const [key, value] of state.cache) {
+      if (totalBytes <= maxBytes) break;
+      if (key === protectedKey) continue;
+      if ((refCounts.get(key) ?? 0) > 0) continue;
+      state.cache.delete(key);
+      const size = entryBytes.get(key) ?? 0;
+      entryBytes.delete(key);
+      totalBytes -= size;
+      dispose(value);
+    }
+  }
+
+  function recordEntry(cacheKey: string, value: T): void {
+    if (maxBytes === undefined) return;
+    if (!state.cache.has(cacheKey)) return;
+    if (!entryBytes.has(cacheKey)) {
+      const size = estimateSize ? Math.max(0, estimateSize(value)) : 0;
+      entryBytes.set(cacheKey, size);
+      totalBytes += size;
+    }
+    touch(cacheKey);
+    evictIfOverBudget(cacheKey);
+  }
+
+  function retain(cacheKey: string): void {
+    refCounts.set(cacheKey, (refCounts.get(cacheKey) ?? 0) + 1);
+    touch(cacheKey);
+  }
+
+  function release(cacheKey: string): void {
+    const next = (refCounts.get(cacheKey) ?? 0) - 1;
+    if (next <= 0) {
+      refCounts.delete(cacheKey);
+      evictIfOverBudget();
+    } else {
+      refCounts.set(cacheKey, next);
+    }
+  }
 
   const { processPendingItems, scheduleIdleProcessing } = createAsyncImageCacheScheduler({
     state,
@@ -121,6 +186,7 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
 
       const cached = state.cache.get(cacheKey);
       if (cached) {
+        touch(cacheKey);
         return cached;
       }
 
@@ -162,7 +228,12 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
         state.pendingItems.push({
           bitmap,
           cacheKey,
-          resolve,
+          resolve: (value) => {
+            if (value !== null && generation === state.cacheGeneration) {
+              recordEntry(cacheKey, value);
+            }
+            resolve(value);
+          },
         });
         scheduleIdleProcessing();
       });
@@ -213,7 +284,10 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
      * Get a cached item synchronously if available.
      */
     getCached(cacheKey: string): T | null {
-      return state.cache.get(cacheKey) ?? null;
+      const value = state.cache.get(cacheKey);
+      if (value === undefined) return null;
+      touch(cacheKey);
+      return value;
     },
 
     /**
@@ -222,6 +296,7 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
     load(imageFile: File, cacheKey: string): Promise<T | null> {
       const cached = state.cache.get(cacheKey);
       if (cached) {
+        touch(cacheKey);
         return Promise.resolve(cached);
       }
 
@@ -242,6 +317,7 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
       // Already cached - return immediately
       const cached = state.cache.get(cacheKey);
       if (cached) {
+        touch(cacheKey);
         return Promise.resolve(cached);
       }
 
@@ -268,6 +344,8 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
      * Clear all cached items.
      */
     clear(): void {
+      entryBytes.clear();
+      totalBytes = 0;
       clearAsyncImageCacheState(state, dispose);
     },
 
@@ -341,6 +419,14 @@ export function createImageCache<T>(config: ImageCacheConfig<T>) {
       imageName: string,
       enabled: boolean
     ): T | null {
+      const refKey = enabled && imageName ? imageName : '';
+      useLayoutEffect(() => {
+        if (!refKey) return;
+        retain(refKey);
+        return () => {
+          release(refKey);
+        };
+      }, [refKey]);
       return useAsyncImageCacheItem({
         imageFile,
         imageName,

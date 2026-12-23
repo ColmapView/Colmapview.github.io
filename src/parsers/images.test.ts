@@ -138,4 +138,17 @@ describe('parseImagesText', () => {
       { xy: [500, 600], point3DId: -1n },
     ]);
   });
+
+  it('preserves observation slot indices for unassigned non-finite coordinates', () => {
+    const input = `1 0.9 0.0 0.0 0.0 0.0 0.0 0.0 1 test.jpg
+nan nan -1 100 200 42`;
+    const result = parseImagesText(input);
+
+    const points = result.get(1)?.points2D;
+    expect(points).toHaveLength(2);
+    expect(Number.isNaN(points![0].xy[0])).toBe(true);
+    expect(Number.isNaN(points![0].xy[1])).toBe(true);
+    expect(points![0].point3DId).toBe(-1n);
+    expect(points![1]).toEqual({ xy: [100, 200], point3DId: 42n });
+  });
 });

@@ -1,4 +1,7 @@
-import { COMMON, dispatchGaussians, type KernelContext, type Population } from './kernels';
+import {
+  type BufferSlice, COMMON, createDynamicPipeline, createFrameBindGroupCache,
+  dispatchGaussians, FRAME_BYTES, type KernelContext, type Population,
+} from './kernels';
 import projection from './projection.wgsl?raw';
 import structure from './structure.wgsl?raw';
 
@@ -7,7 +10,7 @@ const SIGMA = 1.5;
 const RHO = 3;
 const TAPS = 1 + Math.round(4 * RHO * SIGMA ** (LEVELS - 1));
 const LANES = 256;
-const COLUMNS = 8;
+const COLUMNS = 4;
 const PREBLUR = 0;
 const BASE = 1;
 const CASCADE = 2;
@@ -68,9 +71,20 @@ function createFilters({ device, createBuffer }: KernelContext) {
   return { buffer, size, offsets };
 }
 
-type Observe = (encoder: GPUCommandEncoder, count: Population, width: number, height: number) => void;
+export type StructureController = {
+  (encoder: GPUCommandEncoder, count: Population, width: number, height: number): void;
+  clear: (encoder: GPUCommandEncoder) => void;
+  dispatchInPass: (
+    pass: GPUComputePassEncoder,
+    count: Population,
+    width: number,
+    height: number,
+    frameSlice?: BufferSlice,
+    photoSlice?: BufferSlice,
+  ) => void;
+};
 
-export async function createStructure(ctx: KernelContext, history: GPUBuffer): Promise<Observe> {
+export async function createStructure(ctx: KernelContext, history: GPUBuffer): Promise<StructureController> {
   const { device, frame, target } = ctx;
   const module = device.createShaderModule({
     label: 'Structure tensor and anisotropic split votes',
@@ -96,65 +110,122 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
     label: 'Peak structure trace', size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
   const filters = createFilters(ctx);
-  const images = [
-    [0, frame, 'uniform'],
-    [6, target, 'read-only-storage'],
-    [7, plane('Structure RGB cascade'), 'storage'],
-    [8, plane('Structure base and band'), 'storage'],
-    [9, plane('Structure horizontal pass'), 'storage'],
-    [10, field, 'storage'],
-    [11, peak, 'storage'],
-  ] as const;
   const visibility = GPUShaderStage.COMPUTE;
   const imageLayout = device.createBindGroupLayout({
     entries: [
-      ...images.map(([binding, , type]) => ({ binding, visibility, buffer: { type } })),
+      { binding: 0, visibility, buffer: { type: 'uniform', hasDynamicOffset: true } },
+      { binding: 6, visibility, buffer: { type: 'read-only-storage', hasDynamicOffset: true } },
+      { binding: 7, visibility, buffer: { type: 'storage' } },
+      { binding: 8, visibility, buffer: { type: 'storage' } },
+      { binding: 9, visibility, buffer: { type: 'storage' } },
+      { binding: 10, visibility, buffer: { type: 'storage' } },
+      { binding: 11, visibility, buffer: { type: 'storage' } },
       { binding: 12, visibility, buffer: { type: 'uniform', hasDynamicOffset: true } },
     ],
   });
-  const imageGroup = device.createBindGroup({
-    layout: imageLayout,
-    entries: [
-      ...images.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
-      { binding: 12, resource: { buffer: filters.buffer, size: filters.size } },
-    ],
-  });
+  const imageBuffers = [
+    plane('Structure RGB cascade'),
+    plane('Structure base and band'),
+    plane('Structure horizontal pass'),
+    field,
+    peak,
+  ];
+  const imageGroups = new WeakMap<GPUBuffer, WeakMap<GPUBuffer, GPUBindGroup>>();
+  function getImageGroup(frameBuffer: GPUBuffer, photoBuffer: GPUBuffer): GPUBindGroup {
+    let inner = imageGroups.get(frameBuffer);
+    if (!inner) {
+      inner = new WeakMap();
+      imageGroups.set(frameBuffer, inner);
+    }
+    let group = inner.get(photoBuffer);
+    if (!group) {
+      group = device.createBindGroup({
+        layout: imageLayout,
+        entries: [
+          { binding: 0, resource: { buffer: frameBuffer, offset: 0, size: FRAME_BYTES } },
+          { binding: 6, resource: { buffer: photoBuffer, offset: 0, size: target.size } },
+          { binding: 7, resource: { buffer: imageBuffers[0] } },
+          { binding: 8, resource: { buffer: imageBuffers[1] } },
+          { binding: 9, resource: { buffer: imageBuffers[2] } },
+          { binding: 10, resource: { buffer: imageBuffers[3] } },
+          { binding: 11, resource: { buffer: imageBuffers[4] } },
+          { binding: 12, resource: { buffer: filters.buffer, size: filters.size } },
+        ],
+      });
+      inner.set(photoBuffer, group);
+    }
+    return group;
+  }
   const layout = device.createPipelineLayout({ bindGroupLayouts: [imageLayout] });
+  const scoreSpecs = [
+    { binding: 0, buffer: frame, type: 'uniform' as const, dynamic: true, size: FRAME_BYTES },
+    { binding: 1, buffer: ctx.params, type: 'storage' as const },
+    { binding: 2, buffer: ctx.projected, type: 'storage' as const },
+    { binding: 3, buffer: ctx.gradients, type: 'storage' as const },
+    { binding: 5, buffer: history, type: 'storage' as const },
+    { binding: 10, buffer: field, type: 'storage' as const },
+  ];
   const pipeline = (entryPoint: string, mode: GPUPipelineLayout | 'auto' = layout) =>
     device.createComputePipelineAsync({ label: entryPoint, layout: mode, compute: { module, entryPoint } });
-  const [rows, columns, sobel, score] = await Promise.all([
-    pipeline('structureRows'), pipeline('structureColumns'), pipeline('structureSobel'),
-    pipeline('scoreStructure', 'auto'),
+  const [clearPeak, rows, columns, score] = await Promise.all([
+    pipeline('clearPeak', 'auto'),
+    pipeline('structureRows'),
+    pipeline('structureColumns'),
+    createDynamicPipeline(device, 'scoreStructure', module, 'scoreStructure', scoreSpecs),
   ]);
-  const observations = [
-    [0, frame], [1, ctx.params], [2, ctx.projected], [3, ctx.gradients], [5, history], [10, field],
-  ] as const;
-  const scoreGroup = device.createBindGroup({
-    layout: score.getBindGroupLayout(0),
-    entries: observations.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+  const clearPeakGroup = device.createBindGroup({
+    layout: clearPeak.getBindGroupLayout(0),
+    entries: [{ binding: 11, resource: { buffer: peak } }],
   });
+  const scoreCache = createFrameBindGroupCache(device, score, scoreSpecs, 'scoreStructure');
+  const dynamicOffsets = new Uint32Array(3);
 
-  return (encoder, count, width, height) => {
-    if (!count) return;
+  const clear = (encoder: GPUCommandEncoder) => {
     encoder.clearBuffer(peak);
-    const pass = encoder.beginComputePass({ label: 'Structure observation' });
+  };
+  const dispatchInPass = (
+    pass: GPUComputePassEncoder,
+    count: Population,
+    width: number,
+    height: number,
+    frameSlice?: BufferSlice,
+    photoSlice?: BufferSlice,
+  ) => {
+    if (!count) return;
+    const f = frameSlice?.buffer ?? frame;
+    const fOff = frameSlice?.offset ?? 0;
+    const p = photoSlice?.buffer ?? target;
+    const pOff = photoSlice?.offset ?? 0;
+    // Clear peak trace in-pass so observation never splits the fused batch pass.
+    pass.setPipeline(clearPeak);
+    pass.setBindGroup(0, clearPeakGroup);
+    pass.dispatchWorkgroups(1);
     const strips = Math.ceil(width / LANES);
     const x = Math.ceil(width / COLUMNS);
     const y = Math.ceil(height / (LANES / COLUMNS));
+    const group = getImageGroup(f, p);
+    dynamicOffsets[0] = fOff;
+    dynamicOffsets[1] = pOff;
     for (let i = 0; i < filters.offsets.length; i++) {
+      dynamicOffsets[2] = filters.offsets[i];
       pass.setPipeline(rows);
-      pass.setBindGroup(0, imageGroup, filters.offsets, i, 1);
+      pass.setBindGroup(0, group, dynamicOffsets, 0, 3);
       pass.dispatchWorkgroups(strips, height);
       pass.setPipeline(columns);
       pass.dispatchWorkgroups(x, y);
-      if (i === 0) {
-        pass.setPipeline(sobel);
-        pass.dispatchWorkgroups(x, y);
-      }
     }
     pass.setPipeline(score);
-    pass.setBindGroup(0, scoreGroup);
+    pass.setBindGroup(0, scoreCache.get(f), [fOff]);
     dispatchGaussians(pass, count);
-    pass.end();
   };
+  const observe = ((encoder, count, width, height) => {
+    if (!count) return;
+    clear(encoder);
+    const pass = encoder.beginComputePass({ label: 'Structure observation' });
+    dispatchInPass(pass, count, width, height);
+    pass.end();
+  }) as StructureController;
+  observe.clear = clear;
+  observe.dispatchInPass = dispatchInPass;
+  return observe;
 }

@@ -91,4 +91,19 @@ describe('convertFisheyeCameraModel', () => {
       DEFAULT_CONVERSION_THRESHOLD
     )).toBeNull();
   });
+
+  it('rejects zero or sign-mismatched focal lengths in fisheye single-focal reductions', () => {
+    expect(convertFisheyeCameraModel(
+      CameraModelId.OPENCV_FISHEYE,
+      CameraModelId.RADIAL_FISHEYE,
+      [0, 500, 320, 240, 0.1, 0, 0, 0],
+      DEFAULT_CONVERSION_THRESHOLD
+    )?.type).toBe('incompatible');
+    expect(convertFisheyeCameraModel(
+      CameraModelId.OPENCV_FISHEYE,
+      CameraModelId.SIMPLE_RADIAL_FISHEYE,
+      [-500, 500, 320, 240, 0.1, 0, 0, 0],
+      DEFAULT_CONVERSION_THRESHOLD
+    )?.type).toBe('incompatible');
+  });
 });

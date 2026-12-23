@@ -43,8 +43,25 @@ describe('useTouchStatusBarStoreFacade', () => {
       showAutoHideEditor: true,
       urlLoading: true,
       reconstruction,
+      hasMediaLayer: false,
       setShowHotkeyHelp: useUIStore.getState().setShowHotkeyHelp,
     });
+  });
+
+  it('reports hasMediaLayer for unposed mediaLayer scenes', () => {
+    useReconstructionStore.setState({
+      reconstruction: null,
+      mediaLayer: {
+        entries: new Map(),
+        order: [],
+        hasMasks: false,
+        pendingVideos: [],
+      },
+    });
+
+    const { result } = renderHook(() => useTouchStatusBarStoreFacade());
+    expect(result.current.hasMediaLayer).toBe(true);
+    expect(result.current.reconstruction).toBeNull();
   });
 
   it('routes the help entry back to the ui store', () => {

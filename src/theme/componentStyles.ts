@@ -29,6 +29,7 @@ export const galleryStyles = {
   overlay: 'absolute bottom-0 left-0 right-0 px-1.5 py-1.5',
   overlayText: 'text-white text-sm truncate',
   placeholder: 'absolute inset-0 flex items-center justify-center text-ds-muted text-xs p-1 text-center',
+  registrationBadge: 'absolute top-1 left-1 z-20 pointer-events-none bg-ds-tertiary/90 text-ds-primary text-[10px] px-1.5 py-0.5 rounded border border-ds',
 } as const;
 
 // ============================================

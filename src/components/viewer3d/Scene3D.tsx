@@ -21,6 +21,9 @@ import { FpsTracker } from './FpsTracker';
 import { SceneRenderWakeups } from './SceneRenderWakeups';
 import { FooterBranding } from './FooterBranding';
 import { SplatBackendStatusNotifier } from './SplatBackendStatusNotifier';
+import { computePreviewBounds, SfmLivePreview } from './SfmLivePreview';
+import { getSfmPreview, subscribeSfmPreview } from '../../sfm/previewChannel';
+import { UnposedMediaOverlay } from './UnposedMediaOverlay';
 import {
   shouldClearUnavailableForcedWebGpuSplatLoading,
   shouldMountWebGpuSplatCanvas,
@@ -45,7 +48,6 @@ import {
 import {
   SPLAT_LOADING_PROGRESS_MESSAGE,
   getSplatSourceFailureNotice,
-  isSplatLoadingProgressForFile,
 } from '../../utils/splatLoadingProgressPolicy';
 import type { SplatBackendAvailability } from '../../utils/splatBackendPolicy';
 import {
@@ -142,7 +144,7 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
       splatBackendAvailability,
       splatBackendResolution,
       splatsVisible,
-      urlProgress,
+      isSplatLoading,
     },
     actions: {
       setSparkBackendAvailable,
@@ -152,9 +154,27 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
   // Use shared alignment mode (includes point picking AND floor detection)
   const isAlignmentMode = useIsAlignmentMode();
 
+  const sfmPreview = useSyncExternalStore(subscribeSfmPreview, getSfmPreview);
+  const hasExistingReconstruction = reconstruction !== null;
+
   const bounds = useMemo(() => {
     return buildSceneBounds(reconstruction, wasmReconstruction);
   }, [reconstruction, wasmReconstruction]);
+
+  const previewBounds = useMemo(
+    () => (sfmPreview && !hasExistingReconstruction ? computePreviewBounds(sfmPreview) : null),
+    [sfmPreview, hasExistingReconstruction]
+  );
+
+  const controlsBounds = useMemo(() => {
+    if (previewBounds) {
+      return {
+        center: previewBounds.center,
+        radius: Math.max(previewBounds.radius, 0.001),
+      };
+    }
+    return bounds;
+  }, [previewBounds, bounds]);
 
   const cameras = useCamerasNode();
   const axes = useAxesNode();
@@ -230,8 +250,8 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
   // A resident result has no loading progress. Keep its native camera live
   // behind the preview until the first draw, never the previous file's camera.
   const trainedScene = getTrainedScene(splatFile);
-  const webGpuSplatCanvasLoading = isSplatLoadingProgressForFile(urlProgress, splatFile)
-    || (!!trainedScene && getTrainingPreview()?.scene === trainedScene);
+  const webGpuSplatCanvasLoading = isSplatLoading
+    || (!!trainedScene && getTrainingPreview()?.scene.sceneId === trainedScene.sceneId);
   const webGpuSplatCanvasBridgeEnabled = shouldSyncWebGpuSplatCanvasFrame(
     webGpuSplatCanvasMounted,
     webGpuSplatCanvasVisible,
@@ -253,13 +273,13 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
 
   const transformableContent = (
     <>
-      {pointsVisible && <PointCloud />}
+      {pointsVisible && !sfmPreview && <PointCloud />}
       {sparkSplatLayerNeeded && (
         <Suspense fallback={null}>
           <LazySplatLayer modelMatrix={splatTransformMatrix} visible={pointsVisible} pages={pages} />
         </Suspense>
       )}
-      {!preview && visibleLayers.cameras && <CameraFrustums />}
+      {!preview && !sfmPreview && visibleLayers.cameras && <CameraFrustums />}
       {!preview && visibleLayers.matches && <CameraMatches />}
       {!preview && visibleLayers.rigs && <RigConnections />}
     </>
@@ -304,6 +324,7 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
       )}
       <group matrixAutoUpdate={false} matrix={transformGroupMatrix}>
         {transformableContent}
+        {hasExistingReconstruction && <SfmLivePreview hasReconstruction />}
       </group>
 
       {/* Axes/Grid stay in original coordinate system */}
@@ -323,13 +344,14 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
       <FloorPlaneWidget boundsRadius={bounds.radius} />
 
       {e2eProbeEnabled && <Scene3DE2EProbe />}
+      {!hasExistingReconstruction && <SfmLivePreview hasReconstruction={false} bounds={previewBounds} />}
       {splatFile && (
         <Suspense fallback={null}>
           <LazySplatPsnrEvaluator />
         </Suspense>
       )}
 
-      <TrackballControls target={bounds.center} radius={bounds.radius} resetTrigger={viewResetTrigger} viewDirection={viewDirection} viewTrigger={viewTrigger} />
+      <TrackballControls target={controlsBounds.center} radius={controlsBounds.radius} resetTrigger={viewResetTrigger} viewDirection={viewDirection} viewTrigger={viewTrigger} />
     </>
   );
 }
@@ -369,6 +391,7 @@ export function Scene3D() {
     data: {
       reconstruction,
       wasmReconstruction,
+      mediaLayer,
       backgroundColor,
       showAutoHideEditor,
       splatFile,
@@ -377,6 +400,7 @@ export function Scene3D() {
       splatBackendResolution,
       splatsVisible,
       pointsLayerVisible,
+      embedMode,
       urlLoading,
       urlProgress,
     },
@@ -598,6 +622,12 @@ export function Scene3D() {
           </Suspense>
         </Canvas>
       </Scene3DErrorBoundary>
+      <UnposedMediaOverlay
+        mediaLayer={mediaLayer}
+        hasSparseScene={Boolean(reconstruction)}
+        hasSplat={Boolean(splatFile)}
+        embedMode={embedMode}
+      />
       <ViewerControls />
       <FooterBranding />
       <PickingCursor />

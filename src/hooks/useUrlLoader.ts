@@ -42,6 +42,10 @@ import { anySignal } from '../utils/abortSignals';
 import { offerUrlLoadRetry } from '../appStartupRetry';
 import { loadCameraUrlSource } from './urlLoaderCameraSource';
 import { getPointFilterWarning } from './fileDropzonePointFilterWarning';
+import { getDiscoveredPhotoOnlyFolder } from './urlLoaderColmapDiscovery';
+import { openUnposedMediaFromVfs } from '../dataset/sceneMediaActions';
+import { urlMediaScheduler } from '../dataset/urlMediaScheduler';
+import { createOpfsOverlayMount, createRemoteHttpMount, createSceneVfs } from '../vfs';
 
 export interface UseUrlLoaderDeps {
   logger?: Pick<AppLogger, 'error' | 'info'>;
@@ -254,7 +258,11 @@ export function useUrlLoadActions({ logger = appLogger, applyUrlOverrides = fals
       const source = await resolveGoogleDriveArchive(driveFile, { signal: load.signal });
       load.assertCurrent();
       return loadZipUrlSource(source.url, { ...load, log: logInfo,
-        sourceUrl: driveFile.sourceUrl, archiveOptions: source.options });
+        sourceUrl: driveFile.sourceUrl, archiveOptions: source.options,
+        onSceneReplaced: () => {
+          clearAllCaches();
+          load.sceneReplaced = true;
+        } });
     }
     const normalized = normalizeLoadUrl(url);
     const normalizedUrl = normalized.url;
@@ -288,6 +296,10 @@ export function useUrlLoadActions({ logger = appLogger, applyUrlOverrides = fals
       logInfo(getArchiveUrlDetectedLogMessage(normalizedUrl));
       const settings = settingsBesideOnce(normalizedUrl, load);
       const loaded = await loadZipUrlSource(normalizedUrl, { ...load, log: logInfo,
+        onSceneReplaced: () => {
+          clearAllCaches();
+          load.sceneReplaced = true;
+        },
         // Known once processing starts: settings inside the archive are its own. Only an archive
         // without them asks for the ones beside it, while it parses.
         processFiles: (files, range, options) => {
@@ -329,6 +341,58 @@ export function useUrlLoadActions({ logger = appLogger, applyUrlOverrides = fals
       logInfo(getDefaultUrlManifestLogMessage(normalizedUrl));
     }
     load.assertCurrent();
+
+    const photoOnly = getDiscoveredPhotoOnlyFolder(manifest);
+    if (photoOnly) {
+      let sourceName: string | null = null;
+      try {
+        const segments = new URL(normalizedUrl).pathname.split('/').filter(Boolean);
+        const last = segments.at(-1);
+        sourceName = last ? decodeURIComponent(last) : null;
+      } catch {
+        sourceName = null;
+      }
+      const overlay = await createOpfsOverlayMount({ signal: load.signal });
+      const remoteMount = createRemoteHttpMount({
+        baseUrl: photoOnly.baseUrl,
+        filePaths: photoOnly.filePaths,
+        scheduler: urlMediaScheduler,
+        // Use unguarded fetchDatasetResource so post-load gallery/SfM reads continue
+        // after finishUrlLoad(load.signal) runs in runLoad's finally block.
+        fetchImpl: (input, init) => fetchDatasetResource(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+          undefined,
+          init,
+        ),
+      });
+      const vfs = createSceneVfs({
+        overlay,
+        provenance: {
+          kind: photoOnly.kind,
+          sourceUrl: normalizedUrl,
+          sourceName,
+        },
+        initialMounts: [{ mount: remoteMount }],
+      });
+      try {
+        await openUnposedMediaFromVfs(vfs, {
+          sourceType: 'url',
+          sourceUrl: normalizedUrl,
+          sourceName,
+          signal: load.signal,
+          onBeforeInstall: () => {
+            load.assertCurrent();
+            clearAllCaches();
+            load.sceneReplaced = true;
+          },
+        });
+        load.assertCurrent();
+        return true;
+      } catch (error) {
+        await vfs.dispose().catch(() => {});
+        throw error;
+      }
+    }
 
     const loaded = await loadManifestSource(manifest, { type: 'url', sourceUrl: normalizedUrl }, {
       ...load,

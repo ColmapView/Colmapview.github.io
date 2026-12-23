@@ -1,11 +1,13 @@
 import { useDataset, type DatasetManager } from '../../dataset';
 import { useReconstructionStore, useUIStore, type UIState } from '../../store';
+import type { MediaLayer } from '../../store/sceneLayers';
 import type { ImageId, Reconstruction } from '../../types/colmap';
 import type { ReconstructionSource } from '../../wasm/reconstructionService';
 
 interface ImageDetailDataFacade {
   dataset: DatasetManager;
   reconstruction: Reconstruction | null;
+  mediaLayer: MediaLayer | null;
   wasmReconstruction: ReconstructionSource | null;
 }
 
@@ -33,6 +35,7 @@ export interface ImageDetailStoreFacade {
 export function useImageDetailStoreFacade(): ImageDetailStoreFacade {
   const dataset = useDataset();
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
   const wasmReconstruction = useReconstructionStore((s) => s.wasmReconstruction);
 
   const imageDetailId = useUIStore((s) => s.imageDetailId);
@@ -53,6 +56,7 @@ export function useImageDetailStoreFacade(): ImageDetailStoreFacade {
     data: {
       dataset,
       reconstruction,
+      mediaLayer,
       wasmReconstruction,
     },
     ui: {

@@ -648,3 +648,69 @@ describe('EUCM inverse NaN boundary guard (Task 2)', () => {
     expect(u.valid).toBe(false);
   });
 });
+
+describe('domain and branch guards', () => {
+  it('FULL_OPENCV inverse rejects near-zero denominator', () => {
+    // At (1, 0), r2=1 -> den = 1 + k4 = 0
+    const i = intr({ k4: -1 });
+    const u = undistortNormalized({ x: 1, y: 0 }, i, CameraModelId.FULL_OPENCV);
+    expect(u.valid).toBe(false);
+  });
+
+  it('perspective Newton rejects 180-degree-inverted negative Jacobian branch', () => {
+    // Strong barrel distortion where starting at x=1.5 lands on a folded branch
+    const i = intr({ k1: -1.5 });
+    const u = undistortNormalized({ x: -0.1, y: 0 }, i, CameraModelId.SIMPLE_RADIAL);
+    // Any valid root returned must be orientation-preserving (same sign as input)
+    if (u.valid) {
+      expect(u.x).toBeLessThan(0);
+    }
+    // Check a folded point past max radius cannot be marked valid
+    const folded = undistortNormalized({ x: 1.5, y: 0 }, i, CameraModelId.SIMPLE_RADIAL);
+    expect(folded.valid).toBe(false);
+  });
+
+  it('fisheye inverse rejects periodic angles >= 270 deg where cos(theta) is positive', () => {
+    const i = intr({});
+    const u = undistortNormalized({ x: 2 * Math.PI, y: 0 }, i, CameraModelId.OPENCV_FISHEYE);
+    expect(u.valid).toBe(false);
+    const u270 = undistortNormalized({ x: 1.8 * Math.PI, y: 0 }, i, CameraModelId.SIMPLE_RADIAL_FISHEYE);
+    expect(u270.valid).toBe(false);
+  });
+
+  it('FOV inverse guards Math.abs(arg) >= PI/2 - 1e-6 including negative omega', () => {
+    const uNeg = undistortNormalized({ x: 2.0, y: 0 }, intr({ omega: -1.0 }), CameraModelId.FOV);
+    expect(uNeg.valid).toBe(false);
+  });
+
+  it('DIVISION forward returns invalid (NaN) instead of identity when disc2 < 0', () => {
+    // kDiv = 1.0, rho2 = 0.5 -> disc2 = 1 - 2 = -1 < 0
+    const d = distortNormalized({ x: Math.SQRT1_2, y: 0 }, intr({ kDiv: 1.0 }), CameraModelId.DIVISION);
+    expect(Number.isNaN(d.x)).toBe(true);
+    expect(Number.isNaN(d.y)).toBe(true);
+  });
+
+  it('FOV r -> 0 uses exact L\'Hopital limits for both forward and inverse', () => {
+    const omega = 1.2;
+    const expectedForwardScale = (2 * Math.tan(omega / 2)) / omega;
+    const expectedInverseScale = omega / (2 * Math.tan(omega / 2));
+    const tiny = { x: 1e-7, y: 0 };
+
+    const d = distortNormalized(tiny, intr({ omega }), CameraModelId.FOV);
+    expect(d.x / tiny.x).toBeCloseTo(expectedForwardScale, 10);
+
+    const u = undistortNormalized(tiny, intr({ omega }), CameraModelId.FOV);
+    expect(u.valid).toBe(true);
+    expect(u.x / tiny.x).toBeCloseTo(expectedInverseScale, 10);
+
+    const roundTrip = undistortNormalized(d, intr({ omega }), CameraModelId.FOV);
+    expect(roundTrip.valid).toBe(true);
+    expect(roundTrip.x / tiny.x).toBeCloseTo(1, 10);
+  });
+
+  it('FULL_OPENCV forward returns NaN when rational denominator is near zero', () => {
+    const d = distortNormalized({ x: 1, y: 0 }, intr({ k4: -1 }), CameraModelId.FULL_OPENCV);
+    expect(Number.isNaN(d.x)).toBe(true);
+    expect(Number.isNaN(d.y)).toBe(true);
+  });
+});

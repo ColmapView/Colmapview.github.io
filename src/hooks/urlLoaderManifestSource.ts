@@ -11,6 +11,7 @@ import { FETCH_TIMEOUT } from '../utils/fetchWithTimeout';
 import { detectTouchDevice } from './useIsTouchDevice';
 import { anySignal } from '../utils/abortSignals';
 import { getManifestMediaArchives, type ManifestMediaArchives } from './urlLoaderMediaArchives';
+import { isUnposedManifest, loadUnposedManifestSource } from './urlLoaderUnposedManifest';
 import { closeZipArchive, setActiveZipArchive } from '../utils/zipArchiveState';
 import { withManifestAccess } from '../utils/manifestAccess';
 import { releaseUninstalledSceneFile } from '../utils/sceneFiles';
@@ -110,6 +111,9 @@ export async function loadManifestSource(
   source: ManifestLoadSource,
   deps: LoadManifestSourceDeps
 ): Promise<boolean> {
+  if (isUnposedManifest(manifest)) {
+    return loadUnposedManifestSource(manifest, source, deps);
+  }
   const log = deps.log ?? appLogger.info;
   const assertCurrent = () => { deps.signal?.throwIfAborted(); deps.assertCurrent?.(); };
   assertCurrent();

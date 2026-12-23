@@ -1,7 +1,7 @@
 import { cleanup, render } from '@testing-library/react';
 import { PerspectiveCamera } from 'three';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { setTrainingPreview } from '../../splat/training/previewChannel';
+import { isTrainingPreviewBusy, setTrainingPreview } from '../../splat/training/previewChannel';
 import type { GpuGaussianSceneRef } from '../../splat/webgpu/gaussianSceneResourceManager';
 import { createSplatRenderSession, type SplatRenderSession } from '../../splat/webgpu/gaussianRenderer';
 import { attachWebGpuSplatCanvas } from '../../splat/webgpu/webGpuSplatDevice';
@@ -65,6 +65,7 @@ describe('training preview canvas', () => {
     vi.mocked(createSplatRenderSession).mockReturnValueOnce(first).mockReturnValueOnce(grown);
     const { canvas, draw, publish } = mountPreview();
     draw();
+    expect(isTrainingPreviewBusy()).toBe(true);
     invalidate.mockClear();
     publish(2, 3);
     draw();
@@ -73,6 +74,7 @@ describe('training preview canvas', () => {
     expect(grown.renderToCanvas).not.toHaveBeenCalled();
     pending.resolve();
     await pending.promise;
+    expect(isTrainingPreviewBusy()).toBe(false);
     expect(canvas.dataset.count).toBe('1');
     expect(invalidate).toHaveBeenCalledTimes(1);
 
@@ -107,6 +109,7 @@ describe('training preview canvas', () => {
     publish(3);
     invalidate.mockClear();
     controller.abort();
+    expect(isTrainingPreviewBusy()).toBe(false);
     expect(detach).toHaveBeenCalledTimes(1);
     if (outcome === 'resolve') pending.resolve();
     else pending.reject(new Error('retired training device'));

@@ -5,7 +5,8 @@ import type { Camera, Image } from '../../types/colmap';
 import type { SelectionColorMode } from '../../store/types';
 import { RAINBOW, VIZ_COLORS } from '../../theme';
 import {
-  buildFrustumLineGeometryData,
+  buildFrustumLineColors,
+  buildFrustumLinePositions,
 } from './cameraFrustumViewModel';
 import {
   getFrustumLineStyle,
@@ -120,6 +121,25 @@ export function BatchedFrustumLines({
   const rainbowHueRef = useRef(0);
   const matchesBlinkPhaseRef = useRef(0);
   const prevStateRef = useRef<FrustumLineRenderState | null>(null);
+  const nextStateRef = useRef<FrustumLineRenderState>({
+    selectedImageId,
+    hoveredImageId,
+    matchedImageIds,
+    matchedImageCount: matchedImageIds.size,
+    pendingDeletions,
+    pendingDeletionCount: pendingDeletions?.size ?? 0,
+    unselectedCameraOpacity,
+    matchesOpacity,
+    matchesDisplayMode,
+    matchesColor,
+    showImagePlanes,
+    frustumStandbyOpacity,
+    selectionColorMode,
+    selectionColor,
+    selectionAnimationSpeed,
+    baseColorData: new Float32Array(0),
+  });
+  const animatedIndicesRef = useRef<Set<number>>(new Set());
   const imageIdToIndex = useMemo(() => {
     const map = new Map<number, number>();
     frustums.forEach((frustum, index) => {
@@ -128,20 +148,28 @@ export function BatchedFrustumLines({
     return map;
   }, [frustums]);
 
-  const { positions, baseColors, baseAlphas } = useMemo(() => {
-    return buildFrustumLineGeometryData(frustums, cameraScale, {
+  const positions = useMemo(
+    () => buildFrustumLinePositions(frustums, cameraScale),
+    [frustums, cameraScale]
+  );
+
+  const { baseColors, baseAlphas } = useMemo(
+    () => buildFrustumLineColors(frustums, {
       frustumColorMode,
       frustumSingleColor,
       imageFrameIndexMap,
       splatPsnrByImage,
-    });
-  }, [frustums, cameraScale, frustumColorMode, frustumSingleColor, imageFrameIndexMap, splatPsnrByImage]);
+    }),
+    [frustums, frustumColorMode, frustumSingleColor, imageFrameIndexMap, splatPsnrByImage]
+  );
 
+  // Rebuild LineSegments2 WebGL buffers only when geometry positions change; color/PSNR updates patch in place.
   const fatLines = useMemo(() => {
+    const vertexCount = positions.length / 3;
     return createFatLineSegmentsObject({
       positions,
-      colors: new Float32Array(baseColors),
-      alphas: new Float32Array(baseAlphas),
+      colors: new Float32Array(positions.length),
+      alphas: new Float32Array(vertexCount),
       lineWidth: 1,
       depthWrite: false,
       depthTest: true,
@@ -150,12 +178,17 @@ export function BatchedFrustumLines({
       polygonOffsetUnits: 1,
       renderOrder: 2,
     });
-  }, [positions, baseColors, baseAlphas]);
+  }, [positions]);
 
   useLayoutEffect(() => {
-    // The new buffers have only base values. Apply every current style before
+    // The new buffers have only zeroes. Apply every current style before
     // their first draw, even when selection/hover/opacity did not change.
+    const colors = getFatLineColorArray(fatLines.geometry);
+    const alphas = getFatLineAlphaArray(fatLines.geometry);
+    if (colors && colors.length === baseColors.length) colors.set(baseColors);
+    if (alphas && alphas.length === baseAlphas.length) alphas.set(baseAlphas);
     prevStateRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fatLines]);
 
   useLayoutEffect(() => {
@@ -175,29 +208,34 @@ export function BatchedFrustumLines({
     const isMatchesAnimated = matchesDisplayMode === 'blink' && matchedImageIds.size > 0;
     const isAnimated = isSelectionAnimated || isMatchesAnimated;
 
-    const currentState: FrustumLineRenderState = {
-      selectedImageId,
-      hoveredImageId,
-      matchedImageIds,
-      matchedImageCount: matchedImageIds.size,
-      pendingDeletions,
-      pendingDeletionCount: pendingDeletions?.size ?? 0,
-      unselectedCameraOpacity,
-      matchesOpacity,
-      matchesDisplayMode,
-      matchesColor,
-      showImagePlanes,
-      frustumStandbyOpacity,
-      selectionColorMode,
-      selectionColor,
-      selectionAnimationSpeed,
-      baseColorData: baseColors,
-    };
+    const currentState = nextStateRef.current;
+    currentState.selectedImageId = selectedImageId;
+    currentState.hoveredImageId = hoveredImageId;
+    currentState.matchedImageIds = matchedImageIds;
+    currentState.matchedImageCount = matchedImageIds.size;
+    currentState.pendingDeletions = pendingDeletions;
+    currentState.pendingDeletionCount = pendingDeletions?.size ?? 0;
+    currentState.unselectedCameraOpacity = unselectedCameraOpacity;
+    currentState.matchesOpacity = matchesOpacity;
+    currentState.matchesDisplayMode = matchesDisplayMode;
+    currentState.matchesColor = matchesColor;
+    currentState.showImagePlanes = showImagePlanes;
+    currentState.frustumStandbyOpacity = frustumStandbyOpacity;
+    currentState.selectionColorMode = selectionColorMode;
+    currentState.selectionColor = selectionColor;
+    currentState.selectionAnimationSpeed = selectionAnimationSpeed;
+    currentState.baseColorData = baseColors;
+
     const stateChanged = hasFrustumLineRenderStateChanged(prevStateRef.current, currentState);
 
     if (!isAnimated && !stateChanged) return;
 
-    prevStateRef.current = currentState;
+    if (prevStateRef.current) {
+      nextStateRef.current = prevStateRef.current;
+      prevStateRef.current = currentState;
+    } else {
+      prevStateRef.current = { ...currentState };
+    }
 
     if (isSelectionAnimated && selectionColorMode === 'rainbow') {
       rainbowHueRef.current = (rainbowHueRef.current + delta * selectionAnimationSpeed * RAINBOW.speedMultiplier) % 1;
@@ -250,7 +288,8 @@ export function BatchedFrustumLines({
     };
 
     if (isAnimated && !stateChanged) {
-      const animatedIndices = new Set<number>();
+      const animatedIndices = animatedIndicesRef.current;
+      animatedIndices.clear();
       if (isSelectionAnimated && selectedImageId !== null) {
         const selectedIndex = imageIdToIndex.get(selectedImageId);
         if (selectedIndex !== undefined) animatedIndices.add(selectedIndex);

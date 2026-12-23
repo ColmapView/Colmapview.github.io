@@ -115,4 +115,55 @@ describe('sim3d alignment helpers', () => {
     expect(transformedNormal.dot(targetUp)).toBeCloseTo(1);
     expect(transformedCentroid.dot(targetUp)).toBeCloseTo(0);
   });
+
+  it('rejects non-positive and non-finite targetDistance in computeDistanceScale', () => {
+    const p1 = new THREE.Vector3(0, 0, 0);
+    const p2 = new THREE.Vector3(1, 0, 0);
+    for (const bad of [0, -5, NaN, Infinity, -Infinity]) {
+      expectIdentity(computeDistanceScale(p1, p2, bad));
+    }
+  });
+
+  it('orthogonalizes the 180-degree fallback rotation axis for tilted targetUp', () => {
+    const targetUp = new THREE.Vector3(0.3, 0.9, 0.2).normalize();
+    const u = new THREE.Vector3(1, 0, 0).cross(targetUp).normalize();
+    const v = new THREE.Vector3().crossVectors(targetUp, u).normalize();
+    // Construct triangle whose normal equals -targetUp (v1 x v2 = v x u = -targetUp)
+    const p1 = new THREE.Vector3(1, -2, 3);
+    const p2 = p1.clone().add(v);
+    const p3 = p1.clone().add(u);
+
+    const sim3d = computeNormalAlignment(p1, p2, p3, false, targetUp);
+    const alignedNormal = triangleNormal(
+      applySim3d(sim3d, p1),
+      applySim3d(sim3d, p2),
+      applySim3d(sim3d, p3)
+    );
+    expect(alignedNormal.dot(targetUp)).toBeCloseTo(1, 10);
+  });
+
+  it('reuses normalized targetUp in computePlaneAlignment even for unnormalized targetUp', () => {
+    const sim3d = computePlaneAlignment([0, 1, 0], [0, 3, 0], new THREE.Vector3(0, 5, 0));
+    const transformedCentroid = applySim3d(sim3d, new THREE.Vector3(0, 3, 0));
+    expect(transformedCentroid.y).toBeCloseTo(0, 10);
+  });
+
+  it('uses dimensionless collinearity check independent of triangle scale', () => {
+    // Tiny valid triangle (edge length 1e-4, crossLenSq ~ 1e-16 << old 1e-10 threshold)
+    const tinySim = computeNormalAlignment(
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(1e-4, 0, 0),
+      new THREE.Vector3(0, 0, 1e-4),
+      false,
+      new THREE.Vector3(0, 1, 0)
+    );
+    expect(tinySim.rotation.equals(new THREE.Quaternion())).toBe(false);
+
+    // Large collinear triangle
+    expectIdentity(computeNormalAlignment(
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(1e6, 0, 0),
+      new THREE.Vector3(2e6, 1e-1, 0)
+    ));
+  });
 });

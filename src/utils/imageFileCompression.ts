@@ -8,6 +8,7 @@ import {
   type CacheDimensionBounds,
 } from './imageFileCachePolicy';
 import { isOffscreenCanvas } from './canvasTypeGuards';
+import { decodeRasterBitmap } from './rasterDecode';
 
 export interface ImageCompressionCanvas {
   drawImage(bitmap: ImageBitmap, width: number, height: number): void;
@@ -32,7 +33,7 @@ export async function compressAndResizeToJpeg(
   const warn = options.warn ?? appLogger.warn;
 
   try {
-    const decode = options.decode ?? createImageBitmap;
+    const decode = options.decode ?? decodeRasterBitmap;
     const bitmap = await decode(blob);
     let canvas: ImageCompressionCanvas | null;
     try {
@@ -96,13 +97,21 @@ function createBrowserCompressionCanvas(
       ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
     },
     toBlob(type: string, quality: number): Promise<Blob> {
+      const releaseCanvas = () => {
+        canvas.width = 0;
+        canvas.height = 0;
+      };
       if (isOffscreenCanvas(canvas)) {
-        return canvas.convertToBlob({ type, quality });
+        return canvas.convertToBlob({ type, quality }).finally(releaseCanvas);
       }
 
       return new Promise<Blob>((resolve, reject) => {
         canvas.toBlob(
-          (blob: Blob | null) => blob ? resolve(blob) : reject(new Error('Failed to create blob')),
+          (blob: Blob | null) => {
+            releaseCanvas();
+            if (blob) resolve(blob);
+            else reject(new Error('Failed to create blob'));
+          },
           type,
           quality
         );

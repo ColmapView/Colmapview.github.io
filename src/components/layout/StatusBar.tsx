@@ -22,6 +22,7 @@ export function StatusBar() {
     urlLoading,
     reconstruction,
     wasmReconstruction,
+    unposedPhotoCount,
     hasSplatFile,
     splatPsnrFrameReady,
     splatPsnrByImage,
@@ -39,7 +40,10 @@ export function StatusBar() {
 
   // Use pre-computed global stats instead of computing on every render
   const globalStats = reconstruction?.globalStats;
-  const emptyStatusText = getDesktopEmptyStatusText({
+  const unposedStatusText = unposedPhotoCount > 0
+    ? `${unposedPhotoCount} ${unposedPhotoCount === 1 ? 'photo' : 'photos'} (unposed)`
+    : null;
+  const emptyStatusText = unposedStatusText ?? getDesktopEmptyStatusText({
     hasReconstruction: Boolean(reconstruction),
     urlLoading,
   });

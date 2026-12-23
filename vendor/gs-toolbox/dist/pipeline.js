@@ -71,35 +71,39 @@ export function createPipelineBuffers(cloud, device) {
         gaussianData[o + 15] = 0;
     }
     const gaussians = device.createBuffer({
-        size: N * GAUSSIAN_BYTES,
+        size: Math.max(GAUSSIAN_BYTES, N * GAUSSIAN_BYTES),
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         mappedAtCreation: true,
     });
-    new Float32Array(gaussians.getMappedRange()).set(gaussianData);
+    if (gaussianData.length > 0) {
+        new Float32Array(gaussians.getMappedRange()).set(gaussianData);
+    }
     gaussians.unmap();
     // --- Pack SH coefficients (if degree > 0) ---
     let shCoeffs = null;
     if (cloud.shDegree > 0 && cloud.shN) {
         const shBuf = device.createBuffer({
-            size: cloud.shN.byteLength,
+            size: Math.max(16, cloud.shN.byteLength),
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
             mappedAtCreation: true,
         });
-        new Float32Array(shBuf.getMappedRange()).set(cloud.shN);
+        if (cloud.shN.length > 0) {
+            new Float32Array(shBuf.getMappedRange()).set(cloud.shN);
+        }
         shBuf.unmap();
         shCoeffs = shBuf;
     }
     // --- Allocate output buffers ---
     const splatData = device.createBuffer({
-        size: N * SPLATDATA_BYTES,
+        size: Math.max(SPLATDATA_BYTES, N * SPLATDATA_BYTES),
         usage: GPUBufferUsage.STORAGE,
     });
     const depths = device.createBuffer({
-        size: N * U32_BYTES,
+        size: Math.max(16, N * U32_BYTES),
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     const indices = device.createBuffer({
-        size: N * U32_BYTES,
+        size: Math.max(16, N * U32_BYTES),
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     // --- Build stage-specific views ---

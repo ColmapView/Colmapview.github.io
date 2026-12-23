@@ -9,6 +9,8 @@ import type {
   ResourceInfo,
 } from './types';
 import { getDatasetSourceAdapter } from './datasetSourceAdapters';
+import { importedSourceAdapter } from './importers/importedMedia';
+import { getVfsMediaCacheStats, vfsMediaAdapter } from './vfsMediaAdapter';
 import type { Reconstruction } from '../types/colmap';
 import { isReconstructionSnapshot, type ReconstructionSource } from '../wasm/reconstructionService';
 import { getModelPointCount } from '../utils/modelPointCount';
@@ -61,11 +63,28 @@ export class DatasetDiagnostics {
     const urlMasks = getUrlMaskCacheStats();
     const zipImages = getZipImageCacheStats();
     const zipMasks = getZipMaskCacheStats();
+    const vfsMedia = getVfsMediaCacheStats();
     const localImages = getLocalImageStats(loadedFiles?.imageFiles);
     const videoFrames = loadedFiles?.videoFrames?.getStats();
 
-    const totalCount = urlImages.count + urlMasks.count + zipImages.count + zipMasks.count + localImages.count + (videoFrames?.count ?? 0);
-    const totalBytes = urlImages.sizeBytes + urlMasks.sizeBytes + zipImages.sizeBytes + zipMasks.sizeBytes + localImages.sizeBytes + (videoFrames?.sizeBytes ?? 0);
+    const totalCount =
+      urlImages.count
+      + urlMasks.count
+      + zipImages.count
+      + zipMasks.count
+      + vfsMedia.images.count
+      + vfsMedia.masks.count
+      + localImages.count
+      + (videoFrames?.count ?? 0);
+    const totalBytes =
+      urlImages.sizeBytes
+      + urlMasks.sizeBytes
+      + zipImages.sizeBytes
+      + zipMasks.sizeBytes
+      + vfsMedia.images.sizeBytes
+      + vfsMedia.masks.sizeBytes
+      + localImages.sizeBytes
+      + (videoFrames?.sizeBytes ?? 0);
 
     return {
       ...(videoFrames && { videoFrames: this.formatCacheEntry(videoFrames) }),
@@ -74,6 +93,8 @@ export class DatasetDiagnostics {
       urlMasks: this.formatCacheEntry(urlMasks),
       zipImages: this.formatCacheEntry(zipImages),
       zipMasks: this.formatCacheEntry(zipMasks),
+      vfsImages: this.formatCacheEntry(vfsMedia.images),
+      vfsMasks: this.formatCacheEntry(vfsMedia.masks),
       localImages: this.formatCacheEntry(localImages),
       total: this.formatCacheEntry({ count: totalCount, sizeBytes: totalBytes }),
       sourceType,
@@ -116,20 +137,24 @@ export class DatasetDiagnostics {
     const isLocalSource = sourceType === 'local';
     const imageFilesStrategy: LoadStrategy = isLocalSource ? 'memory' : 'lazy';
 
+    const vfsImagesCount = cacheStats.vfsImages?.count ?? 0;
+    const vfsImagesBytes = cacheStats.vfsImages?.sizeBytes ?? 0;
     const imageFilesCount = isLocalSource
-      ? cacheStats.localImages.count
-      : cacheStats.urlImages.count + cacheStats.zipImages.count + (cacheStats.videoFrames?.count ?? 0);
+      ? cacheStats.localImages.count + vfsImagesCount
+      : cacheStats.urlImages.count + cacheStats.zipImages.count + vfsImagesCount + (cacheStats.videoFrames?.count ?? 0);
     const imageFilesBytes = isLocalSource
-      ? cacheStats.localImages.sizeBytes
-      : cacheStats.urlImages.sizeBytes + cacheStats.zipImages.sizeBytes + (cacheStats.videoFrames?.sizeBytes ?? 0);
+      ? cacheStats.localImages.sizeBytes + vfsImagesBytes
+      : cacheStats.urlImages.sizeBytes + cacheStats.zipImages.sizeBytes + vfsImagesBytes + (cacheStats.videoFrames?.sizeBytes ?? 0);
 
+    const vfsMasksCount = cacheStats.vfsMasks?.count ?? 0;
+    const vfsMasksBytes = cacheStats.vfsMasks?.sizeBytes ?? 0;
     const isUrlSource = sourceType === 'url' || sourceType === 'manifest';
-    const maskFilesCount = sourceType === 'zip'
+    const maskFilesCount = (sourceType === 'zip'
       ? cacheStats.zipMasks.count
-      : isUrlSource ? cacheStats.urlMasks.count : 0;
-    const maskFilesBytes = sourceType === 'zip'
+      : isUrlSource ? cacheStats.urlMasks.count : 0) + vfsMasksCount;
+    const maskFilesBytes = (sourceType === 'zip'
       ? cacheStats.zipMasks.sizeBytes
-      : isUrlSource ? cacheStats.urlMasks.sizeBytes : 0;
+      : isUrlSource ? cacheStats.urlMasks.sizeBytes : 0) + vfsMasksBytes;
 
     const thumbnailStats = this.cacheReaders.getThumbnailCacheStats();
     const frustumStats = this.cacheReaders.getFrustumTextureCacheStats();
@@ -192,15 +217,21 @@ export class DatasetDiagnostics {
   }
 
   private getSourceAdapter(state: DatasetState) {
+    const imported = state.loadedFiles?.cameraImport ?? state.loadedFiles?.nativeMedia;
+    if (imported) return importedSourceAdapter;
+    if (state.sceneVfs && state.mediaLayer) return vfsMediaAdapter;
     return getDatasetSourceAdapter(state.sourceType);
   }
 
   private hasImages(state: DatasetState): boolean {
-    return Boolean(state.loadedFiles?.videoFrames?.size) || (this.getSourceAdapter(state)?.hasImages(state) ?? false);
+    return Boolean(state.loadedFiles?.videoFrames?.size)
+      || vfsMediaAdapter.hasImages(state)
+      || (this.getSourceAdapter(state)?.hasImages(state) ?? false);
   }
 
   private hasMasks(state: DatasetState): boolean {
-    return this.getSourceAdapter(state)?.hasMasks(state) ?? false;
+    return vfsMediaAdapter.hasMasks(state)
+      || (this.getSourceAdapter(state)?.hasMasks(state) ?? false);
   }
 
   private formatCacheEntry(info: { count: number; sizeBytes: number }): CacheEntryStats {

@@ -67,6 +67,27 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
     model: THREE.Matrix4;
   } | null>(null);
 
+  // Manual raycast - only happens when throttle allows
+  const updateRaycasterThreshold = useCallback((points: THREE.Points | null) => {
+    const viewportHeight = Math.max(1, gl.domElement.clientHeight || gl.domElement.getBoundingClientRect().height || 1);
+    const pixelRadius = Math.max(pointSize * 0.5, 1.5);
+    let worldUnitsPerPixel: number;
+    if (camera instanceof THREE.OrthographicCamera) {
+      const zoom = Number.isFinite(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1;
+      worldUnitsPerPixel = Math.abs(camera.top - camera.bottom) / (zoom * viewportHeight);
+    } else if (camera instanceof THREE.PerspectiveCamera) {
+      const sphere = points?.geometry?.boundingSphere;
+      const distance = sphere
+        ? Math.max(0.01, camera.position.distanceTo(sphere.center))
+        : Math.max(0.01, camera.position.length());
+      const halfFovRad = THREE.MathUtils.degToRad(camera.fov) * 0.5;
+      worldUnitsPerPixel = (2 * distance * Math.tan(halfFovRad)) / viewportHeight;
+    } else {
+      worldUnitsPerPixel = pointSize * 0.3 / pixelRadius;
+    }
+    const threshold = Math.max(1e-4, pixelRadius * worldUnitsPerPixel);
+    syncPointRaycasterThreshold(raycaster, threshold);
+  }, [camera, gl, pointSize, raycaster]);
   // Only copies of this scratch result can escape to the store.
   const hitRef = useRef<SelectedPointData | null>(null);
   const lastHoverPosRef = useRef<THREE.Vector3 | null>(null);
@@ -209,6 +230,7 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
     hoverDirtyRef.current = false;
 
     // Manual raycast - only happens when throttle allows
+    updateRaycasterThreshold(points);
     raycaster.setFromCamera(mouseRef.current, camera);
     const result = findNearestPoint(points, raycaster.intersectObject(points));
 
@@ -243,10 +265,9 @@ export function usePointPicking(params: UsePointPickingParams): UsePointPickingR
   // Install the same threshold before either a hover cast or a click can run.
   useLayoutEffect(() => {
     if (pickingMode !== 'off') {
-      // Tighter threshold = fewer points to check = faster raycasting
-      syncPointRaycasterThreshold(raycaster, pointSize * 0.3);
+      updateRaycasterThreshold(pointsRef.current);
     }
-  }, [pickingMode, pointSize, raycaster]);
+  }, [pickingMode, target, updateRaycasterThreshold]);
 
   return {
     pointsRef,

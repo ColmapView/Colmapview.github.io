@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ArchiveEntry } from '../archive/types';
 import { useReconstructionStore } from '../store';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
+import { createArchiveMount, type WritableVfsOverlay } from '../vfs';
+import { createOpfsOverlayMount } from '../vfs/opfsOverlayMount';
 import type { FileDropzoneWorkflowOptions } from './fileDropzoneWorkflow';
 import type { ZipLoadResult, ZipProgress } from '../utils/zipLoader';
 import {
@@ -8,12 +11,40 @@ import {
   buildArchiveReader,
   buildFile,
   buildFileSystemDirectoryHandle,
+  buildFileSystemFileHandle,
 } from '../test/builders';
 import {
   loadBrowsedDirectory,
   loadDropPayload,
   loadLocalZipFile,
+  routeVideoFilesToExtract,
+  type SmartMediaRoutingDeps,
 } from './fileDropzoneLocalSources';
+import { classifyPlyFile } from '../parsers';
+
+vi.mock('../parsers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../parsers')>();
+  return {
+    ...actual,
+    classifyPlyFile: vi.fn(actual.classifyPlyFile),
+  };
+});
+
+vi.mock('../vfs/opfsOverlayMount', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../vfs/opfsOverlayMount')>();
+  return {
+    ...actual,
+    createOpfsOverlayMount: vi.fn(actual.createOpfsOverlayMount),
+  };
+});
+
+vi.mock('../vfs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../vfs')>();
+  return {
+    ...actual,
+    createArchiveMount: vi.fn(actual.createArchiveMount),
+  };
+});
 
 function makeBaseDeps() {
   return {
@@ -433,5 +464,277 @@ describe('file dropzone local source loading', () => {
     zip.processFiles.mockImplementation(async (_files, _progress, options) => { options?.onSceneReplaced?.(); return true; });
     await loadLocalZipFile(buildFile('garden.v2.zip'), zip);
     expect(zip.setSourceInfo).toHaveBeenLastCalledWith('zip', null, null, null, null, null, 'garden.v2');
+  });
+
+  it.each(['failure', 'abort'] as const)(
+    'disposes the OPFS overlay and closes the archive reader on createArchiveMount %s for an image-only archive',
+    async (outcome) => {
+      const close = vi.fn(async () => {});
+      const archive = buildArchiveReader({ close });
+      const disposeOverlay = vi.fn(async () => {});
+      const mountError = outcome === 'abort'
+        ? Object.assign(new Error('aborted'), { name: 'AbortError' })
+        : new Error('archive mount failed');
+      vi.mocked(createOpfsOverlayMount).mockResolvedValueOnce({ dispose: disposeOverlay } as unknown as WritableVfsOverlay);
+      vi.mocked(createArchiveMount).mockRejectedValueOnce(mountError);
+
+      const deps = {
+        ...makeBaseDeps(),
+        setActiveZipArchive: vi.fn(),
+        loadZipFromFile: vi.fn(async () => ({
+          colmapFiles: new Map<string, File>(),
+          imageIndex: new Map([['images/a.jpg', buildArchiveEntry({ name: 'a.jpg' })]]),
+          archive,
+          fileSize: 2048,
+          imageCount: 1,
+        })),
+      };
+
+      await expect(loadLocalZipFile(buildFile('photos.zip'), deps)).resolves.toBe(false);
+
+      expect(disposeOverlay).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+      expect(deps.setActiveZipArchive).not.toHaveBeenCalled();
+      if (outcome === 'abort') {
+        expect(deps.setError).not.toHaveBeenCalled();
+      } else {
+        expect(deps.setError).toHaveBeenCalledWith('archive mount failed');
+        expect(deps.setUrlLoading).toHaveBeenLastCalledWith(false);
+      }
+    }
+  );
+});
+
+function makeSmartRouting(overrides: Partial<SmartMediaRoutingDeps> = {}): SmartMediaRoutingDeps {
+  return {
+    hasActiveScene: vi.fn(() => false),
+    requestChoice: vi.fn(async () => 'add' as const),
+    openUnposedFromVfs: vi.fn(async () => ({ entries: new Map(), order: [], hasMasks: false, pendingVideos: [] })),
+    appendMount: vi.fn(async () => ({ addedCount: 1, pendingVideoCount: 0 })),
+    appendDroppedFiles: vi.fn(async () => ({ addedCount: 1, pendingVideoCount: 0 })),
+    autoMergeMasks: vi.fn(async () => 1),
+    openVideoExtract: vi.fn(),
+    queuePendingVideos: vi.fn(async () => 1),
+    ...overrides,
+  };
+}
+
+describe('file dropzone smart media routing', () => {
+  afterEach(() => {
+    useReconstructionStore.getState().clear();
+    vi.clearAllMocks();
+  });
+
+  it('routeVideoFilesToExtract opens first video and queues the rest when appending', async () => {
+    const v1 = buildFile('clip1.mp4');
+    const v2 = buildFile('clip2.mov');
+    const smartRouting = makeSmartRouting({
+      hasActiveScene: vi.fn(() => true),
+      requestChoice: vi.fn(async () => 'add' as const),
+    });
+    const hideLoading = vi.fn();
+
+    await expect(routeVideoFilesToExtract([v1, v2], smartRouting, { hideLoading })).resolves.toBe(true);
+
+    expect(hideLoading).toHaveBeenCalledOnce();
+    expect(smartRouting.queuePendingVideos).toHaveBeenCalledExactlyOnceWith([v2]);
+    expect(smartRouting.openVideoExtract).toHaveBeenCalledExactlyOnceWith({
+      file: v1,
+      mode: 'append-to-scene',
+    });
+  });
+
+  it('hides scanning overlay before prompting and defers beginLoad until Replace is confirmed on photo drop', async () => {
+    const photo = buildFile('a.jpg');
+    const files = new Map([['photos/a.jpg', photo]]);
+    const events: string[] = [];
+    const beginLoad = vi.fn(() => {
+      events.push('beginLoad');
+      return beginReconstructionLoad();
+    });
+    const smartRouting = makeSmartRouting({
+      hasActiveScene: vi.fn(() => true),
+      requestChoice: vi.fn(async () => {
+        events.push('prompt');
+        return 'replace' as const;
+      }),
+      openUnposedFromVfs: vi.fn(async () => {
+        events.push('openUnposed');
+        return { entries: new Map(), order: [], hasMasks: false, pendingVideos: [] };
+      }),
+    });
+    const deps = {
+      ...makeBaseDeps(),
+      beginLoad,
+      setUrlLoading: vi.fn((loading: boolean) => { events.push(`loading:${loading}`); }),
+      collectDroppedFiles: vi.fn(async () => files),
+      isArchiveFile: vi.fn(() => false),
+      processZipFile: vi.fn(),
+      scanEntry: vi.fn(),
+      smartRouting,
+    };
+
+    await expect(loadDropPayload({ singleFile: null, entries: [], fallbackFiles: [] }, deps)).resolves.toBe(true);
+
+    const promptIdx = events.indexOf('prompt');
+    expect(events.indexOf('loading:false')).toBeLessThan(promptIdx);
+    expect(events.lastIndexOf('beginLoad')).toBeGreaterThan(promptIdx);
+    expect(beginLoad).toHaveBeenCalledTimes(2);
+    expect(smartRouting.openUnposedFromVfs).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ droppedFiles: files }),
+    );
+  });
+
+  it('routes empty drops silently and masks-only drops without an active scene to a clear error', async () => {
+    const smartRouting = makeSmartRouting({ hasActiveScene: vi.fn(() => false) });
+    const emptyDeps = {
+      ...makeBaseDeps(),
+      collectDroppedFiles: vi.fn(async () => new Map<string, File>()),
+      isArchiveFile: vi.fn(() => false),
+      processZipFile: vi.fn(),
+      scanEntry: vi.fn(),
+      smartRouting,
+    };
+    await expect(loadDropPayload({ singleFile: null, entries: [], fallbackFiles: [] }, emptyDeps)).resolves.toBe(false);
+    expect(emptyDeps.setError).not.toHaveBeenCalled();
+    expect(emptyDeps.processFiles).not.toHaveBeenCalled();
+
+    const maskDeps = {
+      ...makeBaseDeps(),
+      collectDroppedFiles: vi.fn(async () => new Map([['masks/a.png', buildFile('a.png')]])),
+      isArchiveFile: vi.fn(() => false),
+      processZipFile: vi.fn(),
+      scanEntry: vi.fn(),
+      smartRouting,
+    };
+    await expect(loadDropPayload({ singleFile: null, entries: [], fallbackFiles: [] }, maskDeps)).resolves.toBe(false);
+    expect(maskDeps.setError).toHaveBeenCalledWith('Drop photos or a reconstruction before adding masks.');
+    expect(smartRouting.autoMergeMasks).not.toHaveBeenCalled();
+  });
+
+  it('routes photos+YAML through processFiles and passes replaceSplatScene on photos+splat Replace', async () => {
+    const smartRouting = makeSmartRouting({
+      hasActiveScene: vi.fn(() => false),
+    });
+    const yamlFiles = new Map([
+      ['images/a.jpg', buildFile('a.jpg')],
+      ['colmapview.yaml', buildFile('colmapview.yaml')],
+    ]);
+    const yamlDeps = {
+      ...makeBaseDeps(),
+      collectDroppedFiles: vi.fn(async () => yamlFiles),
+      isArchiveFile: vi.fn(() => false),
+      processZipFile: vi.fn(),
+      scanEntry: vi.fn(),
+      smartRouting,
+    };
+    await expect(loadDropPayload({ singleFile: null, entries: [], fallbackFiles: [] }, yamlDeps)).resolves.toBe(true);
+    expect(yamlDeps.processFiles).toHaveBeenCalledOnce();
+    expect(smartRouting.openUnposedFromVfs).not.toHaveBeenCalled();
+
+    const splatSmartRouting = makeSmartRouting({
+      hasActiveScene: vi.fn(() => true),
+      requestChoice: vi.fn(async () => 'replace' as const),
+    });
+    const splatFiles = new Map([
+      ['images/a.jpg', buildFile('a.jpg')],
+      ['model.ply', buildFile('model.ply')],
+    ]);
+    const splatDeps = {
+      ...makeBaseDeps(),
+      collectDroppedFiles: vi.fn(async () => splatFiles),
+      isArchiveFile: vi.fn(() => false),
+      processZipFile: vi.fn(),
+      scanEntry: vi.fn(),
+      smartRouting: splatSmartRouting,
+    };
+    await expect(loadDropPayload({ singleFile: null, entries: [], fallbackFiles: [] }, splatDeps)).resolves.toBe(true);
+    expect(splatDeps.processFiles).toHaveBeenCalledWith(
+      splatFiles,
+      undefined,
+      expect.objectContaining({ replaceSplatScene: true }),
+    );
+  });
+
+  it('classifies browsed directories by entry name only and defers beginLoad until confirmed', async () => {
+    const photoHandle = buildFileSystemFileHandle({ name: 'a.jpg', file: buildFile('a.jpg') });
+    const getFileSpy = vi.spyOn(photoHandle, 'getFile');
+    const dirHandle = buildFileSystemDirectoryHandle({ name: 'photos', entries: [photoHandle] });
+    const beginLoad = vi.fn(beginReconstructionLoad);
+    const smartRouting = makeSmartRouting({
+      hasActiveScene: vi.fn(() => true),
+      requestChoice: vi.fn(async () => {
+        expect(getFileSpy).not.toHaveBeenCalled();
+        expect(beginLoad).not.toHaveBeenCalled();
+        return 'cancel' as const;
+      }),
+    });
+    const deps = {
+      ...makeBaseDeps(),
+      beginLoad,
+      pickDirectory: vi.fn(async () => dirHandle),
+      scanDirectoryHandle: vi.fn(),
+      smartRouting,
+    };
+
+    await expect(loadBrowsedDirectory(deps)).resolves.toBe(false);
+    expect(getFileSpy).not.toHaveBeenCalled();
+    expect(beginLoad).not.toHaveBeenCalled();
+    expect(deps.setUrlLoading).not.toHaveBeenCalled();
+  });
+
+  it('prompts Add/Replace for media-only ZIP onto an active scene and filters point-cloud PLYs', async () => {
+    vi.mocked(classifyPlyFile).mockResolvedValueOnce('point-cloud');
+    const archive = buildArchiveReader({ getFilesArray: async () => [] });
+    const smartRouting = makeSmartRouting({
+      hasActiveScene: vi.fn(() => true),
+      requestChoice: vi.fn(async () => 'replace' as const),
+    });
+    const deps = {
+      ...makeBaseDeps(),
+      setActiveZipArchive: vi.fn(),
+      smartRouting,
+      openUnposedFromVfs: smartRouting.openUnposedFromVfs,
+      loadZipFromFile: vi.fn(async () => ({
+        colmapFiles: new Map([['cloud.ply', buildFile('cloud.ply')]]),
+        imageIndex: new Map([['images/a.jpg', buildArchiveEntry({ name: 'a.jpg' })]]),
+        archive,
+        fileSize: 1024,
+        imageCount: 1,
+        videoCount: 0,
+      })),
+    };
+
+    await expect(loadLocalZipFile(buildFile('photos.zip'), deps)).resolves.toBe(true);
+    expect(smartRouting.requestChoice).toHaveBeenCalledOnce();
+    expect(deps.setUrlLoading).toHaveBeenCalledWith(false);
+    expect(classifyPlyFile).toHaveBeenCalledOnce();
+    expect(smartRouting.openUnposedFromVfs).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ splatState: undefined }),
+    );
+  });
+
+  it('opens a video-only ZIP as pending videos through openUnposedFromVfs', async () => {
+    const archive = buildArchiveReader({ getFilesArray: async () => [] });
+    const openUnposedFromVfs = vi.fn(async () => ({ entries: new Map(), order: [], hasMasks: false, pendingVideos: [] }));
+    const deps = {
+      ...makeBaseDeps(),
+      setActiveZipArchive: vi.fn(),
+      openUnposedFromVfs,
+      loadZipFromFile: vi.fn(async () => ({
+        colmapFiles: new Map<string, File>(),
+        imageIndex: new Map<string, ArchiveEntry>(),
+        archive,
+        fileSize: 2048,
+        imageCount: 0,
+        videoCount: 1,
+      })),
+    };
+
+    await expect(loadLocalZipFile(buildFile('clip.zip'), deps)).resolves.toBe(true);
+    expect(openUnposedFromVfs).toHaveBeenCalledOnce();
+    expect(deps.processFiles).not.toHaveBeenCalled();
   });
 });

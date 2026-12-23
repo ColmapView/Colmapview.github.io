@@ -20,6 +20,7 @@ function renderToolbar(overrides = {}) {
     thumbnailDisplayMode: 'image' as const,
     touchMode: false,
     viewMode: 'gallery' as const,
+    onAddMedia: vi.fn(),
     onBorderColorModeChange: vi.fn(),
     onCameraFilterChange: vi.fn(),
     onSortDirectionToggle: vi.fn(),
@@ -42,6 +43,7 @@ describe('ImageGalleryToolbar', () => {
     renderToolbar();
 
     expect(screen.getByTestId('image-gallery-toolbar')).toHaveClass('image-gallery-toolbar', 'h-auto');
+    expect(screen.getByTestId('gallery-add-media-btn')).toHaveClass('image-gallery-toolbar__add');
     expect(screen.getByLabelText('Camera filter')).toHaveClass('image-gallery-toolbar__camera');
     expect(screen.getByLabelText('Sort field')).toHaveClass('image-gallery-toolbar__sort');
     expect(screen.getByLabelText('Sort field').parentElement).toHaveClass('image-gallery-toolbar__sort-group');
@@ -212,7 +214,33 @@ describe('ImageGalleryToolbar', () => {
     renderToolbar({ touchMode: true });
 
     expect(screen.getByTestId('image-gallery-toolbar')).toHaveClass('image-gallery-toolbar--touch');
+    expect(screen.getByTestId('gallery-add-media-btn')).toHaveClass('touch-hit-44');
     expect(screen.queryByRole('button', { name: 'Grid view' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'List view' })).toBeNull();
+  });
+
+  it('shows Unregistered camera filter option when unregistered items exist', () => {
+    const props = renderToolbar({ unregisteredCount: 3 });
+
+    expect(screen.getByRole('option', { name: 'Unregistered (3)' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Camera filter'), {
+      target: { value: 'unregistered' },
+    });
+    expect(props.onCameraFilterChange).toHaveBeenCalledWith('unregistered');
+  });
+
+  it('hides posed-only options and compacts grid tracks when hasPoseData is false', () => {
+    renderToolbar({ hasPoseData: false, cameras: [] });
+
+    expect(screen.getByTestId('image-gallery-toolbar')).toHaveClass('image-gallery-toolbar--unposed');
+    expect(screen.queryByLabelText('Camera filter')).toBeNull();
+    expect(screen.queryByLabelText('Border color')).toBeNull();
+    expect(screen.getByRole('option', { name: 'Sort: Name' })).toBeVisible();
+    expect(screen.queryByRole('option', { name: 'Sort: Avg Error' })).toBeNull();
+    expect(screen.queryByRole('option', { name: 'Sort: 3D Points' })).toBeNull();
+
+    cleanup();
+    renderToolbar({ hasPoseData: true });
+    expect(screen.getByTestId('image-gallery-toolbar')).not.toHaveClass('image-gallery-toolbar--unposed');
   });
 });

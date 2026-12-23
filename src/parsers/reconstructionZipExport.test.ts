@@ -9,6 +9,7 @@ import {
 import { __resetDownloadSchedulerForTests } from '../utils/download';
 import * as downloads from '../utils/download';
 import { compressZip } from './zipCompression';
+import { stageStreamingZip } from './streamingZipExport';
 import {
   downloadReconstructionZipFromWriters,
   exportReconstructionZipFromWriters,
@@ -21,6 +22,20 @@ vi.mock('./zipCompression', async () => {
   const { zipSync } = await import('fflate');
   const { createZipBlob, normalizeZipCompressionLevel } = await import('./zipExportPolicy');
   return { compressZip: vi.fn(async (files, options) => createZipBlob(zipSync(files, { level: normalizeZipCompressionLevel(options?.level) }))) };
+});
+
+vi.mock('./streamingZipExport', async () => {
+  const { zipSync } = await import('fflate');
+  const { createZipBlob } = await import('./zipExportPolicy');
+  return {
+    stageStreamingZip: vi.fn(async (signal: AbortSignal, write: (add: (path: string, blob: Blob) => Promise<void>, signal: AbortSignal) => Promise<void>) => {
+      const files: Record<string, Uint8Array> = {};
+      await write(async (path, blob) => {
+        files[path] = new Uint8Array(await readBlobAsArrayBuffer(blob));
+      }, signal);
+      return { blob: createZipBlob(zipSync(files, { level: 0 })) };
+    }),
+  };
 });
 
 const encoder = new TextEncoder();
@@ -172,6 +187,51 @@ describe('exportReconstructionZipFromWriters', () => {
     expect(entries['images/photo-b.jpg']).toEqual(new Uint8Array([20, 21]));
     expect(entries['images/alias-photo-c']).toBeUndefined();
     expect(onProgress).toHaveBeenCalledWith(25, 'Adding images...');
+  });
+
+  it('falls back to fetchImage + imageNames when includeImages is true and imageFiles is empty', async () => {
+    const fetchImage = vi.fn(async (name: string) => {
+      if (name === 'missing.jpg') return null;
+      return makeMockFile(new Uint8Array([42, 43]), name);
+    });
+
+    const blob = await exportReconstructionZipFromWriters(
+      makeWriters(),
+      {
+        format: 'binary',
+        includeImages: true,
+        imageNames: ['cam1\\a.jpg', 'missing.jpg', 'images/b.jpg'],
+        fetchImage,
+      },
+      new Map(),
+    );
+    const entries = unzipSync(new Uint8Array(await readBlobAsArrayBuffer(blob)));
+
+    expect(stageStreamingZip).toHaveBeenCalledOnce();
+    expect(fetchImage).toHaveBeenCalledTimes(3);
+    expect(entries['images/cam1/a.jpg']).toEqual(new Uint8Array([42, 43]));
+    expect(entries['images/b.jpg']).toEqual(new Uint8Array([42, 43]));
+    expect(entries['images/missing.jpg']).toBeUndefined();
+  });
+
+  it('prefers imageFiles over fetchImage fallback when imageFiles is non-empty', async () => {
+    const fetchImage = vi.fn();
+    const imageA = makeMockFile(new Uint8Array([1, 2]), 'a.jpg');
+
+    const blob = await exportReconstructionZipFromWriters(
+      makeWriters(),
+      {
+        format: 'binary',
+        includeImages: true,
+        imageNames: ['ignored.jpg'],
+        fetchImage,
+      },
+      new Map([['a.jpg', imageA]]),
+    );
+    const entries = unzipSync(new Uint8Array(await readBlobAsArrayBuffer(blob)));
+
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(entries['images/a.jpg']).toEqual(new Uint8Array([1, 2]));
   });
 });
 

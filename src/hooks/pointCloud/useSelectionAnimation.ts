@@ -46,6 +46,15 @@ export function useSelectionAnimation(
   // Use ref instead of state to avoid re-renders on every frame
   const rainbowHueRef = useRef(0);
   const tempColorRef = useRef(new THREE.Color());
+  const cachedSelectionColorRef = useRef<string | null>(null);
+
+  const getParsedSelectionColor = (color: string) => {
+    if (cachedSelectionColorRef.current !== color) {
+      tempColorRef.current.set(color);
+      cachedSelectionColorRef.current = color;
+    }
+    return tempColorRef.current;
+  };
 
   // Update selection color directly in useFrame without triggering re-renders
   useFrame((state, delta) => {
@@ -60,15 +69,14 @@ export function useSelectionAnimation(
         // Use clock.elapsedTime to stay in sync with frustum blink animation
         const blinkFactor = (Math.sin(state.clock.elapsedTime * selectionAnimationSpeed * 2) + 1) / 2;
         const intensity = 0.1 + 0.9 * blinkFactor;
-        tempColorRef.current.set(selectionColor);
+        const parsed = getParsedSelectionColor(selectionColor);
         selectedMaterialRef.current.color.setRGB(
-          tempColorRef.current.r * intensity,
-          tempColorRef.current.g * intensity,
-          tempColorRef.current.b * intensity
+          parsed.r * intensity,
+          parsed.g * intensity,
+          parsed.b * intensity
         );
       } else if (selectionColorMode === 'static') {
-        tempColorRef.current.set(selectionColor);
-        selectedMaterialRef.current.color.copy(tempColorRef.current);
+        selectedMaterialRef.current.color.copy(getParsedSelectionColor(selectionColor));
         selectedMaterialRef.current.opacity = 1;
       }
     }
@@ -77,6 +85,7 @@ export function useSelectionAnimation(
   // Handle selection color mode change (only runs when selectionColorMode or selectionColor changes)
   useEffect(() => {
     if (!selectedMaterialRef.current) return;
+    const parsed = getParsedSelectionColor(selectionColor);
 
     if (selectionColorMode === 'rainbow') {
       selectedMaterialRef.current.vertexColors = false;
@@ -85,13 +94,13 @@ export function useSelectionAnimation(
       selectedMaterialRef.current.needsUpdate = true;
     } else if (selectionColorMode === 'blink') {
       selectedMaterialRef.current.vertexColors = false;
-      selectedMaterialRef.current.color.set(selectionColor);
+      selectedMaterialRef.current.color.copy(parsed);
       selectedMaterialRef.current.transparent = true;
       selectedMaterialRef.current.needsUpdate = true;
     } else {
       // off or static: solid selection color
       selectedMaterialRef.current.vertexColors = false;
-      selectedMaterialRef.current.color.set(selectionColor);
+      selectedMaterialRef.current.color.copy(parsed);
       selectedMaterialRef.current.opacity = 1;
       selectedMaterialRef.current.needsUpdate = true;
     }

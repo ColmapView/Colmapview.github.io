@@ -43,11 +43,14 @@ export class GaussianSceneHandle {
     setTrainingPreview({ scene, step, signal: this.preview.signal });
   }
 
-  readonly retain = (file: File, finishPreview?: () => void) => {
+  readonly retain = (file: File, finishPreview?: () => void, bounds?: GpuGaussianSceneRef['bounds']) => {
     this.preview.signal.throwIfAborted();
     const scene = this.scene;
     const trainer = this.owner;
     if (!scene || trainer instanceof WeakRef) throw new Error('Expected a newly packed training scene.');
+    if (bounds) {
+      scene.bounds = bounds;
+    }
     releaseTrainedScene(file);
     // Replacing the previous preview can synchronously cancel this training session.
     trainer?.throwIfAborted();

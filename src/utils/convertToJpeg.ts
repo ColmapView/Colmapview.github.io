@@ -1,8 +1,9 @@
 import { awaitWithAbort } from './awaitWithAbort';
+import { decodeRasterBitmap } from './rasterDecode';
 
 export async function convertToJpeg(file: File, quality: number, signal?: AbortSignal): Promise<Blob> {
   signal?.throwIfAborted();
-  const bitmap = await awaitWithAbort(createImageBitmap(file), signal, lateBitmap => lateBitmap.close());
+  const bitmap = await awaitWithAbort(decodeRasterBitmap(file), signal, lateBitmap => lateBitmap.close());
   try {
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const ctx = canvas.getContext('2d');

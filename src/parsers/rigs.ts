@@ -1,10 +1,34 @@
 import { BinaryReader } from './BinaryReader';
+import { SensorType } from '../types/rig';
 import type { Rig, RigSensor, SensorId } from '../types/rig';
 import { parseSensorType } from '../utils/sensorTypePolicy';
 import {
   parseColmapIntegerToken,
   parseColmapNumberTokens,
 } from './colmapTextTokens';
+
+const SENSOR_TYPE_BY_NAME: Record<string, SensorType> = {
+  CAMERA: SensorType.CAMERA,
+  IMU: SensorType.IMU,
+};
+
+/**
+ * Parse a COLMAP text sensor type token.
+ * Supports string enum names (`CAMERA`/`IMU`) as well as legacy integer IDs (`0`/`1`).
+ * Returns null for non-integer non-name tokens so callers can skip malformed lines,
+ * and throws via parseSensorType for unsupported integer sensor IDs.
+ */
+export function parseSensorTypeToken(token: string, context: string): SensorType | null {
+  const upper = token.toUpperCase();
+  if (Object.prototype.hasOwnProperty.call(SENSOR_TYPE_BY_NAME, upper)) {
+    return SENSOR_TYPE_BY_NAME[upper];
+  }
+  const intValue = parseColmapIntegerToken(token);
+  if (intValue === null) {
+    return null;
+  }
+  return parseSensorType(intValue, context);
+}
 
 /**
  * Parse rigs.bin binary file
@@ -88,13 +112,13 @@ export function parseRigsBinary(buffer: ArrayBuffer): Map<number, Rig> {
 /**
  * Parse rigs.txt text file
  *
- * Format:
- * # Rig list with one line per sensor
- * # RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID
- * # SENSOR_TYPE, SENSOR_ID, HAS_POSE[, QW, QX, QY, QZ, TX, TY, TZ]
- * 1 3 0 1
- * 0 2 1 0.5 0.5 0.5 0.5 1.0 0.0 0.0
- * 0 3 1 0.7 0.0 0.7 0.0 -1.0 0.0 0.0
+ * COLMAP single-line format:
+ * # Rig calib list with one line of data per calib:
+ * #   RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID, SENSORS[] as (SENSOR_TYPE, SENSOR_ID, HAS_POSE, [QW, QX, QY, QZ, TX, TY, TZ])
+ * 1 1 CAMERA 1
+ * 2 2 CAMERA 1 CAMERA 2 1 1 0 0 0 0.1 0 0
+ *
+ * Also accepts legacy integer sensor enums (0/1) and legacy multi-line records.
  */
 export function parseRigsText(text: string): Map<number, Rig> {
   const rigs = new Map<number, Rig>();
@@ -109,19 +133,33 @@ export function parseRigsText(text: string): Map<number, Rig> {
     if (line.startsWith('#') || line === '') continue;
 
     const parts = line.split(/\s+/);
-    if (parts.length < 4) continue;
+    if (parts.length < 2) continue;
 
-    // Parse rig header: RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID
     const rigId = parseColmapIntegerToken(parts[0], { min: 0 });
     const numSensors = parseColmapIntegerToken(parts[1], { min: 0 });
-    const refSensorTypeValue = parseColmapIntegerToken(parts[2]);
-    const refSensorIdValue = parseColmapIntegerToken(parts[3], { min: 0 });
-
-    if (rigId === null || numSensors === null || refSensorTypeValue === null || refSensorIdValue === null) {
+    if (rigId === null || numSensors === null) {
       continue;
     }
 
-    const refSensorType = parseSensorType(refSensorTypeValue, `text rig ${rigId} reference sensor`);
+    if (numSensors === 0) {
+      rigs.set(rigId, {
+        rigId,
+        refSensorId: null,
+        sensors: [],
+      });
+      continue;
+    }
+
+    if (parts.length < 4) continue;
+
+    // Parse rig header: RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID
+    const refSensorType = parseSensorTypeToken(parts[2], `text rig ${rigId} reference sensor`);
+    const refSensorIdValue = parseColmapIntegerToken(parts[3], { min: 0 });
+
+    if (refSensorType === null || refSensorIdValue === null) {
+      continue;
+    }
+
     const refSensorId: SensorId = {
       type: refSensorType,
       id: refSensorIdValue,
@@ -135,54 +173,99 @@ export function parseRigsText(text: string): Map<number, Rig> {
       hasPose: false,
     });
 
-    // Read additional sensors (num_sensors - 1 lines)
-    for (let j = 1; j < numSensors && i < lines.length; j++) {
-      const sensorLine = lines[i].trim();
-      i++;
+    if (parts.length > 4) {
+      // COLMAP single-line format: remaining sensors follow inline on the same line
+      let tokenIdx = 4;
+      for (let j = 1; j < numSensors && tokenIdx + 2 < parts.length; j++) {
+        const sensorType = parseSensorTypeToken(parts[tokenIdx], `text rig ${rigId} sensor ${j}`);
+        const sensorId = parseColmapIntegerToken(parts[tokenIdx + 1], { min: 0 });
+        const hasPoseValue = parseColmapIntegerToken(parts[tokenIdx + 2], { min: 0 });
+        tokenIdx += 3;
 
-      if (sensorLine.startsWith('#') || sensorLine === '') {
-        j--; // Don't count this line
-        continue;
-      }
+        if (sensorType === null || sensorId === null || hasPoseValue === null) {
+          break;
+        }
 
-      const sensorParts = sensorLine.split(/\s+/);
-      if (sensorParts.length < 3) continue;
-
-      const sensorTypeValue = parseColmapIntegerToken(sensorParts[0]);
-      const sensorId = parseColmapIntegerToken(sensorParts[1], { min: 0 });
-      const hasPoseValue = parseColmapIntegerToken(sensorParts[2], { min: 0 });
-
-      if (sensorTypeValue === null || sensorId === null || hasPoseValue === null) continue;
-
-      const sensorType = parseSensorType(sensorTypeValue, `text rig ${rigId} sensor ${j}`);
-      const hasPose = hasPoseValue !== 0;
-
-      const sensor: RigSensor = {
-        sensorId: { type: sensorType, id: sensorId },
-        hasPose,
-      };
-
-      if (hasPose) {
-        const qvecValues = parseColmapNumberTokens(sensorParts.slice(3, 7));
-        const tvecValues = parseColmapNumberTokens(sensorParts.slice(7, 10));
-        if (qvecValues === null || tvecValues === null) continue;
-
-        sensor.pose = {
-          qvec: [
-            qvecValues[0],
-            qvecValues[1],
-            qvecValues[2],
-            qvecValues[3],
-          ],
-          tvec: [
-            tvecValues[0],
-            tvecValues[1],
-            tvecValues[2],
-          ],
+        const hasPose = hasPoseValue !== 0;
+        const sensor: RigSensor = {
+          sensorId: { type: sensorType, id: sensorId },
+          hasPose,
         };
-      }
 
-      sensors.push(sensor);
+        if (hasPose) {
+          if (tokenIdx + 6 >= parts.length) break;
+          const qvecValues = parseColmapNumberTokens(parts.slice(tokenIdx, tokenIdx + 4));
+          const tvecValues = parseColmapNumberTokens(parts.slice(tokenIdx + 4, tokenIdx + 7));
+          tokenIdx += 7;
+          if (qvecValues === null || tvecValues === null) break;
+
+          sensor.pose = {
+            qvec: [
+              qvecValues[0],
+              qvecValues[1],
+              qvecValues[2],
+              qvecValues[3],
+            ],
+            tvec: [
+              tvecValues[0],
+              tvecValues[1],
+              tvecValues[2],
+            ],
+          };
+        }
+
+        sensors.push(sensor);
+      }
+    } else {
+      // Legacy multi-line format: additional sensors follow on subsequent lines
+      for (let j = 1; j < numSensors && i < lines.length; j++) {
+        const sensorLine = lines[i].trim();
+        i++;
+
+        if (sensorLine.startsWith('#') || sensorLine === '') {
+          j--; // Don't count this line
+          continue;
+        }
+
+        const sensorParts = sensorLine.split(/\s+/);
+        if (sensorParts.length < 3) continue;
+
+        const sensorType = parseSensorTypeToken(sensorParts[0], `text rig ${rigId} sensor ${j}`);
+        const sensorId = parseColmapIntegerToken(sensorParts[1], { min: 0 });
+        const hasPoseValue = parseColmapIntegerToken(sensorParts[2], { min: 0 });
+
+        if (sensorType === null || sensorId === null || hasPoseValue === null) continue;
+
+        const hasPose = hasPoseValue !== 0;
+
+        const sensor: RigSensor = {
+          sensorId: { type: sensorType, id: sensorId },
+          hasPose,
+        };
+
+        if (hasPose) {
+          if (sensorParts.length < 10) continue;
+          const qvecValues = parseColmapNumberTokens(sensorParts.slice(3, 7));
+          const tvecValues = parseColmapNumberTokens(sensorParts.slice(7, 10));
+          if (qvecValues === null || tvecValues === null) continue;
+
+          sensor.pose = {
+            qvec: [
+              qvecValues[0],
+              qvecValues[1],
+              qvecValues[2],
+              qvecValues[3],
+            ],
+            tvec: [
+              tvecValues[0],
+              tvecValues[1],
+              tvecValues[2],
+            ],
+          };
+        }
+
+        sensors.push(sensor);
+      }
     }
 
     rigs.set(rigId, {

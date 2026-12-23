@@ -202,11 +202,13 @@ export const ExportMediaSection = memo(function ExportMediaSection({
 export interface ExportReloadSectionProps {
   canReload: boolean;
   onReload: () => void;
+  onCloseScene?: () => void;
 }
 
 export const ExportReloadSection = memo(function ExportReloadSection({
   canReload,
   onReload,
+  onCloseScene,
 }: ExportReloadSectionProps) {
   return (
     <div className="flex flex-col gap-2 mt-3">
@@ -217,6 +219,15 @@ export const ExportReloadSection = memo(function ExportReloadSection({
       >
         Reload
       </button>
+      {onCloseScene && (
+        <button
+          type="button"
+          onClick={onCloseScene}
+          className={styles.actionButton}
+        >
+          Close scene
+        </button>
+      )}
     </div>
   );
 });

@@ -1,27 +1,41 @@
+import { acquireOpfsLease, hasOpfsStorage, hasWebLocks } from '../vfs/mountUtils';
+
 export const ARCHIVE_STORAGE_DIRECTORY = 'colmapview-archive-cache';
-const temporaryLeases = new Map<string, { release(): void; done: Promise<unknown> }>();
+const temporaryLeases = new Map<string, () => Promise<void>>();
 const lockName = (name: string) => `${ARCHIVE_STORAGE_DIRECTORY}:${name}`;
+const CLEANUP_THROTTLE_MS = 60_000;
+let lastArchiveCleanupAt = 0;
+let archiveCleanupInFlight: Promise<void> | null = null;
+
+function scheduleArchiveTemporaryCleanup(): void {
+  const now = Date.now();
+  if (archiveCleanupInFlight || (lastArchiveCleanupAt > 0 && now - lastArchiveCleanupAt < CLEANUP_THROTTLE_MS)) {
+    return;
+  }
+  lastArchiveCleanupAt = now;
+  archiveCleanupInFlight = cleanupArchiveTemporaryFiles()
+    .catch(() => {})
+    .finally(() => {
+      archiveCleanupInFlight = null;
+    });
+}
 
 export async function acquireTemporaryLease(name: string, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  if (typeof navigator.locks?.request !== 'function') return;
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  const { promise: ready, resolve: acquired, reject } = Promise.withResolvers<void>();
-  const done = navigator.locks.request(lockName(name), { signal }, () => { acquired(); return held; });
-  void done.catch(reject);
-  await ready;
-  temporaryLeases.set(name, { release, done });
+  const release = await acquireOpfsLease(lockName(name), signal);
+  if (release) {
+    temporaryLeases.set(name, release);
+  }
 }
 
 export async function releaseArchiveTemporaryLease(name: string): Promise<void> {
-  const lease = temporaryLeases.get(name);
+  const release = temporaryLeases.get(name);
   temporaryLeases.delete(name);
-  lease?.release(); await lease?.done;
+  await release?.();
 }
 
 /** A released browser lock identifies files abandoned by a reload/crash, across tabs and workers. */
 export async function cleanupArchiveTemporaryFiles(): Promise<void> {
-  if (!hasArchiveStorage() || typeof navigator.locks?.request !== 'function') return;
+  if (!hasArchiveStorage() || !hasWebLocks()) return;
   const directory = await archiveStorageDirectory() as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
   if (typeof directory.keys !== 'function') return;
   for await (const name of directory.keys()) {
@@ -42,7 +56,7 @@ export async function cleanupArchiveTemporaryFiles(): Promise<void> {
 }
 
 export function hasArchiveStorage(): boolean {
-  return typeof navigator !== 'undefined' && typeof navigator.storage?.getDirectory === 'function';
+  return hasOpfsStorage();
 }
 
 /** API presence alone does not imply access, e.g. when browser storage is disabled. */
@@ -92,13 +106,13 @@ export async function storeArchiveStream(stream: ReadableStream<Uint8Array>, nam
   let setupComplete = false, complete = false;
   try {
     signal.throwIfAborted();
-    await cleanupArchiveTemporaryFiles();
     await acquireTemporaryLease(name, signal);
     const directory = await archiveStorageDirectory();
     signal.throwIfAborted();
     const handle = await directory.getFileHandle(name, { create: true });
     writable = await handle.createWritable();
     setupComplete = true;
+    scheduleArchiveTemporaryCleanup();
     signal.throwIfAborted();
     // Start non-replayable producers only after opening the disk sink succeeds.
     onReady?.();

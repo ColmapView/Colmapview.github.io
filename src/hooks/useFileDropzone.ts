@@ -15,11 +15,34 @@ import { shouldStartSparkSplatRuntimePreload } from '../utils/splatBackendPolicy
 import { getSplatRendererRequirement } from '../utils/splatFilePolicy';
 import { getShareActiveSplatSourceId } from '../utils/splatFileSourcePolicy';
 import { collectDroppedFiles, collectFileDropPayload, isFileDrop } from './fileDropzoneDropPayload';
-import { loadBrowsedDirectory, loadDropPayload, loadLocalZipFile } from './fileDropzoneLocalSources';
+import { loadBrowsedDirectory, loadDropPayload, loadLocalZipFile, type SmartMediaRoutingDeps } from './fileDropzoneLocalSources';
 import { processFileDropzoneFiles, type FileDropzoneWorkflowOptions } from './fileDropzoneWorkflow';
 import { applySavedViewerState } from './useUrlState';
 import { dismissDatasetTimeoutWarnings } from './datasetTimeoutWarnings';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
+import {
+  appendDroppedFilesToCurrentScene,
+  appendMountToCurrentScene,
+  autoMergeMasksIntoCurrentScene,
+  openUnposedMediaFromVfs,
+  queuePendingVideosInCurrentScene,
+} from '../dataset/sceneMediaActions';
+import { requestDropRoutingChoice } from '../utils/dropRoutingChoice';
+import { requestVideoExtraction } from '../utils/videoExtractRequest';
+
+const smartMediaRouting: SmartMediaRoutingDeps = {
+  hasActiveScene: () => {
+    const state = useReconstructionStore.getState();
+    return state.reconstruction !== null || state.mediaLayer !== null;
+  },
+  requestChoice: requestDropRoutingChoice,
+  openUnposedFromVfs: openUnposedMediaFromVfs,
+  appendMount: appendMountToCurrentScene,
+  appendDroppedFiles: appendDroppedFilesToCurrentScene,
+  autoMergeMasks: autoMergeMasksIntoCurrentScene,
+  openVideoExtract: requestVideoExtraction,
+  queuePendingVideos: queuePendingVideosInCurrentScene,
+};
 
 function cancelUrlLoad(): void {
   const { urlLoadController, finishUrlLoad } = useReconstructionStore.getState();
@@ -93,6 +116,10 @@ export function useFileDropzone() {
         setUrlLoading,
         setUrlProgress,
         setWasmReconstruction,
+        setMediaLayer: (layer) => useReconstructionStore.getState().setMediaLayer(layer),
+        setSceneVfs: (vfs) => useReconstructionStore.getState().setSceneVfs(vfs),
+        clearSfmSession: () => useReconstructionStore.getState().setSfmSessionLayer(null),
+        installUnposedMediaScene: (params) => useReconstructionStore.getState().installUnposedMediaScene(params),
         // Read at drop time, not at hook render: the WebGPU renderer flips
         // availability to 'ready' asynchronously, so the freshest answer is the
         // one taken the moment a splat actually arrives.
@@ -164,6 +191,8 @@ export function useFileDropzone() {
       log: appLogger.info,
       errorLog: appLogger.error,
       setActiveZipArchive,
+      openUnposedFromVfs: openUnposedMediaFromVfs,
+      smartRouting: smartMediaRouting,
     });
   }, [processFiles, setUrlLoading, setUrlProgress, setError, setSourceInfo]);
 
@@ -197,6 +226,38 @@ export function useFileDropzone() {
       errorLog: appLogger.error,
       processZipFile,
       scanEntry,
+      smartRouting: smartMediaRouting,
+    });
+  }, [processFiles, processZipFile, setUrlLoading, setUrlProgress, setError, setSourceInfo]);
+
+  const handleSelectFiles = useCallback(async (selectedFiles: readonly File[]) => {
+    if (selectedFiles.length === 0) return;
+    if (useReconstructionStore.getState().urlLoading) {
+      appLogger.info('[File Dropzone] Ignoring file selection during active loading');
+      return;
+    }
+
+    await loadDropPayload({
+      singleFile: selectedFiles.length === 1 ? selectedFiles[0] : null,
+      entries: [],
+      fallbackFiles: [...selectedFiles],
+    }, {
+      isLoading: () => useReconstructionStore.getState().urlLoading,
+      cancelUrlLoad,
+      beginLoad: beginLocalLoad,
+      setUrlLoading,
+      setUrlProgress,
+      setError,
+      setSourceInfo,
+      clearCaches: clearAllCaches,
+      processFiles,
+      collectDroppedFiles: (payload, scanDroppedEntry) => collectDroppedFiles(payload, scanDroppedEntry, appLogger.info),
+      isArchiveFile,
+      log: appLogger.info,
+      errorLog: appLogger.error,
+      processZipFile,
+      scanEntry,
+      smartRouting: smartMediaRouting,
     });
   }, [processFiles, processZipFile, setUrlLoading, setUrlProgress, setError, setSourceInfo]);
 
@@ -222,12 +283,14 @@ export function useFileDropzone() {
         ? () => window.showDirectoryPicker()
         : undefined,
       scanDirectoryHandle,
+      smartRouting: smartMediaRouting,
     });
   }, [processFiles, setError, setUrlLoading, setUrlProgress, setSourceInfo]);
 
   return {
     handleDrop,
     handleDragOver,
+    handleSelectFiles,
     processFiles,
     reloadFiles,
     processZipFile,

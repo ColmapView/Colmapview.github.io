@@ -23,7 +23,7 @@ async function verifyPublicationMetadata(request: ReturnType<HubClient['request'
     return [];
   }
   const result = validateColmapManifest(document);
-  if (!result.success || result.manifest.baseUrl !== expectedBase || result.manifest.viewerStatePath !== DATASET_VIEWER_SETTINGS_FILE) {
+  if (!result.success || !result.manifest.files || result.manifest.baseUrl !== expectedBase || result.manifest.viewerStatePath !== DATASET_VIEWER_SETTINGS_FILE) {
     throw new HfError('The published viewer manifest could not be verified. Retry verification.');
   }
   return Object.values(result.manifest.files).filter((file): file is string => Boolean(file));

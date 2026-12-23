@@ -1,8 +1,10 @@
-import { useEffect, useRef, type MutableRefObject } from 'react';
-import type * as THREE from 'three';
+import { useEffect, type MutableRefObject } from 'react';
+import * as THREE from 'three';
 import type { CameraProjection } from '../../store/types';
+import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import {
   createTrackballProjectionCamera,
+  syncOrthographicCameraAspect,
   syncPerspectiveCameraFov,
 } from './trackballCameraLifecyclePolicy';
 import type { TrackballStateSetter } from './trackballCameraLifecycleTypes';
@@ -28,17 +30,16 @@ export function useTrackballProjectionSync({
   orthoZoomRef,
   cameraQuatRef,
 }: ProjectionSyncOptions): void {
-  const lastProjectionRef = useRef(cameraProjection);
-
   useEffect(() => {
-    if (cameraProjection === lastProjectionRef.current) return;
-    lastProjectionRef.current = cameraProjection;
+    const isOrtho = camera instanceof THREE.OrthographicCamera;
+    const wantsOrtho = cameraProjection === 'orthographic';
+    if (isOrtho === wantsOrtho) return;
 
-    const aspect = size.width / size.height;
+    const aspect = size.height > 0 ? size.width / size.height : 1;
     const currentPosition = camera.position.clone();
     const currentQuaternion = camera.quaternion.clone();
 
-    if (cameraProjection === 'orthographic') {
+    if (wantsOrtho) {
       orthoZoomRef.current = 1;
     }
 
@@ -53,6 +54,7 @@ export function useTrackballProjectionSync({
     setTrackballState({ camera: newCamera });
 
     cameraQuatRef.current.copy(currentQuaternion);
+    requestSceneRender();
   }, [
     cameraProjection,
     cameraFov,
@@ -65,7 +67,15 @@ export function useTrackballProjectionSync({
     cameraQuatRef,
   ]);
 
+  // Preserve world-unit top/bottom extents on resize while keeping aspect correct.
+  useEffect(() => {
+    if (syncOrthographicCameraAspect(camera, size.width, size.height)) {
+      requestSceneRender();
+    }
+  }, [camera, size.width, size.height]);
+
   useEffect(() => {
     syncPerspectiveCameraFov(camera, cameraFov);
+    requestSceneRender();
   }, [cameraFov, camera]);
 }

@@ -8,6 +8,9 @@ struct Rig {
   anchor: Camera, partner: Camera, witness: Camera, sphere: vec4f,
   grid: vec2u, start: u32, maxDepth: f32,
 }
+struct Candidate {
+  fx: f32, fy: f32, qx: f32, qy: f32, xy: u32,
+}
 @group(0) @binding(0) var<uniform> rig: Rig;
 @group(0) @binding(1) var photos: texture_2d_array<f32>;
 @group(0) @binding(2) var bilinear: sampler;
@@ -15,6 +18,12 @@ struct Rig {
 @group(0) @binding(4) var<storage, read_write> covered: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> matches: array<vec2f>;
 @group(0) @binding(6) var<storage, read_write> depths: array<f32>;
+@group(0) @binding(7) var luma: texture_2d_array<f32>;
+@group(0) @binding(8) var<storage, read_write> candidates: array<Candidate>;
+@group(0) @binding(9) var<storage, read_write> candidateCount: atomic<u32>;
+@group(0) @binding(10) var<storage, read_write> indirectArgs: array<u32, 3>;
+@group(0) @binding(11) var<storage, read> candidateCountRead: u32;
+@group(0) @binding(12) var<storage, read> candidatesRead: array<Candidate>;
 
 fn center(cam: Camera) -> vec3f { return vec3f(cam.right.w, cam.down.w, cam.forward.w); }
 fn rotate(cam: Camera, v: vec3f) -> vec3f {
@@ -33,11 +42,13 @@ fn inside(cam: Camera, uv: vec2f, margin: vec2f) -> bool {
   return all(uv >= margin) && all(uv <= cam.size - margin);
 }
 fn pixelAt(site: vec2u) -> vec2f { return vec2f((site + 1u) * STRIDE) + 0.5; }
-fn rgb(cam: Camera, uv: vec2f) -> vec3f {
-  return textureSampleLevel(photos, bilinear, uv / vec2f(textureDimensions(photos)), cam.layer, 0.0).rgb;
+fn invPhotoDims() -> vec2f { return 1.0 / vec2f(textureDimensions(photos)); }
+fn invLumaDims() -> vec2f { return 1.0 / vec2f(textureDimensions(luma)); }
+fn rgbScaled(cam: Camera, uv: vec2f, invDims: vec2f) -> vec3f {
+  return textureSampleLevel(photos, bilinear, uv * invDims, cam.layer, 0.0).rgb;
 }
-fn gray(cam: Camera, uv: vec2f) -> f32 {
-  return dot(rgb(cam, uv), vec3f(0.299, 0.587, 0.114));
+fn grayScaled(cam: Camera, uv: vec2f, invDims: vec2f) -> f32 {
+  return textureSampleLevel(luma, bilinear, uv * invDims, cam.layer, 0.0).r;
 }
 
 @compute @workgroup_size(128)
@@ -52,11 +63,13 @@ fn projectSparse(@builtin(global_invocation_id) id: vec3u) {
 }
 
 struct Window { axial: vec4f, diagonal: vec4f, mid: f32 }
-fn gather(cam: Camera, p: vec2f, x: vec2f, y: vec2f) -> Window {
+fn gather(cam: Camera, p: vec2f, x: vec2f, y: vec2f, invDims: vec2f) -> Window {
   return Window(
-    vec4f(gray(cam, p - x), gray(cam, p + x), gray(cam, p - y), gray(cam, p + y)),
-    vec4f(gray(cam, p - x - y), gray(cam, p + x - y), gray(cam, p - x + y), gray(cam, p + x + y)),
-    gray(cam, p));
+    vec4f(grayScaled(cam, p - x, invDims), grayScaled(cam, p + x, invDims),
+          grayScaled(cam, p - y, invDims), grayScaled(cam, p + y, invDims)),
+    vec4f(grayScaled(cam, p - x - y, invDims), grayScaled(cam, p + x - y, invDims),
+          grayScaled(cam, p - x + y, invDims), grayScaled(cam, p + x + y, invDims)),
+    grayScaled(cam, p, invDims));
 }
 // Partial mean subtraction tolerates exposure differences without making
 // unrelated flat patches appear to be perfect matches.
@@ -82,32 +95,67 @@ fn search(src: Camera, dst: Camera, p: vec2f) -> vec2f {
   if (span <= 0.0) { return vec2f(0.0); }
   let direction = epipolar / span;
   let start = dst.lens.zw + dst.lens.xy * slope;
-  let a = gather(src, p, vec2f(1.5, 0.0), vec2f(0.0, 1.5));
+  let invDims = invLumaDims();
+  let a = gather(src, p, vec2f(1.5, 0.0), vec2f(0.0, 1.5), invDims);
   let contrast = energy(a, Window(), 1.0);
   if (contrast < 0.0006 || a.mid < 3.0 / 255.0) { return vec2f(0.0); }
   let du = rotate(dst, src.right.xyz) * (1.5 / src.lens.x);
   let dv = rotate(dst, src.down.xyz) * (1.5 / src.lens.y);
   let limit = u32(clamp(max(dst.size.x, dst.size.y) / 6.0, 24.0, 128.0));
+  // Clip the epipolar ray segment against [0, dst.size] before stepping.
+  var dMin = 0.0;
+  var dMax = f32(limit + 1u);
+  if (abs(direction.x) > 1e-6) {
+    let tx0 = -start.x / direction.x;
+    let tx1 = (dst.size.x - start.x) / direction.x;
+    dMin = max(dMin, min(tx0, tx1));
+    dMax = min(dMax, max(tx0, tx1));
+  } else if (start.x < 0.0 || start.x > dst.size.x) {
+    return vec2f(0.0);
+  }
+  if (abs(direction.y) > 1e-6) {
+    let ty0 = -start.y / direction.y;
+    let ty1 = (dst.size.y - start.y) / direction.y;
+    dMin = max(dMin, min(ty0, ty1));
+    dMax = min(dMax, max(ty0, ty1));
+  } else if (start.y < 0.0 || start.y > dst.size.y) {
+    return vec2f(0.0);
+  }
+  let ratio0 = 1.0 / r.z;
+  let ratioStep = -t.z / (span * r.z);
+  if (ratioStep < 0.0) {
+    dMax = min(dMax, -ratio0 / ratioStep);
+  }
+  if (dMin > dMax) { return vec2f(0.0); }
+  let firstD = u32(max(0.0, floor(dMin)));
+  let lastD = u32(min(f32(limit + 1u), ceil(dMax)));
+  if (firstD > lastD) { return vec2f(0.0); }
+
+  let Au = (du.xy - du.z * slope) * dst.lens.xy;
+  let Bu = du.z * direction;
+  let Av = (dv.xy - dv.z * slope) * dst.lens.xy;
+  let Bv = dv.z * direction;
+
   var older = 10.0;
   var previous = 10.0;
   var best = 10.0;
   var second = 10.0;
   var disparity = 0.0;
-  for (var d = 0u; d <= limit + 1u; d++) {
-    let q = start + f32(d) * direction;
+  for (var d = firstD; d <= lastD; d++) {
+    let fd = f32(d);
+    let q = start + fd * direction;
     // First-order fronto-parallel warp of the support window at this depth.
-    let ratio = (1.0 - t.z * f32(d) / span) / r.z;
-    let uv = (q - dst.lens.zw) / dst.lens.xy;
-    let dx = (du.xy - du.z * uv) * ratio * dst.lens.xy;
-    let dy = (dv.xy - dv.z * uv) * ratio * dst.lens.xy;
+    let ratio = ratio0 + fd * ratioStep;
+    let dx = (Au - fd * Bu) * ratio;
+    let dy = (Av - fd * Bv) * ratio;
     var cost = 10.0;
     if (ratio > 0.0 && inside(dst, q, abs(dx) + abs(dy) + 0.5)) {
-      cost = energy(a, gather(dst, q, dx, dy), 0.7);
+      cost = energy(a, gather(dst, q, dx, dy, invDims), 0.7);
     }
-    // Compare distinct local minima, then fit a subpixel parabola to the
-    // winning triplet. No image-sized cost volume is materialized.
-    if (previous <= older && previous < cost) {
-      if (previous < best) {
+    // Compare distinct valid local minima, then fit a subpixel parabola.
+    if (d >= 2u && older < 10.0 && previous < 10.0 && cost < 10.0
+      && previous <= older && previous < cost) {
+      if (d > 3u && previous < best) {
         second = best;
         best = previous;
         let curvature = max(older + cost - 2.0 * previous, 1e-8);
@@ -123,34 +171,57 @@ fn search(src: Camera, dst: Camera, p: vec2f) -> vec2f {
   return vec2f((span / disparity - t.z) / r.z, disparity);
 }
 
-fn verifiedDepth(p: vec2f) -> vec2f {
-  if (rig.maxDepth == 0.0) { return vec2f(0.0); }
+@compute @workgroup_size(8, 8)
+fn matchForward(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= rig.grid)) { return; }
+  let site = id.y * rig.grid.x + id.x;
+  matches[site] = vec2f(0.0);
+  if (rig.maxDepth == 0.0) { return; }
+  let p = pixelAt(id.xy);
   let f = search(rig.anchor, rig.partner, p);
-  if (f.x <= 0.0 || f.x >= rig.maxDepth) { return vec2f(0.0); }
+  if (f.x <= 0.0 || f.x >= rig.maxDepth) { return; }
   let world = center(rig.anchor) + f.x * ray(rig.anchor, p);
   let q = project(rig.partner, world);
   let w = project(rig.witness, world);
-  if (!inside(rig.partner, q.xy, vec2f(2.0)) || !inside(rig.witness, w.xy, vec2f(0.5))) { return vec2f(0.0); }
-  let color = rgb(rig.anchor, p);
-  if (any(abs(color - rgb(rig.partner, q.xy)) > vec3f(32.0 / 255.0))
-    || dot(abs(color - rgb(rig.witness, w.xy)), vec3f(1.0 / 3.0)) > 18.0 / 255.0) { return vec2f(0.0); }
-  let back = search(rig.partner, rig.anchor, q.xy);
-  if (back.x <= 0.0) { return vec2f(0.0); }
-  let reprojection = project(rig.anchor, center(rig.partner) + back.x * ray(rig.partner, q.xy));
-  if (reprojection.z <= 0.0 || distance(reprojection.xy, p) >= 1.2) { return vec2f(0.0); }
-  return f;
+  if (!inside(rig.partner, q.xy, vec2f(2.0)) || !inside(rig.witness, w.xy, vec2f(0.5))) { return; }
+  let invDims = invPhotoDims();
+  let color = rgbScaled(rig.anchor, p, invDims);
+  if (any(abs(color - rgbScaled(rig.partner, q.xy, invDims)) > vec3f(32.0 / 255.0))
+    || dot(abs(color - rgbScaled(rig.witness, w.xy, invDims)), vec3f(1.0 / 3.0)) > 18.0 / 255.0) { return; }
+  let idx = atomicAdd(&candidateCount, 1u);
+  candidates[idx] = Candidate(f.x, f.y, q.x, q.y, (id.y << 16u) | id.x);
 }
 
-@compute @workgroup_size(8, 8)
-fn matchStereo(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id.xy >= rig.grid)) { return; }
-  matches[id.y * rig.grid.x + id.x] = verifiedDepth(pixelAt(id.xy));
+@compute @workgroup_size(1)
+fn prepareBackward() {
+  let n = candidateCountRead;
+  indirectArgs[0] = (n + 63u) / 64u;
+  indirectArgs[1] = 1u;
+  indirectArgs[2] = 1u;
+}
+
+@compute @workgroup_size(64)
+fn matchBackward(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= candidateCountRead) { return; }
+  let cand = candidatesRead[i];
+  let x = cand.xy & 0xffffu;
+  let y = cand.xy >> 16u;
+  let p = pixelAt(vec2u(x, y));
+  let q = vec2f(cand.qx, cand.qy);
+  let back = search(rig.partner, rig.anchor, q);
+  if (back.x <= 0.0) { return; }
+  let reprojection = project(rig.anchor, center(rig.partner) + back.x * ray(rig.partner, q));
+  if (reprojection.z <= 0.0 || distance(reprojection.xy, p) >= 1.2) { return; }
+  matches[y * rig.grid.x + x] = vec2f(cand.fx, cand.fy);
 }
 
 fn localColor(cam: Camera, p: vec2f) -> vec3f {
+  let invDims = invPhotoDims();
   let x = vec2f(1.5, 0.0);
   let y = x.yx;
-  return (rgb(cam, p) + rgb(cam, p - x) + rgb(cam, p + x) + rgb(cam, p - y) + rgb(cam, p + y)) * 0.2;
+  return (rgbScaled(cam, p, invDims) + rgbScaled(cam, p - x, invDims) + rgbScaled(cam, p + x, invDims)
+    + rgbScaled(cam, p - y, invDims) + rgbScaled(cam, p + y, invDims)) * 0.2;
 }
 fn colorError(cam: Camera, world: vec3f, color: vec3f) -> f32 {
   let q = project(cam, world);

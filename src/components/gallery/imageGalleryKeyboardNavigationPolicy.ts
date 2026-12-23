@@ -42,7 +42,15 @@ export function isGalleryNavigationKey(key: string): key is GalleryNavigationKey
 }
 
 export function isGalleryKeyboardTextTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  );
+}
+
+export function isModalDialogOpen(): boolean {
+  return typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]') !== null;
 }
 
 export function getGalleryKeyboardNavigationImageId({
@@ -53,7 +61,13 @@ export function getGalleryKeyboardNavigationImageId({
   viewMode,
   galleryColumns,
 }: GalleryKeyboardNavigationImageInput): number | null {
-  if (isGalleryKeyboardTextTarget(target) || images.length === 0 || !isGalleryNavigationKey(key)) {
+  if (
+    isGalleryKeyboardTextTarget(target)
+    || (typeof document !== 'undefined' && isGalleryKeyboardTextTarget(document.activeElement))
+    || isModalDialogOpen()
+    || images.length === 0
+    || !isGalleryNavigationKey(key)
+  ) {
     return null;
   }
 

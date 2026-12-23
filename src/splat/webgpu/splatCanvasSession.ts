@@ -16,13 +16,14 @@ type CanvasSessionOptions = Pick<SplatRenderSessionOptions, 'backgroundColor' | 
 interface BoundCanvasScene {
   readonly scene: GpuGaussianSceneRef;
   readonly count: number;
+  setScene?: (scene: GpuGaussianSceneRef, view?: SplatCameraFrame | null, onSceneRendered?: () => void) => void;
   draw(frame: SplatCameraFrame, options: SplatRenderToTextureOptions): Promise<void>;
   dispose(): void;
 }
 
 export interface SplatCanvasSession {
   readonly current: BoundCanvasScene | null | undefined;
-  setScene(scene: GpuGaussianSceneRef, view?: SplatCameraFrame | null): BoundCanvasScene;
+  setScene(scene: GpuGaussianSceneRef, view?: SplatCameraFrame | null, onSceneRendered?: () => void): BoundCanvasScene;
   setEmpty(): void;
   dispose(): void;
 }
@@ -36,7 +37,11 @@ export function createSplatCanvasSession(
   // An empty view is renderable, unlike a canvas still waiting for a scene.
   let current: BoundCanvasScene | null | undefined;
 
-  function bind(scene: GpuGaussianSceneRef, view?: SplatCameraFrame | null): BoundCanvasScene {
+  function bind(
+    scene: GpuGaussianSceneRef,
+    view?: SplatCameraFrame | null,
+    onSceneRendered?: () => void,
+  ): BoundCanvasScene {
     let renderer: SplatRenderSession;
     try {
       renderer = createRenderSession({
@@ -51,15 +56,36 @@ export function createSplatCanvasSession(
       throw error;
     }
     const unsubscribe = onFirstFrame && renderer.onFirstFrame(onFirstFrame);
+    const unsubscribeSceneRendered = onSceneRendered && renderer.onFirstFrame(onSceneRendered);
+    let boundScene = scene;
+    let boundCount = scene.count;
     return {
-      scene,
-      count: scene.count,
+      get scene() { return boundScene; },
+      get count() { return boundCount; },
+      ...(renderer.setScene ? {
+        setScene(nextScene: GpuGaussianSceneRef, nextView?: SplatCameraFrame | null, nextOnSceneRendered?: () => void) {
+          try {
+            renderer.setScene!(nextScene, nextView, nextOnSceneRendered);
+          } catch (error) {
+            if (nextScene !== boundScene) {
+              nextScene.release();
+            }
+            throw error;
+          }
+          boundScene = nextScene;
+          boundCount = nextScene.count;
+          if (nextView) {
+            renderer.resize(nextView.viewport.pixelWidth, nextView.viewport.pixelHeight);
+          }
+        },
+      } : {}),
       draw(frame: SplatCameraFrame, options: SplatRenderToTextureOptions) {
         renderer.setCamera(frame);
         return renderer.renderToCanvas(options);
       },
       dispose() {
         unsubscribe?.();
+        unsubscribeSceneRendered?.();
         renderer.dispose();
       },
     };
@@ -72,11 +98,20 @@ export function createSplatCanvasSession(
 
   return {
     get current() { return current; },
-    setScene(scene: GpuGaussianSceneRef, view?: SplatCameraFrame | null) {
-      if (current?.scene === scene && current.count === scene.count) return current;
+    setScene(scene: GpuGaussianSceneRef, view?: SplatCameraFrame | null, onSceneRendered?: () => void) {
+      if (current?.scene === scene && current.count === scene.count) {
+        if (onSceneRendered) {
+          current.setScene?.(scene, view, onSceneRendered);
+        }
+        return current;
+      }
+      if (current?.setScene) {
+        current.setScene(scene, view, onSceneRendered);
+        return current;
+      }
       // Release the old sort buffers before allocating for a growing population.
       detach();
-      current = bind(scene, view);
+      current = bind(scene, view, onSceneRendered);
       return current;
     },
     setEmpty() {

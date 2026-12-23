@@ -25,11 +25,11 @@ export function ShareOnHubModal(props: ShareOnHubProps) {
 
 function HubPublicationForm({ isOpen, onClose, target }: ShareOnHubProps) {
   const id = useId();
-  const { sourceUrl, sourceName, pending, source, getScreenshot, getCurrentView } = useShareOnHubStoreFacade();
+  const { sourceUrl, sourceName, pending, hasLocalEdits, source, getScreenshot, getCurrentView } = useShareOnHubStoreFacade();
   const uploaded = useRef(target ?? Object.values(hubPublications).map(provider => provider.getPublicDataset())
     .find(candidate => candidate && sameHubSource(candidate.source, source)) ?? undefined).current;
   const blocked = !uploaded && (!sourceUrl ? 'Upload this dataset to Hugging Face, Google Drive or a bucket first.'
-    : source.revision > 0 || pending ? 'Upload the current edits before sharing them on Hub.' : null);
+    : source.revision > 0 || pending || hasLocalEdits ? 'Upload the current edits before sharing them on Hub.' : null);
   const [title, setTitle] = useState(hubText(uploaded?.metadata.title ?? sourceName, HUB_TITLE_LIMIT));
   const [description, setDescription] = useState(uploaded?.metadata.description ?? '');
   const [license, setLicense] = useState(uploaded?.metadata.license ? 'current' : '');

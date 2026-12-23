@@ -62,6 +62,29 @@ describe('sim3d normalization helpers', () => {
     expect(computeNormalizeScale(emptyReconstruction).scale).toBe(1);
     expect(computeNormalizeScale(emptyReconstruction).translation.toArray()).toEqual([0, 0, 0]);
   });
+
+  it('falls back to points3D and boundingBox for point-cloud-only reconstructions', () => {
+    const pointsOnly = makeReconstruction({
+      points3D: [
+        makePoint(1n, [2, 4, 6]),
+        makePoint(2n, [4, 6, 8]),
+        makePoint(3n, [100, 200, 300]),
+      ],
+    });
+    expect(computeCenterAtOrigin(pointsOnly).translation.toArray()).toEqual([-4, -6, -8]);
+
+    const scaleFromPoints = computeNormalizeScale(pointsOnly, 10, 0, 1, true);
+    expect(scaleFromPoints.scale).toBeGreaterThan(0);
+    expect(scaleFromPoints.scale).not.toBe(1);
+
+    const empty = makeReconstruction();
+    const bbox = { minX: 0, minY: 0, minZ: 0, maxX: 6, maxY: 8, maxZ: 0 };
+    expect(computeCenterAtOrigin(empty, bbox).translation.toArray()).toEqual([-3, -4, 0]);
+
+    const scaleFromBbox = computeNormalizeScale(empty, 20, 0.1, 0.9, true, bbox);
+    expect(scaleFromBbox.scale).toBeCloseTo(2);
+    expectVectorClose(scaleFromBbox.translation.toArray(), [-6, -8, 0]);
+  });
 });
 
 function makeReconstruction(options: {

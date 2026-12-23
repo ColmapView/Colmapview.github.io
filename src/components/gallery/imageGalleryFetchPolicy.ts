@@ -1,6 +1,6 @@
 export type ImageGalleryFetchViewMode = 'gallery' | 'list';
 
-export const IMAGE_GALLERY_FETCH_BATCH_SIZE = 5;
+export const IMAGE_GALLERY_FETCH_BATCH_SIZE = 6;
 
 interface GalleryFetchImage {
   name: string;
@@ -53,12 +53,36 @@ export async function fetchImageNamesInBatches({
   onBatchLoaded,
   shouldCancel = () => false,
 }: FetchImageNamesInBatchesOptions): Promise<void> {
-  for (let i = 0; i < imageNames.length && !shouldCancel(); i += batchSize) {
-    const batch = imageNames.slice(i, i + batchSize);
-    const results = await Promise.all(batch.map((name) => getImage(name)));
+  if (imageNames.length === 0 || shouldCancel()) return;
 
-    if (!shouldCancel() && results.some((file) => file !== null)) {
-      onBatchLoaded();
+  const concurrency = Math.max(1, Math.min(batchSize, imageNames.length));
+  let nextIndex = 0;
+  let notifyScheduled = false;
+
+  const scheduleNotify = () => {
+    if (notifyScheduled || shouldCancel()) return;
+    notifyScheduled = true;
+    queueMicrotask(() => {
+      notifyScheduled = false;
+      if (!shouldCancel()) {
+        onBatchLoaded();
+      }
+    });
+  };
+
+  const worker = async () => {
+    while (!shouldCancel()) {
+      const idx = nextIndex++;
+      if (idx >= imageNames.length) return;
+      const file = await getImage(imageNames[idx]);
+      if (!shouldCancel() && file !== null) {
+        scheduleNotify();
+      }
     }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  if (notifyScheduled) {
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
   }
 }

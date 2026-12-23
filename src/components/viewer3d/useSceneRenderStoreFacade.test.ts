@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useCameraStore, useExportStore, useFloorPlaneStore, usePointCloudStore, useReconstructionStore, useRigStore, useUIStore } from '../../store';
+import { useCameraStore, useExportStore, useFloorPlaneStore, usePointCloudStore, useReconstructionStore, useRigStore, useSplatBackendStore, useUIStore } from '../../store';
 import { buildFile, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
 import { subscribeSceneRenderStores, useSceneRenderStoreFacade } from './useSceneRenderStoreFacade';
 
@@ -10,33 +10,36 @@ beforeEach(() => {
   useFloorPlaneStore.setState(useFloorPlaneStore.getInitialState(), true);
   useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
   useRigStore.setState(useRigStore.getInitialState(), true);
+  useSplatBackendStore.setState(useSplatBackendStore.getInitialState(), true);
   useUIStore.setState(useUIStore.getInitialState(), true);
 });
 
 describe('scene render store facade', () => {
-  it.each(['rainbow', 'blink'] as const)('keeps configured %s continuous before first selection and after deselection', (selectionColorMode) => {
+  it.each(['rainbow', 'blink'] as const)('keeps configured %s demand-eligible until an image is selected', (selectionColorMode) => {
     useCameraStore.setState({ selectionColorMode });
     const { result } = renderHook(useSceneRenderStoreFacade);
     expect(result.current.frameloop).toBe('demand');
     act(() => useReconstructionStore.setState({ reconstruction: buildReconstruction() }));
     expect(useCameraStore.getState().selectedImageId).toBeNull();
-    expect(result.current.frameloop).toBe('always');
+    expect(result.current.frameloop).toBe('demand');
     act(() => useCameraStore.setState({ selectedImageId: 1 }));
     expect(result.current.frameloop).toBe('always');
     act(() => useCameraStore.setState({ selectedImageId: null }));
-    expect(result.current.frameloop).toBe('always');
+    expect(result.current.frameloop).toBe('demand');
     act(() => useCameraStore.setState({ selectionColorMode: 'static' }));
     expect(result.current.frameloop).toBe('demand');
   });
 
-  it('keeps pure point clouds demand-eligible and reevaluates when selectable images are installed or cleared', () => {
+  it('keeps pure point clouds demand-eligible when no image is selected', () => {
     useCameraStore.setState({ selectionColorMode: 'rainbow' });
     useReconstructionStore.setState({ reconstruction: buildReconstruction({ images: [], points3D: [buildPoint3D()] }) });
     const { result } = renderHook(useSceneRenderStoreFacade);
     expect(result.current.frameloop).toBe('demand');
     act(() => useReconstructionStore.setState({ reconstruction: buildReconstruction() }));
+    expect(result.current.frameloop).toBe('demand');
+    act(() => useCameraStore.setState({ selectedImageId: 1 }));
     expect(result.current.frameloop).toBe('always');
-    act(() => useReconstructionStore.setState({ reconstruction: null }));
+    act(() => useCameraStore.setState({ selectedImageId: null }));
     expect(result.current.frameloop).toBe('demand');
   });
 
@@ -52,15 +55,20 @@ describe('scene render store facade', () => {
     expect(result.current.frameloop).toBe('demand');
   });
 
-  it('keeps ordinary splats continuous even when the layer is hidden', () => {
+  it('keeps non-WebGPU splats continuous while WebGPU splats stay demand-eligible', () => {
     const { result } = renderHook(useSceneRenderStoreFacade);
     act(() => useReconstructionStore.setState({ loadedFiles: buildLoadedFiles({ splatFile: buildFile('test.ply') }) }));
+    expect(result.current.frameloop).toBe('always');
+    act(() => useSplatBackendStore.getState().setWebGpuBackendState('ready'));
+    expect(useSplatBackendStore.getState().resolution.backend).toBe('webgpu');
+    expect(result.current.frameloop).toBe('demand');
+    act(() => useSplatBackendStore.getState().setRequestedBackend('spark'));
     expect(result.current.frameloop).toBe('always');
     act(() => useReconstructionStore.setState({ loadedFiles: null }));
     expect(result.current.frameloop).toBe('demand');
   });
 
-  it('wakes for display changes while FPS and camera reports cannot cause a frame loop', () => {
+  it('wakes for display and splat backend changes while FPS and camera reports cannot cause a frame loop', () => {
     const wake = vi.fn();
     const unsubscribe = subscribeSceneRenderStores(wake);
     useUIStore.getState().setFps(60);
@@ -68,9 +76,10 @@ describe('scene render store facade', () => {
     expect(wake).not.toHaveBeenCalled();
     usePointCloudStore.getState().setPointSize(3);
     useCameraStore.getState().setSelectedImageId(2);
-    expect(wake).toHaveBeenCalledTimes(2);
+    useSplatBackendStore.getState().setWebGpuBackendState('ready');
+    expect(wake).toHaveBeenCalledTimes(3);
     unsubscribe();
     useCameraStore.getState().setSelectedImageId(null);
-    expect(wake).toHaveBeenCalledTimes(2);
+    expect(wake).toHaveBeenCalledTimes(3);
   });
 });

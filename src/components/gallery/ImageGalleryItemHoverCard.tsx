@@ -54,7 +54,9 @@ export function ImageGalleryItemHoverCard({
   mousePos,
   showStats = true,
 }: ImageGalleryItemHoverCardProps) {
-  const imageLabel = multiCamera ? `#${img.cameraId}:${img.imageId}` : `#${img.imageId}`;
+  const isUnposed = img.imageId < 0 || img.registrationStatus === 'unposed' || img.registrationStatus === 'unregistered';
+  const statusLabel = img.registrationStatus === 'unregistered' ? 'Unregistered' : 'Unposed';
+  const imageLabel = isUnposed ? statusLabel : multiCamera ? `#${img.cameraId}:${img.imageId}` : `#${img.imageId}`;
   const leftHint = isSelected ? 'Left: details' : 'Left: select';
   const rightHint = isMatched ? 'Right: matches' : wouldGoBack ? 'Right: back' : 'Right: fly to';
 
@@ -68,15 +70,19 @@ export function ImageGalleryItemHoverCard({
           <>
             <div className={hoverCardStyles.title}>{img.name}</div>
             <div className={hoverCardStyles.subtitle}>{imageLabel}</div>
-            <div className={hoverCardStyles.subtitle}>{img.numPoints3D} 3D points</div>
-            <div className={hoverCardStyles.subtitle}>{img.numPoints2D} 2D points</div>
-            {img.covisibleCount >= 0 && <div className={hoverCardStyles.subtitle}>{img.covisibleCount} covisible</div>}
-            <div className={hoverCardStyles.subtitle}>{img.avgError.toFixed(2)} avg error</div>
-            {hasSplatPsnrValue(img.splatPsnr) && (
-              <div className={hoverCardStyles.subtitle}>{formatSplatPsnrMetric(img.splatPsnr)}</div>
-            )}
-            {hasSplatSsimValue(img.splatSsim) && (
-              <div className={hoverCardStyles.subtitle}>{formatSplatSsimMetric(img.splatSsim)}</div>
+            {!isUnposed && (
+              <>
+                <div className={hoverCardStyles.subtitle}>{img.numPoints3D} 3D points</div>
+                <div className={hoverCardStyles.subtitle}>{img.numPoints2D} 2D points</div>
+                {img.covisibleCount >= 0 && <div className={hoverCardStyles.subtitle}>{img.covisibleCount} covisible</div>}
+                <div className={hoverCardStyles.subtitle}>{img.avgError.toFixed(2)} avg error</div>
+                {hasSplatPsnrValue(img.splatPsnr) && (
+                  <div className={hoverCardStyles.subtitle}>{formatSplatPsnrMetric(img.splatPsnr)}</div>
+                )}
+                {hasSplatSsimValue(img.splatSsim) && (
+                  <div className={hoverCardStyles.subtitle}>{formatSplatSsimMetric(img.splatSsim)}</div>
+                )}
+              </>
             )}
           </>
         )}
@@ -85,10 +91,12 @@ export function ImageGalleryItemHoverCard({
             <MouseButtonIcon button="left" />
             {leftHint}
           </div>
-          <div className={hoverCardStyles.hintRow}>
-            <MouseButtonIcon button="right" />
-            {rightHint}
-          </div>
+          {!isUnposed && (
+            <div className={hoverCardStyles.hintRow}>
+              <MouseButtonIcon button="right" />
+              {rightHint}
+            </div>
+          )}
         </div>
       </div>
     </div>,

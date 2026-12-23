@@ -162,4 +162,59 @@ describe('histogram calculations', () => {
     expect(binCount(histogram.bins, '36')).toBe(1);
     expect(binCount(histogram.bins, '91')).toBe(1);
   });
+
+  it('excludes negative sentinel and non-finite errors from error histogram mean and total', () => {
+    const errors = new Float32Array(2002);
+    errors.fill(-1, 0, 1000);
+    errors.fill(1.0, 1000, 2000);
+    errors[2000] = NaN;
+    errors[2001] = Infinity;
+    const wasmSource: Parameters<typeof computeHistogramFromWasm>[0] = {
+      getTrackLengths: () => new Uint32Array(0),
+      getErrors: () => errors,
+    };
+
+    const histogram = computeHistogramFromWasm(wasmSource, 'error');
+
+    expect(histogram.total).toBe(1000);
+    expect(histogram.mean).toBe(1.0);
+    expect(binCount(histogram.bins, '1-1.25')).toBe(1000);
+    expect(binPercentage(histogram.bins, '1-1.25')).toBe(100);
+  });
+
+  it('filters trackLength < 2 so sum(bins.count) === total', () => {
+    const wasmSource: Parameters<typeof computeHistogramFromWasm>[0] = {
+      getTrackLengths: () => new Uint32Array([0, 1, 2, 3, 3]),
+      getErrors: () => new Float32Array(0),
+    };
+    const wasmHist = computeHistogramFromWasm(wasmSource, 'trackLength');
+    expect(wasmHist.total).toBe(3);
+    expect(wasmHist.bins.reduce((s, b) => s + b.count, 0)).toBe(wasmHist.total);
+    expect(wasmHist.mean).toBeCloseTo((2 + 3 + 3) / 3, 6);
+
+    const map = new Map([
+      [1n, point(1, 0.5, 0)],
+      [2n, point(2, 0.5, 1)],
+      [3n, point(3, 0.5, 2)],
+      [4n, point(4, 0.5, 4)],
+    ]);
+    const mapHist = computeHistogramFromMap(map, 'trackLength');
+    expect(mapHist.total).toBe(2);
+    expect(mapHist.bins.reduce((s, b) => s + b.count, 0)).toBe(mapHist.total);
+    expect(mapHist.mean).toBe(3);
+  });
+
+  it('clamps constant-value SSIM histogram bins within [-1, 1]', () => {
+    const metrics = new Map([
+      [1, { psnr: 30, ssim: 1.0 }],
+      [2, { psnr: 32, ssim: 1.0 }],
+    ]);
+    const histogram = computeHistogramFromSsimMetrics(metrics);
+    expect(histogram.total).toBe(2);
+    for (const bin of histogram.bins) {
+      const edge = Number(bin.label);
+      expect(edge).toBeGreaterThanOrEqual(-1);
+      expect(edge).toBeLessThanOrEqual(1);
+    }
+  });
 });

@@ -7,7 +7,16 @@ export type TrainingPreviewFrame = {
 };
 
 let current: TrainingPreviewFrame | null = null;
+let busy = false;
 const listeners = new Set<() => void>();
+
+export function setTrainingPreviewBusy(next: boolean): void {
+  busy = next;
+}
+
+export function isTrainingPreviewBusy(): boolean {
+  return busy;
+}
 
 export function subscribeTrainingPreview(listener: () => void): () => void {
   listeners.add(listener);

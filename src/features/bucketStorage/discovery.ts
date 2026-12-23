@@ -1,16 +1,22 @@
 import type { ColmapManifest } from '../../types/manifest';
+import { isCameraMetadataPath } from '../../dataset/importers/sourcePaths';
 import { resolveColmapPaths } from '../../utils/colmapPathResolver';
 import { resolveImageSource } from '../../utils/imageSourceResolution';
 import { IMAGE_SOURCE_STRATEGIES } from '../../utils/imageSourceStrategies';
 import { isSplatFilePath } from '../../utils/splatFilePolicy';
+import { discoverRemotePhotoPaths } from '../../vfs/remoteHttpMount';
 import { bucketConnection } from './connection';
 import { listBucketPage } from './client';
 import { bucketKeyFromUrl, bucketObjectUrl, normalizeBucketRoot } from './paths';
 import { BucketError } from './types';
 
-/** Discover a selected folder without downloading media or walking unrelated bucket prefixes. */
-export async function discoverBucketManifest(baseUrl: string,
-  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>): Promise<ColmapManifest | null> {
+export type BucketFolderLayout =
+  | { kind: 'colmap'; manifest: ColmapManifest }
+  | { kind: 'photos'; baseUrl: string; filePaths: readonly string[] };
+
+/** Discover a selected bucket folder as either a COLMAP model or a photo-only folder. */
+export async function discoverBucketFolderLayout(baseUrl: string,
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>): Promise<BucketFolderLayout | null> {
   const session = bucketConnection.getSession();
   if (!session) return null;
   // The shared loader strips the trailing slash from default manifest bases.
@@ -32,21 +38,41 @@ export async function discoverBucketManifest(baseUrl: string,
     }
   } while (token);
   const model = resolveColmapPaths(paths);
-  if (!model?.cameras || !model.images || !model.points3D) return null;
-  const imageSource = await resolveImageSource({ filePaths: paths, modelDir: model.dir,
-    fetchText: async path => {
-      const response = await source.request(bucketObjectUrl(folderUrl, path));
-      return response.ok ? response.text() : null;
-    },
-  }, IMAGE_SOURCE_STRATEGIES);
-  const imagesPath = imageSource?.imagesDir === undefined ? 'images/' : `${imageSource.imagesDir}${imageSource.imagesDir ? '/' : ''}`;
-  const masksPath = imagesPath.replace(/(^|\/)images\/$/i, '$1masks/');
-  return {
-    version: 1, baseUrl: folderUrl,
-    files: { cameras: model.cameras, images: model.images, points3D: model.points3D,
-      ...(model.rigs ? { rigs: model.rigs } : {}), ...(model.frames ? { frames: model.frames } : {}) },
-    imagesPath, masksPath: masksPath === imagesPath ? 'masks/' : masksPath,
-    ...(imageSource?.imageNameToPath ? { imageNameToPath: imageSource.imageNameToPath } : {}),
-    splats: paths.filter(isSplatFilePath),
-  };
+  if (model?.cameras && model.images && model.points3D) {
+    const imageSource = await resolveImageSource({ filePaths: paths, modelDir: model.dir,
+      fetchText: async path => {
+        const response = await source.request(bucketObjectUrl(folderUrl, path));
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          return null;
+        }
+        return response.text();
+      },
+    }, IMAGE_SOURCE_STRATEGIES);
+    const imagesPath = imageSource?.imagesDir === undefined ? 'images/' : `${imageSource.imagesDir}${imageSource.imagesDir ? '/' : ''}`;
+    const masksPath = imagesPath.replace(/(^|\/)images\/$/i, '$1masks/');
+    return {
+      kind: 'colmap',
+      manifest: {
+        version: 1, baseUrl: folderUrl,
+        files: { cameras: model.cameras, images: model.images, points3D: model.points3D,
+          ...(model.rigs ? { rigs: model.rigs } : {}), ...(model.frames ? { frames: model.frames } : {}) },
+        imagesPath, masksPath: masksPath === imagesPath ? 'masks/' : masksPath,
+        ...(imageSource?.imageNameToPath ? { imageNameToPath: imageSource.imageNameToPath } : {}),
+        splats: paths.filter(isSplatFilePath),
+      },
+    };
+  }
+  const hasCameraOnlyColmapModel = Boolean(resolveColmapPaths(paths, { requirePoints3D: false }));
+  if (!hasCameraOnlyColmapModel && !paths.some(isCameraMetadataPath) && discoverRemotePhotoPaths(paths).length > 0) {
+    return { kind: 'photos', baseUrl: folderUrl, filePaths: paths };
+  }
+  return null;
+}
+
+/** Discover a selected folder without downloading media or walking unrelated bucket prefixes. */
+export async function discoverBucketManifest(baseUrl: string,
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>): Promise<ColmapManifest | null> {
+  const layout = await discoverBucketFolderLayout(baseUrl, fetchImpl);
+  return layout?.kind === 'colmap' ? layout.manifest : null;
 }

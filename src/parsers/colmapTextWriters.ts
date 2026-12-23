@@ -8,10 +8,16 @@ import type {
   Point3DId,
 } from '../types/colmap';
 import { UNMATCHED_POINT3D_ID } from '../types/colmap';
-import type { Frame, FrameId, Rig, RigId } from '../types/rig';
+import { SensorType, type Frame, type FrameId, type Rig, type RigId } from '../types/rig';
 import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
 import { CAMERA_MODEL_COLMAP_NAMES as CAMERA_MODEL_NAMES } from '../utils/cameraModelNames';
 import { formatDouble, sortedKeys, toTextPoint3DId, type MetadataBlock } from './colmapWriterUtils';
+
+function formatSensorType(type: SensorType): string {
+  if (type === SensorType.CAMERA) return 'CAMERA';
+  if (type === SensorType.IMU) return 'IMU';
+  throw new Error(`Unsupported sensor type ${String(type)}`);
+}
 
 export function writeCamerasText(cameras: Map<CameraId, Camera>, block?: MetadataBlock): string {
   const lines: string[] = [];
@@ -65,18 +71,23 @@ export function writeImagesText(
     return [];
   };
 
+  const sortedImageIds = sortedKeys(images);
+  const points2DByImageId = new Map<ImageId, Point2D[]>();
   let totalObs = 0;
-  for (const img of images.values()) {
-    const points2D = getPoints2D(img);
-    totalObs += points2D.filter((p) => p.point3DId !== UNMATCHED_POINT3D_ID).length;
+  for (const imageId of sortedImageIds) {
+    const points2D = getPoints2D(images.get(imageId)!);
+    points2DByImageId.set(imageId, points2D);
+    for (const p of points2D) {
+      if (p.point3DId !== UNMATCHED_POINT3D_ID) totalObs++;
+    }
   }
   lines.push(imagesTextHeader(images.size, totalObs));
 
-  for (const imageId of sortedKeys(images)) {
+  for (const imageId of sortedImageIds) {
     const img = images.get(imageId)!;
     lines.push(imagePoseText(img));
 
-    const points2D = getPoints2D(img);
+    const points2D = points2DByImageId.get(imageId) ?? [];
     const points2DStr = points2D
       .map((p) => `${formatDouble(p.xy[0])} ${formatDouble(p.xy[1])} ${toTextPoint3DId(p.point3DId)}`)
       .join(' ');
@@ -120,64 +131,84 @@ export function writePoints3DText(points3D: Map<Point3DId, Point3D>): string {
 }
 
 export function writeRigsText(rigs: Map<RigId, Rig>, block?: MetadataBlock): string {
-  const lines: string[] = [];
+  const parts: string[] = [];
 
   if (!block || block.header) {
-    lines.push('# Rig list with one line per sensor');
-    lines.push('# RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID');
-    lines.push('# SENSOR_TYPE, SENSOR_ID, HAS_POSE[, QW, QX, QY, QZ, TX, TY, TZ]');
-    lines.push(`# Number of rigs: ${rigs.size}`);
+    parts.push(
+      '# Rig calib list with one line of data per calib:\n' +
+      '#   RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID, SENSORS[] as (SENSOR_TYPE, SENSOR_ID, HAS_POSE, [QW, QX, QY, QZ, TX, TY, TZ])\n' +
+      `# Number of rigs: ${rigs.size}\n`
+    );
   }
 
   for (const rigId of block?.ids ?? sortedKeys(rigs)) {
     const rig = rigs.get(rigId)!;
-    if (!block?.childStart) {
-      lines.push(`${rigId} ${rig.sensors.length} ${rig.refSensorId?.type ?? 0} ${rig.refSensorId?.id ?? 0}`);
+    const childStart = block?.childStart ?? 0;
+    const childEnd = block?.childEnd ?? rig.sensors.length;
+    let line = '';
+
+    if (!childStart) {
+      line = rig.sensors.length > 0
+        ? `${rigId} ${rig.sensors.length} ${formatSensorType(rig.refSensorId?.type ?? SensorType.CAMERA)} ${rig.refSensorId?.id ?? 0}`
+        : `${rigId} 0`;
     }
 
-    for (let i = Math.max(1, block?.childStart ?? 0); i < (block?.childEnd ?? rig.sensors.length); i++) {
+    const refIdx = rig.refSensorId
+      ? rig.sensors.findIndex(
+          (s) => s.sensorId.type === rig.refSensorId!.type && s.sensorId.id === rig.refSensorId!.id
+        )
+      : 0;
+    const effectiveRefIdx = refIdx >= 0 ? refIdx : 0;
+    for (let i = childStart; i < childEnd; i++) {
+      if (i === effectiveRefIdx) continue;
       const sensor = rig.sensors[i];
-      const hasPose = sensor.hasPose ? 1 : 0;
+      const hasPose = Boolean(sensor.hasPose && sensor.pose);
+      const sensorPrefix = `${formatSensorType(sensor.sensorId.type)} ${sensor.sensorId.id} ${hasPose ? 1 : 0}`;
 
-      if (sensor.hasPose && sensor.pose) {
+      if (hasPose && sensor.pose) {
         const [qw, qx, qy, qz] = sensor.pose.qvec;
         const [tx, ty, tz] = sensor.pose.tvec;
-        lines.push(
-          `${sensor.sensorId.type} ${sensor.sensorId.id} ${hasPose} ${formatDouble(qw)} ${formatDouble(qx)} ${formatDouble(qy)} ${formatDouble(qz)} ${formatDouble(tx)} ${formatDouble(ty)} ${formatDouble(tz)}`
-        );
+        line += ` ${sensorPrefix} ${formatDouble(qw)} ${formatDouble(qx)} ${formatDouble(qy)} ${formatDouble(qz)} ${formatDouble(tx)} ${formatDouble(ty)} ${formatDouble(tz)}`;
       } else {
-        lines.push(`${sensor.sensorId.type} ${sensor.sensorId.id} ${hasPose}`);
+        line += ` ${sensorPrefix}`;
       }
     }
+
+    parts.push(childEnd < rig.sensors.length ? line : `${line}\n`);
   }
 
-  return lines.join('\n') + '\n';
+  return parts.join('');
 }
 
 export function writeFramesText(frames: Map<FrameId, Frame>, block?: MetadataBlock): string {
-  const lines: string[] = [];
+  const parts: string[] = [];
 
   if (!block || block.header) {
-    lines.push('# Frame list with one line of data per frame');
-    lines.push('# FRAME_ID, RIG_ID, QW, QX, QY, QZ, TX, TY, TZ, NUM_DATA_IDS');
-    lines.push('# SENSOR_TYPE, SENSOR_ID, DATA_ID');
-    lines.push(`# Number of frames: ${frames.size}`);
+    parts.push(
+      '# Frame list with one line of data per frame:\n' +
+      '#   FRAME_ID, RIG_ID, RIG_FROM_WORLD[QW, QX, QY, QZ, TX, TY, TZ], NUM_DATA_IDS, DATA_IDS[] as (SENSOR_TYPE, SENSOR_ID, DATA_ID)\n' +
+      `# Number of frames: ${frames.size}\n`
+    );
   }
 
   for (const frameId of block?.ids ?? sortedKeys(frames)) {
     const frame = frames.get(frameId)!;
-    if (!block?.childStart) {
+    const childStart = block?.childStart ?? 0;
+    const childEnd = block?.childEnd ?? frame.dataIds.length;
+    let line = '';
+
+    if (!childStart) {
       const { qvec, tvec } = frame.rigFromWorld;
-      lines.push(`${frameId} ${frame.rigId} ${qvec.map(formatDouble).join(' ')} ${tvec.map(formatDouble).join(' ')} ${frame.dataIds.length}`);
+      line = `${frameId} ${frame.rigId} ${qvec.map(formatDouble).join(' ')} ${tvec.map(formatDouble).join(' ')} ${frame.dataIds.length}`;
     }
 
-    for (let i = block?.childStart ?? 0; i < (block?.childEnd ?? frame.dataIds.length); i++) {
+    for (let i = childStart; i < childEnd; i++) {
       const dataMapping = frame.dataIds[i];
-      lines.push(
-        `${dataMapping.sensorId.type} ${dataMapping.sensorId.id} ${dataMapping.dataId}`
-      );
+      line += ` ${formatSensorType(dataMapping.sensorId.type)} ${dataMapping.sensorId.id} ${dataMapping.dataId}`;
     }
+
+    parts.push(childEnd < frame.dataIds.length ? line : `${line}\n`);
   }
 
-  return lines.join('\n') + '\n';
+  return parts.join('');
 }

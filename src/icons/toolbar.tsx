@@ -15,6 +15,21 @@ export function SplatTrainingIcon({ className }: IconProps) {
   );
 }
 
+// Sparse SfM reconstruction icon: triangulated 3D points above two camera viewpoints
+export function SfmReconstructIcon({ className }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M3 19.5l2.5-4.5 2.5 4.5z" />
+      <path d="M16 19.5l2.5-4.5 2.5 4.5z" />
+      <path d="M5.5 15L12 5l6.5 10" opacity="0.5" />
+      <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="8.5" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="16.2" cy="8.5" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="11.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 // Screenshot icon (camera)
 export function ScreenshotIcon({ className }: IconProps) {
   return (

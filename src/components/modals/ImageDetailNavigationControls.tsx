@@ -17,9 +17,11 @@ interface TouchNavigationControlProps extends SharedNavigationControlProps {
 
 interface DesktopNavigationControlProps extends SharedNavigationControlProps {
   variant: 'desktop';
-  imageDetailId: ImageId | null;
-  onOpenImageId: (imageId: ImageId) => void;
-  imageExists: (imageId: ImageId) => boolean;
+  showJumpInput?: boolean;
+  currentIndex?: number;
+  imageDetailId?: ImageId | null;
+  onOpenImageId?: (imageId: ImageId) => void;
+  imageExists?: (imageId: ImageId) => boolean;
 }
 
 type ImageDetailNavigationControlsProps =
@@ -65,6 +67,9 @@ export function ImageDetailNavigationControls(props: ImageDetailNavigationContro
     variant: 'desktop',
     hasPrev: props.hasPrev,
     hasNext: props.hasNext,
+    currentIndex: props.currentIndex,
+    imageCount: props.imageCount,
+    showJumpInput: props.showJumpInput,
   });
 
   return (
@@ -76,14 +81,21 @@ export function ImageDetailNavigationControls(props: ImageDetailNavigationContro
       >
         {navigationState.previousButton.label}
       </button>
-      {navigationState.showJumpInput && (
+      {navigationState.showJumpInput && props.onOpenImageId && props.imageExists ? (
         <ImageDetailImageJumpInput
-          imageDetailId={props.imageDetailId}
+          imageDetailId={props.imageDetailId ?? null}
           imageCount={props.imageCount}
           onOpenImageId={props.onOpenImageId}
           imageExists={props.imageExists}
         />
-      )}
+      ) : navigationState.label ? (
+        <span
+          className={navigationState.labelClassName ?? undefined}
+          style={{ fontVariantNumeric: 'tabular-nums' }}
+        >
+          {navigationState.label}
+        </span>
+      ) : null}
       <button
         onClick={props.onNext}
         disabled={navigationState.nextButton.disabled}

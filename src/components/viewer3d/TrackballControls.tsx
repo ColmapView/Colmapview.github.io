@@ -24,7 +24,6 @@ import { useTrackballFlyTo, type TrackballAnimationTarget } from './useTrackball
 import { useTrackballFrameLoop } from './useTrackballFrameLoop';
 import { useTrackballInputHandlers } from './useTrackballInputHandlers';
 import { useTrackballControlsStoreFacade } from './useTrackballControlsStoreFacade';
-import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 
 export interface TrackballControlsProps {
   target: [number, number, number];
@@ -176,6 +175,8 @@ export function TrackballControls({ target, radius, resetTrigger, viewDirection,
     viewDirection,
     viewTrigger,
     camera,
+    reconstruction,
+    transform,
     horizonLock,
     worldUpVec,
     horizonLockRef,
@@ -324,9 +325,6 @@ export function TrackballControls({ target, radius, resetTrigger, viewDirection,
     camerasActions,
     pointsActions,
   });
-
-  // Lifecycle effects above mutate cameras in place, so there may be no Fiber prop change.
-  useEffect(() => { requestSceneRender(); });
 
   return null;
 }

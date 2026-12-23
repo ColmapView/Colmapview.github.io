@@ -33,6 +33,10 @@ import {
   computePsnrFromTextureReduction,
   computePsnrFromRgbaTexturesWebGpu as defaultComputePsnrFromTextures,
   computePsnrTextureReductionFromRgbaTexturesWebGpu as defaultComputePsnrTextureReductionFromTextures,
+  createPsnrComputeResources,
+  encodePsnrTextureReduction,
+  readPsnrTextureReduction,
+  type WebGpuPsnrComputeResources,
   type WebGpuPsnrTextureReduction,
   type WebGpuPsnrTextureResult,
 } from './psnrTextureCompute';
@@ -52,6 +56,7 @@ import {
 export interface WebGpuSplatPsnrSession {
   computeImageMetric: (options: WebGpuSplatPsnrImageMetricOptions) => Promise<WebGpuPsnrTextureResult>;
   submitImageMetric: (options: WebGpuSplatPsnrImageMetricOptions) => Promise<WebGpuSubmittedSplatPsnrImageMetric>;
+  trimPools?: () => void;
   dispose: () => void;
 }
 
@@ -104,12 +109,20 @@ export interface WebGpuSplatPsnrSessionDeps {
 }
 
 const GPU_TEXTURE_USAGE_COPY_SRC = 0x01;
+const GPU_TEXTURE_USAGE_COPY_DST = 0x02;
 const GPU_TEXTURE_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_TEXTURE_USAGE_RENDER_ATTACHMENT = 0x10;
-const WEBGPU_PSNR_FORMAT: GPUTextureFormat = 'rgba8unorm';
+const WEBGPU_PSNR_FORMAT: GPUTextureFormat = 'rgba16float';
+const WEBGPU_PSNR_GROUND_TRUTH_FORMAT: GPUTextureFormat = 'rgba8unorm';
 const WEBGPU_PSNR_RENDER_TARGET_USAGE = GPU_TEXTURE_USAGE_COPY_SRC
   | GPU_TEXTURE_USAGE_TEXTURE_BINDING
   | GPU_TEXTURE_USAGE_RENDER_ATTACHMENT;
+const WEBGPU_PSNR_GROUND_TRUTH_USAGE = GPU_TEXTURE_USAGE_COPY_DST
+  | GPU_TEXTURE_USAGE_TEXTURE_BINDING
+  | GPU_TEXTURE_USAGE_RENDER_ATTACHMENT;
+const MAX_POOLED_SLOTS_PER_SIZE = 2;
+const MAX_POOL_TOTAL_BYTES = 256 * 1024 * 1024;
+const SSIM_APRON_RADIUS = 5;
 const WEBGPU_PSNR_BITMAP_OPTIONS: ImageBitmapOptions = {
   colorSpaceConversion: 'none',
   premultiplyAlpha: 'none',
@@ -157,6 +170,7 @@ export async function createWebGpuSplatPsnrSession(
       height: 1,
       backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
       sortAlgorithm: 'radix',
+      directRgba16Float: true,
     });
     return new DefaultWebGpuSplatPsnrSession({
       device,
@@ -177,10 +191,14 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
   private readonly ownedManager?: Pick<GaussianSceneResourceManager, 'dispose'>;
   private readonly createBitmap: WebGpuCreateImageBitmap;
   private readonly createGroundTruthTexture: typeof defaultCreateGroundTruthTexture;
+  private readonly hasCustomGroundTruthFactory: boolean;
   private readonly computePsnrFromTextures: typeof defaultComputePsnrFromTextures;
   private readonly computePsnrTextureReductionFromTextures: typeof defaultComputePsnrTextureReductionFromTextures;
+  private readonly hasCustomComputeDeps: boolean;
   private readonly createMetricFrame: typeof defaultCreateMetricFrame;
   private readonly activeResourceScopes = new Set<ActivePsnrImageResources>();
+  private readonly resourcePools = new Map<string, PsnrResourcePoolSlot[]>();
+  private poolUseSeq = 0;
   private readonly releasePsnrSessionCounter = trackWebGpuSplatDebugCounter('psnrSessions');
   private renderQueue: Promise<void> = Promise.resolve();
   private disposed = false;
@@ -200,7 +218,11 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     this.renderSession = renderSession;
     this.ownedManager = ownedManager;
     this.createBitmap = deps.createBitmap ?? createDefaultImageBitmap;
+    this.hasCustomGroundTruthFactory = Boolean(deps.createGroundTruthTexture);
     this.createGroundTruthTexture = deps.createGroundTruthTexture ?? defaultCreateGroundTruthTexture;
+    this.hasCustomComputeDeps = Boolean(
+      deps.computePsnrFromTextures || deps.computePsnrTextureReductionFromTextures
+    );
     this.computePsnrFromTextures = deps.computePsnrFromTextures ?? defaultComputePsnrFromTextures;
     this.computePsnrTextureReductionFromTextures = deps.computePsnrTextureReductionFromTextures
       ?? defaultComputePsnrTextureReductionFromTextures;
@@ -331,6 +353,7 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
       resources.releaseAll();
     }
     this.activeResourceScopes.clear();
+    this.disposeResourcePools();
     this.renderSession.dispose();
     this.ownedManager?.dispose();
     this.releasePsnrSessionCounter();
@@ -361,58 +384,138 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     transform?: Sim3dEuler;
     modelTransform?: Sim3dEuler;
   }): WebGpuSubmittedSplatPsnrImageMetric {
-    const groundTruthTexture = this.createGroundTruthTexture({
-      device: this.device,
-      source: bitmap,
-      targetWidth: width,
-      targetHeight: height,
-    });
-    resources.trackGroundTruthTexture(groundTruthTexture);
-    const maskTexture = maskBitmap ? this.createGroundTruthTexture({
-      device: this.device,
-      source: maskBitmap,
-      targetWidth: width,
-      targetHeight: height,
-    }) : null;
-    if (maskTexture) resources.trackGroundTruthTexture(maskTexture);
-    const renderedTexture = this.createRenderedTexture(width, height, image.name);
-    resources.trackRenderedTexture(renderedTexture);
-    const frame = this.createMetricFrame({
-      image,
-      camera,
-      width,
-      height,
-      transform,
-      modelTransform,
-    });
-
-    const result = this.renderMetricFrameToTexture({
-      resources,
-      frame,
-      target: renderedTexture.texture,
-      backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
-    }).then(async () => {
-      this.assertNotDisposed(resources);
-      const metric = await this.computePsnrFromTextures({
-        device: this.device,
-        renderedTexture: renderedTexture.texture,
-        groundTruthTexture: groundTruthTexture.texture,
-        ...(maskTexture ? { maskTexture: maskTexture.texture } : {}),
-        width,
-        height,
-      });
-      this.assertNotDisposed(resources);
-      this.recordImageTelemetry({
-        telemetryStart,
+    const useSingleEncoder = this.canUseSingleEncoderFastPath();
+    const slotLease = this.acquirePoolSlot(width, height, useSingleEncoder);
+    try {
+      const frame = this.createMetricFrame({
         image,
+        camera,
         width,
         height,
-        tiled: false,
-        result: metric,
+        transform,
+        modelTransform,
       });
-      return metric;
-    }).finally(release);
-    return { result, dispose: release };
+      let groundTruthGpuTexture: GPUTexture;
+      if (this.hasCustomGroundTruthFactory) {
+        const gt = this.createGroundTruthTexture({
+          device: this.device,
+          source: bitmap,
+          targetWidth: width,
+          targetHeight: height,
+        });
+        resources.trackGroundTruthTexture(gt);
+        groundTruthGpuTexture = gt.texture;
+      } else {
+        groundTruthGpuTexture = this.uploadToPooledGroundTruthTexture(
+          slotLease.slot,
+          bitmap,
+          { x: 0, y: 0 },
+          width,
+          height
+        );
+      }
+      let maskGpuTexture: GPUTexture | undefined;
+      if (maskBitmap) {
+        if (this.hasCustomGroundTruthFactory) {
+          const maskTexture = this.createGroundTruthTexture({
+            device: this.device,
+            source: maskBitmap,
+            targetWidth: width,
+            targetHeight: height,
+          });
+          resources.trackGroundTruthTexture(maskTexture);
+          maskGpuTexture = maskTexture.texture;
+        } else {
+          maskGpuTexture = this.uploadToPooledMaskTexture(
+            slotLease.slot,
+            maskBitmap,
+            { x: 0, y: 0 },
+            width,
+            height
+          );
+        }
+      }
+
+      if (useSingleEncoder) {
+        const result = this.enqueueRender(() => {
+          this.assertNotDisposed(resources);
+          const computeResources = slotLease.slot.computeResources;
+          if (!computeResources || !this.renderSession.encodeRenderToTexture) {
+            throw new Error('Single-encoder PSNR path is missing compute resources');
+          }
+          this.renderSession.setCamera(frame);
+          this.renderSession.setBackgroundColor(getWebGpuSplatDefaultBackgroundColor());
+          const encoder = this.device.createCommandEncoder();
+          this.renderSession.encodeRenderToTexture(encoder, slotLease.slot.renderedTexture.texture, {
+            completion: 'submitted',
+          });
+          const meta = encodePsnrTextureReduction({
+            device: this.device,
+            encoder,
+            resources: computeResources,
+            renderedTexture: slotLease.slot.renderedTexture.texture,
+            groundTruthTexture: groundTruthGpuTexture,
+            ...(maskGpuTexture ? { maskTexture: maskGpuTexture } : {}),
+            width,
+            height,
+          });
+          this.device.queue.submit([encoder.finish()]);
+          return { computeResources, meta };
+        }).then(async ({ computeResources, meta }) => {
+          this.assertNotDisposed(resources);
+          const reduction = await readPsnrTextureReduction(computeResources, meta, telemetryStart);
+          this.assertNotDisposed(resources);
+          const metric = computePsnrFromTextureReduction(reduction);
+          this.recordImageTelemetry({
+            telemetryStart,
+            image,
+            width,
+            height,
+            tiled: false,
+            result: metric,
+          });
+          return metric;
+        }).finally(() => {
+          slotLease.release();
+          release();
+        });
+        return { result, dispose: release };
+      }
+
+      const result = this.renderMetricFrameToTexture({
+        resources,
+        frame,
+        target: slotLease.slot.renderedTexture.texture,
+        backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
+      }).then(async () => {
+        this.assertNotDisposed(resources);
+        const metric = await this.computePsnrFromTextures({
+          device: this.device,
+          renderedTexture: slotLease.slot.renderedTexture.texture,
+          groundTruthTexture: groundTruthGpuTexture,
+          ...(maskGpuTexture ? { maskTexture: maskGpuTexture } : {}),
+          width,
+          height,
+        });
+        this.assertNotDisposed(resources);
+        this.recordImageTelemetry({
+          telemetryStart,
+          image,
+          width,
+          height,
+          tiled: false,
+          result: metric,
+        });
+        return metric;
+      }).finally(() => {
+        slotLease.release();
+        release();
+      });
+      return { result, dispose: release };
+    } catch (error) {
+      slotLease.release();
+      throw error;
+    }
   }
 
   private async computeTiledImageMetric({
@@ -438,38 +541,65 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     modelTransform?: Sim3dEuler;
     maxTextureDimension2D: number;
   }): Promise<WebGpuPsnrTextureResult> {
-    const reductions: WebGpuPsnrTextureReduction[] = [];
-    for (const tile of createPsnrTiles(width, height, maxTextureDimension2D)) {
+    const useSingleEncoder = this.canUseSingleEncoderFastPath();
+    const tiles = createPsnrTiles(width, height, maxTextureDimension2D);
+    const reductions = new Array<WebGpuPsnrTextureReduction>(tiles.length);
+    const processTile = async (tileIndex: number): Promise<void> => {
+      const tile = tiles[tileIndex];
       this.assertNotDisposed();
-      let renderedTexture: TrackedGpuTexture | null = null;
+      const slotLease = this.acquirePoolSlot(tile.width, tile.height, useSingleEncoder);
       let groundTruthTexture: WebGpuPsnrGroundTruthTexture | null = null;
       let maskTexture: WebGpuPsnrGroundTruthTexture | null = null;
+      const evalOffset = { x: tile.evalOffsetX, y: tile.evalOffsetY };
+      const evalSize = { width: tile.evalWidth, height: tile.evalHeight };
 
       try {
-        groundTruthTexture = this.createGroundTruthTexture({
-          device: this.device,
-          source: bitmap,
-          sourceOrigin: { x: tile.originX, y: tile.originY },
-          sourceWidth: tile.width,
-          sourceHeight: tile.height,
-          targetWidth: tile.width,
-          targetHeight: tile.height,
-        });
-        resources.trackGroundTruthTexture(groundTruthTexture);
-        if (maskBitmap) {
-          maskTexture = this.createGroundTruthTexture({
+        let groundTruthGpuTexture: GPUTexture;
+        if (this.hasCustomGroundTruthFactory) {
+          groundTruthTexture = this.createGroundTruthTexture({
             device: this.device,
-            source: maskBitmap,
+            source: bitmap,
             sourceOrigin: { x: tile.originX, y: tile.originY },
             sourceWidth: tile.width,
             sourceHeight: tile.height,
             targetWidth: tile.width,
             targetHeight: tile.height,
           });
-          resources.trackGroundTruthTexture(maskTexture);
+          resources.trackGroundTruthTexture(groundTruthTexture);
+          groundTruthGpuTexture = groundTruthTexture.texture;
+        } else {
+          groundTruthGpuTexture = this.uploadToPooledGroundTruthTexture(
+            slotLease.slot,
+            bitmap,
+            { x: tile.originX, y: tile.originY },
+            tile.width,
+            tile.height
+          );
         }
-        renderedTexture = this.createRenderedTexture(tile.width, tile.height, image.name, tile);
-        resources.trackRenderedTexture(renderedTexture);
+        let maskGpuTexture: GPUTexture | undefined;
+        if (maskBitmap) {
+          if (this.hasCustomGroundTruthFactory) {
+            maskTexture = this.createGroundTruthTexture({
+              device: this.device,
+              source: maskBitmap,
+              sourceOrigin: { x: tile.originX, y: tile.originY },
+              sourceWidth: tile.width,
+              sourceHeight: tile.height,
+              targetWidth: tile.width,
+              targetHeight: tile.height,
+            });
+            resources.trackGroundTruthTexture(maskTexture);
+            maskGpuTexture = maskTexture.texture;
+          } else {
+            maskGpuTexture = this.uploadToPooledMaskTexture(
+              slotLease.slot,
+              maskBitmap,
+              { x: tile.originX, y: tile.originY },
+              tile.width,
+              tile.height
+            );
+          }
+        }
         const frame = this.createMetricFrame({
           image,
           camera,
@@ -485,32 +615,79 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
           },
         });
 
-        await this.renderMetricFrameToTexture({
-          resources,
-          frame,
-          target: renderedTexture.texture,
-          backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
-        });
-        this.assertNotDisposed();
-        reductions.push(await this.computePsnrTextureReductionFromTextures({
-          device: this.device,
-          renderedTexture: renderedTexture.texture,
-          groundTruthTexture: groundTruthTexture.texture,
-          ...(maskTexture ? { maskTexture: maskTexture.texture } : {}),
-          width: tile.width,
-          height: tile.height,
-        }));
+        if (useSingleEncoder) {
+          const { computeResources, meta } = await this.enqueueRender(() => {
+            this.assertNotDisposed();
+            const pooledCompute = slotLease.slot.computeResources;
+            if (!pooledCompute || !this.renderSession.encodeRenderToTexture) {
+              throw new Error('Single-encoder PSNR path is missing compute resources');
+            }
+            this.renderSession.setCamera(frame);
+            this.renderSession.setBackgroundColor(getWebGpuSplatDefaultBackgroundColor());
+            const encoder = this.device.createCommandEncoder();
+            this.renderSession.encodeRenderToTexture(encoder, slotLease.slot.renderedTexture.texture, {
+              completion: 'submitted',
+            });
+            const dispatchMeta = encodePsnrTextureReduction({
+              device: this.device,
+              encoder,
+              resources: pooledCompute,
+              renderedTexture: slotLease.slot.renderedTexture.texture,
+              groundTruthTexture: groundTruthGpuTexture,
+              ...(maskGpuTexture ? { maskTexture: maskGpuTexture } : {}),
+              width: tile.width,
+              height: tile.height,
+              evalOffset,
+              evalSize,
+            });
+            this.device.queue.submit([encoder.finish()]);
+            return { computeResources: pooledCompute, meta: dispatchMeta };
+          });
+          this.assertNotDisposed();
+          reductions[tileIndex] = await readPsnrTextureReduction(computeResources, meta);
+        } else {
+          await this.renderMetricFrameToTexture({
+            resources,
+            frame,
+            target: slotLease.slot.renderedTexture.texture,
+            backgroundColor: getWebGpuSplatDefaultBackgroundColor(),
+          });
+          this.assertNotDisposed();
+          reductions[tileIndex] = await this.computePsnrTextureReductionFromTextures({
+            device: this.device,
+            renderedTexture: slotLease.slot.renderedTexture.texture,
+            groundTruthTexture: groundTruthGpuTexture,
+            ...(maskGpuTexture ? { maskTexture: maskGpuTexture } : {}),
+            width: tile.width,
+            height: tile.height,
+            evalOffset,
+            evalSize,
+          });
+        }
         this.assertNotDisposed();
       } finally {
-        if (renderedTexture) {
-          resources.destroyRenderedTexture(renderedTexture);
-        }
+        slotLease.release();
         if (groundTruthTexture) {
           resources.disposeGroundTruthTexture(groundTruthTexture);
         }
         if (maskTexture) {
           resources.disposeGroundTruthTexture(maskTexture);
         }
+      }
+    };
+
+    if (useSingleEncoder && tiles.length > 1) {
+      let nextTile = 0;
+      const worker = async (): Promise<void> => {
+        while (nextTile < tiles.length) {
+          const idx = nextTile++;
+          await processTile(idx);
+        }
+      };
+      await Promise.all([worker(), worker()]);
+    } else {
+      for (let i = 0; i < tiles.length; i++) {
+        await processTile(i);
       }
     }
 
@@ -580,16 +757,200 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
     });
   }
 
-  private createRenderedTexture(
+  private canUseSingleEncoderFastPath(): boolean {
+    return !this.hasCustomComputeDeps && typeof this.renderSession.encodeRenderToTexture === 'function';
+  }
+
+  trimPools(): void {
+    for (const [key, slots] of this.resourcePools.entries()) {
+      const remaining: PsnrResourcePoolSlot[] = [];
+      for (const slot of slots) {
+        if (slot.inUse) {
+          remaining.push(slot);
+        } else {
+          this.destroyPoolSlot(slot);
+        }
+      }
+      if (remaining.length > 0) {
+        this.resourcePools.set(key, remaining);
+      } else {
+        this.resourcePools.delete(key);
+      }
+    }
+  }
+
+  private evictIdlePoolSlots(maxBytes: number): void {
+    let totalBytes = 0;
+    const idle: PsnrResourcePoolSlot[] = [];
+    for (const slots of this.resourcePools.values()) {
+      for (const slot of slots) {
+        totalBytes += estimatePoolSlotBytes(slot);
+        if (!slot.inUse) idle.push(slot);
+      }
+    }
+    if (totalBytes <= maxBytes || idle.length === 0) return;
+    idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    for (const slot of idle) {
+      if (totalBytes <= maxBytes) break;
+      const bytes = estimatePoolSlotBytes(slot);
+      const bucket = this.resourcePools.get(slot.key);
+      if (bucket) {
+        const index = bucket.indexOf(slot);
+        if (index !== -1) bucket.splice(index, 1);
+        if (bucket.length === 0) this.resourcePools.delete(slot.key);
+      }
+      this.destroyPoolSlot(slot);
+      totalBytes -= bytes;
+    }
+  }
+
+  private acquirePoolSlot(
     width: number,
     height: number,
-    imageName: string,
-    tile?: WebGpuPsnrTile
+    needsComputeResources: boolean
+  ): { slot: PsnrResourcePoolSlot; release: () => void } {
+    const key = `${width}x${height}`;
+    let slots = this.resourcePools.get(key);
+    if (!slots) {
+      slots = [];
+      this.resourcePools.set(key, slots);
+    }
+    let slot = slots.find((candidate) => !candidate.inUse);
+    let pooled = true;
+    if (!slot) {
+      slot = {
+        key,
+        width,
+        height,
+        renderedTexture: this.createRenderedTexture(width, height),
+        groundTruthTexture: null,
+        maskTexture: null,
+        computeResources: needsComputeResources
+          ? createPsnrComputeResources(this.device, width, height)
+          : null,
+        lastUsedAt: ++this.poolUseSeq,
+        inUse: true,
+        disposed: false,
+      };
+      if (slots.length < MAX_POOLED_SLOTS_PER_SIZE) {
+        slots.push(slot);
+        this.evictIdlePoolSlots(MAX_POOL_TOTAL_BYTES);
+      } else {
+        pooled = false;
+      }
+    } else {
+      slot.inUse = true;
+      slot.lastUsedAt = ++this.poolUseSeq;
+      if (needsComputeResources && !slot.computeResources) {
+        slot.computeResources = createPsnrComputeResources(this.device, width, height);
+        this.evictIdlePoolSlots(MAX_POOL_TOTAL_BYTES);
+      }
+    }
+    let released = false;
+    return {
+      slot,
+      release: () => {
+        if (released) return;
+        released = true;
+        if (!pooled || this.disposed) {
+          this.destroyPoolSlot(slot);
+        } else {
+          slot.inUse = false;
+          slot.lastUsedAt = ++this.poolUseSeq;
+          this.evictIdlePoolSlots(MAX_POOL_TOTAL_BYTES);
+        }
+      },
+    };
+  }
+
+  private uploadToPooledGroundTruthTexture(
+    slot: PsnrResourcePoolSlot,
+    source: ImageBitmap,
+    origin: { x: number; y: number },
+    width: number,
+    height: number
+  ): GPUTexture {
+    if (!slot.groundTruthTexture) {
+      const texture = this.device.createTexture({
+        label: `webgpu splat psnr gt pool ${width}x${height}`,
+        size: { width, height },
+        format: WEBGPU_PSNR_GROUND_TRUTH_FORMAT,
+        usage: WEBGPU_PSNR_GROUND_TRUTH_USAGE,
+      });
+      slot.groundTruthTexture = {
+        texture,
+        releaseCounter: trackWebGpuSplatDebugCounter('textures'),
+      };
+    }
+    this.device.queue.copyExternalImageToTexture(
+      { source, origin },
+      { texture: slot.groundTruthTexture.texture, colorSpace: 'srgb', premultipliedAlpha: false },
+      { width, height }
+    );
+    return slot.groundTruthTexture.texture;
+  }
+
+  private uploadToPooledMaskTexture(
+    slot: PsnrResourcePoolSlot,
+    source: ImageBitmap,
+    origin: { x: number; y: number },
+    width: number,
+    height: number
+  ): GPUTexture {
+    if (!slot.maskTexture) {
+      const texture = this.device.createTexture({
+        label: `webgpu splat psnr mask pool ${width}x${height}`,
+        size: { width, height },
+        format: WEBGPU_PSNR_GROUND_TRUTH_FORMAT,
+        usage: WEBGPU_PSNR_GROUND_TRUTH_USAGE,
+      });
+      slot.maskTexture = {
+        texture,
+        releaseCounter: trackWebGpuSplatDebugCounter('textures'),
+      };
+    }
+    this.device.queue.copyExternalImageToTexture(
+      { source, origin },
+      { texture: slot.maskTexture.texture, colorSpace: 'srgb', premultipliedAlpha: false },
+      { width, height }
+    );
+    return slot.maskTexture.texture;
+  }
+
+  private destroyPoolSlot(slot: PsnrResourcePoolSlot): void {
+    if (slot.disposed) return;
+    slot.disposed = true;
+    slot.renderedTexture.texture.destroy();
+    slot.renderedTexture.releaseCounter();
+    if (slot.groundTruthTexture) {
+      slot.groundTruthTexture.texture.destroy();
+      slot.groundTruthTexture.releaseCounter();
+      slot.groundTruthTexture = null;
+    }
+    if (slot.maskTexture) {
+      slot.maskTexture.texture.destroy();
+      slot.maskTexture.releaseCounter();
+      slot.maskTexture = null;
+    }
+    slot.computeResources?.dispose();
+    slot.computeResources = null;
+  }
+
+  private disposeResourcePools(): void {
+    for (const slots of this.resourcePools.values()) {
+      for (const slot of slots) {
+        this.destroyPoolSlot(slot);
+      }
+    }
+    this.resourcePools.clear();
+  }
+
+  private createRenderedTexture(
+    width: number,
+    height: number
   ): TrackedGpuTexture {
     const texture = this.device.createTexture({
-      label: tile
-        ? `webgpu splat psnr rendered ${imageName} tile ${tile.originX},${tile.originY}`
-        : `webgpu splat psnr rendered ${imageName}`,
+      label: `webgpu splat psnr rendered pool ${width}x${height}`,
       size: { width, height },
       format: WEBGPU_PSNR_FORMAT,
       usage: WEBGPU_PSNR_RENDER_TARGET_USAGE,
@@ -613,7 +974,6 @@ class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
 class ActivePsnrImageResources {
   private bitmap: ImageBitmap | null = null;
   private maskBitmap: ImageBitmap | null = null;
-  private readonly renderedTextures = new Set<TrackedGpuTexture>();
   private readonly groundTruthTextures = new Set<WebGpuPsnrGroundTruthTexture>();
   private released = false;
 
@@ -632,22 +992,6 @@ class ActivePsnrImageResources {
       this.maskBitmap = bitmap;
     }
     return bitmap;
-  }
-
-  trackRenderedTexture(texture: TrackedGpuTexture): void {
-    if (this.released) {
-      texture.texture.destroy();
-      texture.releaseCounter();
-      return;
-    }
-    this.renderedTextures.add(texture);
-  }
-
-  destroyRenderedTexture(texture: TrackedGpuTexture): void {
-    if (this.renderedTextures.delete(texture)) {
-      texture.texture.destroy();
-      texture.releaseCounter();
-    }
   }
 
   trackGroundTruthTexture(texture: WebGpuPsnrGroundTruthTexture): void {
@@ -671,11 +1015,6 @@ class ActivePsnrImageResources {
     this.bitmap = null;
     this.maskBitmap?.close();
     this.maskBitmap = null;
-    for (const texture of this.renderedTextures) {
-      texture.texture.destroy();
-      texture.releaseCounter();
-    }
-    this.renderedTextures.clear();
     for (const texture of this.groundTruthTextures) {
       texture.dispose();
     }
@@ -683,11 +1022,37 @@ class ActivePsnrImageResources {
   }
 }
 
+interface PsnrResourcePoolSlot {
+  key: string;
+  width: number;
+  height: number;
+  renderedTexture: TrackedGpuTexture;
+  groundTruthTexture: TrackedGpuTexture | null;
+  maskTexture: TrackedGpuTexture | null;
+  computeResources: WebGpuPsnrComputeResources | null;
+  lastUsedAt: number;
+  inUse: boolean;
+  disposed: boolean;
+}
+
+function estimatePoolSlotBytes(slot: PsnrResourcePoolSlot): number {
+  const pixels = slot.width * slot.height;
+  let bytes = pixels * 8; // rgba16float rendered texture
+  if (slot.groundTruthTexture) bytes += pixels * 4;
+  if (slot.maskTexture) bytes += pixels * 4;
+  if (slot.computeResources) bytes += Math.ceil(slot.width / 16) * Math.ceil(slot.height / 16) * 32;
+  return bytes;
+}
+
 interface WebGpuPsnrTile {
   originX: number;
   originY: number;
   width: number;
   height: number;
+  evalOffsetX: number;
+  evalOffsetY: number;
+  evalWidth: number;
+  evalHeight: number;
 }
 
 interface TrackedGpuTexture {
@@ -830,16 +1195,53 @@ function assertTiledOverflowSupported({
   }
 }
 
+function createAxisTiles(fullSize: number, maxDim: number): Array<{
+  origin: number;
+  size: number;
+  evalOffset: number;
+  evalSize: number;
+}> {
+  const minDim = 2 * SSIM_APRON_RADIUS + 1;
+  if (maxDim < minDim) {
+    throw new Error(`WebGPU PSNR texture-limit tiling requires maxTextureDimension2D >= ${minDim}, got ${maxDim}`);
+  }
+  const apron = SSIM_APRON_RADIUS;
+  const slices: Array<{ origin: number; size: number; evalOffset: number; evalSize: number }> = [];
+  for (let evalStart = 0; evalStart < fullSize; ) {
+    const leadApron = Math.min(apron, evalStart);
+    const maxEvalForEdge = maxDim - leadApron;
+    const remaining = fullSize - evalStart;
+    const evalSize = remaining <= maxEvalForEdge
+      ? remaining
+      : Math.max(1, maxEvalForEdge - apron);
+    const trailApron = Math.min(apron, fullSize - (evalStart + evalSize));
+    slices.push({
+      origin: evalStart - leadApron,
+      size: leadApron + evalSize + trailApron,
+      evalOffset: leadApron,
+      evalSize,
+    });
+    evalStart += evalSize;
+  }
+  return slices;
+}
+
 function createPsnrTiles(width: number, height: number, maxTextureDimension2D: number): WebGpuPsnrTile[] {
   const tiles: WebGpuPsnrTile[] = [];
-  const tileSize = requirePositiveInteger(maxTextureDimension2D, 'tile size');
-  for (let originY = 0; originY < height; originY += tileSize) {
-    for (let originX = 0; originX < width; originX += tileSize) {
+  const maxDim = requirePositiveInteger(maxTextureDimension2D, 'tile size');
+  const ySlices = createAxisTiles(height, maxDim);
+  const xSlices = createAxisTiles(width, maxDim);
+  for (const y of ySlices) {
+    for (const x of xSlices) {
       tiles.push({
-        originX,
-        originY,
-        width: Math.min(tileSize, width - originX),
-        height: Math.min(tileSize, height - originY),
+        originX: x.origin,
+        originY: y.origin,
+        width: x.size,
+        height: y.size,
+        evalOffsetX: x.evalOffset,
+        evalOffsetY: y.evalOffset,
+        evalWidth: x.evalSize,
+        evalHeight: y.evalSize,
       });
     }
   }

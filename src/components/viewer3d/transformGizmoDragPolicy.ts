@@ -50,6 +50,9 @@ export interface PointerWorldPositionOptions {
   rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
   camera: THREE.Camera;
   plane: THREE.Plane;
+  raycaster?: THREE.Raycaster;
+  ndc?: THREE.Vector2;
+  out?: THREE.Vector3;
 }
 
 export function getGizmoAxisVector(axis: ActiveGizmoAxis): THREE.Vector3 {
@@ -138,19 +141,26 @@ export function getGizmoDragPlane(
   return new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal, gizmoCenter);
 }
 
+const scratchRaycaster = new THREE.Raycaster();
+const scratchNdc = new THREE.Vector2();
+
 export function getPointerWorldPosition({
   clientX,
   clientY,
   rect,
   camera,
   plane,
+  raycaster = scratchRaycaster,
+  ndc = scratchNdc,
+  out,
 }: PointerWorldPositionOptions): THREE.Vector3 | null {
-  const x = ((clientX - rect.left) / rect.width) * 2 - 1;
-  const y = -((clientY - rect.top) / rect.height) * 2 + 1;
-  const raycaster = new THREE.Raycaster();
-  raycaster.setFromCamera(new THREE.Vector2(x, y), camera);
+  ndc.set(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(ndc, camera);
 
-  const intersection = new THREE.Vector3();
+  const intersection = out ?? new THREE.Vector3();
   return raycaster.ray.intersectPlane(plane, intersection) ? intersection : null;
 }
 

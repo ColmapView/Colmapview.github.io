@@ -121,6 +121,7 @@ interface SingleImageViewProps {
   onMaskClick?: () => void;
   onMaskMouseMove?: (event: MouseEvent<HTMLDivElement>) => void;
   onMaskMouseLeave?: () => void;
+  onNaturalDimensions?: (width: number, height: number) => void;
 }
 
 export function SingleImageView({
@@ -141,6 +142,7 @@ export function SingleImageView({
   onMaskClick,
   onMaskMouseMove,
   onMaskMouseLeave,
+  onNaturalDimensions,
 }: SingleImageViewProps) {
   const { renderedImageWidth, renderedImageHeight } = layout;
   const viewState = getSingleImageViewRenderState({
@@ -174,6 +176,12 @@ export function SingleImageView({
                 className="absolute object-contain pointer-events-none"
                 style={viewState.imageStyle}
                 draggable={false}
+                onLoad={onNaturalDimensions ? (e) => {
+                  const { naturalWidth, naturalHeight } = e.currentTarget;
+                  if (naturalWidth > 0 && naturalHeight > 0) {
+                    onNaturalDimensions(naturalWidth, naturalHeight);
+                  }
+                } : undefined}
               />
               {viewState.showDeletedOverlay && (
                 <DeletedCrossOverlay

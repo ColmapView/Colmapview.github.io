@@ -36,7 +36,7 @@ describe('characterizeCameraModelConversion', () => {
     });
   });
 
-  it('labels FOV and FULL_OPENCV conversions as formula approximations', () => {
+  it('labels FOV conversions as approximations and FULL_OPENCV zero-extra as expansion', () => {
     expect(characterize({
       fromModel: CameraModelId.FOV,
       toModel: CameraModelId.SIMPLE_RADIAL,
@@ -54,9 +54,9 @@ describe('characterizeCameraModelConversion', () => {
       toModel: CameraModelId.FULL_OPENCV,
       sourceParams: [500, 500, 320, 240, 0.1, 0.05, 0, 0],
       targetParams: [500, 500, 320, 240, 0.1, 0.05, 0, 0, 0, 0, 0, 0],
-      resultType: 'approximate',
+      resultType: 'exact',
     })).toMatchObject({
-      characterization: 'approximation',
+      characterization: 'expansion',
       isLossy: false,
       isExpansion: true,
     });
@@ -99,7 +99,7 @@ describe('characterizeCameraModelConversion', () => {
 
     expect(result.characterization).toBe('lossy');
     expect(result.description).toContain('tangential');
-    expect(result.description).toContain('fy (aspect ratio diff: 10.00%)');
+    expect(result.description).toContain('fy (aspect ratio diff: 9.09%)');
   });
 
   it('reports thin-prism fisheye losses at the requested target detail', () => {
@@ -116,5 +116,40 @@ describe('characterizeCameraModelConversion', () => {
       isLossy: true,
       description: 'Dropping: k3, k4, tangential, thin prism, fy',
     });
+  });
+
+  it('includes dropped k2 when reducing OPENCV_FISHEYE or THIN_PRISM_FISHEYE to SIMPLE_RADIAL_FISHEYE', () => {
+    const oc = characterize({
+      fromModel: CameraModelId.OPENCV_FISHEYE,
+      toModel: CameraModelId.SIMPLE_RADIAL_FISHEYE,
+      sourceParams: [500, 500, 320, 240, 0.1, 0.05, 0, 0],
+      targetParams: [500, 320, 240, 0.1],
+      resultType: 'approximate',
+    });
+    expect(oc.characterization).toBe('lossy');
+    expect(oc.description).toContain('k2=5.000e-2');
+
+    const tp = characterize({
+      fromModel: CameraModelId.THIN_PRISM_FISHEYE,
+      toModel: CameraModelId.SIMPLE_RADIAL_FISHEYE,
+      sourceParams: [500, 500, 320, 240, 0.1, 0.05, 0, 0, 0, 0, 0, 0],
+      targetParams: [500, 320, 240, 0.1],
+      resultType: 'approximate',
+    });
+    expect(tp.characterization).toBe('lossy');
+    expect(tp.description).toContain('k2=5.000e-2');
+  });
+
+  it('classifies PINHOLE (fx != fy) -> RADIAL expansion as lossy when resultType is approximate', () => {
+    const res = characterize({
+      fromModel: CameraModelId.PINHOLE,
+      toModel: CameraModelId.RADIAL,
+      sourceParams: [500, 600, 320, 240],
+      targetParams: [550, 320, 240, 0, 0],
+      resultType: 'approximate',
+    });
+    expect(res.characterization).toBe('lossy');
+    expect(res.isLossy).toBe(true);
+    expect(res.isExpansion).toBe(false);
   });
 });

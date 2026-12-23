@@ -1,7 +1,8 @@
 import type { GaussianCloud } from '../gaussianCloud';
-import type { WebGpuGaussianCloudBounds } from './gaussianCloudPacking';
+import type { PackedWebGpuGaussianCloud, WebGpuGaussianCloudBounds } from './gaussianCloudPacking';
 import {
   createGpuDeviceBufferUploader,
+  uploadPackedWebGpuGaussianSceneResourcesAsync,
   uploadWebGpuGaussianSceneResourcesAsync,
   uploadWebGpuGaussianSceneResources,
   type WebGpuGaussianBufferUploader,
@@ -17,6 +18,12 @@ import {
 export interface GaussianSceneResource {
   sceneId: string;
   cloud: GaussianCloud;
+  labelPrefix?: string;
+}
+
+export interface PackedGaussianSceneResource {
+  sceneId: string;
+  packed: PackedWebGpuGaussianCloud;
   labelPrefix?: string;
 }
 
@@ -48,10 +55,18 @@ interface ResourceEntry {
   disposed: boolean;
 }
 
+interface InFlightUpload {
+  promise: Promise<ResourceEntry>;
+  controller: AbortController;
+  waiters: number;
+}
+
 export class GaussianSceneResourceManager {
   private readonly createBufferUploader: NonNullable<GaussianSceneResourceManagerDeps['createBufferUploader']>;
   private readonly uploadResources: NonNullable<GaussianSceneResourceManagerDeps['uploadResources']>;
   private readonly entriesByDevice = new Map<GPUDevice, Map<string, ResourceEntry>>();
+  private readonly inFlightByDevice = new Map<GPUDevice, Map<string, InFlightUpload>>();
+  private readonly deviceEpochs = new WeakMap<GPUDevice, number>();
 
   constructor(deps: GaussianSceneResourceManagerDeps = {}) {
     this.createBufferUploader = deps.createBufferUploader ?? createGpuDeviceBufferUploader;
@@ -93,34 +108,139 @@ export class GaussianSceneResourceManager {
     resource: GaussianSceneResource,
     options: WebGpuGaussianSceneUploadAsyncOptions = {}
   ): Promise<GpuGaussianSceneRef> {
-    const sceneId = requireSceneId(resource.sceneId);
+    return this.acquireWithUploadAsync(
+      device,
+      resource.sceneId,
+      resource.cloud,
+      (uploader, uploadOptions) => uploadWebGpuGaussianSceneResourcesAsync(uploader, resource.cloud, uploadOptions),
+      options,
+      resource.labelPrefix
+    );
+  }
+
+  async acquirePackedAsync(
+    device: GPUDevice,
+    resource: PackedGaussianSceneResource,
+    options: WebGpuGaussianSceneUploadAsyncOptions = {}
+  ): Promise<GpuGaussianSceneRef> {
+    return this.acquireWithUploadAsync(
+      device,
+      resource.sceneId,
+      resource.packed,
+      (uploader, uploadOptions) => uploadPackedWebGpuGaussianSceneResourcesAsync(uploader, resource.packed, uploadOptions),
+      options,
+      resource.labelPrefix
+    );
+  }
+
+  private async acquireWithUploadAsync(
+    device: GPUDevice,
+    rawSceneId: string,
+    shape: Pick<GaussianCloud, 'count' | 'shDegree'>,
+    upload: (
+      uploader: WebGpuGaussianBufferUploader,
+      uploadOptions: WebGpuGaussianSceneUploadAsyncOptions
+    ) => Promise<WebGpuGaussianSceneResources>,
+    options: WebGpuGaussianSceneUploadAsyncOptions = {},
+    fallbackLabelPrefix?: string
+  ): Promise<GpuGaussianSceneRef> {
+    options.signal?.throwIfAborted();
+    const sceneId = requireSceneId(rawSceneId);
     let entries = this.entriesByDevice.get(device);
     if (!entries) {
       entries = new Map();
       this.entriesByDevice.set(device, entries);
     }
 
-    let entry = entries.get(sceneId);
-    if (!entry) {
-      assertWebGpuDeviceMeetsSplatRequiredLimits(
-        device,
-        getWebGpuSplatRequiredLimitsForCloud(resource.cloud)
-      );
-      const uploader = this.createBufferUploader(device);
-      const resources = await uploadWebGpuGaussianSceneResourcesAsync(uploader, resource.cloud, {
-        ...options,
-        labelPrefix: options.labelPrefix ?? resource.labelPrefix ?? sceneId,
-      });
-      entry = {
-        resources,
-        refCount: 0,
-        disposed: false,
-      };
-      entries.set(sceneId, entry);
+    const existing = entries.get(sceneId);
+    if (existing && !existing.disposed) {
+      existing.refCount += 1;
+      return this.createSceneRef(device, sceneId, existing);
     }
 
-    entry.refCount += 1;
-    return this.createSceneRef(device, sceneId, entry);
+    const epoch = this.deviceEpochs.get(device) ?? 0;
+    let inFlightMap = this.inFlightByDevice.get(device);
+    if (!inFlightMap) {
+      inFlightMap = new Map();
+      this.inFlightByDevice.set(device, inFlightMap);
+    }
+
+    let flight = inFlightMap.get(sceneId);
+    if (!flight) {
+      assertWebGpuDeviceMeetsSplatRequiredLimits(
+        device,
+        getWebGpuSplatRequiredLimitsForCloud(shape)
+      );
+      const controller = new AbortController();
+      const uploader = this.createBufferUploader(device);
+      const targetEntries = entries;
+      const promise = upload(uploader, {
+        ...options,
+        signal: controller.signal,
+        labelPrefix: options.labelPrefix ?? fallbackLabelPrefix ?? sceneId,
+      }).then((resources) => {
+        if (
+          this.entriesByDevice.get(device) !== targetEntries
+          || (this.deviceEpochs.get(device) ?? 0) !== epoch
+        ) {
+          resources.dispose();
+          throw new DOMException('Gaussian scene device was cleared during upload', 'AbortError');
+        }
+        const created: ResourceEntry = {
+          resources,
+          refCount: 0,
+          disposed: false,
+        };
+        targetEntries.set(sceneId, created);
+        return created;
+      }).finally(() => {
+        const currentInFlight = this.inFlightByDevice.get(device);
+        if (currentInFlight?.get(sceneId)?.promise === promise) {
+          currentInFlight.delete(sceneId);
+          if (currentInFlight.size === 0) {
+            this.inFlightByDevice.delete(device);
+          }
+        }
+      });
+      flight = { promise, controller, waiters: 0 };
+      inFlightMap.set(sceneId, flight);
+    }
+
+    flight.waiters += 1;
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      flight!.waiters = Math.max(0, flight!.waiters - 1);
+      if (flight!.waiters === 0) {
+        flight!.controller.abort(options.signal?.reason);
+      }
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      const entry = await raceWithAbort(flight.promise, options.signal);
+      if (!settled) {
+        settled = true;
+        flight.waiters = Math.max(0, flight.waiters - 1);
+      }
+      options.signal?.throwIfAborted();
+      if (
+        entry.disposed
+        || this.entriesByDevice.get(device) !== entries
+        || (this.deviceEpochs.get(device) ?? 0) !== epoch
+      ) {
+        throw new DOMException('Gaussian scene device was cleared during upload', 'AbortError');
+      }
+      entry.refCount += 1;
+      return this.createSceneRef(device, sceneId, entry);
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      if (!settled) {
+        settled = true;
+        flight.waiters = Math.max(0, flight.waiters - 1);
+      }
+    }
   }
 
   getRefCount(device: GPUDevice, sceneId: string): number {
@@ -128,6 +248,14 @@ export class GaussianSceneResourceManager {
   }
 
   clearDevice(device: GPUDevice): void {
+    this.deviceEpochs.set(device, (this.deviceEpochs.get(device) ?? 0) + 1);
+    const inFlight = this.inFlightByDevice.get(device);
+    if (inFlight) {
+      for (const flight of inFlight.values()) {
+        flight.controller.abort(new DOMException('Gaussian scene device was cleared', 'AbortError'));
+      }
+      this.inFlightByDevice.delete(device);
+    }
     const entries = this.entriesByDevice.get(device);
     if (!entries) return;
 
@@ -138,7 +266,11 @@ export class GaussianSceneResourceManager {
   }
 
   dispose(): void {
-    for (const device of this.entriesByDevice.keys()) {
+    const devices = new Set<GPUDevice>([
+      ...this.entriesByDevice.keys(),
+      ...this.inFlightByDevice.keys(),
+    ]);
+    for (const device of devices) {
       this.clearDevice(device);
     }
   }
@@ -197,4 +329,25 @@ function requireSceneId(sceneId: string): string {
     throw new Error('Gaussian scene resource requires a non-empty sceneId');
   }
   return trimmed;
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
 }

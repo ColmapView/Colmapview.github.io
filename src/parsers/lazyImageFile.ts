@@ -1,5 +1,6 @@
 import { parseImagesBinary } from './images';
-import type { Point2D } from '../types/colmap';
+import { UNMATCHED_POINT3D_ID, type Point2D } from '../types/colmap';
+import { COLMAP_INVALID_POINT3D_ID } from './colmapWriterUtils';
 import { BinaryReader } from './BinaryReader';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import type { ObservationVisitor } from './observationIntegrity';
@@ -27,7 +28,11 @@ export function indexImageBuffer(buffer: ArrayBuffer): Map<number, ObservationRa
 
 export function visitObservationBuffer(buffer: ArrayBuffer, range: ObservationRange, visit: ObservationVisitor): void {
   const view = new DataView(buffer, range.offset, range.count * 24);
-  for (let i = 0; i < range.count; i++) visit(i, view.getBigInt64(i * 24 + 16, true), view.getFloat64(i * 24, true), view.getFloat64(i * 24 + 8, true));
+  for (let i = 0; i < range.count; i++) {
+    const rawId = view.getBigUint64(i * 24 + 16, true);
+    const point3DId = rawId === COLMAP_INVALID_POINT3D_ID ? UNMATCHED_POINT3D_ID : rawId;
+    visit(i, point3DId, view.getFloat64(i * 24, true), view.getFloat64(i * 24 + 8, true));
+  }
 }
 
 /** Fixed-size original-byte reads; does not populate or grow WASM's lazy cache. */

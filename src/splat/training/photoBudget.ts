@@ -31,7 +31,8 @@ export async function localPhotoWorkers(
   // Charge a full native RGBA decode even if WebCodecs falls back, plus a
   // resize bitmap, canvas, readback and two-float lens map at working size.
   const scratch = 4 * largest + 20 * targetPixels;
-  const threads = globalThis.navigator.hardwareConcurrency;
+  const rawThreads = globalThis.navigator?.hardwareConcurrency;
+  const threads = Number.isFinite(rawThreads) && rawThreads > 0 ? rawThreads : 4;
   const slots = Math.max(1, Math.min(12, Math.floor(threads * 2 / 3), Math.floor(DECODE_SCRATCH_BYTES / scratch),
     Math.max(2, Math.ceil(images.length / 4))));
   const fallback = threads >= 16 ? 4 : 3;

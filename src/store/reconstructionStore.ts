@@ -18,11 +18,26 @@ import { shouldPageSplat } from '../splat/pagedSplat';
 import { useTransformStore } from './stores/transformStore';
 import { useDeletionStore } from './stores/deletionStore';
 import { useCameraStore } from './stores/cameraStore';
+import { usePointPickingStore } from './stores/pointPickingStore';
+import { useFloorPlaneStore } from './stores/floorPlaneStore';
 import { getAutoCameraScale } from '../utils/cameraAutoScale';
 import { getModelPointCount } from '../utils/modelPointCount';
 import { getImageWorldPosition } from '../utils/colmapTransforms';
 import { getDefaultBackgroundColorForSplatLoad } from './splatBackgroundPolicy';
 import { withTrainedSplat } from './trainedSplat';
+import type { SceneVfs, SourceProvenance, VfsPath } from '../vfs/types';
+import type { SfmCommitResult } from '../sfm/types';
+import {
+  invalidateSfmSessionExtendability,
+  markMediaDeleted,
+  markMediaRegistration,
+  pruneDeletedFromSfmSession,
+  setMediaEffectiveCopy,
+  type Derived3DLayer,
+  type MediaLayer,
+  type SfmSessionLayer,
+  type SparseLayer,
+} from './sceneLayers';
 import {
   applyActiveSplatFile,
   clearActiveSplatFile,
@@ -45,6 +60,35 @@ import { clearHubViewerLaunch, readHubViewerUrl } from '../utils/hubViewerLaunch
 
 const SPLAT_POINT_CLOUD_DEFAULT_SIZE = 1;
 const SPLAT_POINT_CLOUD_DEFAULT_OPACITY = 0.2;
+
+/** Effective baked-copy update applied to a MediaEntry when SfM commits. Alias for SfmBakedCopyInfo. */
+export type MediaEffectiveCopyUpdate = import('../sfm/types').SfmBakedCopyInfo;
+
+const trainedSplatFiles = new WeakSet<File>();
+
+/** True when a splat File was installed by in-browser training during this session. */
+export function isTrainedSplatFile(file: File | undefined): boolean {
+  return file !== undefined && trainedSplatFiles.has(file);
+}
+
+function buildDerived3DLayer(
+  files: Pick<LoadedFiles, 'splatFile' | 'splatFiles' | 'splatFileSources'>,
+  staleDueToSfmRerun?: boolean,
+): Derived3DLayer | null {
+  const hasAny = Boolean(
+    files.splatFile
+    || files.splatFiles?.length
+    || files.splatFileSources?.length
+    || staleDueToSfmRerun,
+  );
+  if (!hasAny) return null;
+  return {
+    splatFile: files.splatFile,
+    splatFiles: files.splatFiles,
+    splatFileSources: files.splatFileSources,
+    ...(staleDueToSfmRerun !== undefined ? { staleDueToSfmRerun } : {}),
+  };
+}
 
 // The request owns the exact catalog source, even when several tiles have the same filename.
 let activeSplatDownload: { controller: AbortController; source: SplatFileSource } | null = null;
@@ -110,8 +154,18 @@ function withoutSplatFailureError({ error }: Pick<ReconstructionState, 'error'>)
  */
 function showColmapOnly(set: StoreApi<ReconstructionState>['setState'], loadedFiles: LoadedFiles,
   patch: Partial<ReconstructionState> = {}, { keepLoadingState = false } = {}): void {
-  set((state) => ({ ...patch, ...withoutSplatFailureError(state), loadedFiles: clearActiveSplatFile(loadedFiles),
-    requestedSplatSourceId: null, ...(keepLoadingState ? {} : { urlLoading: false, urlProgress: null, urlError: null }) }));
+  set((state) => {
+    const nextLoadedFiles = clearActiveSplatFile(loadedFiles);
+    const preserveStale = state.derived3DLayer?.staleDueToSfmRerun ? true : undefined;
+    return {
+      ...patch,
+      ...withoutSplatFailureError(state),
+      loadedFiles: nextLoadedFiles,
+      derived3DLayer: buildDerived3DLayer(nextLoadedFiles, preserveStale),
+      requestedSplatSourceId: null,
+      ...(keepLoadingState ? {} : { urlLoading: false, urlProgress: null, urlError: null }),
+    };
+  });
   restorePointDisplayWithoutSplat();
 }
 
@@ -123,8 +177,14 @@ function showSplat(
   sourceId: string,
   patch: Partial<ReconstructionState> = {},
 ): void {
-  set(state => ({ requestedSplatSourceId: sourceId, loadedFiles, splatNoneChosen: false,
-    ...withoutSplatFailureError(state), ...patch }));
+  set(state => ({
+    requestedSplatSourceId: sourceId,
+    loadedFiles,
+    derived3DLayer: buildDerived3DLayer(loadedFiles),
+    splatNoneChosen: false,
+    ...withoutSplatFailureError(state),
+    ...patch,
+  }));
   // Read after any await: a splat that failed while this tile downloaded has already left the scene.
   if (!previous.splatFile) applySplatActivationVisuals();
 }
@@ -253,6 +313,12 @@ const initialUrlLoading = hasUrlToLoad();
 interface ReconstructionState {
   reconstruction: Reconstruction | null;
   wasmReconstruction: ReconstructionSource | null;
+  sceneVfs: SceneVfs | null;
+  provenance: SourceProvenance | null;
+  mediaLayer: MediaLayer | null;
+  sfmSessionLayer: SfmSessionLayer | null;
+  sparseLayer: SparseLayer | null;
+  derived3DLayer: Derived3DLayer | null;
   loadedFiles: LoadedFiles | null;
   droppedFiles: Map<string, File> | null;
   /**
@@ -316,6 +382,31 @@ interface ReconstructionState {
   /** Without `{ edited: true }` this is a scene load: the edit revision resets, pending deletion marks are cleared and the scene transform returns to identity. */
   setReconstruction: (rec: Reconstruction, options?: { edited?: boolean }) => void;
   setWasmReconstruction: (wasm: ReconstructionSource | null) => void;
+  setSceneVfs: (vfs: SceneVfs | null) => void;
+  setMediaLayer: (layer: MediaLayer | null) => void;
+  updateMediaLayer: (updater: (current: MediaLayer | null) => MediaLayer | null) => void;
+  setSfmSessionLayer: (session: SfmSessionLayer | null) => void;
+  invalidateSfmExtendability: (reason: string) => void;
+  markDeletedMediaPaths: (deletedImageNames: readonly string[]) => void;
+  installUnposedMediaScene: (params: {
+    sceneVfs: SceneVfs;
+    mediaLayer: MediaLayer;
+    sourceType: ReconstructionSourceType;
+    sourceUrl?: string | null;
+    sourceName?: string | null;
+    splatState?: Pick<LoadedFiles, 'splatFile' | 'splatFiles' | 'splatFileSources'>;
+    droppedFiles?: Map<string, File> | null;
+  }) => void;
+  commitSfmScene: (params: {
+    reconstruction: Reconstruction;
+    wasmReconstruction: ReconstructionSource | null;
+    commit: SfmCommitResult;
+    sessionLayer: SfmSessionLayer;
+    bakedCopies?: readonly MediaEffectiveCopyUpdate[];
+    isExtend: boolean;
+    /** Paths that actually participated in this SfM run (prevents stamping mid-run additions as unregistered). */
+    registeredInputPaths?: ReadonlySet<VfsPath>;
+  }) => void;
   /** `noneChosen`: these files commit with None, chosen while they loaded. */
   setLoadedFiles: (files: LoadedFiles, options?: { noneChosen?: boolean }) => void;
   setDroppedFiles: (files: Map<string, File>) => void;
@@ -359,6 +450,12 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
   reconstruction: null,
   reconstructionEditRevision: 0,
   wasmReconstruction: null,
+  sceneVfs: null,
+  provenance: null,
+  mediaLayer: null,
+  sfmSessionLayer: null,
+  sparseLayer: null,
+  derived3DLayer: null,
   loadedFiles: null,
   droppedFiles: null,
   sourceViewerState: null,
@@ -387,8 +484,18 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     // Note: wasmReconstruction is managed separately via setWasmReconstruction
     // The caller should call setWasmReconstruction BEFORE setReconstruction
     // to ensure the WASM wrapper is kept alive for the fast rendering path
+    const prevSparse = get().sparseLayer;
+    const preserveOrigin =
+      prevSparse?.origin === 'websfm' &&
+      (Boolean(options?.edited) || prevSparse.reconstruction === reconstruction);
+    const sparseLayer: SparseLayer = {
+      reconstruction,
+      source: get().wasmReconstruction,
+      origin: preserveOrigin ? 'websfm' : 'imported',
+    };
     set({
       reconstruction,
+      sparseLayer,
       reconstructionEditRevision: options?.edited ? get().reconstructionEditRevision + 1 : 0,
       loading: false,
       progress: 100,
@@ -413,7 +520,216 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     if (oldWasm && oldWasm !== wasmReconstruction && !sharesService) {
       oldWasm.dispose();
     }
-    set({ wasmReconstruction });
+    const prevSparse = get().sparseLayer;
+    set({
+      wasmReconstruction,
+      ...(prevSparse ? { sparseLayer: { ...prevSparse, source: wasmReconstruction } } : {}),
+    });
+  },
+
+  setSceneVfs: (vfs) => {
+    const prev = get().sceneVfs;
+    if (prev && prev !== vfs) {
+      void prev.dispose().catch(() => {});
+    }
+    set({ sceneVfs: vfs, provenance: vfs?.provenance ?? null });
+  },
+
+  setMediaLayer: (mediaLayer) => set({ mediaLayer }),
+
+  updateMediaLayer: (updater) => set((state) => ({ mediaLayer: updater(state.mediaLayer) })),
+
+  setSfmSessionLayer: (sfmSessionLayer) => set({ sfmSessionLayer }),
+
+  invalidateSfmExtendability: (reason) => {
+    const current = get().sfmSessionLayer;
+    const next = invalidateSfmSessionExtendability(current, reason);
+    if (next !== current) {
+      set({ sfmSessionLayer: next });
+    }
+  },
+
+  markDeletedMediaPaths: (deletedImageNames) => {
+    if (deletedImageNames.length === 0) return;
+    const { mediaLayer, sfmSessionLayer } = get();
+    if (!mediaLayer) return;
+    const nameSet = new Set(deletedImageNames);
+    const deletedPaths = new Set<VfsPath>();
+    for (const [path, entry] of mediaLayer.entries) {
+      if (nameSet.has(entry.registeredName) || (entry.effectiveName !== undefined && nameSet.has(entry.effectiveName))) {
+        deletedPaths.add(path);
+      }
+    }
+    if (deletedPaths.size === 0) return;
+    set({
+      mediaLayer: markMediaDeleted(mediaLayer, deletedPaths),
+      sfmSessionLayer: pruneDeletedFromSfmSession(sfmSessionLayer, deletedPaths),
+    });
+  },
+
+  installUnposedMediaScene: ({ sceneVfs, mediaLayer, sourceType, sourceUrl = null, sourceName = null, splatState, droppedFiles = null }) => {
+    cancelPendingSplatLoad();
+    const oldWasm = get().wasmReconstruction;
+    if (oldWasm) {
+      oldWasm.dispose();
+    }
+    const prevVfs = get().sceneVfs;
+    if (prevVfs && prevVfs !== sceneVfs) {
+      void prevVfs.dispose().catch(() => {});
+    }
+    if (sourceType !== 'zip') {
+      clearActiveZipArchive();
+    }
+    if (readHubViewerUrl() && (!sourceUrl || get().sourceType !== null && sourceUrl !== get().sourceUrl)) {
+      clearUrlLoadRequestFromLocation();
+    }
+    useDeletionStore.getState().clearPendingDeletions();
+    useTransformStore.getState().resetTransform();
+    useTransformStore.getState().resetSplatTransform();
+    usePointPickingStore.getState().reset();
+    useFloorPlaneStore.getState().reset();
+    useCameraStore.getState().setSelectedImageId(null);
+    useUIStore.getState().closeImageDetail();
+    useUIStore.getState().closeContextMenu();
+    useUIStore.getState().closeContextMenuEditor();
+    useImageMetricsStore.getState().clearSplatPsnr();
+    updateObservationIntegrityNotification();
+    set({
+      reconstruction: null,
+      reconstructionEditRevision: 0,
+      wasmReconstruction: null,
+      sparseLayer: null,
+      sfmSessionLayer: null,
+      derived3DLayer: splatState ? buildDerived3DLayer(splatState) : null,
+      droppedFiles,
+      sourceViewerState: null,
+      sceneVfs,
+      provenance: sceneVfs.provenance,
+      mediaLayer,
+      sourceType,
+      sourceUrl,
+      sourceName,
+      imageUrlBase: null,
+      maskUrlBase: null,
+      imageNameToUrl: null,
+      sourceManifest: null,
+      loading: false,
+      error: null,
+      progress: 100,
+    });
+    get().setLoadedFiles({
+      imageFiles: new Map(),
+      hasMasks: mediaLayer.hasMasks,
+      ...(splatState ?? {}),
+    });
+  },
+
+  commitSfmScene: ({ reconstruction, wasmReconstruction, commit, sessionLayer, bakedCopies, isExtend, registeredInputPaths }) => {
+    let nextMediaLayer = get().mediaLayer;
+    if (nextMediaLayer) {
+      for (const copy of bakedCopies ?? []) {
+        nextMediaLayer = setMediaEffectiveCopy(
+          nextMediaLayer,
+          copy.path,
+          copy.effectivePath,
+          copy.effectiveName,
+          copy.width,
+          copy.height,
+          {
+            originalOrientation: copy.originalOrientation,
+            rawExifMetadata: copy.rawExifMetadata,
+          },
+        );
+      }
+      if (registeredInputPaths) {
+        // Only update registration status for photos that actually participated in this run;
+        // photos added mid-run stay 'unposed'.
+        const registeredSet = new Set(commit.registeredPaths);
+        const entries = new Map(nextMediaLayer.entries);
+        let changed = false;
+        for (const path of registeredInputPaths) {
+          const entry = entries.get(path);
+          if (!entry) continue;
+          const nextStatus = registeredSet.has(path) ? 'registered' : 'unregistered';
+          if (entry.registrationStatus !== nextStatus) {
+            entries.set(path, { ...entry, registrationStatus: nextStatus });
+            changed = true;
+          }
+        }
+        if (changed) {
+          nextMediaLayer = { ...nextMediaLayer, entries };
+        }
+      } else {
+        nextMediaLayer = markMediaRegistration(nextMediaLayer, new Set(commit.registeredPaths));
+      }
+    }
+
+    const prevLoadedFiles = get().loadedFiles;
+    const prevDerived = get().derived3DLayer;
+    const hadSplat = Boolean(prevLoadedFiles?.splatFile || prevDerived?.splatFile);
+    const savedSplatTransform = isExtend ? useTransformStore.getState().splatTransform : null;
+
+    if (isExtend) {
+      // Extend reassigns sequential image IDs 1..N; stale deletion marks would target wrong photos.
+      useDeletionStore.getState().clearPendingDeletions();
+    }
+
+    const nextLoadedFiles: LoadedFiles = {
+      camerasFile: commit.camerasFile,
+      imagesFile: commit.imagesFile,
+      points3DFile: commit.points3DFile,
+      imageFiles: new Map(),
+      hasMasks: nextMediaLayer?.hasMasks ?? false,
+      cameraImport: undefined,
+      nativeMedia: undefined,
+      videoFrames: undefined,
+      ...(isExtend ? {
+        ...(prevLoadedFiles?.splatFile !== undefined ? { splatFile: prevLoadedFiles.splatFile } : {}),
+        ...(prevLoadedFiles?.splatFiles !== undefined ? { splatFiles: prevLoadedFiles.splatFiles } : {}),
+        ...(prevLoadedFiles?.splatFileSources !== undefined ? { splatFileSources: prevLoadedFiles.splatFileSources } : {}),
+      } : {}),
+    };
+
+    const prevWasm = get().wasmReconstruction;
+    const keepsWasmAlive = wasmReconstruction !== null && (
+      prevWasm === wasmReconstruction
+      || (isReconstructionSnapshot(prevWasm) && isReconstructionSnapshot(wasmReconstruction) && prevWasm.service === wasmReconstruction.service)
+    );
+    if (keepsWasmAlive) {
+      // Keep a reused WASM source or shared service alive across setLoadedFiles' file-change disposal check.
+      set({ wasmReconstruction: null });
+    }
+    get().setLoadedFiles(nextLoadedFiles);
+    if (isExtend && savedSplatTransform) {
+      useTransformStore.getState().setSplatTransform(savedSplatTransform);
+    }
+
+    let nextDerivedLayer: Derived3DLayer | null;
+    if (isExtend) {
+      nextDerivedLayer = prevDerived;
+    } else if (hadSplat) {
+      nextDerivedLayer = {
+        ...(prevDerived ?? {}),
+        splatFile: undefined,
+        splatFiles: undefined,
+        splatFileSources: undefined,
+        staleDueToSfmRerun: true,
+      };
+      useTransformStore.getState().resetSplatTransform();
+      restorePointDisplayWithoutSplat();
+    } else {
+      nextDerivedLayer = prevDerived;
+    }
+
+    get().setWasmReconstruction(wasmReconstruction);
+    get().setReconstruction(reconstruction, isExtend ? { edited: true } : undefined);
+    set({
+      sparseLayer: { reconstruction, source: wasmReconstruction, origin: 'websfm' },
+      sfmSessionLayer: sessionLayer,
+      mediaLayer: nextMediaLayer,
+      derived3DLayer: nextDerivedLayer,
+      sourceType: get().sourceType ?? 'local',
+    });
   },
 
   setLoadedFiles: (loadedFiles, options) => {
@@ -427,7 +743,11 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       || previousLoadedFiles.points3DFile !== loadedFiles.points3DFile
     )) {
       currentSource.dispose();
-      set({ wasmReconstruction: null });
+      const prevSparse = get().sparseLayer;
+      set({
+        wasmReconstruction: null,
+        ...(prevSparse ? { sparseLayer: { ...prevSparse, source: null } } : {}),
+      });
     }
     const requestedSplatSourceId = get().requestedSplatSourceId;
     // '' is a None requested before this scene existed: its default splat is never handed over.
@@ -462,8 +782,10 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       useTransformStore.getState().resetSplatTransform();
     }
 
+    const preserveStale = !hasSplatFile && get().derived3DLayer?.staleDueToSfmRerun ? true : undefined;
     set({
       loadedFiles: resolvedLoadedFiles,
+      derived3DLayer: buildDerived3DLayer(resolvedLoadedFiles, preserveStale),
       // Every commit consumes the request, None ('') included.
       requestedSplatSourceId: null,
       // A Reload keeps None on screen; another dataset's files arrive with no choice (setDroppedFiles)
@@ -631,6 +953,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     if (scene !== reconstruction || !loadedFiles || isDatasetSceneReplacementPending()) return false;
 
     const next = withTrainedSplat(loadedFiles, file, splatCount, useTransformStore.getState().splatTransform);
+    trainedSplatFiles.add(file);
     cancelPendingSplatLoad();
     showSplat(set, loadedFiles, next, file.name, {
       splatSelectionRevision: splatSelectionRevision + 1,
@@ -712,15 +1035,25 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     // The warnings describe the scene being cleared.
     dismissDatasetTimeoutWarnings();
     updateObservationIntegrityNotification();
-    // Dispose WASM wrapper on clear
+    // Dispose WASM wrapper and scene VFS on clear
     const oldWasm = get().wasmReconstruction;
     if (oldWasm) {
       oldWasm.dispose();
+    }
+    const oldVfs = get().sceneVfs;
+    if (oldVfs) {
+      void oldVfs.dispose().catch(() => {});
     }
     set({
       reconstruction: null,
       reconstructionEditRevision: 0,
       wasmReconstruction: null,
+      sceneVfs: null,
+      provenance: null,
+      mediaLayer: null,
+      sfmSessionLayer: null,
+      sparseLayer: null,
+      derived3DLayer: null,
       loadedFiles: null,
       droppedFiles: null,
       sourceViewerState: null,
@@ -744,6 +1077,8 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       urlError: null,
     });
     useTransformStore.getState().resetSplatTransform();
+    useDeletionStore.getState().clearPendingDeletions();
+    useFloorPlaneStore.getState().reset();
   },
 }));
 

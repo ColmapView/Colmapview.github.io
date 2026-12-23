@@ -48,7 +48,7 @@ const moduleBoundaries = {
   create(context) {
     const file = owner(context);
     const component = file.startsWith('src/components/');
-    const core = /^src\/(archive|dataset|parsers|splat|store|wasm)\//.test(file);
+    const core = /^src\/(archive|dataset|parsers|sfm|splat|store|vfs|wasm)\//.test(file);
     const production = !file.startsWith('src/test/') && !/\.(test|spec)\.[jt]sx?$/.test(file);
     // Top-level entry points compose the UI. Lower layers may not import back into it.
     if (!component && !core && !(production && /^src\/[^/]+\//.test(file))) return {};

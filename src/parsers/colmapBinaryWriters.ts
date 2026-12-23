@@ -123,13 +123,21 @@ export function writeRigsBinary(rigs: Map<RigId, Rig>, block?: MetadataBlock): A
         writer.writeUint32(rig.refSensorId?.id ?? 0);
       }
     }
-    for (let i = Math.max(1, block?.childStart ?? 0); i < (block?.childEnd ?? rig.sensors.length); i++) {
+    const refIdx = rig.refSensorId
+      ? rig.sensors.findIndex(
+          (s) => s.sensorId.type === rig.refSensorId!.type && s.sensorId.id === rig.refSensorId!.id
+        )
+      : 0;
+    const effectiveRefIdx = refIdx >= 0 ? refIdx : 0;
+    for (let i = block?.childStart ?? 0; i < (block?.childEnd ?? rig.sensors.length); i++) {
+      if (i === effectiveRefIdx) continue;
       const sensor = rig.sensors[i];
+      const hasPose = Boolean(sensor.hasPose && sensor.pose);
       writer.writeInt32(sensor.sensorId.type);
       writer.writeUint32(sensor.sensorId.id);
-      writer.writeUint8(sensor.hasPose ? 1 : 0);
+      writer.writeUint8(hasPose ? 1 : 0);
 
-      if (sensor.hasPose && sensor.pose) {
+      if (hasPose && sensor.pose) {
         for (const value of sensor.pose.qvec) writer.writeFloat64(value);
         for (const value of sensor.pose.tvec) writer.writeFloat64(value);
       }

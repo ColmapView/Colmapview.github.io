@@ -75,6 +75,11 @@ export function useTrackballFrameLoop({
   const lastFrameTime = useRef(0);
   const quatX = useRef(new THREE.Quaternion());
   const quatY = useRef(new THREE.Quaternion());
+  const scratchLocalX = useRef(new THREE.Vector3());
+  const scratchLocalY = useRef(new THREE.Vector3());
+  const scratchForward = useRef(new THREE.Vector3());
+  const scratchRight = useRef(new THREE.Vector3());
+  const scratchOffset = useRef(new THREE.Vector3());
 
   useEffect(() => {
     let hiddenAt: number | null = null;
@@ -102,9 +107,9 @@ export function useTrackballFrameLoop({
     if (Math.abs(deltaX) < 1e-10 && Math.abs(deltaY) < 1e-10) return;
 
     if (horizonLockRef.current !== 'off') {
-      const worldUp = worldUpRef.current.clone();
-      const localX = new THREE.Vector3(1, 0, 0).applyQuaternion(cameraQuatRef.current);
-      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraQuatRef.current);
+      const worldUp = worldUpRef.current;
+      const localX = scratchLocalX.current.set(1, 0, 0).applyQuaternion(cameraQuatRef.current);
+      const forward = scratchForward.current.set(0, 0, -1).applyQuaternion(cameraQuatRef.current);
       const forwardDotUp = forward.dot(worldUp);
       const currentElevation = Math.asin(Math.max(-1, Math.min(1, -forwardDotUp)));
       const maxElevation = Math.PI / 2 - 0.02;
@@ -123,8 +128,8 @@ export function useTrackballFrameLoop({
       return;
     }
 
-    const localX = new THREE.Vector3(1, 0, 0).applyQuaternion(cameraQuatRef.current);
-    const localY = new THREE.Vector3(0, 1, 0).applyQuaternion(cameraQuatRef.current);
+    const localX = scratchLocalX.current.set(1, 0, 0).applyQuaternion(cameraQuatRef.current);
+    const localY = scratchLocalY.current.set(0, 1, 0).applyQuaternion(cameraQuatRef.current);
 
     quatY.current.setFromAxisAngle(localY, -deltaX);
     quatX.current.setFromAxisAngle(localX, -deltaY);
@@ -135,7 +140,7 @@ export function useTrackballFrameLoop({
 
   const updateCamera = useCallback(() => {
     if (cameraMode === 'orbit') {
-      const offset = new THREE.Vector3(0, 0, distanceRef.current);
+      const offset = scratchOffset.current.set(0, 0, distanceRef.current);
       offset.applyQuaternion(cameraQuatRef.current);
 
       camera.position.copy(targetVecRef.current).add(offset);
@@ -149,25 +154,34 @@ export function useTrackballFrameLoop({
   }, [camera, cameraMode, cameraQuatRef, distanceRef, targetVecRef]);
 
   const updateKeyboardMovement = useCallback((frameFlyDamping?: number) => {
-    const moveSpeed = getKeyboardMoveSpeed(
-      radius,
-      CONTROLS.moveSpeedMultiplier,
-      wasdSpeed,
-      CONTROLS.shiftSpeedBoost,
-      keysPressedRef.current
-    );
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraQuatRef.current);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cameraQuatRef.current);
-    const acceleration = getKeyboardMovementAcceleration(keysPressedRef.current, {
-      forward,
-      right,
-      up: absoluteWorldUp,
-    }, moveSpeed);
+    if (keysPressedRef.current.size === 0 && flyVelocityRef.current.lengthSq() === 0) {
+      return false;
+    }
 
-    flyVelocityRef.current.add(acceleration);
+    if (keysPressedRef.current.size > 0) {
+      const moveSpeed = getKeyboardMoveSpeed(
+        radius,
+        CONTROLS.moveSpeedMultiplier,
+        wasdSpeed,
+        CONTROLS.shiftSpeedBoost,
+        keysPressedRef.current
+      );
+      const forward = scratchForward.current.set(0, 0, -1).applyQuaternion(cameraQuatRef.current);
+      const right = scratchRight.current.set(1, 0, 0).applyQuaternion(cameraQuatRef.current);
+      const acceleration = getKeyboardMovementAcceleration(keysPressedRef.current, {
+        forward,
+        right,
+        up: absoluteWorldUp,
+      }, moveSpeed);
+
+      flyVelocityRef.current.add(acceleration);
+    }
     flyVelocityRef.current.multiplyScalar(frameFlyDamping ?? CONTROLS.flyDamping);
 
-    if (flyVelocityRef.current.length() <= 0.0001) return false;
+    if (flyVelocityRef.current.lengthSq() <= 1e-8) {
+      flyVelocityRef.current.set(0, 0, 0);
+      return false;
+    }
 
     if (cameraMode === 'fly') {
       camera.position.add(flyVelocityRef.current);

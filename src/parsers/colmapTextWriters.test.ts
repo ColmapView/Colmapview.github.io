@@ -83,6 +83,7 @@ describe('colmapTextWriters', () => {
 
     const text = writeImagesText(images, wasmReconstruction);
 
+    expect(getImagePoints2DArray).toHaveBeenCalledTimes(1);
     expect(getImagePoints2DArray).toHaveBeenCalledWith(3);
     expect(text).toContain('# Number of images: 1, mean observations per image: 1.000000');
     expect(text).toContain('9 8 11 7 6 -1');
@@ -140,22 +141,73 @@ describe('colmapTextWriters', () => {
     };
 
     expect(writeRigsText(new Map([[3, rig]]))).toBe([
-      '# Rig list with one line per sensor',
-      '# RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID',
-      '# SENSOR_TYPE, SENSOR_ID, HAS_POSE[, QW, QX, QY, QZ, TX, TY, TZ]',
+      '# Rig calib list with one line of data per calib:',
+      '#   RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID, SENSORS[] as (SENSOR_TYPE, SENSOR_ID, HAS_POSE, [QW, QX, QY, QZ, TX, TY, TZ])',
       '# Number of rigs: 1',
-      '3 2 0 1',
-      '0 2 1 1 0 0 0 1 2 3',
+      '3 2 CAMERA 1 CAMERA 2 1 1 0 0 0 1 2 3',
       '',
     ].join('\n'));
     expect(writeFramesText(new Map([[5, frame]]))).toBe([
-      '# Frame list with one line of data per frame',
-      '# FRAME_ID, RIG_ID, QW, QX, QY, QZ, TX, TY, TZ, NUM_DATA_IDS',
-      '# SENSOR_TYPE, SENSOR_ID, DATA_ID',
+      '# Frame list with one line of data per frame:',
+      '#   FRAME_ID, RIG_ID, RIG_FROM_WORLD[QW, QX, QY, QZ, TX, TY, TZ], NUM_DATA_IDS, DATA_IDS[] as (SENSOR_TYPE, SENSOR_ID, DATA_ID)',
       '# Number of frames: 1',
-      '5 3 1 0 0 0 1 2 3 1',
-      '0 1 42',
+      '5 3 1 0 0 0 1 2 3 1 CAMERA 1 42',
       '',
     ].join('\n'));
+  });
+
+  it('guards missing sensor pose and handles empty rigs consistently in text output', () => {
+    const rigs = new Map<number, Rig>([
+      [1, { rigId: 1, refSensorId: null, sensors: [] }],
+      [2, {
+        rigId: 2,
+        refSensorId: { type: SensorType.CAMERA, id: 1 },
+        sensors: [
+          { sensorId: { type: SensorType.CAMERA, id: 1 }, hasPose: false },
+          { sensorId: { type: SensorType.IMU, id: 2 }, hasPose: true },
+        ],
+      }],
+    ]);
+
+    expect(writeRigsText(rigs)).toBe([
+      '# Rig calib list with one line of data per calib:',
+      '#   RIG_ID, NUM_SENSORS, REF_SENSOR_TYPE, REF_SENSOR_ID, SENSORS[] as (SENSOR_TYPE, SENSOR_ID, HAS_POSE, [QW, QX, QY, QZ, TX, TY, TZ])',
+      '# Number of rigs: 2',
+      '1 0',
+      '2 2 CAMERA 1 IMU 2 0',
+      '',
+    ].join('\n'));
+  });
+
+  it('keeps chunked single-line rigs and frames continuous across MetadataBlock boundaries', () => {
+    const rig: Rig = {
+      rigId: 1,
+      refSensorId: { type: SensorType.CAMERA, id: 1 },
+      sensors: [
+        { sensorId: { type: SensorType.CAMERA, id: 1 }, hasPose: false },
+        { sensorId: { type: SensorType.CAMERA, id: 2 }, hasPose: false },
+        { sensorId: { type: SensorType.IMU, id: 3 }, hasPose: false },
+      ],
+    };
+    const rigs = new Map([[1, rig]]);
+    const combinedRigText =
+      writeRigsText(rigs, { ids: [1], header: true, childStart: 0, childEnd: 2 }) +
+      writeRigsText(rigs, { ids: [1], header: false, childStart: 2, childEnd: 3 });
+    expect(combinedRigText).toBe(writeRigsText(rigs));
+
+    const frame: Frame = {
+      frameId: 1,
+      rigId: 1,
+      rigFromWorld: { qvec: [1, 0, 0, 0], tvec: [0, 0, 0] },
+      dataIds: [
+        { sensorId: { type: SensorType.CAMERA, id: 1 }, dataId: 10 },
+        { sensorId: { type: SensorType.IMU, id: 2 }, dataId: 20 },
+      ],
+    };
+    const frames = new Map([[1, frame]]);
+    const combinedFrameText =
+      writeFramesText(frames, { ids: [1], header: true, childStart: 0, childEnd: 1 }) +
+      writeFramesText(frames, { ids: [1], header: false, childStart: 1, childEnd: 2 });
+    expect(combinedFrameText).toBe(writeFramesText(frames));
   });
 });

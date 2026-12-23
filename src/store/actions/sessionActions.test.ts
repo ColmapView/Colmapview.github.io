@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { confirmReload, hasUnsavedReloadState } from './sessionActions';
+import { confirmCloseScene, confirmReload, hasUnsavedReloadState } from './sessionActions';
 import { useTransformStore } from '../stores/transformStore';
 import { useDeletionStore } from '../stores/deletionStore';
 import { useReconstructionStore } from '../reconstructionStore';
@@ -70,6 +70,17 @@ describe('reload confirmation gating', () => {
     confirmSpy.mockReturnValueOnce(false);
     await expect(confirmReload()).resolves.toBe(false);
     expect(confirmSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('confirmCloseScene skips the prompt when clean and asks with Close scene copy when dirty', async () => {
+    await expect(confirmCloseScene()).resolves.toBe(true);
+    expect(confirmSpy).not.toHaveBeenCalled();
+
+    useTransformStore.getState().setTransform({ scale: 2 });
+    confirmSpy.mockReturnValueOnce(false);
+    await expect(confirmCloseScene()).resolves.toBe(false);
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Closing the scene discards unsaved transforms'));
+    expect(confirmSpy).not.toHaveBeenCalledWith(expect.stringContaining('Reloading re-reads'));
   });
 
   it('confirmReload prompts when deletions are pending', async () => {

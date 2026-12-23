@@ -15,11 +15,21 @@ struct StructureFilter {
 @group(0) @binding(12) var<uniform> stBlur: StructureFilter;
 
 // Cooperative strips including repeated edge pixels. Even the largest
-// vertical halo fits in WebGPU's baseline 16 KiB of workgroup storage.
+// vertical halo (ST_COLUMNS = 4, radius = 41) uses only 584 * 16 = 9,344 B.
 const ST_ROWS = ST_LANES / ST_COLUMNS;
-var<workgroup> strip: array<vec4f, ST_LANES + 2u * ST_COLUMNS * (ST_TAPS - 1u)>;
+const ROW_STRIP = ST_LANES + 2u * (ST_TAPS - 1u); // 338 vec4f (5,408 B)
+var<workgroup> strip: array<vec4f, ST_LANES + 2u * ST_COLUMNS * (ST_TAPS - 1u)>; // 584 (9,344 B)
+var<workgroup> rowStrip: array<vec4f, ROW_STRIP>;
 var<workgroup> groupPeak: atomic<u32>;
 var<workgroup> traceEpsilon: f32;
+
+fn stConvolveRow(p: u32) -> vec4f {
+  var result = stBlur.taps[0].xxxy * rowStrip[p];
+  for (var d = 1u; d <= stBlur.radius; d++) {
+    result += stBlur.taps[d].xxxy * (rowStrip[p - d] + rowStrip[p + d]);
+  }
+  return result;
+}
 
 fn stConvolve(p: u32, stride: u32) -> vec4f {
   var result = stBlur.taps[0].xxxy * strip[p];
@@ -35,23 +45,56 @@ fn cascadeInput(i: u32) -> vec4f {
   return stImage[i];
 }
 
+@compute @workgroup_size(1)
+fn clearPeak() {
+  atomicStore(&stPeak, 0u);
+}
+
 @compute @workgroup_size(ST_LANES)
 fn structureRows(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
   let start = group.x * ST_LANES;
   let row = group.y * frame.width;
   let radius = stBlur.radius;
-  for (var k = lane; k < ST_LANES + 2u * radius; k += ST_LANES) {
-    let x = clamp(i32(start + k) - i32(radius), 0, i32(frame.width) - 1);
-    let i = row + u32(x);
-    if (stBlur.stage == ST_PREBLUR || stBlur.stage == ST_CASCADE) {
-      strip[k] = cascadeInput(i);
-    } else {
-      strip[k] = stBase[i];
+  if (stBlur.stage == ST_BASE) {
+    // Fuse Sobel structure tensor directly into the BASE horizontal pass (-1 dispatch, -32.8 MB/obs, bit-exact).
+    let maxX = i32(frame.width) - 1;
+    let maxY = i32(frame.height) - 1;
+    let y0 = u32(clamp(i32(group.y) - 1, 0, maxY)) * frame.width;
+    let y1 = row;
+    let y2 = u32(clamp(i32(group.y) + 1, 0, maxY)) * frame.width;
+    for (var k = lane; k < ST_LANES + 2u * radius; k += ST_LANES) {
+      let cx = clamp(i32(start + k) - i32(radius), 0, maxX);
+      let xl = u32(max(cx - 1, 0));
+      let xm = u32(cx);
+      let xr = u32(min(cx + 1, maxX));
+      let tl = stImage[y0 + xl].rgb;
+      let tm = stImage[y0 + xm].rgb;
+      let tr = stImage[y0 + xr].rgb;
+      let ml = stImage[y1 + xl].rgb;
+      let mr = stImage[y1 + xr].rgb;
+      let bl = stImage[y2 + xl].rgb;
+      let bm = stImage[y2 + xm].rgb;
+      let br = stImage[y2 + xr].rgb;
+      let diagonal = br - tl;
+      let opposite = tr - bl;
+      let dx = diagonal + opposite + 2.0 * (mr - ml);
+      let dy = diagonal - opposite + 2.0 * (bm - tm);
+      rowStrip[k] = vec4f(dot(dx, dx), dot(dx, dy), dot(dy, dy), 0.0);
+    }
+  } else {
+    for (var k = lane; k < ST_LANES + 2u * radius; k += ST_LANES) {
+      let x = clamp(i32(start + k) - i32(radius), 0, i32(frame.width) - 1);
+      let i = row + u32(x);
+      if (stBlur.stage == ST_PREBLUR || stBlur.stage == ST_CASCADE) {
+        rowStrip[k] = cascadeInput(i);
+      } else {
+        rowStrip[k] = stBase[i];
+      }
     }
   }
   workgroupBarrier();
   let x = start + lane;
-  if (x < frame.width) { stHorizontal[row + x] = stConvolve(radius + lane, 1u); }
+  if (x < frame.width) { stHorizontal[row + x] = stConvolveRow(radius + lane); }
 }
 
 fn integrateBand(i: u32, value: vec4f) {
@@ -60,7 +103,7 @@ fn integrateBand(i: u32, value: vec4f) {
   var sum = vec4f(orientation * (stBlur.frequency2 * weight), weight);
   if (stBlur.level != 0u) { sum += stField[i]; }
   if (stBlur.level + 1u == ST_LEVELS) {
-    sum = vec4f(sum.xyz / (sum.w + 1e-6), 0.0);
+    sum = vec4f(sum.xyz / (sum.w + 1e-6), sum.w);
   }
   stField[i] = sum;
 }
@@ -107,21 +150,6 @@ fn structureColumns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocati
   }
 }
 
-@compute @workgroup_size(ST_COLUMNS, ST_ROWS)
-fn structureSobel(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= frame.width || id.y >= frame.height) { return; }
-  let x0 = max(id.x, 1u) - 1u;
-  let x1 = min(id.x + 1u, frame.width - 1u);
-  let above = (max(id.y, 1u) - 1u) * frame.width;
-  let row = id.y * frame.width;
-  let below = min(id.y + 1u, frame.height - 1u) * frame.width;
-  let diagonal = stImage[below + x1].rgb - stImage[above + x0].rgb;
-  let opposite = stImage[above + x1].rgb - stImage[below + x0].rgb;
-  let dx = diagonal + opposite + 2.0 * (stImage[row + x1].rgb - stImage[row + x0].rgb);
-  let dy = diagonal - opposite + 2.0 * (stImage[below + id.x].rgb - stImage[above + id.x].rgb);
-  stBase[row + id.x] = vec4f(dot(dx, dx), dot(dx, dy), dot(dy, dy), 0.0);
-}
-
 // Wang hashes of adjacent seeds give the two uniforms for Box-Muller.
 // This observation precedes Adam, so use the number of completed steps.
 fn structureNoise(i: u32) -> vec2f {
@@ -135,52 +163,70 @@ fn structureNoise(i: u32) -> vec2f {
 }
 
 // Field lookup uses zero padding, not the clamped edges of the blurs.
-fn fieldTap(p: vec2i) -> vec3f {
-  if (any(vec2u(p) >= vec2u(frame.width, frame.height))) { return vec3f(0.0); }
-  return stField[u32(p.y) * frame.width + u32(p.x)].xyz;
+fn fieldTap(p: vec2i) -> vec4f {
+  if (any(vec2u(p) >= vec2u(frame.width, frame.height))) { return vec4f(0.0); }
+  return stField[u32(p.y) * frame.width + u32(p.x)];
 }
 
-fn structureFrequency(p: vec2f) -> f32 {
-  let top = vec2i(floor(p));
+// Bilinear structure tensor and accumulated DoG energy weight at half-integer pixel center p.
+fn structureFrequency(p: vec2f) -> vec4f {
+  let q = p - vec2f(0.5);
+  let top = vec2i(floor(q));
   let bottom = top + vec2i(0, 1);
-  let f = fract(p);
+  let f = fract(q);
   let a = mix(fieldTap(top), fieldTap(top + vec2i(1, 0)), f.x);
   let b = mix(fieldTap(bottom), fieldTap(bottom + vec2i(1, 0)), f.x);
-  let s = mix(a, b, f.y);
-  let lambda = 0.5 * (s.x + s.z) + length(vec2f(0.5 * (s.x - s.z), s.y));
-  return sqrt(max(0.0, lambda)) + 1e-8;
+  return mix(a, b, f.y);
 }
+
+const MIN_STRUCTURE_LOGIT = -2.944439; // log(0.05 / 0.95)
 
 @compute @workgroup_size(PROJECTION_GROUP)
 fn scoreStructure(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= frame.count) { return; }
   let center = projected[i].center;
-  if (center.z <= 0.0 || absScreenGradient(i) < 2e-5 || opacity(gaussians[i].position.w) <= 0.05) {
+  if (center.z <= 0.0 || absScreenGradient(i) < 2e-5 || !(gaussians[i].position.w > MIN_STRUCTURE_LOGIT)) {
     return;
   }
 
   // Score the three actual axes, without mip smoothing or footprint caps.
-  let focal = frame.intrinsics.xy;
-  let ray = (center.xy - frame.intrinsics.zw) / focal;
-  let limit = 0.65 * vec2f(f32(frame.width), f32(frame.height)) / abs(focal);
+  let invFocal = 1.0 / frame.intrinsics.xy;
+  let ray = (center.xy - frame.intrinsics.zw) * invFocal;
+  let limit = 0.65 * vec2f(f32(frame.width), f32(frame.height)) * abs(invFocal);
   let j = jacobian(clamp(ray, -limit, limit), 1.0 / center.z);
   let rotation = axes(normalize(gaussians[i].rotation));
   let scale = exp(gaussians[i].scale.xyz);
   let u = (j.u * rotation) * scale;
   let v = (j.v * rotation) * scale;
 
-  // Draw one location from the 2D footprint via its Cholesky factor.
-  let xx = sqrt(dot(u, u) + 0.3);
-  let yx = dot(u, v) / xx;
-  let yy = sqrt(max(dot(v, v) + 0.3 - yx * yx, 1e-6));
+  // Subtraction-free 2D Cholesky factor of U U^T + 0.3 I.
+  let area = cross(u, v);
+  let det = dot(area, area);
+  let uu = dot(u, u);
+  let vv = dot(v, v);
+  let xx2 = uu + 0.3;
+  let invXx = inverseSqrt(xx2);
+  let xx = xx2 * invXx;
+  let yx = dot(u, v) * invXx;
+  let yy = sqrt(det + 0.3 * (uu + vv + 0.3)) * invXx;
   let noise = structureNoise(i);
   let p = center.xy + vec2f(xx * noise.x, yx * noise.x + yy * noise.y);
-  let eta = sqrt(u * u + v * v + vec3f(1e-8)) * structureFrequency(p);
+  // Ignore out-of-bounds samples and flat zero-energy regions so skies/walls/borders
+  // are never pruned as overresolved.
+  if (any(p < vec2f(0.0)) || any(p >= vec2f(f32(frame.width), f32(frame.height)))) { return; }
+  let sw = structureFrequency(p);
+  if (sw.w < 1e-6) { return; }
+  let s = sw.xyz;
+  let etaSq = u * u * s.x + (2.0 * u * v) * s.y + v * v * s.z;
+  let eta = sqrt(max(vec3f(0.0), etaSq));
   let strongest = max(eta.x, max(eta.y, eta.z));
   history[i].total += 1u;
   if (strongest > 1.0) { history[i].high += 1u; }
   if (strongest <= 0.1) { history[i].low += 1u; }
   // Quantize only the running maxima, not the per-view threshold tests.
-  history[i].eta = max(history[i].eta, floor(eta * 65536.0) / 65536.0);
+  let nextEta = max(vec3f(history[i].etaX, history[i].etaY, history[i].etaZ), floor(eta * 65536.0) / 65536.0);
+  history[i].etaX = nextEta.x;
+  history[i].etaY = nextEta.y;
+  history[i].etaZ = nextEta.z;
 }

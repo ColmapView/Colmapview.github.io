@@ -1,4 +1,5 @@
 import type { GaussianCloud } from '../gaussianCloud';
+import type { PackedWebGpuGaussianCloud } from './gaussianCloudPacking';
 import {
   GaussianSceneResourceManager,
   type GpuGaussianSceneRef,
@@ -36,11 +37,13 @@ export interface VisibleWebGpuSplatCloudOptions {
   sceneId: string;
   labelPrefix?: string;
   onUploadProgress?: WebGpuGaussianSceneUploadAsyncOptions['onProgress'];
+  onSceneRendered?: () => void;
 }
 
 export interface VisibleWebGpuSplatRendererAdapter {
   /** Null is a valid empty view, distinct from a renderer that is still loading. */
   loadCloud: (cloud: GaussianCloud | null, options: VisibleWebGpuSplatCloudOptions) => Promise<void>;
+  loadPackedCloud?: (packed: PackedWebGpuGaussianCloud | null, options: VisibleWebGpuSplatCloudOptions) => Promise<void>;
   setFrameSnapshot: (frame: SplatCameraFrame) => void;
   render: () => void;
   captureFrame: () => Promise<HTMLCanvasElement>;
@@ -225,13 +228,23 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
       scene?.release();
       return;
     }
-    this.attachScene(scene, options.sceneId);
+    this.attachScene(scene, options.sceneId, options.onSceneRendered);
   }
 
-  attachScene(scene: GpuGaussianSceneRef | null, sceneId: string): void {
+  async loadPackedCloud(packed: PackedWebGpuGaussianCloud | null, options: VisibleWebGpuSplatCloudOptions): Promise<void> {
+    this.assertUsable();
+    const scene = packed && await this.acquirePackedScene(packed, options);
+    if (this.disposed) {
+      scene?.release();
+      return;
+    }
+    this.attachScene(scene, options.sceneId, options.onSceneRendered);
+  }
+
+  attachScene(scene: GpuGaussianSceneRef | null, sceneId: string, onSceneRendered?: () => void): void {
     this.detachView();
     this.emptyFramePending = !scene;
-    if (scene) this.canvasSession.setScene(scene, this.frame);
+    if (scene) this.canvasSession.setScene(scene, this.frame, onSceneRendered);
     else this.canvasSession.setEmpty();
 
     // Only uploaded clouds use the metadata-keyed cache. Training views and
@@ -263,10 +276,28 @@ class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRend
         labelPrefix: options.labelPrefix,
         maxChunkBytes: VISIBLE_SPLAT_UPLOAD_CHUNK_BYTES,
         onProgress: options.onUploadProgress,
+        signal: this.signal,
       });
     }
 
     return this.sceneResourceManager.acquire(this.deviceHandle.device, resource);
+  }
+
+  private acquirePackedScene(
+    packed: PackedWebGpuGaussianCloud,
+    options: VisibleWebGpuSplatCloudOptions
+  ): Promise<GpuGaussianSceneRef> {
+    this.sceneResourceManager ??= new GaussianSceneResourceManager();
+    return this.sceneResourceManager.acquirePackedAsync(this.deviceHandle.device, {
+      sceneId: options.sceneId,
+      packed,
+      labelPrefix: options.labelPrefix,
+    }, {
+      labelPrefix: options.labelPrefix,
+      maxChunkBytes: VISIBLE_SPLAT_UPLOAD_CHUNK_BYTES,
+      onProgress: options.onUploadProgress,
+      signal: this.signal,
+    });
   }
 
   setFrameSnapshot(frame: SplatCameraFrame): void {

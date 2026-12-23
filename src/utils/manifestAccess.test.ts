@@ -8,7 +8,7 @@ const manifest: ColmapManifest = {
   files: { cameras: 'cameras.bin', images: 'images.bin' },
   access: [{ provider: 'huggingface', repository: 'owner/data', requirement: 'gated' }],
 };
-const url = manifest.baseUrl + manifest.files.cameras;
+const url = manifest.baseUrl + manifest.files!.cameras;
 
 describe('manifest access hints', () => {
   it('leaves public successes alone, even when an old hint says gated', async () => {

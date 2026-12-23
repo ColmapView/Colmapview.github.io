@@ -22,19 +22,31 @@ export function gaussianPlyLayout(shDegree: number) {
   };
 }
 
+const IS_LITTLE_ENDIAN = (() => {
+  const b = new ArrayBuffer(4);
+  new Uint32Array(b)[0] = 1;
+  return new Uint8Array(b)[0] === 1;
+})();
+const MIN_POSITIVE_SCALE = 1e-38;
+
 /** Convert an activated gs-toolbox batch to raw PLY fields for both renderers. */
 export function gaussianPlyBatch(cloud: GaussianCloud) {
   validateGaussianCloud(cloud);
   const { count, positions, shDegree, sh0, shN, opacities, scales, rotations } = cloud;
   const bands = coefficients(shDegree);
   const records = new Uint8Array(count * gaussianPlyStride(shDegree));
-  const out = new DataView(records.buffer);
+  const f32 = IS_LITTLE_ENDIAN ? new Float32Array(records.buffer) : null;
+  const out = f32 ? null : new DataView(records.buffer);
   const radii = new Float32Array(count);
-  let offset = 0;
+  let index = 0;
   function put(value: number) {
     if (!Number.isFinite(value)) throw new Error('Non-finite Gaussian attribute.');
-    out.setFloat32(offset, value, true);
-    offset += 4;
+    if (f32) {
+      f32[index++] = value;
+    } else {
+      out!.setFloat32(index * 4, value, true);
+      index++;
+    }
   }
   for (let row = 0; row < count; row++) {
     const p = 3 * row, q = 4 * row;
@@ -44,11 +56,20 @@ export function gaussianPlyBatch(cloud: GaussianCloud) {
     if (shN) for (let channel = 0; channel < 3; channel++) {
       for (let k = 0; k < bands; k++) put(shN[p * bands + k * 3 + channel]);
     }
-    const alpha = opacities[row];
+    const rawAlpha = opacities[row];
+    if (!Number.isFinite(rawAlpha)) throw new Error('Non-finite Gaussian attribute.');
+    const alpha = rawAlpha <= 0 ? 0 : rawAlpha >= 1 ? 1 : rawAlpha;
     // Finite logits whose sigmoid rounds to exactly 0 / 1 in float32.
     put(alpha === 0 ? -128 : alpha === 1 ? 128 : Math.log(alpha / (1 - alpha)));
-    put(Math.log(scales[p])); put(Math.log(scales[p + 1])); put(Math.log(scales[p + 2]));
-    radii[row] = 4 * Math.max(scales[p], scales[p + 1], scales[p + 2]);
+    const sx = scales[p], sy = scales[p + 1], sz = scales[p + 2];
+    if (!Number.isFinite(sx) || sx < 0 || !Number.isFinite(sy) || sy < 0 || !Number.isFinite(sz) || sz < 0) {
+      throw new Error('Invalid Gaussian scale.');
+    }
+    // Floor collapsed compressed-PLY zero/subnormal scales before Math.log.
+    put(Math.log(Math.max(sx, MIN_POSITIVE_SCALE)));
+    put(Math.log(Math.max(sy, MIN_POSITIVE_SCALE)));
+    put(Math.log(Math.max(sz, MIN_POSITIVE_SCALE)));
+    radii[row] = 4 * Math.max(sx, sy, sz);
     if (!Number.isFinite(radii[row])) throw new Error('Invalid Gaussian radius.');
     if (!(rotations[q] || rotations[q + 1] || rotations[q + 2] || rotations[q + 3])) {
       throw new Error('Invalid zero Gaussian quaternion.');

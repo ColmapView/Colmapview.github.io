@@ -1,10 +1,12 @@
 import type { ColmapManifest } from '../types/manifest';
 import { resolveImageSource } from '../utils/imageSourceResolution';
 import { IMAGE_SOURCE_STRATEGIES } from '../utils/imageSourceStrategies';
-import { discoverBucketManifest } from '../features/bucketStorage/discovery';
+import { discoverBucketFolderLayout } from '../features/bucketStorage/discovery';
 import { readBoundedResponseBytes } from '../dataset/importers/sourceAccess';
+import { isCameraMetadataPath } from '../dataset/importers/sourcePaths';
 import { MAX_CAMERA_METADATA_BYTES } from '../dataset/importers/types';
 import { nativeSceneRoot, nativePhotoVariantMatchesModel } from '../utils/colmapPathResolver';
+import { discoverRemotePhotoPaths } from '../vfs/remoteHttpMount';
 import { detectTouchDevice } from './useIsTouchDevice';
 import { fetchDatasetResource } from '../utils/fetchDatasetResource';
 import { fetchHuggingFaceTreeEntries } from './urlLoaderHuggingFaceListing';
@@ -41,12 +43,20 @@ export interface HuggingFaceLayout {
   filePaths: readonly string[];
 }
 
+export interface DiscoveredPhotoOnlyFolder {
+  readonly kind: 'huggingface' | 'bucket';
+  readonly baseUrl: string;
+  readonly filePaths: readonly string[];
+}
+
 const nativeManifestMedia = new WeakMap<ColmapManifest, {
   baseUrl: string;
   modelDir: string;
   paths: readonly string[];
   overrides?: Readonly<Record<string, string>>;
 }>();
+
+const photoOnlyManifestFolders = new WeakMap<ColmapManifest, DiscoveredPhotoOnlyFolder>();
 
 function dirnameOf(path: string): string {
   const slash = path.lastIndexOf('/');
@@ -158,8 +168,17 @@ export async function withDiscoveredColmapPaths(
   deps: DiscoverColmapDeps = {}
 ): Promise<ColmapManifest> {
   try {
-    const bucketManifest = await discoverBucketManifest(manifest.baseUrl, deps.fetchImpl);
-    if (bucketManifest) return { ...manifest, ...bucketManifest };
+    const bucketLayout = await discoverBucketFolderLayout(manifest.baseUrl, deps.fetchImpl);
+    if (bucketLayout?.kind === 'colmap') return { ...manifest, ...bucketLayout.manifest };
+    if (bucketLayout?.kind === 'photos') {
+      const result = { ...manifest };
+      photoOnlyManifestFolders.set(result, {
+        kind: 'bucket',
+        baseUrl: bucketLayout.baseUrl,
+        filePaths: bucketLayout.filePaths,
+      });
+      return result;
+    }
   } catch {
     // Public object access does not imply ListBucket permission; conventional paths still load.
   }
@@ -220,7 +239,20 @@ export async function withDiscoveredColmapPaths(
         : layout.imageNameToPath;
       result = { ...result, imageNameToPath };
     }
-    nativeManifestMedia.set(result, { baseUrl: layout.mediaBaseUrl, modelDir: layout.colmap ? layout.mediaModelDir : dirnameOf(result.files.cameras),
+    if (
+      !layout.colmap
+      && !layout.filePaths.some(isCameraMetadataPath)
+      && discoverRemotePhotoPaths(layout.filePaths).length > 0
+    ) {
+      const photoResult = result === manifest ? { ...manifest } : result;
+      photoOnlyManifestFolders.set(photoResult, {
+        kind: 'huggingface',
+        baseUrl: layout.mediaBaseUrl,
+        filePaths: layout.filePaths,
+      });
+      return photoResult;
+    }
+    nativeManifestMedia.set(result, { baseUrl: layout.mediaBaseUrl, modelDir: layout.colmap ? layout.mediaModelDir : result.files ? dirnameOf(result.files.cameras) : '',
       paths: layout.filePaths, overrides: layout.imageNameToPath ?? undefined });
     return result;
   } catch (err) {
@@ -234,4 +266,9 @@ export async function withDiscoveredColmapPaths(
 /** Retain discovery scope without adding inferred media fields to serialized manifests. */
 export function getDiscoveredManifestMedia(manifest: ColmapManifest) {
   return nativeManifestMedia.get(manifest);
+}
+
+/** Return photo-only folder discovery metadata attached to a manifest during discovery, if any. */
+export function getDiscoveredPhotoOnlyFolder(manifest: ColmapManifest): DiscoveredPhotoOnlyFolder | undefined {
+  return photoOnlyManifestFolders.get(manifest);
 }

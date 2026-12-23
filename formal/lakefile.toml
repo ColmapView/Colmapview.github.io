@@ -1,0 +1,5 @@
+name = "colmap-webview-formal"
+defaultTargets = ["ColmapWebview"]
+
+[[lean_lib]]
+name = "ColmapWebview"

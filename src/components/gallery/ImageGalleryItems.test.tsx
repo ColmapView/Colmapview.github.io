@@ -128,6 +128,26 @@ describe('ImageGallery grid item', () => {
     expect(screen.getAllByText('frame.jpg')).toHaveLength(1);
     expect(screen.queryByText(GALLERY_THUMBNAIL_PLACEHOLDER)).toBeNull();
   });
+
+  it('keeps uniform square aspect ratio and bordered registration badge on unposed cards', () => {
+    const imageFile = buildFile('photo.jpg');
+    useThumbnailMock.mockImplementation((_file: File | undefined, key: string) =>
+      key === 'photo.jpg' ? 'photo-url' : undefined
+    );
+
+    const { container } = renderItem(GalleryItem, createImage({
+      imageId: -1,
+      cameraId: -1,
+      name: 'photo.jpg',
+      file: imageFile,
+      cameraWidth: 0,
+      cameraHeight: 0,
+      registrationStatus: 'unposed',
+    }));
+
+    expect(container.firstElementChild).toHaveClass('aspect-square');
+    expect(screen.getByTestId('registration-badge')).toHaveClass('border', 'border-ds');
+  });
 });
 
 describe('ImageGallery list item', () => {
@@ -274,5 +294,22 @@ describe('ImageGallery list item', () => {
     expect(screen.getByAltText('frame.jpg')).toHaveAttribute('src', 'image-url');
     expect(screen.getByAltText('frame.jpg mask')).toHaveAttribute('src', 'mask-url');
     expect(screen.getByAltText('frame.jpg mask')).toHaveClass('group-hover:opacity-50');
+  });
+
+  it('omits 0×0, #-1, and posed stats for unposed list items without dimensions', () => {
+    renderListItem(createImage({
+      imageId: -1,
+      cameraId: -1,
+      cameraWidth: 0,
+      cameraHeight: 0,
+      covisibleCount: -1,
+      registrationStatus: 'unregistered',
+    }));
+
+    expect(screen.queryByText(/0×0/)).toBeNull();
+    expect(screen.queryByText(/#-1/)).toBeNull();
+    expect(screen.queryByText('3D/2D pts')).toBeNull();
+    expect(screen.queryByText('avg err')).toBeNull();
+    expect(screen.getByTestId('registration-badge')).toHaveTextContent('Unregistered');
   });
 });

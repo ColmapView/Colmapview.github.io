@@ -35,3 +35,29 @@ it('subscribes to preview capture and reads the current camera view at submissio
   act(() => useCameraStore.setState({ currentViewState: view }));
   expect(readView()).toBe(view);
 });
+
+it('flags websfm, sfmSessionLayer, and trained splats as local edits', () => {
+  const { result } = renderHook(useShareOnHubStoreFacade);
+  expect(result.current.hasLocalEdits).toBe(false);
+
+  const reconstruction = useReconstructionStore.getState().reconstruction!;
+  act(() => {
+    useReconstructionStore.setState({
+      sparseLayer: { reconstruction, source: null, origin: 'websfm' },
+    });
+  });
+  expect(result.current.hasLocalEdits).toBe(true);
+
+  act(() => {
+    useReconstructionStore.setState({ sparseLayer: null });
+  });
+  expect(result.current.hasLocalEdits).toBe(false);
+
+  act(() => {
+    useReconstructionStore.setState({
+      loadedFiles: { imageFiles: new Map(), hasMasks: false },
+    });
+    expect(useReconstructionStore.getState().installTrainedSplat(reconstruction, new File(['ply'], 'trained.ply'), 5)).toBe(true);
+  });
+  expect(result.current.hasLocalEdits).toBe(true);
+});

@@ -1,7 +1,7 @@
 import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bucketConnection } from './connection';
-import { discoverBucketManifest } from './discovery';
+import { discoverBucketFolderLayout, discoverBucketManifest } from './discovery';
 import { withDiscoveredColmapPaths } from '../../hooks/urlLoaderManifestFetch';
 import { createDefaultManifest } from '../../hooks/urlLoaderPolicy';
 
@@ -68,5 +68,19 @@ describe('bucket dataset discovery', () => {
     bucketConnection.connect({ baseUrl: root, region: 'auto' });
     const fallback = { version: 1, baseUrl: root + 'scene/', files: { cameras: 'sparse/0/cameras.bin', images: 'sparse/0/images.bin', points3D: 'sparse/0/points3D.bin' } };
     expect(await withDiscoveredColmapPaths(fallback, { fetchImpl: async () => new Response(null, { status: 403 }) })).toEqual(fallback);
+  });
+  it('does not misclassify a camera-only COLMAP model without points3D as a photo-only folder', async () => {
+    bucketConnection.connect({ baseUrl: root, region: 'auto' });
+    const fetch = vi.fn(async () => new Response(xml(['scene/sparse/0/cameras.bin', 'scene/sparse/0/images.bin', 'scene/images/photo.jpg'])));
+    expect(await discoverBucketFolderLayout(root + 'scene/', fetch)).toBeNull();
+  });
+  it('discovers a photo-only bucket folder', async () => {
+    bucketConnection.connect({ baseUrl: root, region: 'auto' });
+    const fetch = vi.fn(async () => new Response(xml(['scene/images/photo1.jpg', 'scene/images/photo2.jpg'])));
+    expect(await discoverBucketFolderLayout(root + 'scene/', fetch)).toEqual({
+      kind: 'photos',
+      baseUrl: root + 'scene/',
+      filePaths: ['images/photo1.jpg', 'images/photo2.jpg'],
+    });
   });
 });

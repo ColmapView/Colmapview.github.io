@@ -1462,6 +1462,7 @@ describe('file dropzone workflow', () => {
       getLoadedFiles: () => useReconstructionStore.getState().loadedFiles,
       setDroppedFiles: store.setDroppedFiles, setLoadedFiles: store.setLoadedFiles,
       setReconstruction: store.setReconstruction, setWasmReconstruction: store.setWasmReconstruction,
+      setMediaLayer: store.setMediaLayer, installUnposedMediaScene: store.installUnposedMediaScene,
       ...overrides,
     });
   }
@@ -1504,12 +1505,19 @@ describe('file dropzone workflow', () => {
 
   /** What a Reload discards: an applied deletion (where the scene has images), an applied transform and a mark. */
   async function editReloadScene(scene: ReloadScene) {
-    if (scene !== 'splat-only') {
+    if (scene === 'COLMAP') {
       useDeletionStore.getState().markForDeletion(1);
       expect(await applyDeletionsToData()).toBe(true);
     }
     useDeletionStore.getState().markForDeletion(2);
     useTransformStore.getState().setTransform({ translationX: 3 });
+    if (scene === 'images+splats') {
+      // Unposed scenes have no reconstruction to bake into; move the splat directly and retain the pending mark.
+      useTransformStore.getState().setSplatTransform({ ...createIdentityEuler(), translationX: 3 });
+      expect(useTransformStore.getState().splatTransform.translationX).toBe(3);
+      expect(useDeletionStore.getState().pendingDeletions).toEqual(new Set([2]));
+      return;
+    }
     expect(await applyTransformToData()).toBe(true);
     // The applied transform moved the splat with the scene, and the mark outlived that edit.
     expect(useTransformStore.getState().splatTransform.translationX).toBe(3);
@@ -1559,8 +1567,13 @@ describe('file dropzone workflow', () => {
 
       await expect(processFileDropzoneFiles(files, deps, { reload: true })).resolves.toBe(true);
 
-      const { reconstruction, reconstructionEditRevision, loadedFiles } = useReconstructionStore.getState();
-      expect(reconstruction?.images.size).toBe(scene === 'splat-only' ? 0 : 2);
+      const { reconstruction, mediaLayer, reconstructionEditRevision, loadedFiles } = useReconstructionStore.getState();
+      if (scene === 'images+splats') {
+        expect(reconstruction).toBeNull();
+        expect(mediaLayer?.order).toHaveLength(2);
+      } else {
+        expect(reconstruction?.images.size).toBe(scene === 'splat-only' ? 0 : 2);
+      }
       expect(reconstructionEditRevision).toBe(0);
       expect(useTransformStore.getState()).toMatchObject({ transform: createIdentityEuler(), splatTransform: createIdentityEuler() });
       expect(useDeletionStore.getState().pendingDeletions.size).toBe(0);
@@ -1579,8 +1592,8 @@ describe('file dropzone workflow', () => {
     ['COLMAP', false, [['info', 'Loaded 0 points', 5000], ['warning', 'Skipped 1 unreadable track']]],
     ['point cloud', false, [['info', 'Loaded 1 points', 5000]]],
     ['point cloud', true, [['info', 'Loaded 1 points', 5000]]],
-    ['images', false, [['info', 'Loaded 2 images (gallery only, no 3D data)', 5000]]],
-    ['images+splats', false, [['info', 'Loaded 2 images (gallery only, no 3D data)', 5000]]],
+    ['images', false, [['info', 'Loaded 2 photos', 5000]]],
+    ['images+splats', false, [['info', 'Loaded 2 photos', 5000]]],
     ['splat-only', false, []],
     ['splat-only', true, []],
   ] as const)('announces a Reload exactly as its first load (%s scene, own colmapview.yaml: %s)', async (scene, ownSettings, announcements) => {

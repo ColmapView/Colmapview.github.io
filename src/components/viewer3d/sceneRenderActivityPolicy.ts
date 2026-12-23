@@ -36,12 +36,19 @@ const MOVEMENT_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e', ' ']);
 
 export function hasTrackballRenderActivity(activity: TrackballRenderActivity): boolean {
   if (!activity.enabled) return false;
-  return activity.interacting || activity.animating || activity.autoRotate
-    || [...activity.keys].some((key) => MOVEMENT_KEYS.has(key))
-    || Math.abs(activity.angularVelocity.x) > activity.minAngularVelocity
+  if (activity.interacting || activity.animating || activity.autoRotate) return true;
+  if (
+    Math.abs(activity.angularVelocity.x) > activity.minAngularVelocity
     || Math.abs(activity.angularVelocity.y) > activity.minAngularVelocity
     || activity.flyVelocityLength > 0.0001
-    || Math.abs(activity.orbitDistanceDelta) > 0.0001;
+    || Math.abs(activity.orbitDistanceDelta) > 0.0001
+  ) {
+    return true;
+  }
+  for (const key of activity.keys) {
+    if (MOVEMENT_KEYS.has(key)) return true;
+  }
+  return false;
 }
 
 /** Reporting fields must never turn the FPS observer into a render producer. */

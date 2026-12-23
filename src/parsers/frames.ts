@@ -5,6 +5,7 @@ import {
   parseColmapIntegerToken,
   parseColmapNumberTokens,
 } from './colmapTextTokens';
+import { parseSensorTypeToken } from './rigs';
 
 /**
  * Parse frames.bin binary file
@@ -51,7 +52,13 @@ export function parseFramesBinary(buffer: ArrayBuffer): Map<number, Frame> {
     for (let j = 0; j < numDataIds; j++) {
       const sensorType = parseSensorType(reader.readInt32(), `binary frame ${frameId} data id ${j}`);
       const sensorId = reader.readUint32();
-      const dataId = reader.readUint64AsNumber();
+      const rawDataId = reader.readUint64();
+      if (rawDataId > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new RangeError(
+          `Binary frame ${frameId} data id ${j} (${rawDataId.toString()}) exceeds Number.MAX_SAFE_INTEGER`,
+        );
+      }
+      const dataId = Number(rawDataId);
 
       dataIds.push({
         sensorId: { type: sensorType, id: sensorId },
@@ -73,14 +80,12 @@ export function parseFramesBinary(buffer: ArrayBuffer): Map<number, Frame> {
 /**
  * Parse frames.txt text file
  *
- * Format:
- * # Frame list with one line of data per frame
- * # FRAME_ID, RIG_ID, QW, QX, QY, QZ, TX, TY, TZ, NUM_DATA_IDS
- * # SENSOR_TYPE, SENSOR_ID, DATA_ID
- * 1 1 1.0 0.0 0.0 0.0 0.0 0.0 0.0 3
- * 0 1 1
- * 0 2 2
- * 0 3 3
+ * COLMAP single-line format:
+ * # Frame list with one line of data per frame:
+ * #   FRAME_ID, RIG_ID, RIG_FROM_WORLD[QW, QX, QY, QZ, TX, TY, TZ], NUM_DATA_IDS, DATA_IDS[] as (SENSOR_TYPE, SENSOR_ID, DATA_ID)
+ * 1 1 1 0 0 0 -0 -0 -0 1 CAMERA 1 1
+ *
+ * Also accepts legacy integer sensor enums (0/1) and legacy multi-line records.
  */
 export function parseFramesText(text: string): Map<number, Frame> {
   const frames = new Map<number, Frame>();
@@ -124,32 +129,52 @@ export function parseFramesText(text: string): Map<number, Frame> {
 
     const dataIds: FrameDataMapping[] = [];
 
-    // Read data ID mappings
-    for (let j = 0; j < numDataIds && i < lines.length; j++) {
-      const dataLine = lines[i].trim();
-      i++;
+    if (parts.length > 10) {
+      // COLMAP single-line format: data ID triplets follow inline on the same line
+      let tokenIdx = 10;
+      for (let j = 0; j < numDataIds && tokenIdx + 2 < parts.length; j++, tokenIdx += 3) {
+        const sensorType = parseSensorTypeToken(parts[tokenIdx], `text frame ${frameId} data id ${j}`);
+        const sensorId = parseColmapIntegerToken(parts[tokenIdx + 1], { min: 0 });
+        const dataId = parseColmapIntegerToken(parts[tokenIdx + 2], { min: 0 });
 
-      if (dataLine.startsWith('#') || dataLine === '') {
-        j--; // Don't count this line
-        continue;
+        if (sensorType === null || sensorId === null || dataId === null) continue;
+
+        dataIds.push({
+          sensorId: {
+            type: sensorType,
+            id: sensorId,
+          },
+          dataId,
+        });
       }
+    } else {
+      // Legacy multi-line format: data ID mappings follow on subsequent lines
+      for (let j = 0; j < numDataIds && i < lines.length; j++) {
+        const dataLine = lines[i].trim();
+        i++;
 
-      const dataParts = dataLine.split(/\s+/);
-      if (dataParts.length < 3) continue;
+        if (dataLine.startsWith('#') || dataLine === '') {
+          j--; // Don't count this line
+          continue;
+        }
 
-      const sensorType = parseColmapIntegerToken(dataParts[0]);
-      const sensorId = parseColmapIntegerToken(dataParts[1], { min: 0 });
-      const dataId = parseColmapIntegerToken(dataParts[2], { min: 0 });
+        const dataParts = dataLine.split(/\s+/);
+        if (dataParts.length < 3) continue;
 
-      if (sensorType === null || sensorId === null || dataId === null) continue;
+        const sensorType = parseSensorTypeToken(dataParts[0], `text frame ${frameId} data id ${j}`);
+        const sensorId = parseColmapIntegerToken(dataParts[1], { min: 0 });
+        const dataId = parseColmapIntegerToken(dataParts[2], { min: 0 });
 
-      dataIds.push({
-        sensorId: {
-          type: parseSensorType(sensorType, `text frame ${frameId} data id ${j}`),
-          id: sensorId,
-        },
-        dataId,
-      });
+        if (sensorType === null || sensorId === null || dataId === null) continue;
+
+        dataIds.push({
+          sensorId: {
+            type: sensorType,
+            id: sensorId,
+          },
+          dataId,
+        });
+      }
     }
 
     frames.set(frameId, {

@@ -5,7 +5,9 @@ describe('popup layer inventory', () => {
   it('classifies every known popup surface by behavior instead of one generic modal type', () => {
     expect(POPUP_LAYER_INVENTORY.map((item) => item.id)).toEqual([
       'confirmation-host',
+      'drop-routing-host',
       'url-input-modal',
+      'video-extract-modal',
       'hotkey-help-modal',
       'auto-hide-modal',
       'deletion-modal',

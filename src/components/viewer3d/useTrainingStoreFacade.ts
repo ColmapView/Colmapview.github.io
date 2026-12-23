@@ -9,6 +9,12 @@ import {
 import { isDatasetSceneReplacementPending } from '../../store/reconstructionStore';
 import { getSplatFileTransform } from '../../store/trainedSplat';
 import { onReconstructionLoadStart } from '../../wasm/reconstructionLoadLifecycle';
+import {
+  acquireGpuJob,
+  getActiveGpuJob,
+  releaseGpuJob,
+  type GpuJobToken,
+} from '../../utils/gpuJobLock';
 import { shouldMountWebGpuSplatCanvas } from './WebGpuSplatCanvasLayerPolicy';
 
 function canDisplayTrainedScene(file: File) {
@@ -35,6 +41,7 @@ export function useTrainingStoreFacade() {
   const available = Boolean(!embedMode && scene?.images.size && scene.cameras.size && pointCount && dataset.hasImages());
   const [job, setJob] = useState<TrainingJob | null>(null);
   const active = useRef<AbortController | null>(null);
+  const gpuTokenRef = useRef<GpuJobToken | null>(null);
   const notice = useRef<string | undefined>(undefined);
   const previewStarted = useRef(false);
   // The displayed model outlives its job status, including while a retry is running.
@@ -70,7 +77,8 @@ export function useTrainingStoreFacade() {
       if (resident.current && state.loadedFiles?.splatFile !== resident.current) releaseResident();
       if (state.reconstruction !== previous.reconstruction || state.wasmReconstruction !== previous.wasmReconstruction
         || state.loadedFiles?.imageFiles !== previous.loadedFiles?.imageFiles
-        || state.imageUrlBase !== previous.imageUrlBase || state.imageNameToUrl !== previous.imageNameToUrl) {
+        || state.imageUrlBase !== previous.imageUrlBase || state.imageNameToUrl !== previous.imageNameToUrl
+        || state.sceneVfs !== previous.sceneVfs || state.mediaLayer !== previous.mediaLayer) {
         previewStarted.current = false;
         reset();
       } else if (state.urlLoadActive || state.loading
@@ -85,6 +93,7 @@ export function useTrainingStoreFacade() {
       stopWatchingBackend();
       unsubscribe();
       active.current?.abort();
+      active.current = null;
       clearNotice();
       releaseResident();
     };
@@ -92,9 +101,20 @@ export function useTrainingStoreFacade() {
 
   async function run(train: typeof trainGaussians, settings: TrainingSettings) {
     if (!available || !scene || loading || active.current || isDatasetSceneReplacementPending()) return;
+    const gpuToken = acquireGpuJob('training');
+    if (!gpuToken) {
+      const blocker = getActiveGpuJob();
+      const message = blocker === 'sfm'
+        ? 'SfM reconstruction is currently using the GPU. Wait for it to finish or cancel it before starting 3DGS training.'
+        : 'Another GPU job is already running. Wait for it to finish or cancel it before starting 3DGS training.';
+      useNotificationStore.getState().addNotification('warning', message, 6000);
+      setJob({ status: 'failed', message });
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
+    gpuTokenRef.current = gpuToken;
     clearNotice();
     function announce({ splats }: TrainingProgress) {
       const count = splats === undefined ? '' : ` · ${splats.toLocaleString()} splats`;
@@ -160,6 +180,8 @@ export function useTrainingStoreFacade() {
       }
     } finally {
       if (active.current === controller) active.current = null;
+      if (gpuTokenRef.current === gpuToken) gpuTokenRef.current = null;
+      releaseGpuJob(gpuToken);
       // A late result, failed install or Spark fallback has no native canvas to take over.
       if (file && file !== resident.current) releaseTrainedScene(file);
     }

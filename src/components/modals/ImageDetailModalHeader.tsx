@@ -13,8 +13,8 @@ import {
   getTouchHeaderCloseButtonState,
   getTouchImageDetailTitle,
 } from './imageDetailModalHeaderViewModel';
-import { modalStyles } from '../../theme';
-import { CloseIcon } from '../../icons';
+import { TOUCH, modalStyles } from '../../theme';
+import { CloseIcon, TrashIcon } from '../../icons';
 
 interface DeleteScopeButtonProps {
   scopeLabel: 'I' | 'C' | 'F';
@@ -47,7 +47,11 @@ interface TouchImageDetailHeaderProps {
   image: Image;
   isMarkedForDeletion: boolean;
   isMatchViewMode: boolean;
+  isUnposed?: boolean;
+  registrationStatus?: 'unposed' | 'unregistered';
+  hasKnownDimensions?: boolean;
   matchedImage: Image | null;
+  onRemovePhoto?: () => void;
 }
 
 export function TouchImageDetailHeader({
@@ -56,13 +60,18 @@ export function TouchImageDetailHeader({
   image,
   isMarkedForDeletion,
   isMatchViewMode,
+  isUnposed = false,
+  registrationStatus,
+  hasKnownDimensions = true,
   matchedImage,
+  onRemovePhoto,
 }: TouchImageDetailHeaderProps) {
   const closeButtonState = getTouchHeaderCloseButtonState();
+  const statusLabel = registrationStatus === 'unregistered' ? 'Unregistered' : 'Unposed';
 
   return (
     <div className="flex flex-col bg-ds-secondary flex-shrink-0">
-      <div className="flex items-center justify-between px-3 h-11">
+      <div className="flex items-center justify-between px-3 h-11 gap-2">
         <span
           className={getImageDetailHeaderTitleClassName({
             variant: 'touch',
@@ -75,6 +84,19 @@ export function TouchImageDetailHeader({
             isMatchViewMode,
           })}
         </span>
+        {isUnposed && onRemovePhoto && (
+          <button
+            type="button"
+            data-testid="remove-photo-btn"
+            aria-label="Remove photo"
+            title="Remove photo"
+            onClick={onRemovePhoto}
+            className={`${modalStyles.toolHeaderClose} hover-ds-text-error hover-bg-ds-error-20`}
+            style={{ minWidth: TOUCH.minTapTarget, minHeight: TOUCH.minTapTarget }}
+          >
+            <TrashIcon className="w-5 h-5" />
+          </button>
+        )}
         <button
           onClick={closeImageDetail}
           className={closeButtonState.className}
@@ -86,7 +108,21 @@ export function TouchImageDetailHeader({
       </div>
       {!isMatchViewMode && (
         <div className="px-3 pb-1.5 overflow-x-auto">
-          <CameraPoseInfoDisplay camera={camera} qvec={image.qvec} tvec={image.tvec} />
+          {isUnposed ? (
+            <div className="flex items-center gap-2 text-xs text-ds-secondary">
+              <span data-testid="unposed-metadata-badge">{statusLabel}</span>
+              {hasKnownDimensions && camera.width > 0 && camera.height > 0 && (
+                <>
+                  <span className="text-ds-muted">|</span>
+                  <span className="font-mono text-ds-primary">
+                    {camera.width}<span className="text-ds-muted">×</span>{camera.height}
+                  </span>
+                </>
+              )}
+            </div>
+          ) : (
+            <CameraPoseInfoDisplay camera={camera} qvec={image.qvec} tvec={image.tvec} />
+          )}
         </div>
       )}
     </div>
@@ -107,8 +143,11 @@ interface DesktopImageDetailHeaderProps {
   imageDetailId: ImageId;
   isMarkedForDeletion: boolean;
   isMatchViewMode: boolean;
+  isUnposed?: boolean;
+  registrationStatus?: 'unposed' | 'unregistered';
   matchedImage: Image | null;
   multiCamera: boolean;
+  onRemovePhoto?: () => void;
 }
 
 export function DesktopImageDetailHeader({
@@ -125,8 +164,11 @@ export function DesktopImageDetailHeader({
   imageDetailId,
   isMarkedForDeletion,
   isMatchViewMode,
+  isUnposed = false,
+  registrationStatus,
   matchedImage,
   multiCamera,
+  onRemovePhoto,
 }: DesktopImageDetailHeaderProps) {
   const closeButtonState = getDesktopHeaderCloseButtonState();
 
@@ -150,30 +192,48 @@ export function DesktopImageDetailHeader({
           isMatchViewMode,
           imageDetailId,
           currentMatchCount,
+          isUnposed,
+          registrationStatus,
         })}
       </span>
       <div className="flex items-center gap-1">
-        <DeleteScopeButton
-          scopeLabel="I"
-          isMarked={isMarkedForDeletion}
-          onClick={handleDeleteToggle}
-          title={getImageDeletionTitle(isMarkedForDeletion)}
-        />
-        {multiCamera && (
-          <DeleteScopeButton
-            scopeLabel="C"
-            isMarked={cameraAllMarked}
-            onClick={handleToggleCamera}
-            title={getCameraDeletionTitle(cameraAllMarked, image.cameraId)}
-          />
-        )}
-        {frameImageIds.length > 0 && (
-          <DeleteScopeButton
-            scopeLabel="F"
-            isMarked={frameAllMarked}
-            onClick={handleToggleFrame}
-            title={getFrameDeletionTitle(frameAllMarked)}
-          />
+        {isUnposed && onRemovePhoto ? (
+          <button
+            type="button"
+            data-testid="remove-photo-btn"
+            aria-label="Remove photo"
+            title="Remove photo"
+            onClick={onRemovePhoto}
+            onPointerDown={(event) => event.stopPropagation()}
+            className={`${modalStyles.headerIconButton} text-ds-muted hover-ds-text-error hover-bg-ds-error-20`}
+          >
+            <TrashIcon className="w-4 h-4" />
+          </button>
+        ) : (
+          <>
+            <DeleteScopeButton
+              scopeLabel="I"
+              isMarked={isMarkedForDeletion}
+              onClick={handleDeleteToggle}
+              title={getImageDeletionTitle(isMarkedForDeletion)}
+            />
+            {multiCamera && (
+              <DeleteScopeButton
+                scopeLabel="C"
+                isMarked={cameraAllMarked}
+                onClick={handleToggleCamera}
+                title={getCameraDeletionTitle(cameraAllMarked, image.cameraId)}
+              />
+            )}
+            {frameImageIds.length > 0 && (
+              <DeleteScopeButton
+                scopeLabel="F"
+                isMarked={frameAllMarked}
+                onClick={handleToggleFrame}
+                title={getFrameDeletionTitle(frameAllMarked)}
+              />
+            )}
+          </>
         )}
         <button
           onClick={closeImageDetail}

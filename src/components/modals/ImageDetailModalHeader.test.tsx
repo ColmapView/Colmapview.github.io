@@ -118,6 +118,73 @@ describe('image detail modal headers', () => {
     expect(closeImageDetail).toHaveBeenCalledOnce();
   });
 
+  it('hides #-1, PINHOLE, and pose metadata and offers Remove photo for unposed images', () => {
+    const onRemovePhoto = vi.fn();
+    const closeImageDetail = vi.fn();
+
+    render(
+      <TouchImageDetailHeader
+        camera={buildCamera()}
+        closeImageDetail={closeImageDetail}
+        image={buildImage({ imageId: -1, name: 'raw.jpg' })}
+        isMarkedForDeletion={false}
+        isMatchViewMode={false}
+        isUnposed
+        registrationStatus="unregistered"
+        hasKnownDimensions={false}
+        matchedImage={null}
+        onRemovePhoto={onRemovePhoto}
+      />
+    );
+
+    expect(screen.getByTestId('unposed-metadata-badge')).toHaveTextContent('Unregistered');
+    expect(screen.queryByText('Pinhole')).toBeNull();
+    expect(screen.queryByText(/1920/)).toBeNull();
+    const touchRemoveBtn = screen.getByTestId('remove-photo-btn');
+    expect(touchRemoveBtn).toHaveAccessibleName('Remove photo');
+    expect(touchRemoveBtn).toHaveStyle({
+      minWidth: `${TOUCH.minTapTarget}px`,
+      minHeight: `${TOUCH.minTapTarget}px`,
+    });
+    expect(touchRemoveBtn).not.toHaveClass('bg-ds-error');
+    fireEvent.click(touchRemoveBtn);
+    expect(onRemovePhoto).toHaveBeenCalledOnce();
+
+    cleanup();
+    render(
+      <DesktopImageDetailHeader
+        cameraAllMarked={false}
+        closeImageDetail={closeImageDetail}
+        currentMatchCount={0}
+        frameAllMarked={false}
+        frameImageIds={[]}
+        handleDeleteToggle={vi.fn()}
+        handleDragStart={vi.fn()}
+        handleToggleCamera={vi.fn()}
+        handleToggleFrame={vi.fn()}
+        image={buildImage({ imageId: -1, name: 'raw.jpg' })}
+        imageDetailId={-1}
+        isMarkedForDeletion={false}
+        isMatchViewMode={false}
+        isUnposed
+        registrationStatus="unposed"
+        matchedImage={null}
+        multiCamera={false}
+        onRemovePhoto={onRemovePhoto}
+      />
+    );
+
+    expect(screen.getByText('raw.jpg (Unposed)')).toBeVisible();
+    expect(screen.queryByText(/#-1/)).toBeNull();
+    expect(screen.queryByTitle('Delete image from model')).toBeNull();
+    const desktopRemoveBtn = screen.getByTestId('remove-photo-btn');
+    expect(desktopRemoveBtn).toHaveAccessibleName('Remove photo');
+    expect(desktopRemoveBtn).toHaveClass('text-ds-muted');
+    expect(desktopRemoveBtn).not.toHaveClass('bg-ds-error');
+    fireEvent.click(desktopRemoveBtn);
+    expect(onRemovePhoto).toHaveBeenCalledTimes(2);
+  });
+
   it('renders desktop header actions and keeps action pointerdown from starting drag', () => {
     const closeImageDetail = vi.fn();
     const handleDeleteToggle = vi.fn();

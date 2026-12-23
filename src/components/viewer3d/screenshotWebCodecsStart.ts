@@ -84,13 +84,26 @@ export async function startScreenshotWebCodecsRecording({
   log(`WebCodecs recording: ${width}x${height}, bitrate=${formatBitrateMbps(bitrate)}Mbps`);
 
   const muxer = createMuxer({ width, height });
+  let encoder: VideoEncoder | null = null;
   const handleRecordingError = (message: string, error: unknown) => {
     errorLog(message, error);
     setIsRecordingGif(false);
     isRecordingWebCodecsRef.current = false;
+    if (encoder && encoder.state !== 'closed') {
+      try {
+        encoder.close();
+      } catch {
+        // Ignore close errors after encoder failure.
+      }
+    }
+    if (videoEncoderRef.current === encoder) {
+      videoEncoderRef.current = null;
+      muxerRef.current = null;
+      webCodecsCanvasRef.current = null;
+    }
     rejectRecording(error);
   };
-  const encoder = createEncoder({
+  encoder = createEncoder({
     output: (chunk, meta) => {
       void muxer.addVideoChunk(chunk, meta ?? undefined).catch((error: unknown) => {
         handleRecordingError('Video muxer write failed:', error);

@@ -7,6 +7,7 @@ import { openArchiveReader, type ArchiveServiceOptions } from '../archive/archiv
 import { archiveError, isIndexedArchive, REMOTE_ARCHIVE_RANGE_THRESHOLD, type ArchiveSource } from '../archive/protocol';
 import { createRemoteArchiveRead } from '../archive/remoteArchive';
 import type { ArchiveEntry, ArchiveReader } from '../archive/types';
+import { isRawVideoPath } from './imageFileLookupPolicy';
 import { isSplatFilePath } from './splatFilePolicy';
 import { getFilenameFromUrl } from './urlUtils';
 import { downloadZip, isArchiveDownloadDiskBacked, releaseArchiveDownload, type ZipDownloadOptions, type ZipProgress } from './zipDownload';
@@ -81,6 +82,8 @@ export interface ZipLoadResult {
   fileSize: number;
   /** Number of unique images in the ZIP (imageIndex has duplicates for lookup) */
   imageCount: number;
+  /** Number of raw video files in the ZIP (kept lazy for pending video extraction) */
+  videoCount?: number;
 }
 
 export interface ZipUrlLoadOptions {
@@ -123,7 +126,7 @@ async function processZipArchive(
   archive: ArchiveReader,
   onProgress: (progress: ZipProgress) => void,
   signal?: AbortSignal
-): Promise<{ colmapFiles: Map<string, File>; imageIndex: Map<string, ArchiveEntry>; imageCount: number }> {
+): Promise<{ colmapFiles: Map<string, File>; imageIndex: Map<string, ArchiveEntry>; imageCount: number; videoCount: number; hasColmapFiles: boolean }> {
   onProgress({ percent: 50, message: 'Reading archive contents...' });
 
   // Get list of files in archive
@@ -139,6 +142,7 @@ async function processZipArchive(
   const colmapEntries: Array<{ file: ArchiveEntry; path: string }> = [];
   const splatEntries: Array<{ file: ArchiveEntry; path: string; size: number }> = [];
   const originalMediaEntries = new Map<string,ArchiveEntry>();
+  const rawVideoPaths: string[] = [];
   const settingsEntries = new Map<string, ArchiveEntry>();
 
   for (const entry of filesArray) {
@@ -152,6 +156,8 @@ async function processZipArchive(
       splatEntries.push({ file: entry.file, path: fullPath, size: entry.file.size });
     } else if (isArchiveImagePath(fullPath)) {
       originalMediaEntries.set(fullPath,entry.file);
+    } else if (isRawVideoPath(fullPath)) {
+      rawVideoPaths.push(fullPath);
     }
   }
 
@@ -164,13 +170,15 @@ async function processZipArchive(
   const isForeignScene=(path: string)=>foreignRoots.some(root=>path.startsWith(root+'/')
     && !(selectedRoot.startsWith(root+'/') && path.startsWith(selectedRoot+'/')));
   const scopedMedia = foreignRoots.length ? new Map([...originalMediaEntries].filter(([path]) => !isForeignScene(path))) : originalMediaEntries;
+  const videoCount = foreignRoots.length ? rawVideoPaths.filter((path) => !isForeignScene(path)).length : rawVideoPaths.length;
   const imageIndex = buildArchiveImageIndex(scopedMedia);
   const imageCount = scopedMedia.size;
   if (nativePaths) registerZipImagePaths(imageIndex,entries,colmapSceneRoot(nativePaths.dir));
+  const hasColmapFilesInArchive = colmapEntries.length > 0;
   if ((selected?.metadataPath || !nativePaths) && [...entries.keys()].some(isCameraMetadataPath)) {
     onProgress({ percent: 60, message: 'Importing camera metadata...' });
     const prepared = await prepareCameraDataset({ kind: 'archive', entries }, { signal, metadataPath: selected?.metadataPath });
-    if (prepared) return { colmapFiles: prepared.files, imageIndex, imageCount };
+    if (prepared) return { colmapFiles: prepared.files, imageIndex, imageCount, videoCount, hasColmapFiles: hasColmapFilesInArchive };
   }
 
   // Keep model files from one complete group before canonical archive keys discard scene prefixes.
@@ -220,7 +228,7 @@ async function processZipArchive(
     const sortedSplatEntries = sortArchiveSplatCandidatesByPreference(splatEntries.filter(entry=>!isForeignScene(entry.path)));
     if (sortedSplatEntries.length === 0) {
       // All splats may belong to unselected native scenes.
-      return { colmapFiles, imageIndex, imageCount };
+      return { colmapFiles, imageIndex, imageCount, videoCount, hasColmapFiles: hasColmapFilesInArchive };
     }
     for (const splatEntry of sortedSplatEntries) {
       signal?.throwIfAborted();
@@ -238,7 +246,7 @@ async function processZipArchive(
 
   onProgress({ percent: 70, message: `Indexed ${imageCount} images for lazy loading` });
 
-  return { colmapFiles, imageIndex, imageCount };
+  return { colmapFiles, imageIndex, imageCount, videoCount, hasColmapFiles: hasColmapFilesInArchive };
 }
 
 /** Transfer reader ownership to the caller only after extraction and validation succeed. */
@@ -262,12 +270,16 @@ async function openZipArchive(
       onProgress(progress);
     }, signal), signal);
     signal?.throwIfAborted();
-    if (!hasRequiredColmapArchiveFiles(result.colmapFiles.keys(), { requirePoints3D: false })) {
+    const { hasColmapFiles: hasColmapFilesInArchive, ...loadResult } = result;
+    if (
+      !hasRequiredColmapArchiveFiles(loadResult.colmapFiles.keys(), { requirePoints3D: false })
+      && (hasColmapFilesInArchive || (loadResult.imageCount === 0 && loadResult.videoCount === 0))
+    ) {
       throw new Error(
         'Archive does not contain valid COLMAP files: cameras.bin/txt and images.bin/txt must be co-located.'
       );
     }
-    return { ...result, archive, fileSize: file.size };
+    return { ...loadResult, archive, fileSize: file.size };
   } catch (error) {
     await closeZipArchive(archive).catch(() => {});
     throw error;
