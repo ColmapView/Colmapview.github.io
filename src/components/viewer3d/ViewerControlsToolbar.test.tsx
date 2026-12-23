@@ -69,34 +69,37 @@ describe('ViewerControlsToolbar cluster semantics', () => {
     }
   });
 
-  it('opens training above Save screenshot without starting it, retaining settings across panels and input modes', () => {
+  it('opens Reconstruct & 3DGS above Save screenshot on the 3DGS tab without starting it, retaining settings across panels and input modes', () => {
     render(<ToolbarHarness />);
     const capture = within(screen.getByRole('group', { name: TOOLBAR_GROUP_LABELS.capture }));
-    expect(screen.queryByRole('button', { name: '3DGS training' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reconstruct & 3DGS' })).toBeNull();
     act(() => useReconstructionStore.setState({
       reconstruction: buildReconstruction({ points3D: [buildPoint3D()] }),
       loadedFiles: buildLoadedFiles({ imageFiles: [buildFile()] }),
       sourceType: 'local',
     }));
-    const training = screen.getByRole('button', { name: '3DGS training' });
+    const training = screen.getByRole('button', { name: 'Reconstruct & 3DGS' });
     const screenshot = capture.getByRole('button', { name: 'Save screenshot' });
     expect(capture.getAllByRole('button').slice(0, 2)).toEqual([training, screenshot]);
     fireEvent.mouseEnter(training.parentElement!);
     fireEvent.click(training);
-    const panel = () => screen.getByRole('region', { name: '3DGS training' });
+    const panel = () => screen.getByRole('region', { name: 'Reconstruct & 3DGS' });
     expect(training).toHaveAttribute('aria-controls', panel().id);
     const controls = within(panel());
+    expect(controls.getByRole('tab', { name: '3DGS Splats' })).toHaveAttribute('aria-selected', 'true');
     const train = controls.getByRole('button', { name: 'Train' });
     expect(train).toBeEnabled();
-    expect(controls.getAllByRole('button')).toEqual([train]);
+    expect(controls.getByTestId('training-quality-presets')).toBeVisible();
+    expect((controls.getByTestId('training-advanced-section') as HTMLDetailsElement).open).toBe(false);
     fireEvent.change(controls.getByRole('combobox', { name: 'Iterations' }), { target: { value: '1000' } });
     fireEvent.change(controls.getByRole('combobox', { name: 'Max image size' }), { target: { value: '640' } });
     fireEvent.mouseEnter(screen.getByRole('button', { name: 'Settings' }).parentElement!);
     expect(training).toHaveAttribute('aria-expanded', 'false');
 
     fireEvent.keyDown(training, { key: 'ArrowDown' });
+    const firstTab = within(panel()).getByRole('tab', { name: '3DGS Splats' });
+    expect(firstTab).toHaveFocus();
     const iterations = within(panel()).getByRole('combobox', { name: 'Iterations' });
-    expect(iterations).toHaveFocus();
     expect(iterations).toHaveValue('1000');
     fireEvent.keyDown(iterations, { key: 'Escape' });
     expect(training).toHaveFocus();

@@ -1,5 +1,5 @@
 var<workgroup> currentJob: SortJob;
-var<workgroup> keys: array<vec2u, 2u * RUN_SIZE>;
+var<workgroup> keys: array<vec2u, RUN_SIZE>;
 var<workgroup> cuts: array<u32, 2>;
 
 fn loadJob(group: u32, lane: u32) -> SortJob {
@@ -31,67 +31,112 @@ fn storeKey(i: u32, key: vec2u, toScratch: bool) {
   else { pairs[i] = key; }
 }
 
-fn orderedPair(a: vec2u, b: vec2u) -> vec4u {
-  return select(vec4u(a, b), vec4u(b, a), earlier(b, a));
+const_assert RUN_SIZE == 4u * SORT_GROUP;
+
+// Scalar register-blocked bitonic sort (4 keys/thread, zero pointers or local arrays)
+// utilizing all 256 threads in SORT_GROUP for full 1024-element runs.
+struct Quad { a: vec2u, b: vec2u, c: vec2u, d: vec2u }
+
+fn merge4(q: Quad, asc: bool) -> Quad {
+  var a = q.a; var b = q.b; var c = q.c; var d = q.d;
+  if (select(earlier(a, c), earlier(c, a), asc)) { let t = a; a = c; c = t; }
+  if (select(earlier(b, d), earlier(d, b), asc)) { let t = b; b = d; d = t; }
+  if (select(earlier(a, b), earlier(b, a), asc)) { let t = a; a = b; b = t; }
+  if (select(earlier(c, d), earlier(d, c), asc)) { let t = c; c = d; d = t; }
+  return Quad(a, b, c, d);
 }
 
-const_assert RUN_SIZE == 4u * GROUP_SIZE;
+fn sort4(q: Quad, asc4: bool) -> Quad {
+  var a = q.a; var b = q.b; var c = q.c; var d = q.d;
+  if (earlier(b, a)) { let t = a; a = b; b = t; }
+  if (earlier(c, d)) { let t = c; c = d; d = t; }
+  return merge4(Quad(a, b, c, d), asc4);
+}
 
-@compute @workgroup_size(GROUP_SIZE)
+@compute @workgroup_size(SORT_GROUP)
 fn sortRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
   let job = loadJob(group.x, lane);
   let start = job.start + job.offset;
   let n = min(job.length - job.offset, RUN_SIZE);
-  let base = 4u * lane;
-  if (base < n) {
-    // Read four coalesced rows. Only the last lane can have a partial
-    // quartet; its padding sorts beyond n and never enters a merge.
-    let stride = n / 4u;
-    var a: vec2u;
-    var b = vec2u(0xffffffffu);
-    var c = b;
-    var d = b;
-    if (lane < stride) {
-      let src = start + lane;
-      a = pairs[src];
-      b = pairs[src + stride];
-      c = pairs[src + 2u * stride];
-      d = pairs[src + 3u * stride];
-    } else {
-      a = pairs[start + base];
-      if (base + 1u < n) { b = pairs[start + base + 1u]; }
-      if (base + 2u < n) { c = pairs[start + base + 2u]; }
-    }
-
-    let ab = orderedPair(a, b);
-    let cd = orderedPair(c, d);
-    let low = orderedPair(ab.xy, cd.xy);
-    let high = orderedPair(ab.zw, cd.zw);
-    let middle = orderedPair(low.zw, high.xy);
-    keys[base] = low.xy;
-    keys[base + 1u] = middle.xy;
-    keys[base + 2u] = middle.zw;
-    keys[base + 3u] = high.zw;
-  }
-  workgroupBarrier();
-  var bank = 0u;
-  for (var width = 4u; width < n; width *= 2u) {
-    let next = RUN_SIZE - bank;
-    let span = 2u * width;
-    for (var i = lane; i < n; i += GROUP_SIZE) {
-      let first = i & ~(span - 1u);
-      let size = min(n - first, span);
-      let key = keys[bank + i];
-      let rank = mergedRank(key, bank + first, i - first, min(width, size), size);
-      keys[next + first + rank] = key;
-    }
-    workgroupBarrier();
-    bank = next;
-  }
+  if (n == 0u) { return; }
   // Choose the first bank per tile so every tile finishes in pairs without a copy.
   let toScratch = (mergeLevels(job.length) & 1u) != 0u;
-  for (var i = lane; i < n; i += GROUP_SIZE) {
-    storeKey(start + i, keys[bank + i], toScratch);
+  if (n == 1u) {
+    if (lane == 0u) { storeKey(start, pairs[start], toScratch); }
+    return;
+  }
+  if (n == 2u) {
+    if (lane == 0u) {
+      let a = pairs[start];
+      let b = pairs[start + 1u];
+      if (earlier(b, a)) {
+        storeKey(start, b, toScratch);
+        storeKey(start + 1u, a, toScratch);
+      } else {
+        storeKey(start, a, toScratch);
+        storeKey(start + 1u, b, toScratch);
+      }
+    }
+    return;
+  }
+  // Cap bitonic sort to the next power of two >= n (4..1024).
+  let sortSize = 1u << (32u - countLeadingZeros(n - 1u));
+  let blockCount = sortSize >> 2u;
+  let base = lane << 2u;
+  if (lane < blockCount) {
+    let lastIdx = n - 1u;
+    let a = select(vec2u(0xffffffffu), pairs[start + min(base, lastIdx)], base < n);
+    let b = select(vec2u(0xffffffffu), pairs[start + min(base + 1u, lastIdx)], base + 1u < n);
+    let c = select(vec2u(0xffffffffu), pairs[start + min(base + 2u, lastIdx)], base + 2u < n);
+    let d = select(vec2u(0xffffffffu), pairs[start + min(base + 3u, lastIdx)], base + 3u < n);
+    let q = sort4(Quad(a, b, c, d), (base & 4u) == 0u);
+    if (sortSize == 4u) {
+      if (base < n) { storeKey(start + base, q.a, toScratch); }
+      if (base + 1u < n) { storeKey(start + base + 1u, q.b, toScratch); }
+      if (base + 2u < n) { storeKey(start + base + 2u, q.c, toScratch); }
+      if (base + 3u < n) { storeKey(start + base + 3u, q.d, toScratch); }
+    } else {
+      keys[base] = q.a;
+      keys[base + 1u] = q.b;
+      keys[base + 2u] = q.c;
+      keys[base + 3u] = q.d;
+    }
+  }
+  if (sortSize == 4u) { return; }
+  workgroupBarrier();
+
+  let halfSort = sortSize >> 1u;
+  for (var k = 8u; k <= sortSize; k <<= 1u) {
+    for (var j = k >> 1u; j >= 4u; j >>= 1u) {
+      let mask = j - 1u;
+      for (var t = lane; t < halfSort; t += SORT_GROUP) {
+        let idx = ((t & ~mask) << 1u) | (t & mask);
+        let ixj = idx ^ j;
+        let a = keys[idx];
+        let b = keys[ixj];
+        let ascending = (idx & k) == 0u;
+        if (select(earlier(a, b), earlier(b, a), ascending)) {
+          keys[idx] = b;
+          keys[ixj] = a;
+        }
+      }
+      workgroupBarrier();
+    }
+    if (lane < blockCount) {
+      let q = merge4(Quad(keys[base], keys[base + 1u], keys[base + 2u], keys[base + 3u]), (base & k) == 0u);
+      if (k == sortSize) {
+        if (base < n) { storeKey(start + base, q.a, toScratch); }
+        if (base + 1u < n) { storeKey(start + base + 1u, q.b, toScratch); }
+        if (base + 2u < n) { storeKey(start + base + 2u, q.c, toScratch); }
+        if (base + 3u < n) { storeKey(start + base + 3u, q.d, toScratch); }
+      } else {
+        keys[base] = q.a;
+        keys[base + 1u] = q.b;
+        keys[base + 2u] = q.c;
+        keys[base + 3u] = q.d;
+      }
+    }
+    if (k < sortSize) { workgroupBarrier(); }
   }
 }
 
@@ -115,7 +160,7 @@ fn diagonal(start: u32, left: u32, right: u32, k: u32, fromScratch: bool) -> u32
   return lo;
 }
 
-@compute @workgroup_size(GROUP_SIZE)
+@compute @workgroup_size(SORT_GROUP)
 fn mergeRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
   let job = loadJob(group.x, lane);
   let width = RUN_SIZE << job.level;
@@ -134,14 +179,34 @@ fn mergeRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
   let a = cuts[0];
   let aCount = cuts[1] - a;
   let b = left + k - a;
-  for (var i = lane; i < n; i += GROUP_SIZE) {
+  for (var i = lane; i < n; i += SORT_GROUP) {
     let src = select(b + i - aCount, a + i, i < aCount);
     keys[i] = readKey(start + src, fromScratch);
   }
   workgroupBarrier();
-  for (var i = lane; i < n; i += GROUP_SIZE) {
-    let key = keys[i];
-    let rank = mergedRank(key, 0u, i, aCount, n);
-    storeKey(job.start + job.offset + rank, key, !fromScratch);
+
+  // Keep per-lane keys and ranks in registers (4 items/lane at 256 threads),
+  // then scatter back into dead keys[0..n-1] for one coalesced global store.
+  var myKey: array<vec2u, 4>;
+  var myRank: array<u32, 4>;
+  for (var s = 0u; s < 4u; s++) {
+    let i = lane + s * SORT_GROUP;
+    if (i < n) {
+      let key = keys[i];
+      myKey[s] = key;
+      myRank[s] = mergedRank(key, 0u, i, aCount, n);
+    } else {
+      myRank[s] = RUN_SIZE;
+    }
+  }
+  workgroupBarrier();
+  for (var s = 0u; s < 4u; s++) {
+    let r = myRank[s];
+    if (r < n) { keys[r] = myKey[s]; }
+  }
+  workgroupBarrier();
+  let outBase = job.start + job.offset;
+  for (var i = lane; i < n; i += SORT_GROUP) {
+    storeKey(outBase + i, keys[i], !fromScratch);
   }
 }

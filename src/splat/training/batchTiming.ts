@@ -1,7 +1,7 @@
 import { STATS_BYTES } from './kernels';
 
 // A viewer draw can land behind both the current batch and its lookahead.
-const INTERACTIVE_BATCH_MS = 35;
+const INTERACTIVE_BATCH_MS = 24;
 const GPU_BATCH_MS = 120;
 // Without timestamps we also pay for preview and map delivery. Leave enough
 // headroom to grow past one step even when the callback alone takes ~100 ms.

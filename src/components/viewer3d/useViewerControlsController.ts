@@ -46,6 +46,8 @@ export interface ViewerControlsController {
   transformPanel: TransformPanelProps;
   alignPanel: AlignPanelProps;
   pointCloudPanel: PointCloudPanelProps;
+  reconstructPanel: ViewerControlPanelState;
+  sfmPanel: ViewerControlPanelState;
   trainingPanel: ViewerControlPanelState;
   cameraDisplayPanel: CameraDisplayPanelProps;
   matchesPanel: MatchesPanelProps;
@@ -390,6 +392,8 @@ export function useViewerControlsController(): ViewerControlsController {
       setSelectionAnimationSpeed: selectionActions.setAnimationSpeed,
       onCycleColorMode: cycleColorMode,
     },
+    reconstructPanel: panelState,
+    sfmPanel: panelState,
     trainingPanel: panelState,
     cameraDisplayPanel: {
       ...panelState,

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-23
+
+### Added
+
+- Run in-browser Structure-from-Motion (SfM) reconstruction inspired by [WebSfM](https://github.com/fdahle/websfm) and pose refinement inspired by [Keystone](https://github.com/sithu31296/keystone) from the unified **Reconstruct & 3DGS** panel, including one-click **Reconstruct & Train 3DGS**, incremental extend/prune support, live sparse preview, and direct pose-free folder, ZIP, photo, video, and manifest detection (with raw video frame extraction).
+- Expand **3DGS Splats** training options with quality presets, SH degree, max Gaussians, densification sensitivity, step-scaled learning rate, and SSIM weight controls.
+- Add Lean 4 formal verification proofs (`formal/`, `npm run check:lean`) and formal contract tests covering algebra, kernel fusion, Keystone pose refinement, and memory/concurrency invariants.
+
+### Changed
+
+- Default the initial and reset camera view to a representative reference photo and set the default rotate center to the optical-ray overlap convergence point (IRLS least-squares with positive-depth gating and fallback to the median camera center or scene bounds).
+- Optimize SfM, Keystone, and WebGPU 3DGS pipelines with packed `u8` WebGPU feature matching, direct OPFS feature storage, flat TypedArray BVH seeding, compacted two-pass `r16float` stereo seeding, single-pass batched GPU training steps, subgroup-reduced backward rasterization, fused Sobel structure-tensor passes, backpressured live preview, and multi-worker PLY export.
+- Deduplicate `libarchive.wasm` bundling and unify virtual filesystem (VFS) media layering across local and remote scenes.
+
+### Fixed
+
+- Smooth mid-training 3DGS optimization by preserving calibrated Adam second moments across opacity resets, structure ticks, and split children, with a post-reset cosine shape-LR ramp and SH1/SH2 band warmup.
+- Prevent double-distortion when committing Keystone-refined cameras and improve single-component recovery on 360° captures.
+
 ## [0.26.1] - 2026-12-15
 
 ### Fixed
@@ -1279,7 +1298,8 @@ Prepared and superseded by 0.23.4 before deployment.
 - TypeScript for type safety
 - Deno native test runner for testing
 
-[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.25.19...v0.26.0
 [0.20.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.19.11...v0.20.1

@@ -1,0 +1,17 @@
+{
+  "name": "sift",
+  "type": "module",
+  "description": "SIFT keypoint detector compiled to WebAssembly",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "sift_bg.wasm",
+    "sift.js",
+    "sift.d.ts"
+  ],
+  "main": "sift.js",
+  "types": "sift.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

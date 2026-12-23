@@ -5,6 +5,7 @@ import { importError } from './types';
 import { imageResourceUrl } from './sourcePaths';
 import { cameraSourceArchiveEntry, readCameraSourceFile, MAX_CAMERA_MEDIA_BYTES } from './sourceAccess';
 import { readImageDimensions, readImageOrientation } from '../../utils/imageDimensions';
+import { decodeRasterBitmap } from '../../utils/rasterDecode';
 import { fetchUrlImage, fetchUrlImageRaw, getUrlImageCached, fetchUrlMask } from '../../utils/urlImageFiles';
 import { fetchZipImage, getZipImageCached, fetchZipMask } from '../../utils/zipImageFiles';
 import { createUrlFileCache } from '../urlFileCache';
@@ -62,7 +63,7 @@ async function display(state: DatasetState, name: string, options?: DatasetAcces
 export async function alphaMask(file: Blob, name: string, signal?: AbortSignal): Promise<File | null> {
   const size = await readImageDimensions(file, { signal });
   if (!size || size.width * size.height > 16_000_000) importError('IMPORT_LIMIT_EXCEEDED', 'Alpha mask decoding exceeds 16 million pixels.');
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'none', premultiplyAlpha: 'none' });
+  const bitmap = await decodeRasterBitmap(file, { imageOrientation: 'none', premultiplyAlpha: 'none' });
   try {
     signal?.throwIfAborted();
     const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;

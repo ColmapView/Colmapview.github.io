@@ -111,6 +111,14 @@ export function SelectedPointMarkers() {
     return new THREE.Line(geo, mat);
   }, [connectingLinePositions]);
 
+  useEffect(() => {
+    if (!connectingLine) return;
+    return () => {
+      connectingLine.geometry.dispose();
+      connectingLine.material.dispose();
+    };
+  }, [connectingLine]);
+
   // Memoize normal arrow line object (uses axis color)
   const normalLine = useMemo(() => {
     if (!normalArrow) return null;
@@ -123,6 +131,14 @@ export function SelectedPointMarkers() {
     const mat = new THREE.LineBasicMaterial({ color: axisColor.hex, depthTest: false });
     return new THREE.Line(geo, mat);
   }, [normalArrow, axisColor.hex]);
+
+  useEffect(() => {
+    if (!normalLine) return;
+    return () => {
+      normalLine.geometry.dispose();
+      normalLine.material.dispose();
+    };
+  }, [normalLine]);
 
   // Shared sphere geometry for markers (created once via useMemo to avoid impure render-time initialization)
   const sphereGeometry = useMemo(() => new THREE.SphereGeometry(1, 8, 8), []);

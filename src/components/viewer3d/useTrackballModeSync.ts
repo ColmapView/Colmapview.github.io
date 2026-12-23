@@ -1,6 +1,7 @@
 import { useEffect, type MutableRefObject } from 'react';
 import type * as THREE from 'three';
 import type { CameraMode } from '../../store/types';
+import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import { applyTrackballModeTransition } from './trackballCameraLifecyclePolicy';
 import type { CameraRefs, MotionRefs } from './trackballCameraLifecycleTypes';
 
@@ -36,6 +37,7 @@ export function useTrackballModeSync({
     if (nextDistance !== null) {
       distanceRef.current = nextDistance;
       targetDistanceRef.current = nextDistance;
+      requestSceneRender();
     }
   }, [
     cameraMode,

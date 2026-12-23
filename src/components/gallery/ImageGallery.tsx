@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { ADD_MEDIA_ACCEPT, addMediaFilesToCurrentScene } from '../../dataset/sceneMediaActions';
 import { emptyStateStyles } from '../../theme';
 import { MediaLoadError } from '../MediaLoadError';
 import { ImageGalleryToolbar } from './ImageGalleryToolbar';
@@ -30,6 +31,8 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
     handleDoubleClick,
     handleRightClick,
     hasMasks,
+    hasPoseData,
+    unregisteredCount,
     hideImageOverlay,
     hideToolbar,
     images,
@@ -40,6 +43,7 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
     matchesDisplayMode,
     metricBorderColorScale,
     pendingDeletions,
+    mediaLayer,
     reconstruction,
     refreshImageCacheVersion,
     selectedImageId,
@@ -62,8 +66,22 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
   } = useImageGalleryViewModel();
   const [galleryElement, setGalleryElement] = useState<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const addMediaInputRef = useRef<HTMLInputElement>(null);
   const [galleryHeaderHovered, setGalleryHeaderHovered] = useState(false);
-  const showToolbar = !hideToolbar && (touchMode || galleryHeaderHovered);
+  const [galleryHeaderFocused, setGalleryHeaderFocused] = useState(false);
+  const showToolbar = !hideToolbar && (touchMode || !hasPoseData || galleryHeaderHovered || galleryHeaderFocused);
+
+  const handleAddMedia = useCallback(() => {
+    addMediaInputRef.current?.click();
+  }, []);
+
+  const handleAddMediaChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      void addMediaFilesToCurrentScene(Array.from(files));
+    }
+    e.target.value = '';
+  }, []);
 
   const handleGalleryRef = useCallback((element: HTMLDivElement | null) => {
     setGalleryElement(element);
@@ -75,6 +93,16 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
 
   const handleGalleryHeaderMouseLeave = useCallback(() => {
     setGalleryHeaderHovered(false);
+  }, []);
+
+  const handleGalleryHeaderFocus = useCallback(() => {
+    setGalleryHeaderFocused(true);
+  }, []);
+
+  const handleGalleryHeaderBlur = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setGalleryHeaderFocused(false);
+    }
   }, []);
 
   useImageGalleryColumnResize({
@@ -100,6 +128,7 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
   const { failedCount, retry } = useImageGalleryVisibleImageFetch({
     dataset,
     reconstruction,
+    mediaLayer,
     viewMode,
     rows,
     images,
@@ -129,7 +158,7 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
     onNavigateToImage: handleRightClick,
   });
 
-  if (!reconstruction) {
+  if (!reconstruction && !mediaLayer) {
     return (
       <div className={emptyStateStyles.container}>
         Load COLMAP data to view images
@@ -152,9 +181,18 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
       data-idle-ignore="true"
       data-testid="image-gallery"
     >
+      <input
+        ref={addMediaInputRef}
+        type="file"
+        multiple
+        accept={ADD_MEDIA_ACCEPT}
+        className="hidden"
+        data-testid="gallery-add-media-input"
+        onChange={handleAddMediaChange}
+      />
       <div
         className={
-          touchMode
+          touchMode || !hasPoseData
             ? 'image-gallery-toolbar-slot h-auto overflow-visible bg-ds-secondary'
             : 'image-gallery-toolbar-slot absolute left-0 right-0 top-0 z-30 h-auto overflow-visible bg-transparent'
         }
@@ -163,6 +201,8 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
         aria-hidden={!showToolbar}
         onMouseEnter={handleGalleryHeaderMouseEnter}
         onMouseLeave={handleGalleryHeaderMouseLeave}
+        onFocus={handleGalleryHeaderFocus}
+        onBlur={handleGalleryHeaderBlur}
       >
         {showToolbar && (
           <ImageGalleryToolbar
@@ -170,6 +210,8 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
             cameraFilter={cameraFilter}
             cameras={cameras}
             hasMasks={hasMasks}
+            hasPoseData={hasPoseData}
+            unregisteredCount={unregisteredCount}
             sortDirection={sortDirection}
             sortField={sortField}
             showCovisibleSort={showCovisibleSort}
@@ -178,6 +220,7 @@ export function ImageGallery({ isResizing = false }: ImageGalleryProps) {
             thumbnailDisplayMode={thumbnailDisplayMode}
             touchMode={touchMode}
             viewMode={viewMode}
+            onAddMedia={handleAddMedia}
             onBorderColorModeChange={setBorderColorMode}
             onCameraFilterChange={setCameraFilter}
             onSortDirectionToggle={() => setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc')}

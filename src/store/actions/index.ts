@@ -35,6 +35,7 @@ export {
   clearTransientState,
   closeAllModals,
   confirmReload,
+  confirmCloseScene,
   hasUnsavedReloadState,
 } from './sessionActions.js';
 

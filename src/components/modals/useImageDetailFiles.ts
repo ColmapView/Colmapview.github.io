@@ -2,6 +2,36 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DatasetManager } from '../../dataset';
 import type { DatasetAccessOptions } from '../../dataset/types';
 import { useFileUrl } from '../../hooks/useFileUrl';
+import { decodeRasterToDisplayBlob, mightBeTiffBlob } from '../../utils/rasterDecode';
+
+function useDisplayFile(file: File | null): File | null {
+  const needsCheck = file !== null && mightBeTiffBlob(file);
+  const [resolved, setResolved] = useState<{ source: File; display: File | null } | null>(null);
+
+  useEffect(() => {
+    if (!file || !needsCheck) return;
+    const controller = new AbortController();
+    void decodeRasterToDisplayBlob(file, controller.signal).then(
+      (blob) => {
+        if (controller.signal.aborted) return;
+        const display = blob === file
+          ? file
+          : new File([blob], file.name, { type: blob.type, lastModified: file.lastModified });
+        setResolved({ source: file, display });
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setResolved({ source: file, display: file });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [file, needsCheck]);
+
+  if (!file) return null;
+  if (!needsCheck) return file;
+  return resolved?.source === file ? resolved.display : null;
+}
 import type { Image, ImageId, Reconstruction } from '../../types/colmap';
 
 interface UseImageDetailFilesOptions {
@@ -64,13 +94,16 @@ export function useImageDetailFiles({ dataset, reconstruction, image, matchedIma
   const primary = useActiveDetailFile(dataset, reconstruction, image);
   const matched = useActiveDetailFile(dataset, reconstruction, matchedImage);
   const mask = useActiveDetailFile(dataset, reconstruction, image, true);
+  const primaryDisplay = useDisplayFile(primary.file);
+  const matchedDisplay = useDisplayFile(matched.file);
+  const maskDisplay = useDisplayFile(mask.file);
   return {
     imageFile: primary.file,
-    imageSrc: useFileUrl(primary.file),
+    imageSrc: useFileUrl(primaryDisplay),
     maskFile: mask.file,
-    maskSrc: useFileUrl(mask.file),
+    maskSrc: useFileUrl(maskDisplay),
     matchedImageFile: matched.file,
-    matchedImageSrc: useFileUrl(matched.file),
+    matchedImageSrc: useFileUrl(matchedDisplay),
     imageFailed: primary.failed,
     maskFailed: mask.failed,
     matchedImageFailed: matched.failed,

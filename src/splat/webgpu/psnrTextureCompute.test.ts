@@ -4,6 +4,9 @@ import {
   computePsnrFromRgbaTexturesWebGpu,
   computePsnrFromTextureReduction,
   computePsnrTextureReductionFromRgbaTexturesWebGpu,
+  createPsnrComputeResources,
+  encodePsnrTextureReduction,
+  readPsnrTextureReduction,
 } from './psnrTextureCompute';
 import {
   getWebGpuSplatDebugCounters,
@@ -250,7 +253,7 @@ describe('WebGPU PSNR texture compute', () => {
 
     expect(result.psnr).toBeCloseTo(0);
     expect(result.validPixelCount).toBe(1);
-    expect(fake.dispatches).toEqual([[17, 1], [1, 1]]);
+    expect(fake.dispatches).toEqual([[9, 1], [1, 1]]);
     expect(fake.copySizes).toEqual([32]);
     expect(getWebGpuSplatDebugCounters().buffers).toBe(0);
     expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({
@@ -259,7 +262,7 @@ describe('WebGPU PSNR texture compute', () => {
       details: expect.objectContaining({
         width: 129,
         height: 1,
-        compareWorkgroups: 17,
+        compareWorkgroups: 9,
       }),
     }));
   });
@@ -270,18 +273,18 @@ describe('WebGPU PSNR texture compute', () => {
       device: fake.device,
       renderedTexture: makeTexture(),
       groundTruthTexture: makeTexture(),
-      width: 65,
-      height: 63,
+      width: 257,
+      height: 257,
     });
 
-    expect(fake.dispatches).toEqual([[9, 8], [2, 1], [1, 1]]);
+    expect(fake.dispatches).toEqual([[17, 17], [2, 1], [1, 1]]);
     const storage = fake.bufferDescriptors.filter(({ usage }) => usage & 0x0080);
-    expect(storage.map(({ size }) => size)).toEqual([72 * 32, 2 * 32]);
+    expect(storage.map(({ size }) => size)).toEqual([289 * 32, 2 * 32]);
     expect(fake.copySizes).toEqual([32]);
     expect(getWebGpuSplatDebugCounters().buffers).toBe(0);
   });
 
-  it.each([[33, 1], [1, 33]])('repacks a %ix%i strip into a limited dispatch grid', async (width, height) => {
+  it.each([[65, 1], [1, 65]])('repacks a %ix%i strip into a limited dispatch grid', async (width, height) => {
     const fake = makeFakeDevice(metricReadback(0, 1), {
       maxComputeWorkgroupsPerDimension: 3,
     });
@@ -315,11 +318,40 @@ describe('WebGPU PSNR texture compute', () => {
       device: fake.device,
       renderedTexture: makeTexture(),
       groundTruthTexture: makeTexture(),
-      width: 25,
-      height: 17,
+      width: 49,
+      height: 33,
     })).rejects.toThrow('Invalid WebGPU PSNR dispatch');
     expect(fake.dispatches).toEqual([]);
     expect(fake.bufferDescriptors).toEqual([]);
+  });
+
+  it('dispatches only over evalSize when evaluating an interior tile rectangle with apron', async () => {
+    const fake = makeFakeDevice(metricReadback(0, 10));
+    const resources = createPsnrComputeResources(fake.device, 42, 42);
+    const encoder = fake.device.createCommandEncoder();
+    const meta = encodePsnrTextureReduction({
+      device: fake.device,
+      encoder,
+      resources,
+      renderedTexture: makeTexture(42, 42),
+      groundTruthTexture: makeTexture(42, 42),
+      width: 42,
+      height: 42,
+      evalOffset: { x: 5, y: 5 },
+      evalSize: { width: 32, height: 16 },
+    });
+    fake.device.queue.submit([encoder.finish()]);
+    const reduction = await readPsnrTextureReduction(resources, meta);
+    resources.dispose();
+
+    expect(reduction.validPixelCount).toBe(10);
+    expect(fake.dispatches).toEqual([[2, 1], [1, 1]]);
+    expect(fake.device.queue.writeBuffer).toHaveBeenCalledWith(
+      resources.paramsBuffer,
+      0,
+      new Uint32Array([42, 42, 0, 0, 0, 0, 0, 0, 5, 5, 32, 16, 0, 2, 2, 2])
+    );
+    expect(getWebGpuSplatDebugCounters().buffers).toBe(0);
   });
 
   it('uses optional alpha masks for both PSNR and SSIM valid-pixel selection', async () => {
@@ -379,6 +411,16 @@ describe('WebGPU PSNR texture compute', () => {
       height: 3,
       maskOrigin: { x: 6, y: 8 },
     })).rejects.toThrow('Invalid WebGPU PSNR texture maskOrigin.y');
+
+    await expect(computePsnrFromRgbaTexturesWebGpu({
+      device: fake.device,
+      renderedTexture: makeTexture(),
+      groundTruthTexture: makeTexture(),
+      width: 4,
+      height: 3,
+      evalOffset: { x: 3, y: 0 },
+      evalSize: { width: 2, height: 3 },
+    })).rejects.toThrow('Invalid WebGPU PSNR texture evalOffset.x');
 
     expect(fake.dispatches).toEqual([]);
     expect(getWebGpuSplatDebugCounters().buffers).toBe(0);

@@ -146,8 +146,10 @@ describe('WebGPU PSNR ground-truth texture helpers', () => {
     expect(fake.dispatches).toEqual([[100, 50]]);
     expect(fake.submissions).toHaveLength(1);
     expect(new Uint32Array(fake.writeBuffers[0])).toEqual(new Uint32Array([1600, 800, 800, 400]));
+    expect(fake.createdTextures[0].texture.destroy).toHaveBeenCalledTimes(1);
+    expect(fake.createdTextures[1].texture.destroy).not.toHaveBeenCalled();
     expect(getWebGpuSplatDebugCounters()).toMatchObject({
-      textures: 2,
+      textures: 1,
       buffers: 0,
     });
 

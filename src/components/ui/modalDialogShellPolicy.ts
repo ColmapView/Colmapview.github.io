@@ -1,3 +1,5 @@
+import { registerOpenModal } from '../../utils/modalDialog';
+
 export const MODAL_DIALOG_FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not([disabled])',
@@ -26,9 +28,11 @@ function handleModalDialogKeyDown(event: KeyboardEvent): void {
 
 /** Opens a dialog above the others: only it answers keys until it closes. Returns the close. */
 export function openModalDialog(handleKeyDown: ModalDialogKeyHandler): () => void {
+  const unregisterOpenModal = registerOpenModal();
   if (openModalDialogs.length === 0) document.addEventListener('keydown', handleModalDialogKeyDown);
   openModalDialogs.push(handleKeyDown);
   return () => {
+    unregisterOpenModal();
     const index = openModalDialogs.indexOf(handleKeyDown);
     if (index >= 0) openModalDialogs.splice(index, 1);
     if (openModalDialogs.length === 0) document.removeEventListener('keydown', handleModalDialogKeyDown);

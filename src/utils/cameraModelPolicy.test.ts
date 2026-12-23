@@ -40,14 +40,17 @@ describe('cameraModelPolicy', () => {
   it('returns exact compatibility for same-model and expansion conversions', () => {
     expect(getCameraModelCompatibility(CameraModelId.OPENCV, CameraModelId.OPENCV)).toBe('exact');
     expect(getCameraModelCompatibility(CameraModelId.SIMPLE_PINHOLE, CameraModelId.OPENCV)).toBe('exact');
+    expect(getCameraModelCompatibility(CameraModelId.OPENCV, CameraModelId.FULL_OPENCV)).toBe('exact');
     expect(getCameraModelCompatibility(CameraModelId.SIMPLE_RADIAL_FISHEYE, CameraModelId.THIN_PRISM_FISHEYE)).toBe('exact');
   });
 
-  it('returns approximate compatibility for reductions, FOV radial conversions, and FULL_OPENCV expansion', () => {
+  it('returns approximate compatibility for reductions and FOV radial conversions', () => {
+    expect(getCameraModelCompatibility(CameraModelId.PINHOLE, CameraModelId.SIMPLE_PINHOLE)).toBe('approximate');
+    expect(getCameraModelCompatibility(CameraModelId.PINHOLE, CameraModelId.SIMPLE_RADIAL)).toBe('approximate');
+    expect(getCameraModelCompatibility(CameraModelId.PINHOLE, CameraModelId.RADIAL)).toBe('approximate');
     expect(getCameraModelCompatibility(CameraModelId.OPENCV, CameraModelId.RADIAL)).toBe('approximate');
     expect(getCameraModelCompatibility(CameraModelId.FOV, CameraModelId.RADIAL)).toBe('approximate');
     expect(getCameraModelCompatibility(CameraModelId.RADIAL, CameraModelId.FOV)).toBe('approximate');
-    expect(getCameraModelCompatibility(CameraModelId.OPENCV, CameraModelId.FULL_OPENCV)).toBe('approximate');
   });
 
   it('rejects cross-family, unsupported, and one-way FULL_OPENCV conversions', () => {

@@ -5,7 +5,6 @@
  * in a point cloud using the RANSAC algorithm, and compute point-to-plane distances.
  */
 
-import * as THREE from 'three';
 import type { Sim3d } from '../types/sim3d';
 
 export interface Plane {
@@ -38,6 +37,102 @@ const DEFAULT_PARAMS: RansacParams = {
 
 /** Early termination threshold - stop if we find a plane with this inlier ratio */
 const EARLY_TERMINATION_RATIO = 0.8;
+/** Adaptive RANSAC stopping confidence (Hartley & Zisserman). */
+const RANSAC_CONFIDENCE = 0.999;
+const LOG_ONE_MINUS_CONFIDENCE = Math.log(1 - RANSAC_CONFIDENCE);
+
+/**
+ * Analytic 3x3 symmetric Jacobi eigensolver returning the eigenvector associated
+ * with the smallest eigenvalue (the total-least-squares plane normal).
+ */
+function smallestEigenvector3x3(
+  cxx: number, cxy: number, cxz: number,
+  cyy: number, cyz: number, czz: number,
+): [number, number, number] {
+  // Symmetric matrix A
+  let a00 = cxx, a01 = cxy, a02 = cxz;
+  let a11 = cyy, a12 = cyz;
+  let a22 = czz;
+
+  // Eigenvectors as columns of V (initialized to identity)
+  let v00 = 1, v01 = 0, v02 = 0;
+  let v10 = 0, v11 = 1, v12 = 0;
+  let v20 = 0, v21 = 0, v22 = 1;
+
+  for (let sweep = 0; sweep < 25; sweep++) {
+    const abs01 = Math.abs(a01);
+    const abs02 = Math.abs(a02);
+    const abs12 = Math.abs(a12);
+    const maxOff = Math.max(abs01, abs02, abs12);
+    const scale = Math.abs(a00) + Math.abs(a11) + Math.abs(a22);
+    if (maxOff <= 1e-15 * Math.max(1, scale)) break;
+
+    // Pick largest off-diagonal element (p, q)
+    let p: number, q: number;
+    let apq: number;
+    if (abs01 >= abs02 && abs01 >= abs12) {
+      p = 0; q = 1; apq = a01;
+    } else if (abs02 >= abs12) {
+      p = 0; q = 2; apq = a02;
+    } else {
+      p = 1; q = 2; apq = a12;
+    }
+
+    const app = p === 0 ? a00 : p === 1 ? a11 : a22;
+    const aqq = q === 0 ? a00 : q === 1 ? a11 : a22;
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0
+      ? 1 / (tau + Math.sqrt(1 + tau * tau))
+      : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t);
+    const s = t * c;
+
+    if (p === 0 && q === 1) {
+      const n00 = app - t * apq;
+      const n11 = aqq + t * apq;
+      const n02 = c * a02 - s * a12;
+      const n12 = s * a02 + c * a12;
+      a00 = n00; a11 = n11; a01 = 0; a02 = n02; a12 = n12;
+
+      const nv00 = c * v00 - s * v01, nv01 = s * v00 + c * v01;
+      const nv10 = c * v10 - s * v11, nv11 = s * v10 + c * v11;
+      const nv20 = c * v20 - s * v21, nv21 = s * v20 + c * v21;
+      v00 = nv00; v01 = nv01; v10 = nv10; v11 = nv11; v20 = nv20; v21 = nv21;
+    } else if (p === 0 && q === 2) {
+      const n00 = app - t * apq;
+      const n22 = aqq + t * apq;
+      const n01 = c * a01 - s * a12;
+      const n12 = s * a01 + c * a12;
+      a00 = n00; a22 = n22; a02 = 0; a01 = n01; a12 = n12;
+
+      const nv00 = c * v00 - s * v02, nv02 = s * v00 + c * v02;
+      const nv10 = c * v10 - s * v12, nv12 = s * v10 + c * v12;
+      const nv20 = c * v20 - s * v22, nv22 = s * v20 + c * v22;
+      v00 = nv00; v02 = nv02; v10 = nv10; v12 = nv12; v20 = nv20; v22 = nv22;
+    } else {
+      const n11 = app - t * apq;
+      const n22 = aqq + t * apq;
+      const n01 = c * a01 - s * a02;
+      const n02 = s * a01 + c * a02;
+      a11 = n11; a22 = n22; a12 = 0; a01 = n01; a02 = n02;
+
+      const nv01 = c * v01 - s * v02, nv02 = s * v01 + c * v02;
+      const nv11 = c * v11 - s * v12, nv12 = s * v11 + c * v12;
+      const nv21 = c * v21 - s * v22, nv22 = s * v21 + c * v22;
+      v01 = nv01; v02 = nv02; v11 = nv11; v12 = nv12; v21 = nv21; v22 = nv22;
+    }
+  }
+
+  let nx: number, ny: number, nz: number;
+  if (a00 <= a11 && a00 <= a22) {
+    nx = v00; ny = v10; nz = v20;
+  } else if (a11 <= a22) {
+    nx = v01; ny = v11; nz = v21;
+  } else {
+    nx = v02; ny = v12; nz = v22;
+  }
+  return normalize(nx, ny, nz);
+}
 
 /**
  * Compute cross product of two vectors: a × b
@@ -76,7 +171,7 @@ function normalize(x: number, y: number, z: number): [number, number, number] {
  * Fit a plane through 3 points and return normal + d
  * Returns null if points are collinear
  */
-function fitPlaneThrough3Points(
+export function fitPlaneThrough3Points(
   p1x: number, p1y: number, p1z: number,
   p2x: number, p2y: number, p2z: number,
   p3x: number, p3y: number, p3z: number
@@ -90,12 +185,15 @@ function fitPlaneThrough3Points(
   const v2y = p3y - p1y;
   const v2z = p3z - p1z;
 
+  const l1Sq = v1x * v1x + v1y * v1y + v1z * v1z;
+  const l2Sq = v2x * v2x + v2y * v2y + v2z * v2z;
+
   // Normal = v1 × v2
   const [nx, ny, nz] = cross(v1x, v1y, v1z, v2x, v2y, v2z);
 
-  // Check for collinear points (zero-length normal)
-  const lenSq = nx * nx + ny * ny + nz * nz;
-  if (lenSq < 1e-10) return null;
+  // Dimensionless collinearity check (scale-invariant)
+  const crossLenSq = nx * nx + ny * ny + nz * nz;
+  if (l1Sq === 0 || l2Sq === 0 || crossLenSq <= 1e-12 * l1Sq * l2Sq) return null;
 
   // Normalize
   const normal = normalize(nx, ny, nz);
@@ -118,22 +216,9 @@ function pointToPlaneDistance(
 }
 
 /**
- * Generate random indices for sampling (without replacement)
- */
-function randomSample3(count: number): [number, number, number] {
-  const i1 = Math.floor(Math.random() * count);
-  let i2 = Math.floor(Math.random() * (count - 1));
-  if (i2 >= i1) i2++;
-  let i3 = Math.floor(Math.random() * (count - 2));
-  if (i3 >= Math.min(i1, i2)) i3++;
-  if (i3 >= Math.max(i1, i2)) i3++;
-  return [i1, i2, i3];
-}
-
-/**
  * Create a subsampled index array for large point clouds
  */
-function createSubsampleIndices(pointCount: number, maxPoints: number): Uint32Array {
+export function createSubsampleIndices(pointCount: number, maxPoints: number): Uint32Array {
   if (pointCount <= maxPoints) {
     // No subsampling needed - return all indices
     const indices = new Uint32Array(pointCount);
@@ -141,15 +226,15 @@ function createSubsampleIndices(pointCount: number, maxPoints: number): Uint32Ar
     return indices;
   }
 
-  // Random subsampling
+  // Stratified random sampling over disjoint bins [floor(i*step), floor((i+1)*step))
   const indices = new Uint32Array(maxPoints);
   const step = pointCount / maxPoints;
 
   for (let i = 0; i < maxPoints; i++) {
-    // Stratified random sampling with jitter
-    const base = Math.floor(i * step);
-    const jitter = Math.floor(Math.random() * step);
-    indices[i] = Math.min(base + jitter, pointCount - 1);
+    const binStart = Math.floor(i * step);
+    const binEnd = Math.min(Math.floor((i + 1) * step), pointCount);
+    const span = Math.max(1, binEnd - binStart);
+    indices[i] = Math.min(binStart + Math.floor(Math.random() * span), pointCount - 1);
   }
 
   return indices;
@@ -171,38 +256,63 @@ export function detectPlaneRANSAC(
   const pointCount = positions.length / 3;
   if (pointCount < 3) return null;
 
-  // Subsample for performance on large point clouds
+  // Subsample for performance on large point clouds and pack into a contiguous Float32Array
   const sampleIndices = createSubsampleIndices(pointCount, sampleCount);
   const actualSampleCount = sampleIndices.length;
+  const samplePts = new Float32Array(actualSampleCount * 3);
+  for (let i = 0; i < actualSampleCount; i++) {
+    const src = sampleIndices[i] * 3;
+    const dst = i * 3;
+    samplePts[dst] = positions[src];
+    samplePts[dst + 1] = positions[src + 1];
+    samplePts[dst + 2] = positions[src + 2];
+  }
 
-  let bestPlane: { normal: [number, number, number]; d: number } | null = null;
+  let hasBestPlane = false;
+  let bestNx = 0, bestNy = 0, bestNz = 1, bestD = 0;
   let bestInlierCount = 0;
+  let adaptiveMaxIters = maxIterations;
 
-  for (let iter = 0; iter < maxIterations; iter++) {
-    // Sample 3 random points from subsample
-    const [s1, s2, s3] = randomSample3(actualSampleCount);
-    const i1 = sampleIndices[s1];
-    const i2 = sampleIndices[s2];
-    const i3 = sampleIndices[s3];
+  for (let iter = 0; iter < adaptiveMaxIters; iter++) {
+    // Sample 3 distinct random indices from subsample (zero heap allocations)
+    const s1 = Math.floor(Math.random() * actualSampleCount);
+    let s2 = Math.floor(Math.random() * (actualSampleCount - 1));
+    if (s2 >= s1) s2++;
+    let s3 = Math.floor(Math.random() * (actualSampleCount - 2));
+    const minS = s1 < s2 ? s1 : s2;
+    const maxS = s1 < s2 ? s2 : s1;
+    if (s3 >= minS) s3++;
+    if (s3 >= maxS) s3++;
 
-    // Fit plane through these 3 points
-    const plane = fitPlaneThrough3Points(
-      positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2],
-      positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2],
-      positions[i3 * 3], positions[i3 * 3 + 1], positions[i3 * 3 + 2]
-    );
+    const o1 = s1 * 3;
+    const o2 = s2 * 3;
+    const o3 = s3 * 3;
+    const p1x = samplePts[o1], p1y = samplePts[o1 + 1], p1z = samplePts[o1 + 2];
+    const v1x = samplePts[o2] - p1x;
+    const v1y = samplePts[o2 + 1] - p1y;
+    const v1z = samplePts[o2 + 2] - p1z;
+    const v2x = samplePts[o3] - p1x;
+    const v2y = samplePts[o3 + 1] - p1y;
+    const v2z = samplePts[o3 + 2] - p1z;
 
-    if (!plane) continue;
+    const l1Sq = v1x * v1x + v1y * v1y + v1z * v1z;
+    const l2Sq = v2x * v2x + v2y * v2y + v2z * v2z;
+    const cx = v1y * v2z - v1z * v2y;
+    const cy = v1z * v2x - v1x * v2z;
+    const cz = v1x * v2y - v1y * v2x;
+    const crossLenSq = cx * cx + cy * cy + cz * cz;
+    if (l1Sq === 0 || l2Sq === 0 || crossLenSq <= 1e-12 * l1Sq * l2Sq) continue;
 
-    // Count inliers in subsample
+    const invLen = 1 / Math.sqrt(crossLenSq);
+    const nx = cx * invLen;
+    const ny = cy * invLen;
+    const nz = cz * invLen;
+    const d = -(nx * p1x + ny * p1y + nz * p1z);
+
+    // Count inliers over contiguous subsample array
     let inlierCount = 0;
-    for (let j = 0; j < actualSampleCount; j++) {
-      const idx = sampleIndices[j];
-      const dist = Math.abs(pointToPlaneDistance(
-        positions[idx * 3], positions[idx * 3 + 1], positions[idx * 3 + 2],
-        plane.normal[0], plane.normal[1], plane.normal[2],
-        plane.d
-      ));
+    for (let j = 0; j < actualSampleCount * 3; j += 3) {
+      const dist = Math.abs(nx * samplePts[j] + ny * samplePts[j + 1] + nz * samplePts[j + 2] + d);
       if (dist <= distanceThreshold) {
         inlierCount++;
       }
@@ -210,29 +320,41 @@ export function detectPlaneRANSAC(
 
     if (inlierCount > bestInlierCount) {
       bestInlierCount = inlierCount;
-      bestPlane = plane;
+      bestNx = nx;
+      bestNy = ny;
+      bestNz = nz;
+      bestD = d;
+      hasBestPlane = true;
 
-      // Early termination if we found a very good plane
-      if (inlierCount / actualSampleCount >= EARLY_TERMINATION_RATIO) {
+      const ratio = inlierCount / actualSampleCount;
+      if (ratio >= EARLY_TERMINATION_RATIO) {
         break;
+      }
+      // Hartley-Zisserman adaptive iteration bound for 3-point minimal sample
+      const w3 = ratio * ratio * ratio;
+      if (w3 >= 1 - 1e-15) {
+        break;
+      }
+      if (w3 > 0) {
+        const needed = Math.ceil(LOG_ONE_MINUS_CONFIDENCE / Math.log(1 - w3));
+        if (Number.isFinite(needed) && needed < adaptiveMaxIters) {
+          adaptiveMaxIters = Math.max(iter + 1, needed);
+        }
       }
     }
   }
 
-  if (!bestPlane || bestInlierCount < 3) return null;
+  if (!hasBestPlane || bestInlierCount < 3) return null;
 
-  // Now compute final statistics using ALL points (not just subsample)
-  const { normal, d } = bestPlane;
+  // Compute centroid over ALL inliers using the best RANSAC hypothesis
   let totalInliers = 0;
   let centroidX = 0, centroidY = 0, centroidZ = 0;
 
-  // First pass: count inliers and compute centroid
-  for (let i = 0; i < pointCount; i++) {
-    const px = positions[i * 3];
-    const py = positions[i * 3 + 1];
-    const pz = positions[i * 3 + 2];
-    const dist = Math.abs(pointToPlaneDistance(px, py, pz, normal[0], normal[1], normal[2], d));
-
+  for (let i = 0; i < positions.length; i += 3) {
+    const px = positions[i];
+    const py = positions[i + 1];
+    const pz = positions[i + 2];
+    const dist = Math.abs(bestNx * px + bestNy * py + bestNz * pz + bestD);
     if (dist <= distanceThreshold) {
       totalInliers++;
       centroidX += px;
@@ -247,27 +369,85 @@ export function detectPlaneRANSAC(
   centroidY /= totalInliers;
   centroidZ /= totalInliers;
 
-  // Second pass: compute radius (max distance from centroid among inliers)
+  // Second pass: accumulate covariance & max radius for PCA least-squares normal refit
+  let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0;
   let maxRadiusSq = 0;
-  for (let i = 0; i < pointCount; i++) {
-    const px = positions[i * 3];
-    const py = positions[i * 3 + 1];
-    const pz = positions[i * 3 + 2];
-    const dist = Math.abs(pointToPlaneDistance(px, py, pz, normal[0], normal[1], normal[2], d));
-
+  for (let i = 0; i < positions.length; i += 3) {
+    const px = positions[i];
+    const py = positions[i + 1];
+    const pz = positions[i + 2];
+    const dist = Math.abs(bestNx * px + bestNy * py + bestNz * pz + bestD);
     if (dist <= distanceThreshold) {
       const dx = px - centroidX;
       const dy = py - centroidY;
       const dz = pz - centroidZ;
+      cxx += dx * dx;
+      cxy += dx * dy;
+      cxz += dx * dz;
+      cyy += dy * dy;
+      cyz += dy * dz;
+      czz += dz * dz;
       const radiusSq = dx * dx + dy * dy + dz * dz;
       if (radiusSq > maxRadiusSq) maxRadiusSq = radiusSq;
     }
   }
 
+  let normal: [number, number, number] = [bestNx, bestNy, bestNz];
+  if (totalInliers >= 3) {
+    const refined = smallestEigenvector3x3(cxx, cxy, cxz, cyy, cyz, czz);
+    // Preserve original normal orientation sign
+    if (dot(refined[0], refined[1], refined[2], bestNx, bestNy, bestNz) < 0) {
+      normal = [-refined[0], -refined[1], -refined[2]];
+    } else {
+      normal = refined;
+    }
+  }
+
+  let centroid: [number, number, number] = [centroidX, centroidY, centroidZ];
+  let planeD = -dot(normal[0], normal[1], normal[2], centroidX, centroidY, centroidZ);
+
+  // LO-RANSAC: re-gather inliers using the PCA-refitted plane so a slightly tilted
+  // early 3-point sample does not strand true inliers outside distanceThreshold.
+  if (totalInliers >= 3) {
+    let refitInliers = 0;
+    let rcx = 0, rcy = 0, rcz = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+      const px = positions[i], py = positions[i + 1], pz = positions[i + 2];
+      if (Math.abs(normal[0] * px + normal[1] * py + normal[2] * pz + planeD) <= distanceThreshold) {
+        refitInliers++;
+        rcx += px; rcy += py; rcz += pz;
+      }
+    }
+    if (refitInliers > totalInliers) {
+      rcx /= refitInliers; rcy /= refitInliers; rcz /= refitInliers;
+      let uxx = 0, uxy = 0, uxz = 0, uyy = 0, uyz = 0, uzz = 0;
+      let uMaxRadiusSq = 0;
+      for (let i = 0; i < positions.length; i += 3) {
+        const px = positions[i], py = positions[i + 1], pz = positions[i + 2];
+        if (Math.abs(normal[0] * px + normal[1] * py + normal[2] * pz + planeD) <= distanceThreshold) {
+          const dx = px - rcx, dy = py - rcy, dz = pz - rcz;
+          uxx += dx * dx; uxy += dx * dy; uxz += dx * dz;
+          uyy += dy * dy; uyz += dy * dz; uzz += dz * dz;
+          const rSq = dx * dx + dy * dy + dz * dz;
+          if (rSq > uMaxRadiusSq) uMaxRadiusSq = rSq;
+        }
+      }
+      const prevN = normal;
+      const refined = smallestEigenvector3x3(uxx, uxy, uxz, uyy, uyz, uzz);
+      normal = dot(refined[0], refined[1], refined[2], prevN[0], prevN[1], prevN[2]) < 0
+        ? [-refined[0], -refined[1], -refined[2]]
+        : refined;
+      centroid = [rcx, rcy, rcz];
+      planeD = -dot(normal[0], normal[1], normal[2], rcx, rcy, rcz);
+      totalInliers = refitInliers;
+      maxRadiusSq = uMaxRadiusSq;
+    }
+  }
+
   return {
     normal,
-    d,
-    centroid: [centroidX, centroidY, centroidZ],
+    d: planeD,
+    centroid,
     inlierCount: totalInliers,
     radius: Math.sqrt(maxRadiusSq),
   };
@@ -326,20 +506,34 @@ export function transformPositions(
   positions: Float32Array,
   sim3d: Sim3d
 ): Float32Array {
-  const pointCount = positions.length / 3;
   const transformed = new Float32Array(positions.length);
+  const { x: qx, y: qy, z: qz, w: qw } = sim3d.rotation;
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  const inv = qLen > 0 ? 1 / qLen : 1;
+  const x = qx * inv, y = qy * inv, z = qz * inv, w = qw * inv;
+  const s = sim3d.scale;
 
-  const p = new THREE.Vector3();
+  const m00 = s * (1 - 2 * (y * y + z * z));
+  const m01 = s * (2 * (x * y - z * w));
+  const m02 = s * (2 * (x * z + y * w));
+  const m10 = s * (2 * (x * y + z * w));
+  const m11 = s * (1 - 2 * (x * x + z * z));
+  const m12 = s * (2 * (y * z - x * w));
+  const m20 = s * (2 * (x * z - y * w));
+  const m21 = s * (2 * (y * z + x * w));
+  const m22 = s * (1 - 2 * (x * x + y * y));
 
-  for (let i = 0; i < pointCount; i++) {
-    const i3 = i * 3;
-    p.set(positions[i3], positions[i3 + 1], positions[i3 + 2]);
-    p.applyQuaternion(sim3d.rotation);
-    p.multiplyScalar(sim3d.scale);
-    p.add(sim3d.translation);
-    transformed[i3] = p.x;
-    transformed[i3 + 1] = p.y;
-    transformed[i3 + 2] = p.z;
+  const tx = sim3d.translation.x;
+  const ty = sim3d.translation.y;
+  const tz = sim3d.translation.z;
+
+  for (let i = 0; i < positions.length; i += 3) {
+    const px = positions[i];
+    const py = positions[i + 1];
+    const pz = positions[i + 2];
+    transformed[i] = m00 * px + m01 * py + m02 * pz + tx;
+    transformed[i + 1] = m10 * px + m11 * py + m12 * pz + ty;
+    transformed[i + 2] = m20 * px + m21 * py + m22 * pz + tz;
   }
 
   return transformed;

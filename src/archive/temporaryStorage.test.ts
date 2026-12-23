@@ -41,14 +41,13 @@ describe('temporary archive storage', () => {
     expect(directory.removeEntry).toHaveBeenCalledWith('failed-open');
   });
   it('releases its lease and cancels the input if directory access fails after locking', async () => {
-    const { root, getDirectory } = storage(), held = new Set<string>(), cancel = vi.fn();
+    const { getDirectory } = storage(), held = new Set<string>(), cancel = vi.fn();
     const request = vi.fn(async (name: string, options: LockOptions, callback: (lock: Lock | null) => unknown) => {
       if (options.ifAvailable) return callback(held.has(name) ? null : { name } as Lock);
       held.add(name); try { return await callback({ name } as Lock); } finally { held.delete(name); }
     });
     Object.assign(navigator, { locks: { request } });
-    getDirectory.mockResolvedValueOnce(root)
-      .mockRejectedValueOnce(new DOMException('Storage unavailable', 'UnknownError'));
+    getDirectory.mockRejectedValueOnce(new DOMException('Storage unavailable', 'UnknownError'));
     const body = new ReadableStream<Uint8Array>({ cancel });
     await expect(storeArchiveStream(body, 'download-aabb', new AbortController().signal))
       .rejects.toMatchObject({ name: 'ArchiveStorageUnavailableError' });

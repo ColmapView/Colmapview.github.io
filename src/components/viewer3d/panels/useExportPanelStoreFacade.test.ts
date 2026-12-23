@@ -47,6 +47,8 @@ describe('useExportPanelStoreFacade', () => {
       reconstruction,
       loadedFiles,
       droppedFiles,
+      mediaLayer: null,
+      sfmSessionLayer: null,
     });
     expect(result.current.data.getLiveReconstruction()).toEqual({
       reconstruction,
@@ -55,6 +57,7 @@ describe('useExportPanelStoreFacade', () => {
     expect(result.current.deletion.pendingDeletions).toEqual(new Set([1, 2]));
     expect(result.current.deletion.getPendingDeletionCount()).toBe(2);
     expect(typeof result.current.deletion.applyDeletionsToData).toBe('function');
+    expect(typeof result.current.actions.confirmCloseScene).toBe('function');
     expect(typeof result.current.actions.confirmReload).toBe('function');
   });
 

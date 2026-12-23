@@ -333,5 +333,66 @@ export function ScreenshotCapture() {
     return () => setStopRecording(null);
   }, [stopRecordingEarly, setStopRecording]);
 
+  // Abort/stop/close any active recorder on unmount so workers/tracks/encoders don't leak.
+  useEffect(() => {
+    return () => {
+      let stoppedAny = false;
+
+      const gif = gifRef.current;
+      if (gif) {
+        gifRef.current = null;
+        stoppedAny = true;
+        try {
+          gif.abort();
+        } catch {
+          // Ignore teardown errors during unmount.
+        }
+        gifResolve.current?.(null);
+        gifResolve.current = null;
+      }
+
+      const webmRecorder = webmRecorderRef.current;
+      if (webmRecorder) {
+        webmRecorderRef.current = null;
+        isRecordingWebm.current = false;
+        webmCanvasRef.current = null;
+        stoppedAny = true;
+        if (webmRecorder.state !== 'inactive') {
+          try {
+            webmRecorder.stop();
+          } catch {
+            // Ignore teardown errors during unmount.
+          }
+        }
+        webmRecorder.stream?.getTracks().forEach((track) => track.stop());
+        webmResolve.current?.(null);
+        webmResolve.current = null;
+      }
+
+      const encoder = videoEncoderRef.current;
+      if (encoder) {
+        videoEncoderRef.current = null;
+        muxerRef.current = null;
+        webCodecsCanvasRef.current = null;
+        isRecordingWebCodecs.current = false;
+        stoppedAny = true;
+        if (encoder.state !== 'closed') {
+          try {
+            encoder.close();
+          } catch {
+            // Ignore teardown errors during unmount.
+          }
+        }
+        webCodecsResolve.current?.(null);
+        webCodecsResolve.current = null;
+      }
+
+      if (stoppedAny) {
+        setGifRenderProgress(null);
+        setIsRecordingGif(false);
+      }
+    };
+  }, [setGifRenderProgress, setIsRecordingGif]);
+
   return null;
 }

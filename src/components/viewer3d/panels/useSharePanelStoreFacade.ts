@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import {
+  isTrainedSplatFile,
   useCameraStore,
   useNotificationStore,
   useReconstructionStore,
@@ -32,6 +33,10 @@ export interface SharePanelStoreFacade {
 export function useSharePanelStoreFacade(): SharePanelStoreFacade {
   const revision = useReconstructionStore((s) => s.reconstructionEditRevision);
   const pending = useDeletionStore((s) => s.pendingDeletions.size);
+  const sparseLayer = useReconstructionStore((s) => s.sparseLayer);
+  const sfmSessionLayer = useReconstructionStore((s) => s.sfmSessionLayer);
+  const isTrainedSplat = useReconstructionStore((s) => isTrainedSplatFile(s.loadedFiles?.splatFile));
+  const hasLocalEdits = sparseLayer?.origin === 'websfm' || sfmSessionLayer !== null || isTrainedSplat;
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const sourceUrl = useReconstructionStore((s) => s.sourceUrl);
   const sourceManifest = useReconstructionStore((s) => s.sourceManifest);
@@ -43,11 +48,12 @@ export function useSharePanelStoreFacade(): SharePanelStoreFacade {
   // The source key is computed only while some Hub link could match it.
   const sourceKey = useReconstructionStore((s) => (hasHubLinks ? getHubSourceKey(s) : ''));
   // The Hub link opens the view saved at upload, so it is offered only for that exact dataset state.
-  const hubLink = useSyncExternalStore(hubShareLinks.subscribe, () => hubShareLinks.match({ key: sourceKey, revision }, pending));
+  const rawHubLink = useSyncExternalStore(hubShareLinks.subscribe, () => hubShareLinks.match({ key: sourceKey, revision }, pending));
+  const hubLink = hasLocalEdits ? null : rawHubLink;
 
   return {
     data: {
-      hasEdits: revision > 0 || pending > 0,
+      hasEdits: revision > 0 || pending > 0 || hasLocalEdits,
       publicationActive: hfPublicationActive || drivePublicationActive,
       reconstruction,
       sourceUrl,

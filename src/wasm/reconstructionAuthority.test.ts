@@ -299,7 +299,7 @@ it('keeps GLOMAP feature windows, exact IDs and an independent floor sample thro
   expect(deleted.reconstruction.rigData?.frames.has(7)).toBe(false);
   expect(snapshot.reconstruction.rigData?.frames.has(7)).toBe(true);
   expect(deleted.reconstruction.globalStats).toMatchObject({ totalPoints: 3, totalObservations: 2 });
-  expect(await execute(authority, 'histogram', { type: 'trackLength' })).toMatchObject({ total: 3, mean: 2 / 3 });
+  expect(await execute(authority, 'histogram', { type: 'trackLength' })).toMatchObject({ total: 0, mean: 0 });
   await expect(execute(authority, 'observationPage', { imageId: 7, first: 0, count: 1 })).rejects.toThrow('Unknown image');
   await execute(authority, 'transform', { transform: { ...createIdentityEuler(), translationX: 1 } });
   await execute(authority, 'transform', { transform: { ...createIdentityEuler(), scale: 3 } });

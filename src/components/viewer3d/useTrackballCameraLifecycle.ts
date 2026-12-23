@@ -1,7 +1,10 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import * as THREE from 'three';
+import type { Reconstruction } from '../../types/colmap';
+import type { Sim3dEuler } from '../../types/sim3d';
 import type { ViewDirection } from '../../store/stores/uiStore';
 import type { CameraViewState, HorizonLockMode } from '../../store/types';
+import { computeCameraRotateCenter, computeDefaultReferenceCameraPose } from './defaultReferenceCameraPolicy';
 import {
   buildCameraViewStateHash,
   getResetViewVectors,
@@ -18,6 +21,17 @@ export { useTrackballModeSync } from './useTrackballModeSync';
 export { useTrackballProjectionSync } from './useTrackballProjectionSync';
 import { createTrackballControlsApi } from './trackballControlsApi';
 import { useTrackballUrlCameraRestore } from './useTrackballUrlCameraRestore';
+import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
+
+const IDENTITY_SIM3D_EULER: Sim3dEuler = {
+  scale: 1,
+  rotationX: 0,
+  rotationY: 0,
+  rotationZ: 0,
+  translationX: 0,
+  translationY: 0,
+  translationZ: 0,
+};
 
 interface ViewResetOptions extends CameraRefs, MotionRefs {
   target: [number, number, number];
@@ -26,6 +40,8 @@ interface ViewResetOptions extends CameraRefs, MotionRefs {
   viewDirection?: ViewDirection | null;
   viewTrigger: number;
   camera: THREE.Camera;
+  reconstruction?: Reconstruction | null;
+  transform?: Sim3dEuler;
   horizonLock: HorizonLockMode;
   worldUpVec: THREE.Vector3;
   horizonLockRef: MutableRefObject<HorizonLockMode>;
@@ -39,6 +55,8 @@ export function useTrackballViewResets({
   viewDirection,
   viewTrigger,
   camera,
+  reconstruction = null,
+  transform = IDENTITY_SIM3D_EULER,
   horizonLock,
   worldUpVec,
   horizonLockRef,
@@ -54,14 +72,46 @@ export function useTrackballViewResets({
   const lastResetTriggerRef = useRef(resetTrigger);
   const lastViewTriggerRef = useRef(viewTrigger);
   const lastHorizonLockRef = useRef(horizonLock);
+  const prevReconstructionRef = useRef<Reconstruction | null>(reconstruction);
+  const transformRef = useRef(transform);
+  useEffect(() => {
+    transformRef.current = transform;
+  }, [transform]);
 
   useEffect(() => {
-    targetVecRef.current.set(targetX, targetY, targetZ);
     const isReset = resetTrigger !== lastResetTriggerRef.current;
     lastResetTriggerRef.current = resetTrigger;
+    const isNewReconstruction = prevReconstructionRef.current === null && reconstruction !== null;
+    prevReconstructionRef.current = reconstruction;
 
-    if (!isReset && distanceRef.current !== 5) return;
+    if (!isReset && !isNewReconstruction && distanceRef.current !== 5) return;
 
+    const refPose = computeDefaultReferenceCameraPose(
+      reconstruction,
+      transformRef.current,
+      [targetX, targetY, targetZ],
+      radius,
+      horizonLockRef.current,
+      worldUpRef.current,
+    );
+    if (refPose) {
+      targetVecRef.current.copy(refPose.target);
+      cameraQuatRef.current.copy(refPose.quaternion);
+      distanceRef.current = refPose.distance;
+      targetDistanceRef.current = refPose.distance;
+      camera.position.copy(refPose.position);
+      camera.quaternion.copy(refPose.quaternion);
+      clearTrackballMotion(angularVelocityRef.current, flyVelocityRef.current);
+      requestSceneRender();
+      return;
+    }
+
+    const cameraCenter = computeCameraRotateCenter(reconstruction, transformRef.current);
+    if (cameraCenter) {
+      targetVecRef.current.copy(cameraCenter);
+    } else {
+      targetVecRef.current.set(targetX, targetY, targetZ);
+    }
     distanceRef.current = getTrackballInitialDistance(radius);
     targetDistanceRef.current = distanceRef.current;
 
@@ -72,12 +122,14 @@ export function useTrackballViewResets({
       getResetViewVectors(distanceRef.current, horizonLockRef.current !== 'off', worldUpRef.current)
     );
     clearTrackballMotion(angularVelocityRef.current, flyVelocityRef.current);
+    requestSceneRender();
   }, [
     targetX,
     targetY,
     targetZ,
     radius,
     resetTrigger,
+    reconstruction,
     camera,
     targetVecRef,
     cameraQuatRef,
@@ -95,7 +147,34 @@ export function useTrackballViewResets({
 
     if (!isTriggered || !viewDirection) return;
 
-    targetVecRef.current.set(targetX, targetY, targetZ);
+    if (viewDirection === 'reset') {
+      const refPose = computeDefaultReferenceCameraPose(
+        reconstruction,
+        transformRef.current,
+        [targetX, targetY, targetZ],
+        radius,
+        horizonLockRef.current,
+        worldUpRef.current,
+      );
+      if (refPose) {
+        targetVecRef.current.copy(refPose.target);
+        cameraQuatRef.current.copy(refPose.quaternion);
+        distanceRef.current = refPose.distance;
+        targetDistanceRef.current = refPose.distance;
+        camera.position.copy(refPose.position);
+        camera.quaternion.copy(refPose.quaternion);
+        clearTrackballMotion(angularVelocityRef.current, flyVelocityRef.current);
+        requestSceneRender();
+        return;
+      }
+    }
+
+    const cameraCenter = computeCameraRotateCenter(reconstruction, transformRef.current);
+    if (cameraCenter) {
+      targetVecRef.current.copy(cameraCenter);
+    } else {
+      targetVecRef.current.set(targetX, targetY, targetZ);
+    }
     distanceRef.current = getTrackballInitialDistance(radius);
     targetDistanceRef.current = distanceRef.current;
 
@@ -111,6 +190,7 @@ export function useTrackballViewResets({
       )
     );
     clearTrackballMotion(angularVelocityRef.current, flyVelocityRef.current);
+    requestSceneRender();
   }, [
     targetX,
     targetY,
@@ -118,6 +198,7 @@ export function useTrackballViewResets({
     radius,
     viewTrigger,
     viewDirection,
+    reconstruction,
     camera,
     targetVecRef,
     cameraQuatRef,
@@ -145,6 +226,7 @@ export function useTrackballViewResets({
       getResetViewVectors(distanceRef.current, horizonLock !== 'off', worldUpVec)
     );
     clearTrackballMotion(angularVelocityRef.current, flyVelocityRef.current);
+    requestSceneRender();
   }, [
     horizonLock,
     camera,

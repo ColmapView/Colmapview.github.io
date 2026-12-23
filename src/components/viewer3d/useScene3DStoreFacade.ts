@@ -19,9 +19,11 @@ import type {
 } from '../../utils/splatBackendPolicy';
 import type { UrlLoadProgress } from '../../types/manifest';
 import type { Reconstruction } from '../../types/colmap';
+import type { MediaLayer } from '../../store/sceneLayers';
 import type { ReconstructionSource } from '../../wasm/reconstructionService';
 import { shouldHideSceneAutoHideElement } from './scene3dViewModel';
 import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/reconstructionStore';
+import { isSplatLoadingProgressForFile } from '../../utils/splatLoadingProgressPolicy';
 import { useSplatFileTransform } from './useTrainingStoreFacade';
 
 interface SceneContentDataFacade {
@@ -40,7 +42,7 @@ interface SceneContentDataFacade {
   splatBackendAvailability: SplatBackendAvailability;
   splatBackendResolution: SplatBackendResolution;
   splatsVisible: boolean;
-  urlProgress: UrlLoadProgress | null;
+  isSplatLoading: boolean;
 }
 
 interface SceneContentActionsFacade {
@@ -51,6 +53,7 @@ interface SceneContentActionsFacade {
 interface SceneContainerDataFacade {
   reconstruction: Reconstruction | null;
   wasmReconstruction: ReconstructionSource | null;
+  mediaLayer: MediaLayer | null;
   splatFile?: File;
   backgroundColor: UIState['backgroundColor'];
   showAutoHideEditor: UIState['showAutoHideEditor'];
@@ -59,6 +62,7 @@ interface SceneContainerDataFacade {
   splatBackendResolution: SplatBackendResolution;
   splatsVisible: boolean;
   pointsLayerVisible: boolean;
+  embedMode: boolean;
   urlLoading: boolean;
   urlProgress: UrlLoadProgress | null;
 }
@@ -106,7 +110,9 @@ export function useSceneContentStoreFacade(): SceneContentStoreFacade {
   const requestedSplatBackend = useSplatBackendStore((s) => s.requestedBackend);
   const splatBackendAvailability = useSplatBackendStore((s) => s.availability);
   const splatBackendResolution = useSplatBackendStore((s) => s.resolution);
-  const urlProgress = useReconstructionStore((s) => s.urlProgress);
+  const isSplatLoading = useReconstructionStore((s) =>
+    isSplatLoadingProgressForFile(s.urlProgress, s.loadedFiles?.splatFile)
+  );
   const setSparkBackendAvailable = useSplatBackendStore((s) => s.setSparkBackendAvailable);
   const setSparkPreloadFailed = useSplatBackendStore((s) => s.setSparkPreloadFailed);
   const points = usePointsNode();
@@ -128,7 +134,7 @@ export function useSceneContentStoreFacade(): SceneContentStoreFacade {
       splatBackendAvailability,
       splatBackendResolution,
       splatsVisible: points.splatsVisible,
-      urlProgress,
+      isSplatLoading,
     },
     actions: {
       setSparkBackendAvailable,
@@ -140,11 +146,13 @@ export function useSceneContentStoreFacade(): SceneContentStoreFacade {
 export function useSceneContainerStoreFacade(): SceneContainerStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const wasmReconstruction = useReconstructionStore((s) => s.wasmReconstruction);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
   const splatFile = useReconstructionStore((s) => s.loadedFiles?.splatFile);
   const backgroundColor = useUIStore((s) => s.backgroundColor);
   const isIdle = useUIStore((s) => s.isIdle);
   const autoHideElements = useUIStore((s) => s.autoHideElements);
   const showAutoHideEditor = useUIStore((s) => s.showAutoHideEditor);
+  const embedMode = useUIStore((s) => s.embedMode);
   const addNotification = useNotificationStore((s) => s.addNotification);
   const removeNotification = useNotificationStore((s) => s.removeNotification);
   const setSelectedImageId = useCameraStore((s) => s.setSelectedImageId);
@@ -171,6 +179,7 @@ export function useSceneContainerStoreFacade(): SceneContainerStoreFacade {
     data: {
       reconstruction,
       wasmReconstruction,
+      mediaLayer,
       splatFile,
       backgroundColor,
       showAutoHideEditor,
@@ -179,6 +188,7 @@ export function useSceneContainerStoreFacade(): SceneContainerStoreFacade {
       splatBackendResolution,
       splatsVisible: points.splatsVisible,
       pointsLayerVisible,
+      embedMode,
       urlLoading,
       urlProgress,
     },

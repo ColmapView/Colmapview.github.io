@@ -1,4 +1,5 @@
 import { readImageDimensions, readImageOrientation } from '../utils/imageDimensions';
+import { decodeRasterBitmap } from '../utils/rasterDecode';
 import { MAX_BUFFERED_PUBLICATION_FILE_BYTES } from '../features/datasetPublishing/types';
 
 const PIXEL_LIMIT = 64_000_000;
@@ -31,7 +32,7 @@ export async function encodePublicationJpeg(blob: Blob, quality: number, signal:
     // Firefox cannot decode some Exif JPEGs backed by composite Blob parts. Normalize one bounded image in the worker.
     const input = new Blob([await blob.arrayBuffer()], { type: blob.type });
     signal.throwIfAborted();
-    bitmap = await createImageBitmap(input, { imageOrientation: 'from-image' });
+    bitmap = await decodeRasterBitmap(input, { imageOrientation: 'from-image' });
     signal.throwIfAborted();
     const rotated = orientation >= 5 && orientation <= 8;
     if (bitmap.width !== (rotated ? declared.height : declared.width) || bitmap.height !== (rotated ? declared.width : declared.height)) {

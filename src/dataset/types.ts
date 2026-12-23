@@ -2,7 +2,9 @@
  * Type definitions for the DatasetManager abstraction.
  */
 
+import type { MediaLayer } from '../store/sceneLayers';
 import type { LoadedFiles } from '../types/colmap';
+import type { SceneVfs } from '../vfs/types';
 
 export type MediaPriority = 'selected' | 'visible' | 'metric' | 'prefetch';
 
@@ -40,6 +42,10 @@ export interface DatasetState {
   imageNameToUrl: Record<string, string> | null;
   /** Loaded files from local drop (for 'local' source) */
   loadedFiles: LoadedFiles | null;
+  /** Optional SceneVFS backing mounted media and overlay files */
+  sceneVfs?: SceneVfs | null;
+  /** Optional canonical media catalog indexed by path and image names */
+  mediaLayer?: MediaLayer | null;
 }
 
 /** Function type for reading dataset state from store */
@@ -73,6 +79,10 @@ export interface CacheStats {
   zipImages: CacheEntryStats;
   /** ZIP mask cache (for 'zip' source) */
   zipMasks: CacheEntryStats;
+  /** VFS display image cache */
+  vfsImages?: CacheEntryStats;
+  /** VFS mask cache */
+  vfsMasks?: CacheEntryStats;
   /** Local image files (for 'local' source) - readonly, not a cache */
   localImages: CacheEntryStats;
   /** Total across all caches */

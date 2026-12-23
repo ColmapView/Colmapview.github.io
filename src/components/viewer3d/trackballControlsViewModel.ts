@@ -267,6 +267,16 @@ export function isMovementKey(key: string): boolean {
   return MOVEMENT_KEYS.has(key.toLowerCase());
 }
 
+const MOVEMENT_BLOCKED_SELECTOR = [
+  'button',
+  'select',
+  'a[href]',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+].join(',');
+
 export function isTextEntryTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return (
@@ -277,9 +287,27 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
   );
 }
 
+export function isMovementKeyBlockedTarget(target: EventTarget | null): boolean {
+  if (isTextEntryTarget(target)) return true;
+  if (!(target instanceof Element)) return false;
+  if (target.tagName === 'BUTTON' || target.tagName === 'SELECT' || target.tagName === 'A') {
+    return true;
+  }
+  return target.closest(MOVEMENT_BLOCKED_SELECTOR) !== null;
+}
+
 export function shouldCaptureMovementKey(event: KeyboardCaptureEvent): boolean {
   if (event.ctrlKey || event.metaKey) return false;
-  return isMovementKey(event.key) && !isTextEntryTarget(event.target);
+  if (!isMovementKey(event.key)) return false;
+  if (isMovementKeyBlockedTarget(event.target)) return false;
+  if (
+    typeof document !== 'undefined'
+    && !(event.target instanceof Element)
+    && isMovementKeyBlockedTarget(document.activeElement)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function getKeyboardMoveSpeed(

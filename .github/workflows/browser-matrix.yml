@@ -63,11 +63,23 @@ jobs:
           npx playwright test --project=chromium-webgpu
           --workers=1 --retries=0 --trace=retain-on-failure --reporter=list,json
           e2e/webgpu-render.spec.ts e2e/webgpu-tiled-capacity.spec.ts e2e/webgpu-psnr.spec.ts e2e/webgpu-paged.spec.ts
+          e2e/webgpu-numerics.spec.ts
       - &require-tests
         name: Reject empty or skipped runs
         run: >-
           node -e "const { stats } = require('./test-results/matrix.json');
           if (!stats.expected || stats.skipped) throw new Error('Expected passing tests without skips: ' + JSON.stringify(stats))"
+      - name: Check synthetic WGSL inventory against verification contracts
+        if: matrix.browser == 'chromium'
+        env:
+          KV_SOFTWARE: '1'
+        run: |
+          npm run kernelverify:capture
+          node --input-type=module <<'NODE'
+          import { checkInventory } from './scripts/kernelverify/verify.mjs';
+          const { errors } = checkInventory('.tmp/kernelverify', { synthetic: true });
+          if (errors.length) throw new Error(errors.join('\n'));
+          NODE
       - &report
         name: Preserve results and failure traces
         if: always()
@@ -102,5 +114,6 @@ jobs:
           npx playwright test --project=chromium-webgpu-hardware --headed
           --workers=1 --retries=0 --trace=retain-on-failure --reporter="list,json"
           e2e/webgpu-render.spec.ts e2e/webgpu-tiled-capacity.spec.ts
+          e2e/webgpu-numerics.spec.ts
       - *require-tests
       - *report

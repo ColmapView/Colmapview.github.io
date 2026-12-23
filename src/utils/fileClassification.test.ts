@@ -4,7 +4,6 @@ import { collectImageFiles, getImageFile } from './imageFileUtils';
 import { resolveColmapPaths, resolveImagesDir } from './colmapPathResolver';
 import {
   createEmptyReconstruction,
-  createImagesOnlyReconstruction,
   findColmapCameraImageFiles,
   findColmapFiles,
   findSplatFileSources,
@@ -180,7 +179,7 @@ describe('file classification helpers', () => {
     expect(findSplatFileSources(files)).toEqual([]);
   });
 
-  it('classifies COLMAP, image-only, and generated reconstruction inputs', () => {
+  it('classifies COLMAP and image files', () => {
     const image = buildFile('frame.jpg');
     const files = fileMap([
       ['sparse/0/cameras.txt', buildFile('cameras.txt')],
@@ -189,12 +188,6 @@ describe('file classification helpers', () => {
 
     expect(hasColmapFiles(files)).toBe(true);
     expect(hasImageFiles(files)).toBe(true);
-
-    const reconstruction = createImagesOnlyReconstruction(new Map([['frame.jpg', image]]));
-
-    expect(reconstruction.images.size).toBe(1);
-    expect(reconstruction.cameras.size).toBe(1);
-    expect(reconstruction.connectedImagesIndex.size).toBe(0);
   });
 
   it('creates an empty reconstruction for splat-only scenes', () => {

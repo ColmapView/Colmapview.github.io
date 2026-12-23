@@ -157,31 +157,38 @@ export function parseImagesText(text: string, skipPoints2D = false): Map<number,
 
     i++;
     const points2D: Point2D[] = [];
+    let numPoints2D = 0;
     const nextIsHeader = i < lines.length && parseImagePose(lines[i], photometric, true);
 
-    if (!nextIsHeader && !skipPoints2D && i < lines.length && !lines[i].startsWith('#')) {
+    if (!nextIsHeader && i < lines.length && !lines[i].startsWith('#')) {
       const pointsLine = lines[i].trim();
       if (pointsLine !== '') {
         const pointsParts = pointsLine.split(/\s+/);
 
-        // Points are in triplets: X, Y, POINT3D_ID
+        // Points are in triplets: X, Y, POINT3D_ID (quadruplets in photometric schema)
         const stride = photometric ? 4 : 3;
-        for (let j = 0; j + stride - 1 < pointsParts.length; j += stride) {
-          const x = parseColmapNumberToken(pointsParts[j]);
-          const y = parseColmapNumberToken(pointsParts[j + 1]);
-          const point3DId = parseColmapBigIntToken(pointsParts[j + stride - 1]);
+        if (skipPoints2D) {
+          numPoints2D = Math.floor(pointsParts.length / stride);
+        } else {
+          for (let j = 0; j + stride - 1 < pointsParts.length; j += stride) {
+            const x = parseObservationCoordinate(pointsParts[j]);
+            const y = parseObservationCoordinate(pointsParts[j + 1]);
+            const rawPoint3DId = parseColmapBigIntToken(pointsParts[j + stride - 1]);
 
-          if (x === null || y === null || point3DId === null) continue;
+            if (x === null || y === null || rawPoint3DId === null) continue;
 
-          points2D.push({
-            xy: [x, y],
-            point3DId,
-          });
+            const point3DId = rawPoint3DId === COLMAP_INVALID_POINT3D_ID ? UNMATCHED_POINT3D_ID : rawPoint3DId;
+            points2D.push({
+              xy: [x, y],
+              point3DId,
+            });
+          }
+          numPoints2D = points2D.length;
         }
       }
     }
 
-    images.set(pose.imageId, { ...pose, points2D });
+    images.set(pose.imageId, { ...pose, points2D, numPoints2D });
 
     if (!nextIsHeader) i++;
   }

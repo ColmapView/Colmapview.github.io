@@ -445,6 +445,9 @@ export function sortRemoteSplatCandidates(
 
 export function getManifestColmapFileEntries(manifest: ColmapManifest): ManifestColmapFileEntries {
   const { files } = manifest;
+  if (!files) {
+    return { requiredFiles: [], optionalFiles: [] };
+  }
   const requiredFiles = [
     { key: 'sparse/0/cameras.bin', path: files.cameras },
     { key: 'sparse/0/images.bin', path: files.images },

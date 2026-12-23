@@ -1,9 +1,11 @@
-import { lazy, Suspense, useCallback, useMemo } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { selectPagedSnapshot } from '../../store';
+import { removeMediaEntryByPath } from '../../store/actions/deletionActions';
 import { createPortal } from 'react-dom';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { HOTKEYS } from '../../config/hotkeys';
 import { DesktopImageDetailFrame, TouchImageDetailFrame } from './ImageDetailModalFrames';
+import { resolveMediaEntryForGalleryId } from '../gallery/imageGalleryDataViewModel';
 import { useImageDetailDeletionActions } from './useImageDetailDeletionActions';
 import { useImageDetailFiles } from './useImageDetailFiles';
 import { useImageDetailMaskState } from './useImageDetailMaskState';
@@ -39,7 +41,7 @@ export function ImageDetailModal() {
       showModalControls,
     },
   } = useImageDetailStoreFacade();
-  const { dataset, reconstruction, wasmReconstruction } = data;
+  const { dataset, reconstruction, mediaLayer, wasmReconstruction } = data;
   const pagedSnapshot = selectPagedSnapshot(data);
 
   const {
@@ -77,11 +79,25 @@ export function ImageDetailModal() {
     showMatchesInModal,
   });
 
+  const [naturalDimState, setNaturalDimState] = useState<{ imageDetailId: number; width: number; height: number } | null>(null);
+  const naturalDimensions = naturalDimState && naturalDimState.imageDetailId === imageDetailId
+    ? { width: naturalDimState.width, height: naturalDimState.height }
+    : null;
+  const handleNaturalDimensions = useCallback((width: number, height: number) => {
+    if (imageDetailId === null) return;
+    setNaturalDimState((prev) =>
+      prev && prev.imageDetailId === imageDetailId && prev.width === width && prev.height === height
+        ? prev
+        : { imageDetailId, width, height }
+    );
+  }, [imageDetailId]);
+
   const {
     camera,
     connectedImages,
     containerSize,
     currentMatchCount,
+    hasKnownDimensions,
     loadingConnections,
     effectivePoints2D,
     handleDragStart,
@@ -89,9 +105,11 @@ export function ImageDetailModal() {
     image,
     imageContainerRef,
     isMatchViewMode,
+    isSyntheticMediaImage,
     matchLines,
     matchedCamera,
     matchedImage,
+    mediaEntry,
     navigation: {
       currentIndex,
       hasNext,
@@ -109,13 +127,43 @@ export function ImageDetailModal() {
     verticalStackedLayout,
   } = useImageDetailModalData({
     reconstruction,
+    mediaLayer,
     pagedSnapshot,
     imageDetailId,
     matchedImageId,
     showMatchesInModal,
     pendingDeletions,
     lazyPoints2D,
+    naturalDimensions,
   });
+
+  const handleRemovePhoto = useCallback(() => {
+    if (!isSyntheticMediaImage || !mediaEntry) return;
+    removeMediaEntryByPath(mediaEntry.path);
+  }, [isSyntheticMediaImage, mediaEntry]);
+
+  useEffect(() => {
+    if (imageDetailId === null || !isSyntheticMediaImage || !mediaEntry) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement
+        && (
+          target.tagName === 'INPUT'
+          || target.tagName === 'TEXTAREA'
+          || target.tagName === 'SELECT'
+          || target.isContentEditable
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      removeMediaEntryByPath(mediaEntry.path);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [imageDetailId, isSyntheticMediaImage, mediaEntry]);
 
   const observationStream = useMemo(() =>
     image && pagedSnapshot
@@ -263,6 +311,9 @@ export function ImageDetailModal() {
         splitX={splitX}
         isMarkedForDeletion={isMarkedForDeletion}
         isMatchViewMode={isMatchViewMode}
+        isUnposed={isSyntheticMediaImage}
+        registrationStatus={mediaEntry?.registrationStatus === 'registered' ? undefined : mediaEntry?.registrationStatus}
+        hasKnownDimensions={hasKnownDimensions}
         matchLineOpacity={matchLineOpacity}
         matchLines={matchLines}
         matchedCamera={matchedCamera}
@@ -284,6 +335,8 @@ export function ImageDetailModal() {
         verticalStackedLayout={verticalStackedLayout}
         onNext={goToNext}
         onPrev={goToPrev}
+        onRemovePhoto={isSyntheticMediaImage ? handleRemovePhoto : undefined}
+        onNaturalDimensions={isSyntheticMediaImage && !mediaEntry?.width ? handleNaturalDimensions : undefined}
       />,
       document.body
     );
@@ -322,12 +375,16 @@ export function ImageDetailModal() {
       image={image}
       imageContainerRef={imageContainerRef}
       imageCount={imageIds.length}
+      currentIndex={currentIndex}
       imageDetailId={imageDetailId}
-      imageExists={(id) => reconstruction?.images.has(id) ?? false}
+      imageExists={(id) => Boolean(reconstruction?.images.has(id) || resolveMediaEntryForGalleryId(reconstruction, mediaLayer, id))}
       imageSrc={imageSrc}
       isEditingOpacity={isEditingOpacity}
       isMarkedForDeletion={isMarkedForDeletion}
       isMatchViewMode={isMatchViewMode}
+      isUnposed={isSyntheticMediaImage}
+      registrationStatus={mediaEntry?.registrationStatus === 'registered' ? undefined : mediaEntry?.registrationStatus}
+      hasKnownDimensions={hasKnownDimensions}
       maskMode={maskMode}
       maskSrc={maskSrc}
       matchLineOpacity={matchLineOpacity}
@@ -359,6 +416,8 @@ export function ImageDetailModal() {
       onOpenImageId={openImageDetail}
       onOpacityBlur={applyOpacityValue}
       onPrev={goToPrev}
+      onRemovePhoto={isSyntheticMediaImage ? handleRemovePhoto : undefined}
+      onNaturalDimensions={isSyntheticMediaImage && !mediaEntry?.width ? handleNaturalDimensions : undefined}
     />,
     document.body
   );

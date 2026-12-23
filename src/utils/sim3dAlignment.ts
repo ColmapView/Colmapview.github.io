@@ -20,7 +20,7 @@ export function computeDistanceScale(
 ): Sim3d {
   const currentDistance = point1.distanceTo(point2);
 
-  if (currentDistance < 1e-10) {
+  if (currentDistance < 1e-10 || !Number.isFinite(targetDistance) || targetDistance <= 0) {
     return identitySim3d();
   }
 
@@ -61,9 +61,11 @@ export function computeNormalAlignment(
 ): Sim3d {
   const v1 = new THREE.Vector3().subVectors(point2, point1);
   const v2 = new THREE.Vector3().subVectors(point3, point1);
+  const l1Sq = v1.lengthSq();
+  const l2Sq = v2.lengthSq();
   const normal = new THREE.Vector3().crossVectors(v1, v2);
 
-  if (normal.lengthSq() < 1e-10) {
+  if (l1Sq === 0 || l2Sq === 0 || normal.lengthSq() <= 1e-12 * l1Sq * l2Sq) {
     return identitySim3d();
   }
 
@@ -86,6 +88,7 @@ export function computeNormalAlignment(
     if (Math.abs(upNormalized.dot(perpAxis)) > 0.9) {
       perpAxis.set(0, 0, 1);
     }
+    perpAxis.cross(upNormalized).normalize();
     rotation = new THREE.Quaternion().setFromAxisAngle(perpAxis, Math.PI);
   } else {
     rotation = new THREE.Quaternion().setFromUnitVectors(normal, upNormalized);
@@ -117,11 +120,12 @@ export function computePlaneAlignment(
 ): Sim3d {
   const normalVec = new THREE.Vector3(normal[0], normal[1], normal[2]).normalize();
   const centroidVec = new THREE.Vector3(centroid[0], centroid[1], centroid[2]);
+  const upNormalized = targetUp.clone().normalize();
 
-  const rotation = new THREE.Quaternion().setFromUnitVectors(normalVec, targetUp.clone().normalize());
+  const rotation = new THREE.Quaternion().setFromUnitVectors(normalVec, upNormalized);
   const rotatedCentroid = centroidVec.clone().applyQuaternion(rotation);
-  const distanceAlongAxis = rotatedCentroid.dot(targetUp);
-  const translation = targetUp.clone().multiplyScalar(-distanceAlongAxis);
+  const distanceAlongAxis = rotatedCentroid.dot(upNormalized);
+  const translation = upNormalized.clone().multiplyScalar(-distanceAlongAxis);
 
   return { rotation, translation, scale: 1 };
 }

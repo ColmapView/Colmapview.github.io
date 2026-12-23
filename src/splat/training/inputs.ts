@@ -3,14 +3,22 @@ import { MAX_CAMERA_MEDIA_BYTES } from '../../dataset/importers/sourceAccess';
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useNotificationStore } from '../../store/stores/notificationStore';
 import type { Image, Reconstruction } from '../../types/colmap';
 import { anySignal, timeoutSignal } from '../../utils/abortSignals';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
 import { localPhotoWorkers, trainingPhotoBytes } from './photoBudget';
+import {
+  clearTrainingPhotoPrewarm,
+  hasPrewarmedPhoto,
+  stopTrainingPhotoPrewarmWorkers,
+  takePrewarmedPhoto,
+} from './photoPrewarm';
 import { DEFAULT_TRAINING_SETTINGS } from './settings';
 import { type Augmented, augmentSeeds, isStereoView, planStereoOverlap } from './stereo';
 import type { TrainingProgress } from './train';
+import { packCamera, type PhotoPlan, planPhoto, rectifyPhoto } from './trainingCamera';
 import type { PhotoRequest, PhotoResponse } from './trainingPhoto.worker';
 import { trainingExtent, trainingSeeds } from './trainingPoints';
 
@@ -84,7 +92,7 @@ export async function prepareTraining(
   scene: Reconstruction, session: AbortSignal, report: (progress: TrainingProgress) => void,
   maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize, deviceReady?: Promise<GPUDevice>,
 ): Promise<TrainingData> {
-  const { wasmReconstruction, loadedFiles } = useReconstructionStore.getState();
+  const { wasmReconstruction, loadedFiles, sceneVfs, mediaLayer } = useReconstructionStore.getState();
   const dataset = getDatasetManager();
   const stop = new AbortController();
   const signal = anySignal([session, stop.signal]);
@@ -92,6 +100,8 @@ export async function prepareTraining(
     const current = useReconstructionStore.getState();
     if (current.reconstruction !== scene || current.loadedFiles !== loadedFiles
       || current.wasmReconstruction !== wasmReconstruction
+      || current.sceneVfs !== sceneVfs
+      || current.mediaLayer !== mediaLayer
       || (isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.reconstruction !== scene)) {
       stop.abort(new DOMException('Training cancelled or reconstruction changed.', 'AbortError'));
     }
@@ -104,8 +114,15 @@ export async function prepareTraining(
   const unsubscribe = useReconstructionStore.subscribe(watchScene);
   try {
     checkScene();
+    stopTrainingPhotoPrewarmWorkers();
     if (!scene.images.size) throw new Error('Training needs registered camera poses. Load a COLMAP reconstruction.');
     if (!dataset.hasImages()) throw new Error(MISSING_PHOTOS);
+    if (dataset.hasMasks?.()) {
+      useNotificationStore.getState().addNotification(
+        'warning',
+        'Active photo masks detected, but 3DGS training does not mask the loss yet. Masked regions will be trained as part of the scene.',
+      );
+    }
     report({ stage: 'Reading sparse points', completed: 0, total: 1 });
     const seeds = await trainingSeeds(scene, wasmReconstruction, signal);
     performance.clearMeasures(PHOTO_MEASURE);
@@ -115,15 +132,17 @@ export async function prepareTraining(
     const maxPixels = Math.floor(trainingPhotoBytes() / (4 * images.length));
     // Imported archives and videos may share a reader, even on local scenes.
     const media = loadedFiles?.cameraImport ?? loadedFiles?.nativeMedia;
-    const local = !loadedFiles?.videoFrames && (media?.source.kind ?? dataset.getSourceType()) === 'local';
+    const sourceKind = media?.source.kind ?? dataset.getSourceType();
+    const local = !loadedFiles?.videoFrames && (sourceKind === 'local' || (sourceKind === null && Boolean(sceneVfs)));
     const concurrency = local
       ? await awaitWithAbort(localPhotoWorkers(images, scene.cameras, maxPixels, maxImageSize), signal)
-      : 1;
+      : Math.min(4, images.length);
     checkScene();
     const plan = deviceReady && concurrency > 1 ? planStereoOverlap(images, seeds) : undefined;
     const order = plan && photoOrder(images.length, plan.indices);
     const views = new Array<TrainingView>(images.length);
     const workers: (Worker | undefined)[] = [];
+    const photoPlans = new Map<string, PhotoPlan>();
     const stage = images.length === scene.images.size ? 'Preparing photos' : `Preparing ${images.length} of ${scene.images.size} photos`;
     const progress = (completed: number) => report({ stage, completed, total: images.length, splats: seeds.length / 6 });
     async function preparePhoto(index: number, slot: number) {
@@ -131,6 +150,28 @@ export async function prepareTraining(
       const { name, cameraId, qvec, tvec } = images[index];
       const camera = scene.cameras.get(cameraId);
       if (!camera) throw new Error(`Registered photo “${name}” refers to missing camera ${cameraId}. Check the reconstruction.`);
+      if (camera.width > 0 && camera.height > 0 && hasPrewarmedPhoto(mediaLayer, name)) {
+        try {
+          const planKey = `${cameraId}:${camera.width}x${camera.height}`;
+          let photoPlan = photoPlans.get(planKey);
+          if (!photoPlan) {
+            photoPlan = planPhoto(camera, { width: camera.width, height: camera.height }, maxPixels, maxImageSize);
+            photoPlans.set(planKey, photoPlan);
+          }
+          const prewarmed = takePrewarmedPhoto(mediaLayer, name, photoPlan.width, photoPlan.height, camera.width, camera.height);
+          if (prewarmed) {
+            const pixels = new Uint8ClampedArray(prewarmed.buffer, prewarmed.byteOffset, prewarmed.byteLength);
+            return {
+              width: photoPlan.width,
+              height: photoPlan.height,
+              camera: packCamera(images[index], photoPlan),
+              rgba: rectifyPhoto(photoPlan, pixels),
+            };
+          }
+        } catch {
+          // Fall through to full worker decode when header dimensions or plan differ.
+        }
+      }
       const readSignal = anySignal([signal, timeoutSignal(90_000)]);
       let reason: string | undefined;
       try {
@@ -276,6 +317,7 @@ export async function prepareTraining(
     checkScene();
     return Object.assign(data, augmented);
   } finally {
+    clearTrainingPhotoPrewarm();
     unsubscribe();
     stop.abort();
   }

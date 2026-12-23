@@ -100,20 +100,44 @@ export function computeHistogramFromWasm(
     };
   }
 
-  return computeHistogramFromValues(values, binDefs);
+  const filter = type === 'error' ? (v: number) => v >= 0 : (v: number) => v >= 2;
+  return computeHistogramFromValues(values, binDefs, filter);
 }
 
 export function computeHistogramFromMap(
   points3D: Map<Point3DId, Point3D>,
   type: ReconstructionHistogramType
 ): HistogramData {
-  const values = Array.from(
-    points3D.values(),
-    point => type === 'trackLength' ? point.track.length : point.error
-  );
   const binDefs = type === 'trackLength' ? TRACK_LENGTH_BINS : ERROR_BINS;
+  const counts = new Array(binDefs.length).fill(0);
+  let sum = 0;
+  let total = 0;
 
-  return computeHistogramFromValues(values, binDefs);
+  if (type === 'trackLength') {
+    for (const point of points3D.values()) {
+      const value = point.track.length;
+      if (!Number.isFinite(value) || value < 2) continue;
+      sum += value;
+      total++;
+      const binIdx = getHistogramBinIndex(value, binDefs);
+      if (binIdx >= 0) counts[binIdx]++;
+    }
+  } else {
+    for (const point of points3D.values()) {
+      const value = point.error;
+      if (!Number.isFinite(value) || value < 0) continue;
+      sum += value;
+      total++;
+      const binIdx = getHistogramBinIndex(value, binDefs);
+      if (binIdx >= 0) counts[binIdx]++;
+    }
+  }
+
+  return {
+    bins: countsToHistogramBins(counts, binDefs, total),
+    mean: total > 0 ? sum / total : 0,
+    total,
+  };
 }
 
 export function computeHistogramFromPsnrMetrics(
@@ -127,7 +151,7 @@ export function computeHistogramFromSsimMetrics(
   metrics: ReadonlyMap<number, PsnrHistogramMetric>
 ): HistogramData {
   const values = getMetricValues(metrics, (metric) => normalizeSsimHistogramValue(metric.ssim));
-  return computeHistogramFromValues(values, createMetricBins(values));
+  return computeHistogramFromValues(values, createMetricBins(values, [-1, 1]));
 }
 
 export function computeMeanPsnrFromMetrics(
@@ -183,7 +207,10 @@ function getMetricValues(
   return values;
 }
 
-function createMetricBins(values: readonly number[]): BinDefinition[] {
+function createMetricBins(
+  values: readonly number[],
+  clampRange?: readonly [number, number]
+): BinDefinition[] {
   if (values.length === 0) return [];
 
   let min = Infinity;
@@ -194,8 +221,16 @@ function createMetricBins(values: readonly number[]): BinDefinition[] {
   }
 
   const hasRange = max > min;
-  const start = hasRange ? min : min - 0.5;
-  const end = hasRange ? max : max + 0.5;
+  let start = hasRange ? min : min - 0.5;
+  let end = hasRange ? max : max + 0.5;
+  if (!hasRange && clampRange) {
+    start = Math.max(clampRange[0], start);
+    end = Math.min(clampRange[1], end);
+    if (end <= start) {
+      start = clampRange[0];
+      end = clampRange[1];
+    }
+  }
   const range = end - start;
   const binWidth = range / PSNR_HISTOGRAM_BIN_COUNT;
   const binEpsilon = Math.max(Number.EPSILON, Math.abs(end) * Number.EPSILON);
@@ -221,18 +256,22 @@ function formatMetricBinEdge(value: number, range: number): string {
 
 function computeHistogramFromValues(
   values: ArrayLike<number>,
-  binDefs: BinDefinition[]
+  binDefs: BinDefinition[],
+  includeValue?: (value: number) => boolean
 ): HistogramData {
   const counts = new Array(binDefs.length).fill(0);
   let sum = 0;
+  let total = 0;
 
   for (let i = 0; i < values.length; i++) {
-    sum += values[i];
-    const binIdx = getHistogramBinIndex(values[i], binDefs);
+    const value = values[i];
+    if (!Number.isFinite(value) || (includeValue && !includeValue(value))) continue;
+    sum += value;
+    total++;
+    const binIdx = getHistogramBinIndex(value, binDefs);
     if (binIdx >= 0) counts[binIdx]++;
   }
 
-  const total = values.length;
   return {
     bins: countsToHistogramBins(counts, binDefs, total),
     mean: total > 0 ? sum / total : 0,

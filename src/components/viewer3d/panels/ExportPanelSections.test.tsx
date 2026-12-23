@@ -222,4 +222,12 @@ describe('ExportPanelSections', () => {
 
     expect(screen.getByRole('button', { name: 'Reload' })).toBeDisabled();
   });
+
+  it('renders Close scene button when onCloseScene is provided', () => {
+    const onCloseScene = vi.fn();
+    render(<ExportReloadSection {...createReloadProps({ onCloseScene })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close scene' }));
+    expect(onCloseScene).toHaveBeenCalledOnce();
+  });
 });

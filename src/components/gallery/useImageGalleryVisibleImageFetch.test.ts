@@ -334,7 +334,7 @@ describe('useImageGalleryVisibleImageFetch', () => {
 });
 
 it('keeps image and mask batches alive across cache-refresh arrays with unchanged visible names', async () => {
-  const names = ['a-missing.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg', 'f.jpg'];
+  const names = ['a-missing.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg', 'f.jpg', 'g.jpg'];
   const imageResolvers = new Map<string, (file: File | null) => void>();
   const maskResolvers = new Map<string, (file: File | null) => void>();
   const imageSignals: AbortSignal[] = [];
@@ -361,29 +361,29 @@ it('keeps image and mask batches alive across cache-refresh arrays with unchange
     rowVirtualizer: createVirtualizer([0]),
   });
   const { rerender, unmount } = renderHook(useImageGalleryVisibleImageFetch, { initialProps: options });
-  expect(getImage).toHaveBeenCalledTimes(5);
-  expect(getMask).toHaveBeenCalledTimes(5);
+  expect(getImage).toHaveBeenCalledTimes(6);
+  expect(getMask).toHaveBeenCalledTimes(6);
   await act(async () => {
-    for (const name of names.slice(0, 5)) imageResolvers.get(name)!(name === 'a-missing.jpg' ? null : buildFile(name));
+    for (const name of names.slice(0, 6)) imageResolvers.get(name)!(name === 'a-missing.jpg' ? null : buildFile(name));
   });
   expect(options.refreshImageCacheVersion).toHaveBeenCalledOnce();
-  expect(getImage).toHaveBeenCalledTimes(6);
+  expect(getImage).toHaveBeenCalledTimes(7);
   // The cache-version render reconstructs arrays and virtualizer wrappers without
   // changing the requested resources. Failed names must not be retried on this render.
   rerender({ ...options, rows: [names.map(name => ({ name }))], images: names.map(name => ({ name })), rowVirtualizer: createVirtualizer([0]) });
   expect(imageSignals.every(signal => !signal.aborted)).toBe(true);
   expect(maskSignals.every(signal => !signal.aborted)).toBe(true);
   expect(getImage.mock.calls.map(([name]) => name)).toEqual(names);
-  expect(getMask).toHaveBeenCalledTimes(5);
-  await act(async () => {
-    imageResolvers.get('f.jpg')!(buildFile('f.jpg'));
-    for (const name of names.slice(0, 5)) maskResolvers.get(name)!(null);
-  });
   expect(getMask).toHaveBeenCalledTimes(6);
+  await act(async () => {
+    imageResolvers.get('g.jpg')!(buildFile('g.jpg'));
+    for (const name of names.slice(0, 6)) maskResolvers.get(name)!(null);
+  });
+  expect(getMask).toHaveBeenCalledTimes(7);
   expect(getImage.mock.calls.filter(([name]) => name === 'a-missing.jpg')).toHaveLength(1);
   unmount();
   expect(maskSignals.every(signal => signal.aborted)).toBe(true);
-  await act(async () => maskResolvers.get('f.jpg')!(null));
+  await act(async () => maskResolvers.get('g.jpg')!(null));
 });
 
 it('cancels obsolete membership and restarts for newly visible names and replacement datasets', async () => {

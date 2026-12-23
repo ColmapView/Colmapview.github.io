@@ -1,5 +1,10 @@
 // .splat 32-byte binary format loader
 import { SH_C0 } from '../transforms';
+const _isLittleEndian = (() => {
+    const b = new ArrayBuffer(4);
+    new Uint32Array(b)[0] = 1;
+    return new Uint8Array(b)[0] === 1;
+})();
 /**
  * Load a .splat file from ArrayBuffer.
  *
@@ -12,12 +17,53 @@ import { SH_C0 } from '../transforms';
 export function loadSplatFromBuffer(buffer) {
     const STRIDE = 32;
     const count = Math.floor(buffer.byteLength / STRIDE);
-    const dataView = new DataView(buffer);
     const positions = new Float32Array(count * 3);
     const scales = new Float32Array(count * 3);
     const rotations = new Float32Array(count * 4);
     const opacities = new Float32Array(count);
     const sh0 = new Float32Array(count * 3);
+    if (_isLittleEndian && count > 0) {
+        const f32 = new Float32Array(buffer, 0, count * 8);
+        const u8 = new Uint8Array(buffer, 0, count * STRIDE);
+        const inv255 = 1 / 255;
+        const invShC0 = 1 / SH_C0;
+        for (let i = 0; i < count; i++) {
+            const f = i * 8;
+            const b = i * STRIDE;
+            const p3 = i * 3;
+            const q4 = i * 4;
+            positions[p3] = f32[f];
+            positions[p3 + 1] = f32[f + 1];
+            positions[p3 + 2] = f32[f + 2];
+            scales[p3] = f32[f + 3];
+            scales[p3 + 1] = f32[f + 4];
+            scales[p3 + 2] = f32[f + 5];
+            sh0[p3] = (u8[b + 24] * inv255 - 0.5) * invShC0;
+            sh0[p3 + 1] = (u8[b + 25] * inv255 - 0.5) * invShC0;
+            sh0[p3 + 2] = (u8[b + 26] * inv255 - 0.5) * invShC0;
+            opacities[i] = u8[b + 27] * inv255;
+            const qw = (u8[b + 28] - 128) / 128;
+            const qx = (u8[b + 29] - 128) / 128;
+            const qy = (u8[b + 30] - 128) / 128;
+            const qz = (u8[b + 31] - 128) / 128;
+            const qlen = Math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+            if (qlen > 0) {
+                const inv = 1 / qlen;
+                rotations[q4] = qw * inv;
+                rotations[q4 + 1] = qx * inv;
+                rotations[q4 + 2] = qy * inv;
+                rotations[q4 + 3] = qz * inv;
+            }
+            else {
+                rotations[q4] = 1;
+                rotations[q4 + 1] = 0;
+                rotations[q4 + 2] = 0;
+                rotations[q4 + 3] = 0;
+            }
+        }
+        return { count, positions, scales, rotations, opacities, sh0, shDegree: 0 };
+    }
+    const dataView = new DataView(buffer);
     for (let i = 0; i < count; i++) {
         const off = i * STRIDE;
         // Position (direct)
@@ -43,11 +89,19 @@ export function loadSplatFromBuffer(buffer) {
         const qy = (dataView.getUint8(off + 30) - 128) / 128;
         const qz = (dataView.getUint8(off + 31) - 128) / 128;
         const qlen = Math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
-        const inv = qlen > 0 ? 1 / qlen : 0;
-        rotations[i * 4] = qw * inv;
-        rotations[i * 4 + 1] = qx * inv;
-        rotations[i * 4 + 2] = qy * inv;
-        rotations[i * 4 + 3] = qz * inv;
+        if (qlen > 0) {
+            const inv = 1 / qlen;
+            rotations[i * 4] = qw * inv;
+            rotations[i * 4 + 1] = qx * inv;
+            rotations[i * 4 + 2] = qy * inv;
+            rotations[i * 4 + 3] = qz * inv;
+        }
+        else {
+            rotations[i * 4] = 1;
+            rotations[i * 4 + 1] = 0;
+            rotations[i * 4 + 2] = 0;
+            rotations[i * 4 + 3] = 0;
+        }
     }
     return { count, positions, scales, rotations, opacities, sh0, shDegree: 0 };
 }

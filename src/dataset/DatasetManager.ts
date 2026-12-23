@@ -17,6 +17,7 @@ import type {
 } from './types';
 import { getDatasetSourceAdapter } from './datasetSourceAdapters';
 import { importedSourceAdapter } from './importers/importedMedia';
+import { hasVfsMediaEntry, vfsMediaAdapter } from './vfsMediaAdapter';
 import type { CameraVideoSource } from './video/types';
 
 export class DatasetManager {
@@ -42,8 +43,15 @@ export class DatasetManager {
     return this.getState().sourceType !== null;
   }
 
-  private getSourceAdapter(state: DatasetState) {
-    if (state.loadedFiles?.cameraImport || state.loadedFiles?.nativeMedia) return importedSourceAdapter;
+  private getSourceAdapter(state: DatasetState, imageName?: string) {
+    const imported = state.loadedFiles?.cameraImport ?? state.loadedFiles?.nativeMedia;
+    if (imported) {
+      if (imageName !== undefined && !imported.bindings.has(imageName) && hasVfsMediaEntry(state, imageName)) {
+        return vfsMediaAdapter;
+      }
+      return importedSourceAdapter;
+    }
+    if (state.sceneVfs && state.mediaLayer) return vfsMediaAdapter;
     return getDatasetSourceAdapter(state.sourceType);
   }
 
@@ -51,7 +59,8 @@ export class DatasetManager {
     const current = this.getCurrentState();
     return state.sourceType === current.sourceType && state.imageUrlBase === current.imageUrlBase
       && state.maskUrlBase === current.maskUrlBase && state.imageNameToUrl === current.imageNameToUrl
-      && state.loadedFiles === current.loadedFiles;
+      && state.loadedFiles === current.loadedFiles
+      && state.sceneVfs === current.sceneVfs && state.mediaLayer === current.mediaLayer;
   }
 
   /** All sources honor File|null settlement and suppress failures from obsolete scenes. */
@@ -66,9 +75,21 @@ export class DatasetManager {
     try {
       const access = options?.onError ? { ...options, onError } : options;
       const video = state.loadedFiles?.videoFrames;
-      const file = method !== 'getMask' && video?.has(name) ? await video.getImage(name,
+      const adapter = this.getSourceAdapter(state, name);
+      let file = method !== 'getMask' && video?.has(name) ? await video.getImage(name,
         method === 'getOriginalImage' ? { ...access, priority: access?.priority ?? 'metric' } : access)
-        : await this.getSourceAdapter(state)?.[method](state, name, access);
+        : await adapter?.[method](state, name, access);
+      if (
+        method === 'getMask'
+        && !file
+        && !options?.signal?.aborted
+        && adapter === importedSourceAdapter
+        && state.sceneVfs
+        && state.mediaLayer
+        && hasVfsMediaEntry(state, name)
+      ) {
+        file = await vfsMediaAdapter.getMask(state, name, access);
+      }
       return !options?.signal?.aborted && this.isCurrent(state) ? file ?? null : null;
     } catch (error) {
       onError({ kind: options?.signal?.aborted ? 'aborted' : 'network', message: error instanceof Error ? error.message : 'Media read failed.' });
@@ -118,7 +139,7 @@ export class DatasetManager {
     const state = this.getState();
     if (!this.isCurrent(state)) return undefined;
     return state.loadedFiles?.videoFrames?.has(imageName) ? state.loadedFiles.videoFrames.getImageSync(imageName)
-      : this.getSourceAdapter(state)?.getImageSync(state, imageName);
+      : this.getSourceAdapter(state, imageName)?.getImageSync(state, imageName);
   }
 
   /** Metadata only: opening camera details does not start video playback or download. */
@@ -153,7 +174,12 @@ export class DatasetManager {
   getMaskSync(imageName: string): File | undefined {
     const state = this.getState();
     if (!this.isCurrent(state)) return undefined;
-    return this.getSourceAdapter(state)?.getMaskSync(state, imageName);
+    const adapter = this.getSourceAdapter(state, imageName);
+    const mask = adapter?.getMaskSync(state, imageName);
+    if (!mask && adapter === importedSourceAdapter && state.sceneVfs && state.mediaLayer && hasVfsMediaEntry(state, imageName)) {
+      return vfsMediaAdapter.getMaskSync(state, imageName);
+    }
+    return mask;
   }
 
   // ===========================================================================
@@ -169,7 +195,12 @@ export class DatasetManager {
    */
   async prefetchImages(imageNames: string[], concurrency: number = 5, options?: DatasetAccessOptions): Promise<void> {
     const state = this.getState();
-    if (state.loadedFiles?.cameraImport || state.loadedFiles?.nativeMedia || state.loadedFiles?.videoFrames) {
+    if (
+      state.loadedFiles?.cameraImport
+      || state.loadedFiles?.nativeMedia
+      || state.loadedFiles?.videoFrames
+      || (state.sceneVfs && state.mediaLayer)
+    ) {
       const batch=Math.max(1,Math.min(8,Math.floor(concurrency)||1));
       for (let index=0;index<imageNames.length;index+=batch) {
         if (options?.signal?.aborted || !this.isCurrent(state)) return;
@@ -178,7 +209,7 @@ export class DatasetManager {
       return;
     }
     if (!this.isCurrent(state)) return;
-    await this.getSourceAdapter(state)?.prefetchImages(state, imageNames, concurrency, options);
+    await getDatasetSourceAdapter(state.sourceType)?.prefetchImages(state, imageNames, concurrency, options);
   }
 
   // ===========================================================================
@@ -189,6 +220,7 @@ export class DatasetManager {
   isImageKnownMissing(imageName: string): boolean {
     const state = this.getState();
     if (state.loadedFiles?.videoFrames?.has(imageName)) return false;
+    if (hasVfsMediaEntry(state, imageName)) return false;
     if (state.loadedFiles?.videoFrames?.exclusive) return true;
     const media = state.loadedFiles?.cameraImport ?? state.loadedFiles?.nativeMedia;
     return media !== undefined && !media.bindings.has(imageName);
@@ -197,12 +229,15 @@ export class DatasetManager {
   /** Check if the dataset has images available */
   hasImages(): boolean {
     const state = this.getState();
-    return Boolean(state.loadedFiles?.videoFrames?.size) || (this.getSourceAdapter(state)?.hasImages(state) ?? false);
+    return Boolean(state.loadedFiles?.videoFrames?.size)
+      || vfsMediaAdapter.hasImages(state)
+      || (this.getSourceAdapter(state)?.hasImages(state) ?? false);
   }
 
   /** Check if the dataset has masks available */
   hasMasks(): boolean {
     const state = this.getState();
-    return this.getSourceAdapter(state)?.hasMasks(state) ?? false;
+    return vfsMediaAdapter.hasMasks(state)
+      || (this.getSourceAdapter(state)?.hasMasks(state) ?? false);
   }
 }

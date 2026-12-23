@@ -221,4 +221,61 @@ describe('colmapBinaryWriters', () => {
     expect(reader.readUint64AsNumber()).toBe(42);
     expect(reader.remaining).toBe(0);
   });
+
+  it('guards missing sensor pose and writes empty rigs consistently in binary output', () => {
+    const rigs = new Map<number, Rig>([
+      [1, { rigId: 1, refSensorId: null, sensors: [] }],
+      [2, {
+        rigId: 2,
+        refSensorId: { type: SensorType.CAMERA, id: 1 },
+        sensors: [
+          { sensorId: { type: SensorType.CAMERA, id: 1 }, hasPose: false },
+          { sensorId: { type: SensorType.IMU, id: 2 }, hasPose: true },
+        ],
+      }],
+    ]);
+    const reader = new BinaryReader(writeRigsBinary(rigs));
+
+    expect(reader.readUint64AsNumber()).toBe(2);
+    expect(reader.readUint32()).toBe(1);
+    expect(reader.readUint32()).toBe(0);
+    expect(reader.readUint32()).toBe(2);
+    expect(reader.readUint32()).toBe(2);
+    expect(reader.readInt32()).toBe(SensorType.CAMERA);
+    expect(reader.readUint32()).toBe(1);
+    expect(reader.readInt32()).toBe(SensorType.IMU);
+    expect(reader.readUint32()).toBe(2);
+    expect(reader.readUint8()).toBe(0);
+    expect(reader.remaining).toBe(0);
+  });
+
+  it('skips the sensor matching refSensorId even when it is not at index 0', () => {
+    const rig: Rig = {
+      rigId: 7,
+      refSensorId: { type: SensorType.CAMERA, id: 2 },
+      sensors: [
+        {
+          sensorId: { type: SensorType.CAMERA, id: 1 },
+          hasPose: true,
+          pose: { qvec: [1, 0, 0, 0], tvec: [0.1, 0.2, 0.3] },
+        },
+        { sensorId: { type: SensorType.CAMERA, id: 2 }, hasPose: false },
+      ],
+    };
+    const reader = new BinaryReader(writeRigsBinary(new Map([[7, rig]])));
+    expect(reader.readUint64AsNumber()).toBe(1);
+    expect(reader.readUint32()).toBe(7);
+    expect(reader.readUint32()).toBe(2);
+    expect(reader.readInt32()).toBe(SensorType.CAMERA);
+    expect(reader.readUint32()).toBe(2); // ref sensor written in header
+    // Non-ref sensor (camera 1, index 0) MUST be written with its pose
+    expect(reader.readInt32()).toBe(SensorType.CAMERA);
+    expect(reader.readUint32()).toBe(1);
+    expect(reader.readUint8()).toBe(1);
+    expect([
+      reader.readFloat64(), reader.readFloat64(), reader.readFloat64(), reader.readFloat64(),
+      reader.readFloat64(), reader.readFloat64(), reader.readFloat64(),
+    ]).toEqual([1, 0, 0, 0, 0.1, 0.2, 0.3]);
+    expect(reader.remaining).toBe(0);
+  });
 });

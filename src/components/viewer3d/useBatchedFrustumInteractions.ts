@@ -111,6 +111,13 @@ export function useBatchedFrustumInteractions<T extends BatchedFrustumInteractio
     }
 
     if (tooltipData !== null) {
+      if (e.instanceId !== undefined && e.instanceId !== tooltipData.instanceId) {
+        const frustum = getInteractiveFrustum(e.instanceId);
+        if (frustum) {
+          updateHover(frustum, e.instanceId, e.nativeEvent.clientX, e.nativeEvent.clientY);
+          return;
+        }
+      }
       setTooltipData({
         instanceId: tooltipData.instanceId,
         x: e.nativeEvent.clientX,

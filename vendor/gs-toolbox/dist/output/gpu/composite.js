@@ -64,6 +64,9 @@ export class CompositeOutputModule {
             size: 64,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
+        // Persistent uniform scratch buffer (12 floats = 48 bytes)
+        this.uniformData = new Float32Array(12);
+        this.uniformIntView = new Uint32Array(this.uniformData.buffer);
         // Create 1x1 fallback background texture (opaque black)
         this.fallbackBackgroundBytes = new Uint8Array([0, 0, 0, 255]);
         this.fallbackBackgroundTexture = device.createTexture({
@@ -103,8 +106,8 @@ export class CompositeOutputModule {
         //   [9]  farPlane (f32)
         //   [10] _pad1 (u32)
         //   [11] _pad2 (u32)
-        const data = new Float32Array(12);
-        const intView = new Uint32Array(data.buffer);
+        const data = this.uniformData;
+        const intView = this.uniformIntView;
         data[0] = u.viewportWidth;
         data[1] = u.viewportHeight;
         intView[2] = (u.depthAware ?? false) ? 1 : 0;
@@ -181,20 +184,19 @@ export class CompositeOutputModule {
         });
     }
     updateFallbackBackgroundTexture(backgroundColor) {
-        const next = new Uint8Array([
-            floatToUnorm8(backgroundColor[0]),
-            floatToUnorm8(backgroundColor[1]),
-            floatToUnorm8(backgroundColor[2]),
-            floatToUnorm8(backgroundColor[3]),
-        ]);
-        if (this.fallbackBackgroundBytes[0] === next[0]
-            && this.fallbackBackgroundBytes[1] === next[1]
-            && this.fallbackBackgroundBytes[2] === next[2]
-            && this.fallbackBackgroundBytes[3] === next[3]) {
+        const r = floatToUnorm8(backgroundColor[0]);
+        const g = floatToUnorm8(backgroundColor[1]);
+        const b = floatToUnorm8(backgroundColor[2]);
+        const a = floatToUnorm8(backgroundColor[3]);
+        const bytes = this.fallbackBackgroundBytes;
+        if (bytes[0] === r && bytes[1] === g && bytes[2] === b && bytes[3] === a) {
             return;
         }
-        this.fallbackBackgroundBytes = next;
-        this.device.queue.writeTexture({ texture: this.fallbackBackgroundTexture }, next, { bytesPerRow: 4 }, [1, 1, 1]);
+        bytes[0] = r;
+        bytes[1] = g;
+        bytes[2] = b;
+        bytes[3] = a;
+        this.device.queue.writeTexture({ texture: this.fallbackBackgroundTexture }, bytes, { bytesPerRow: 4 }, [1, 1, 1]);
     }
 }
 function floatToUnorm8(value) {

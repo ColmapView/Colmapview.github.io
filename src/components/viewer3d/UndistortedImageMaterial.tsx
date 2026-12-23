@@ -53,6 +53,7 @@ export function UndistortedImageMaterial({
   forceDepthWrite,
 }: UndistortedImageMaterialProps) {
   const materialRef = useRef<THREE.ShaderMaterial>(null);
+  const colorScratchRef = useRef(new THREE.Color());
 
   // Invariant: only pinhole-family cameras reach this material. Spherical
   // (EQUIRECTANGULAR) cameras render a Photosphere, never a FrustumPlane, so
@@ -66,69 +67,129 @@ export function UndistortedImageMaterial({
   // Select shaders based on mode
   const isFullFrame = undistortionMode === 'fullFrame';
 
-  // Create shader material
+  // Memoize ShaderMaterial solely on shader variant (isFullFrame); patch uniforms/flags in place.
   const shaderMaterial = useMemo(() => {
-    const colorVec = new THREE.Color(color);
-
-    // Common uniforms for both modes
     const uniforms: Record<string, { value: unknown }> = {
       map: { value: null },
-      opacity: { value: opacity },
-      color: { value: new THREE.Vector3(colorVec.r, colorVec.g, colorVec.b) },
-      modelId: { value: camera.modelId },
-      imageWidth: { value: camera.width },
-      imageHeight: { value: camera.height },
-      fx: { value: intrinsics.fx },
-      fy: { value: intrinsics.fy },
-      cx: { value: intrinsics.cx },
-      cy: { value: intrinsics.cy },
-      k1: { value: intrinsics.k1 },
-      k2: { value: intrinsics.k2 },
-      k3: { value: intrinsics.k3 },
-      k4: { value: intrinsics.k4 },
-      k5: { value: intrinsics.k5 },
-      k6: { value: intrinsics.k6 },
-      p1: { value: intrinsics.p1 },
-      p2: { value: intrinsics.p2 },
-      omega: { value: intrinsics.omega },
-      sx1: { value: intrinsics.sx1 },
-      sy1: { value: intrinsics.sy1 },
-      sx2: { value: intrinsics.sx2 },
-      sy2: { value: intrinsics.sy2 },
-      kDiv: { value: intrinsics.kDiv },
-      alpha: { value: intrinsics.alpha },
-      beta: { value: intrinsics.beta },
+      opacity: { value: 1 },
+      color: { value: new THREE.Vector3(1, 1, 1) },
+      modelId: { value: 0 },
+      imageWidth: { value: 1 },
+      imageHeight: { value: 1 },
+      fx: { value: 1 },
+      fy: { value: 1 },
+      cx: { value: 0 },
+      cy: { value: 0 },
+      k1: { value: 0 },
+      k2: { value: 0 },
+      k3: { value: 0 },
+      k4: { value: 0 },
+      k5: { value: 0 },
+      k6: { value: 0 },
+      p1: { value: 0 },
+      p2: { value: 0 },
+      omega: { value: 0 },
+      sx1: { value: 0 },
+      sy1: { value: 0 },
+      sx2: { value: 0 },
+      sy2: { value: 0 },
+      kDiv: { value: 0 },
+      alpha: { value: 0 },
+      beta: { value: 0 },
     };
 
-    // Mode-specific uniforms
     if (isFullFrame) {
-      // FullFrame mode needs plane dimensions for vertex shader
-      uniforms.planeWidth = { value: planeWidth };
-      uniforms.planeHeight = { value: planeHeight };
+      uniforms.planeWidth = { value: 1 };
+      uniforms.planeHeight = { value: 1 };
     } else {
-      // Cropped mode needs the undistortionEnabled flag
-      uniforms.undistortionEnabled = { value: undistortionEnabled };
+      uniforms.undistortionEnabled = { value: false };
     }
 
-    const { transparent, depthWrite } = getMaterialTransparency(opacity);
     return new THREE.ShaderMaterial({
       vertexShader: isFullFrame ? fullFrameVertexShader : undistortionVertexShader,
       fragmentShader: isFullFrame ? fullFrameFragmentShader : undistortionFragmentShader,
       uniforms,
-      side,
-      // Use centralized transparency logic, but allow override for selected planes
-      transparent: forceTransparent || transparent,
-      depthWrite: forceDepthWrite !== undefined ? forceDepthWrite : depthWrite,
-      // Control depth testing (selected images skip depth test to render on top of wireframes)
-      depthTest,
-      // Match MeshBasicMaterial blending behavior
       blending: THREE.NormalBlending,
-      // Disable tone mapping to match MeshBasicMaterial (which is unlit and not tone mapped)
       toneMapped: false,
-      // Control visibility - hide when opacity is effectively 0
-      visible: isMaterialVisible(opacity, visible),
     });
-  }, [camera, intrinsics, side, visible, opacity, isFullFrame, undistortionEnabled, planeWidth, planeHeight, depthTest, forceTransparent, forceDepthWrite, color]);
+  }, [isFullFrame]);
+
+  useLayoutEffect(() => {
+    const material = materialRef.current;
+    if (!material) return;
+    const u = material.uniforms;
+    colorScratchRef.current.set(color);
+    u.opacity.value = opacity;
+    (u.color.value as THREE.Vector3).set(
+      colorScratchRef.current.r,
+      colorScratchRef.current.g,
+      colorScratchRef.current.b,
+    );
+    u.modelId.value = camera.modelId;
+    u.imageWidth.value = camera.width;
+    u.imageHeight.value = camera.height;
+    u.fx.value = intrinsics.fx;
+    u.fy.value = intrinsics.fy;
+    u.cx.value = intrinsics.cx;
+    u.cy.value = intrinsics.cy;
+    u.k1.value = intrinsics.k1;
+    u.k2.value = intrinsics.k2;
+    u.k3.value = intrinsics.k3;
+    u.k4.value = intrinsics.k4;
+    u.k5.value = intrinsics.k5;
+    u.k6.value = intrinsics.k6;
+    u.p1.value = intrinsics.p1;
+    u.p2.value = intrinsics.p2;
+    u.omega.value = intrinsics.omega;
+    u.sx1.value = intrinsics.sx1;
+    u.sy1.value = intrinsics.sy1;
+    u.sx2.value = intrinsics.sx2;
+    u.sy2.value = intrinsics.sy2;
+    u.kDiv.value = intrinsics.kDiv;
+    u.alpha.value = intrinsics.alpha;
+    u.beta.value = intrinsics.beta;
+
+    if (isFullFrame) {
+      u.planeWidth.value = planeWidth;
+      u.planeHeight.value = planeHeight;
+    } else {
+      u.undistortionEnabled.value = undistortionEnabled;
+    }
+
+    const { transparent, depthWrite } = getMaterialTransparency(opacity);
+    const nextTransparent = forceTransparent || transparent;
+    const nextDepthWrite = forceDepthWrite !== undefined ? forceDepthWrite : depthWrite;
+    const nextVisible = isMaterialVisible(opacity, visible);
+    const programFlagChanged =
+      material.side !== side
+      || material.transparent !== nextTransparent
+      || material.depthWrite !== nextDepthWrite
+      || material.depthTest !== depthTest;
+
+    material.side = side;
+    material.transparent = nextTransparent;
+    material.depthWrite = nextDepthWrite;
+    material.depthTest = depthTest;
+    material.visible = nextVisible;
+    if (programFlagChanged) {
+      material.needsUpdate = true;
+    }
+  }, [
+    shaderMaterial,
+    camera,
+    intrinsics,
+    isFullFrame,
+    undistortionEnabled,
+    planeWidth,
+    planeHeight,
+    opacity,
+    color,
+    side,
+    visible,
+    depthTest,
+    forceTransparent,
+    forceDepthWrite,
+  ]);
 
   // Swapping a preview for the selected photo needs only a new sampler
   // binding. Unbind before a retired bitmap can close; the cache owns the map.

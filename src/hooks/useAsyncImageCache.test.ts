@@ -1,3 +1,4 @@
+import { renderHook, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIZE } from '../theme';
 import { buildCanvas2dContext, buildIdleDeadline, buildImageBitmap, type Canvas2dContextSource } from '../test/builders';
@@ -173,5 +174,56 @@ describe('image cache lifecycle', () => {
     await expect(cache.load(file, 'photo')).resolves.toBeNull();
     expect(cache.getStats()).toEqual({ count: 0, loading: 0, pending: 0 });
     expect(createImageBitmap).not.toHaveBeenCalled();
+  });
+
+  it('evicts inactive LRU entries over byte budget without revoking actively retained entries', async () => {
+    const dispose = vi.fn();
+    let seq = 0;
+    const cache = createImageCache({
+      maxSize: 256,
+      maxBytes: 20,
+      estimateSize: () => 10,
+      processCanvas: () => `blob:${++seq}`,
+      dispose,
+    });
+    caches.push(cache);
+
+    const loadA = cache.load(file, 'a');
+    await vi.advanceTimersByTimeAsync(0);
+    runIdle();
+    await expect(loadA).resolves.toBe('blob:1');
+
+    // Mount a consumer for 'a' so refCount > 0 protects it from eviction.
+    const consumer = renderHook(() => cache.useCache(file, 'a', true));
+    expect(consumer.result.current).toBe('blob:1');
+
+    const loadB = cache.load(file, 'b');
+    await vi.advanceTimersByTimeAsync(0);
+    runIdle();
+    await expect(loadB).resolves.toBe('blob:2');
+
+    // Adding 'c' exceeds the 20-byte budget; 'a' is retained so 'b' (oldest inactive) must be evicted.
+    const loadC = cache.load(file, 'c');
+    await vi.advanceTimersByTimeAsync(0);
+    runIdle();
+    await expect(loadC).resolves.toBe('blob:3');
+
+    expect(dispose).toHaveBeenCalledExactlyOnceWith('blob:2');
+    expect(cache.getCached('a')).toBe('blob:1');
+    expect(cache.getCached('b')).toBeNull();
+    expect(cache.getCached('c')).toBe('blob:3');
+
+    // Adding 'd' pushes total to 30; once 'a' unmounts it becomes eligible for eviction.
+    const loadD = cache.load(file, 'd');
+    await vi.advanceTimersByTimeAsync(0);
+    runIdle();
+    await expect(loadD).resolves.toBe('blob:4');
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(dispose).toHaveBeenLastCalledWith('blob:3');
+
+    // Releasing 'a' while still over budget does not trigger extra eviction if already within 20 bytes.
+    act(() => consumer.unmount());
+    expect(cache.getCached('a')).toBe('blob:1');
+    expect(cache.getCached('d')).toBe('blob:4');
   });
 });

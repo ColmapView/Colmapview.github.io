@@ -45,4 +45,11 @@ describe('coordinate systems', () => {
     expect(isAxisSemanticallyDown('threejs', 'Y')).toBe(false); // Up
     expect(isAxisSemanticallyDown('blender', 'Z')).toBe(false); // Up
   });
+
+  it('keeps AXIS_SEMANTIC Z consistent with COORDINATE_SYSTEMS for vulkan and houdini', () => {
+    expect(COORDINATE_SYSTEMS.vulkan.z).toEqual([0, 0, 1]);
+    expect(AXIS_SEMANTIC.vulkan.Z).toBe('Back');
+    expect(COORDINATE_SYSTEMS.houdini.z).toEqual([0, 0, 1]);
+    expect(AXIS_SEMANTIC.houdini.Z).toBe('Back');
+  });
 });

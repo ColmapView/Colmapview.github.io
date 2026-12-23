@@ -59,35 +59,108 @@ export function getBrowserWebGpuProvider(): WebGpuSplatGpuProvider | null {
   };
 }
 
+type AdapterRequestResult =
+  | { adapter: WebGpuSplatDeviceHandle['adapter'] }
+  | { adapter: null; reason: 'unavailable' }
+  | { adapter: null; reason: 'timeout'; timeoutMs: number }
+  | { adapter: null; reason: 'rejected'; errorName?: string };
+
 export async function requestPreferredWebGpuSplatAdapter(
   gpu: WebGpuSplatGpuProvider,
-  adapterOptions: GPURequestAdapterOptions = WEBGPU_SPLAT_PREFERRED_ADAPTER_OPTIONS,
-  requestTimeoutMs = WEBGPU_SPLAT_ADAPTER_REQUEST_TIMEOUT_MS
-): Promise<Pick<GPUAdapter, 'limits' | 'requestDevice'> | null> {
-  const timeoutBudget = createWebGpuRequestTimeoutBudget(
-    requestTimeoutMs,
-    shouldUseDefaultAdapterRequestOnly(gpu, adapterOptions) || !adapterOptions ? 1 : 3
-  );
+  adapterOptions?: GPURequestAdapterOptions,
+  requestTimeoutMs?: number
+): Promise<WebGpuSplatDeviceHandle['adapter'] | null> {
+  const result = await requestWebGpuSplatAdapterWithStatus(gpu, {
+    adapterOptions, adapterRequestTimeoutMs: requestTimeoutMs,
+  });
+  return result.adapter;
+}
 
-  if (shouldUseDefaultAdapterRequestOnly(gpu, adapterOptions)) {
-    return requestWebGpuSplatAdapter(gpu, undefined, getNextWebGpuRequestTimeoutMs(timeoutBudget));
+export function requestWebGpuSplatAdapterWithStatus(
+  gpu: WebGpuSplatGpuProvider,
+  {
+    adapterOptions = WEBGPU_SPLAT_PREFERRED_ADAPTER_OPTIONS,
+    adapterRequestTimeoutMs: timeoutMs = WEBGPU_SPLAT_ADAPTER_REQUEST_TIMEOUT_MS,
+    signal,
+  }: Pick<WebGpuSplatDeviceOptions, 'adapterOptions' | 'adapterRequestTimeoutMs' | 'signal'> = {}
+): Promise<AdapterRequestResult> {
+  const attempts: (GPURequestAdapterOptions | undefined)[] =
+    !adapterOptions || shouldUseDefaultAdapterRequestOnly(gpu, adapterOptions)
+      ? [undefined]
+      : [adapterOptions, undefined, { powerPreference: 'low-power' }];
+  const deadline = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Date.now() + timeoutMs : Infinity;
+
+  const { promise, resolve, reject } = Promise.withResolvers<AdapterRequestResult>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let next = 0;
+  let pending = 0;
+  let settled = false;
+  let rejected = false;
+  let errorName: string | undefined;
+
+  function stop() {
+    settled = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
 
-  const preferredAdapter = await requestWebGpuSplatAdapter(
-    gpu,
-    adapterOptions,
-    getNextWebGpuRequestTimeoutMs(timeoutBudget)
-  );
-  if (preferredAdapter || !adapterOptions) {
-    return preferredAdapter;
+  function abort() {
+    stop();
+    reject(signal?.reason);
   }
 
-  return await requestWebGpuSplatAdapter(gpu, undefined, getNextWebGpuRequestTimeoutMs(timeoutBudget))
-    ?? requestWebGpuSplatAdapter(
-      gpu,
-      { powerPreference: 'low-power' },
-      getNextWebGpuRequestTimeoutMs(timeoutBudget)
-    );
+  function finish(result: AdapterRequestResult) {
+    stop();
+    resolve(result);
+  }
+
+  // Each slice starts the next preference, not a timeout for the previous
+  // request. All pending requests can still win until the shared deadline.
+  async function startNext() {
+    if (settled) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || next === attempts.length) {
+      finish({ adapter: null, reason: 'timeout', timeoutMs });
+      return;
+    }
+    if (Number.isFinite(remaining)) {
+      clearTimeout(timer);
+      timer = setTimeout(startNext, Math.ceil(remaining / (attempts.length - next)));
+    }
+
+    const index = next++;
+    const options = attempts[index];
+    pending++;
+    let adapter: WebGpuSplatDeviceHandle['adapter'] | null = null;
+    try {
+      adapter = await (options ? gpu.requestAdapter(options) : gpu.requestAdapter());
+    } catch (error) {
+      if (settled) return;
+      rejected = true;
+      errorName ??= adapterRequestErrorName(error);
+    }
+    if (settled) return;
+    pending--;
+    if (Date.now() > deadline) {
+      finish({ adapter: null, reason: 'timeout', timeoutMs });
+    } else if (adapter) {
+      finish({ adapter });
+    } else if (index === next - 1 && next < attempts.length) {
+      // Only the most recently started request can advance the schedule.
+      void startNext();
+    } else if (!pending) {
+      finish(rejected
+        ? { adapter: null, reason: 'rejected', errorName }
+        : { adapter: null, reason: 'unavailable' });
+    }
+  }
+
+  if (signal?.aborted) abort();
+  else {
+    signal?.addEventListener('abort', abort, { once: true });
+    void startNext();
+  }
+  return promise;
 }
 
 export async function requestWebGpuSplatDevice(
@@ -148,12 +221,7 @@ export async function initializeWebGpuSplatDevice(
 
   const context = requireCanvasContext(canvas);
 
-  const adapter = options.adapter
-    ?? await requestPreferredWebGpuSplatAdapter(
-      gpu,
-      options.adapterOptions,
-      options.adapterRequestTimeoutMs
-    );
+  const adapter = options.adapter ?? (await requestWebGpuSplatAdapterWithStatus(gpu, options)).adapter;
   if (!adapter) {
     throw new Error(WEBGPU_SPLAT_ADAPTER_UNAVAILABLE_REASON);
   }
@@ -241,90 +309,13 @@ function isWindowsPlatform(platform: string | undefined): boolean {
   return typeof platform === 'string' && (/^win/i.test(platform) || /\bwindows\b/i.test(platform));
 }
 
-async function requestWebGpuSplatAdapter(
-  gpu: WebGpuSplatGpuProvider,
-  adapterOptions?: GPURequestAdapterOptions,
-  timeoutMs = WEBGPU_SPLAT_ADAPTER_REQUEST_TIMEOUT_MS
-): Promise<Pick<GPUAdapter, 'limits' | 'requestDevice'> | null> {
-  try {
-    const adapterPromise = adapterOptions
-      ? gpu.requestAdapter(adapterOptions)
-      : gpu.requestAdapter();
-    return await withWebGpuAdapterRequestTimeout(adapterPromise, timeoutMs);
-  } catch {
-    return null;
+// Exception text and custom names can contain site or device details.
+function adapterRequestErrorName(error: unknown): string | undefined {
+  if (!(error instanceof DOMException || error instanceof Error)) return;
+  const name = error.name;
+  if (/^(Abort|InvalidState|NotAllowed|NotFound|NotSupported|Operation|Range|Security|Timeout|Type|Unknown)Error$/.test(name)) {
+    return name;
   }
-}
-
-function withWebGpuAdapterRequestTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number
-): Promise<T | null> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return promise;
-  }
-
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  return new Promise<T | null>((resolve, reject) => {
-    timeoutId = setTimeout(() => {
-      timeoutId = undefined;
-      resolve(null);
-    }, timeoutMs);
-
-    promise.then(
-      (value) => {
-        if (timeoutId !== undefined) {
-          clearTimeout(timeoutId);
-          timeoutId = undefined;
-        }
-        resolve(value);
-      },
-      (error: unknown) => {
-        if (timeoutId !== undefined) {
-          clearTimeout(timeoutId);
-          timeoutId = undefined;
-        }
-        reject(error);
-      }
-    );
-  });
-}
-
-interface WebGpuRequestTimeoutBudget {
-  deadlineMs?: number;
-  remainingAttempts: number;
-  timeoutMs: number;
-}
-
-function createWebGpuRequestTimeoutBudget(
-  timeoutMs: number,
-  attemptCount: number
-): WebGpuRequestTimeoutBudget {
-  const remainingAttempts = Math.max(1, attemptCount);
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return { remainingAttempts, timeoutMs };
-  }
-
-  return {
-    deadlineMs: Date.now() + timeoutMs,
-    remainingAttempts,
-    timeoutMs,
-  };
-}
-
-function getNextWebGpuRequestTimeoutMs(budget: WebGpuRequestTimeoutBudget): number {
-  if (budget.deadlineMs === undefined) {
-    return budget.timeoutMs;
-  }
-
-  const remainingMs = budget.deadlineMs - Date.now();
-  const remainingAttempts = Math.max(1, budget.remainingAttempts);
-  budget.remainingAttempts = Math.max(0, budget.remainingAttempts - 1);
-  if (remainingMs <= 0) {
-    return 1;
-  }
-
-  return Math.max(1, Math.ceil(remainingMs / remainingAttempts));
 }
 
 function withWebGpuDeviceRequestTimeout(

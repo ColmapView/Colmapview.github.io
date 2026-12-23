@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createExampleManifest, parseManifestContent } from './dropZoneManifestPolicy';
+import { createExampleManifest, extractDroppedManifestFile, parseManifestContent } from './dropZoneManifestPolicy';
 
 describe('drop zone manifest policy', () => {
   it('builds the downloadable example manifest', () => {
@@ -22,7 +22,7 @@ describe('drop zone manifest policy', () => {
 
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.manifest.files.cameras).toBe('sparse/0/cameras.bin');
+      expect(result.manifest.files?.cameras).toBe('sparse/0/cameras.bin');
     }
   });
 
@@ -52,5 +52,17 @@ describe('drop zone manifest policy', () => {
     if (!result.success) {
       expect(result.errorMessage).toMatch(/^Failed to load manifest:/);
     }
+  });
+
+  it('extracts a single dropped manifest.json or *.manifest.json file', () => {
+    const manifest = new File(['{}'], 'manifest.json', { type: 'application/json' });
+    const namedManifest = new File(['{}'], 'Scene.MANIFEST.JSON', { type: 'application/json' });
+    const otherJson = new File(['{}'], 'transforms.json', { type: 'application/json' });
+
+    expect(extractDroppedManifestFile([manifest])).toBe(manifest);
+    expect(extractDroppedManifestFile([namedManifest])).toBe(namedManifest);
+    expect(extractDroppedManifestFile([otherJson])).toBeNull();
+    expect(extractDroppedManifestFile([manifest, otherJson])).toBeNull();
+    expect(extractDroppedManifestFile([])).toBeNull();
   });
 });

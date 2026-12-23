@@ -47,9 +47,16 @@ let instance: DatasetManager | null = null;
 let diagnosticsInstance: DatasetDiagnostics | null = null;
 
 function readCurrentDatasetState(): DatasetState {
-  const state=useReconstructionStore.getState();
-  return {sourceType:state.sourceType,imageUrlBase:state.imageUrlBase,maskUrlBase:state.maskUrlBase,
-    imageNameToUrl:state.imageNameToUrl,loadedFiles:state.loadedFiles};
+  const state = useReconstructionStore.getState();
+  return {
+    sourceType: state.sourceType,
+    imageUrlBase: state.imageUrlBase,
+    maskUrlBase: state.maskUrlBase,
+    imageNameToUrl: state.imageNameToUrl,
+    loadedFiles: state.loadedFiles,
+    sceneVfs: state.sceneVfs,
+    mediaLayer: state.mediaLayer,
+  };
 }
 
 /**
@@ -60,16 +67,7 @@ function readCurrentDatasetState(): DatasetState {
  */
 export function getDatasetManager(): DatasetManager {
   if (!instance) {
-    instance = new DatasetManager(() => {
-      const state = useReconstructionStore.getState();
-      return {
-        sourceType: state.sourceType,
-        imageUrlBase: state.imageUrlBase,
-        maskUrlBase: state.maskUrlBase,
-        imageNameToUrl: state.imageNameToUrl,
-        loadedFiles: state.loadedFiles,
-      } satisfies DatasetState;
-    });
+    instance = new DatasetManager(readCurrentDatasetState);
   }
   return instance;
 }
@@ -84,6 +82,8 @@ export function getDatasetDiagnostics(): DatasetDiagnostics {
         maskUrlBase: state.maskUrlBase,
         imageNameToUrl: state.imageNameToUrl,
         loadedFiles: state.loadedFiles,
+        sceneVfs: state.sceneVfs,
+        mediaLayer: state.mediaLayer,
         reconstruction: state.reconstruction,
         wasmReconstruction: state.wasmReconstruction,
       };
@@ -110,6 +110,8 @@ export function useDataset(): DatasetManager {
   const maskUrlBase = useReconstructionStore((s) => s.maskUrlBase);
   const imageNameToUrl = useReconstructionStore((s) => s.imageNameToUrl);
   const loadedFiles = useReconstructionStore((s) => s.loadedFiles);
+  const sceneVfs = useReconstructionStore((s) => s.sceneVfs);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
 
   return useMemo(
     () => new DatasetManager(() => ({
@@ -118,8 +120,10 @@ export function useDataset(): DatasetManager {
       maskUrlBase,
       imageNameToUrl,
       loadedFiles,
+      sceneVfs,
+      mediaLayer,
     }), readCurrentDatasetState),
-    [sourceType, imageUrlBase, maskUrlBase, imageNameToUrl, loadedFiles]
+    [sourceType, imageUrlBase, maskUrlBase, imageNameToUrl, loadedFiles, sceneVfs, mediaLayer]
   );
 }
 
@@ -129,6 +133,8 @@ export function useDatasetDiagnostics(): DatasetDiagnostics {
   const maskUrlBase = useReconstructionStore((s) => s.maskUrlBase);
   const imageNameToUrl = useReconstructionStore((s) => s.imageNameToUrl);
   const loadedFiles = useReconstructionStore((s) => s.loadedFiles);
+  const sceneVfs = useReconstructionStore((s) => s.sceneVfs);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const wasmReconstruction = useReconstructionStore((s) => s.wasmReconstruction);
 
@@ -139,10 +145,12 @@ export function useDatasetDiagnostics(): DatasetDiagnostics {
       maskUrlBase,
       imageNameToUrl,
       loadedFiles,
+      sceneVfs,
+      mediaLayer,
       reconstruction,
       wasmReconstruction,
     })),
-    [sourceType, imageUrlBase, maskUrlBase, imageNameToUrl, loadedFiles, reconstruction, wasmReconstruction]
+    [sourceType, imageUrlBase, maskUrlBase, imageNameToUrl, loadedFiles, sceneVfs, mediaLayer, reconstruction, wasmReconstruction]
   );
 }
 

@@ -187,6 +187,61 @@ describe('Hub link for the Share panel', () => {
     }
   });
 
+  it('treats websfm sparseLayer, sfmSessionLayer, and trained splats as local edits and suppresses Hub link', () => {
+    const reconstruction = buildReconstruction();
+    useReconstructionStore.setState({
+      reconstruction,
+      sourceType: 'url',
+      sourceUrl: 'https://example.test/a/',
+      reconstructionEditRevision: 0,
+    });
+    hubShareLinks.set('huggingFace', {
+      url: 'https://hub.invalid/hub/HappyTree',
+      source: { key: getHubSourceKey(), revision: 0 },
+      readyAt: 1,
+    });
+    const { result } = renderHook(() => useSharePanelStoreFacade());
+    expect(result.current.data.hasEdits).toBe(false);
+    expect(result.current.data.hubLink).toBe('https://hub.invalid/hub/HappyTree');
+
+    act(() => {
+      useReconstructionStore.setState({
+        sparseLayer: { reconstruction, source: null, origin: 'websfm' },
+      });
+    });
+    expect(result.current.data.hasEdits).toBe(true);
+    expect(result.current.data.hubLink).toBeNull();
+
+    act(() => {
+      useReconstructionStore.setState({
+        sparseLayer: null,
+        sfmSessionLayer: {
+          opfsDirectoryName: null,
+          detectSettingsFingerprint: 'fp',
+          settings: {} as never,
+          uuidToPath: new Map(),
+          pathToUuid: new Map(),
+          baseSnapshot: null,
+          secondaryModels: [],
+          extendable: false,
+        },
+      });
+    });
+    expect(result.current.data.hasEdits).toBe(true);
+    expect(result.current.data.hubLink).toBeNull();
+
+    act(() => {
+      useReconstructionStore.setState({
+        sfmSessionLayer: null,
+        loadedFiles: { imageFiles: new Map(), hasMasks: false },
+      });
+      const trainedFile = new File(['ply'], 'trained.ply');
+      expect(useReconstructionStore.getState().installTrainedSplat(reconstruction, trainedFile, 10)).toBe(true);
+    });
+    expect(result.current.data.hasEdits).toBe(true);
+    expect(result.current.data.hubLink).toBeNull();
+  });
+
   it('keeps publishing the current file during a same-named tile download and after cancellation', async () => {
     vi.stubGlobal('fetch', async () => new Response('bytes'));
     const remote = { id: 'r', path: 'tiles/remote.ply', url: 'https://example.test/a/tiles/remote.ply' };

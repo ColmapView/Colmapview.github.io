@@ -1,5 +1,6 @@
 import { getCacheResizeDimensions, URL_IMAGE_JPEG_QUALITY, URL_IMAGE_MAX_DIMENSION, type CacheDimensionBounds } from '../utils/imageFileCachePolicy';
 import { readImageDimensions } from '../utils/imageDimensions';
+import { decodeRasterBitmap } from '../utils/rasterDecode';
 
 export const ARCHIVE_PREVIEW_PIXEL_LIMIT = 64_000_000;
 const RESIZED_BITMAP_PIXEL_LIMIT = 4 * URL_IMAGE_MAX_DIMENSION ** 2;
@@ -28,7 +29,7 @@ export async function createArchiveImagePreview(file: File, bounds: CacheDimensi
     const aspect = Math.max(declared.width / declared.height, declared.height / declared.width);
     const options: ImageBitmapOptions = target.width ** 2 * aspect <= RESIZED_BITMAP_PIXEL_LIMIT
       ? { resizeWidth: target.width, resizeQuality: 'high' } : {};
-    bitmap = await createImageBitmap(file, options);
+    bitmap = await decodeRasterBitmap(file, options);
     signal?.throwIfAborted();
     if (bitmap.width * bitmap.height > ARCHIVE_PREVIEW_PIXEL_LIMIT) throw new ArchivePreviewLimitError('Decoded archive image exceeds the preview pixel limit.');
     const { width, height } = getCacheResizeDimensions(bitmap, limits);

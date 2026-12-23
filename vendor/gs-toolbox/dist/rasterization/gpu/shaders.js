@@ -2,11 +2,11 @@
 // ==============================
 // WGSL vertex+fragment shader for instanced billboard Gaussian splatting.
 //
-// Vertex shader: Expands each Gaussian into a screen-aligned quad (6 verts per splat).
+// Vertex shader: Expands each Gaussian into a screen-aligned quad (4 verts per instance, triangle strip).
 //   Reads precomputed SplatData (screen position, radius, conic, color) via sorted indices.
 //   No redundant projection — all per-Gaussian computation is done in the preprocess stage.
 //
-// Fragment shader: Evaluates 2D Gaussian falloff using the inverse covariance (conic).
+// Fragment shader: Evaluates 2D Gaussian falloff using the pre-scaled inverse covariance (conic).
 //   alpha = opacity * exp(-0.5 * d^T * Σ^(-1) * d)
 //   Supports RGB, depth, and RGBD render modes.
 //
@@ -22,7 +22,7 @@
  * - group(0) binding(2): splatData (storage buffer, SplatData array)
  *
  * Entry points:
- * - vs_main: Billboard quad expansion (6 verts per Gaussian)
+ * - vs_main: Instanced billboard quad expansion (4 verts per Gaussian, triangle-strip)
  * - fs_main: Gaussian falloff + render mode selection
  */
 export const billboardShaderSource = /* wgsl */ `
@@ -59,34 +59,39 @@ struct SplatData {
 @group(0) @binding(1) var<storage, read> sortedIndices: array<u32>;
 @group(0) @binding(2) var<storage, read> splatData: array<SplatData>;
 
-// Billboard vertices (two triangles forming a quad)
-const QUAD_VERTICES = array<vec2<f32>, 6>(
+// Billboard vertices (triangle strip forming a quad)
+const QUAD_VERTICES = array<vec2<f32>, 4>(
     vec2<f32>(-1.0, -1.0),
     vec2<f32>( 1.0, -1.0),
     vec2<f32>(-1.0,  1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>( 1.0, -1.0),
     vec2<f32>( 1.0,  1.0),
 );
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) conic: vec3<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) @interpolate(flat) conic: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) depth: f32,
-    @location(4) compensation: f32,
+    @location(3) @interpolate(flat) depth: f32,
 };
 
 @vertex
 fn vs_main(
-    @builtin(vertex_index) vertexIndex: u32
+    @builtin(vertex_index) vertexIndex: u32,
+    @builtin(instance_index) instanceIndex: u32,
 ) -> VertexOutput {
     var output: VertexOutput;
 
-    // Get splat index from vertex index (6 vertices per splat)
-    let vertexInSplat = vertexIndex % 6u;
-    var splatIdx = vertexIndex / 6u;
+    if (instanceIndex >= uniforms.numGaussians) {
+        output.position = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+        output.color = vec4<f32>(0.0);
+        output.conic = vec3<f32>(0.0);
+        output.uv = vec2<f32>(0.0);
+        output.depth = 0.0;
+        return output;
+    }
+
+    var splatIdx = instanceIndex;
 
     // Support reverse sort order for "over" blending (back-to-front)
     // Radix sort produces front-to-back order, so reverse for over blending
@@ -98,9 +103,13 @@ fn vs_main(
     let gaussianIdx = sortedIndices[splatIdx];
     let splat = splatData[gaussianIdx];
 
-    // Check if Gaussian was culled (radius = 0)
-    if (splat.radius <= 0.0) {
-        output.color.w = 0.0;
+    // Check if Gaussian was culled (radius = 0 or NaN, fail-closed)
+    if (!(splat.radius > 0.0)) {
+        output.position = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+        output.color = vec4<f32>(0.0);
+        output.conic = vec3<f32>(0.0);
+        output.uv = vec2<f32>(0.0);
+        output.depth = 0.0;
         return output;
     }
 
@@ -116,13 +125,43 @@ fn vs_main(
     let ndcX = (screenPos.x / viewportWidth) * 2.0 - 1.0;
     let ndcY = 1.0 - (screenPos.y / viewportHeight) * 2.0;
 
-    // Expand quad by radius
-    let quadVert = QUAD_VERTICES[vertexInSplat];
-    let radiusNdc = vec2<f32>(
-        2.0 * radiusPx / viewportWidth,
-        2.0 * radiusPx / viewportHeight
+    // Expand oriented quad along 2D ellipse principal axes derived from conic (subtraction-free).
+    // Note: output.uv is in (+ndcX, +ndcY) pixel-scaled coordinates matching preprocess conic.y sign.
+    let c = splat.conic;
+    let quadVert = QUAD_VERTICES[vertexIndex];
+    var axis1 = vec2<f32>(radiusPx, 0.0);
+    var axis2 = vec2<f32>(0.0, radiusPx);
+    let detC = c.x * c.z - c.y * c.y;
+    if (detC > 0.0 && c.x > 0.0 && c.z > 0.0) {
+        // Cancel common 1/detC factor across eigenvectors and eigenvalue ratio
+        let mid = 0.5 * (c.z + c.x);
+        let halfDiff = 0.5 * (c.z - c.x);
+        let halfDelta = sqrt(halfDiff * halfDiff + c.y * c.y);
+        let Lambda = mid + halfDelta;
+        if (Lambda > 0.0) {
+            var dir1: vec2<f32>;
+            if (abs(c.y) > 1e-12 * max(c.z, c.x)) {
+                if (halfDiff >= 0.0) {
+                    dir1 = vec2<f32>(halfDiff + halfDelta, -c.y);
+                } else {
+                    dir1 = vec2<f32>(-c.y, -halfDiff + halfDelta);
+                }
+                let lenSq = dot(dir1, dir1);
+                dir1 = select(vec2<f32>(1.0, 0.0), dir1 * inverseSqrt(lenSq), lenSq > 0.0);
+            } else {
+                dir1 = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), c.z >= c.x);
+            }
+            let dir2 = vec2<f32>(-dir1.y, dir1.x);
+            let minorPx = min(radiusPx, max(0.5, radiusPx * (sqrt(detC) / Lambda)));
+            axis1 = dir1 * radiusPx;
+            axis2 = dir2 * minorPx;
+        }
+    }
+    let offsetPx = quadVert.x * axis1 + quadVert.y * axis2;
+    let finalNdc = vec2<f32>(ndcX, ndcY) + vec2<f32>(
+        2.0 * offsetPx.x / viewportWidth,
+        2.0 * offsetPx.y / viewportHeight
     );
-    let finalNdc = vec2<f32>(ndcX, ndcY) + quadVert * radiusNdc;
 
     // Compute depth based on mode
     var ndcZ = 0.5;  // Default: fixed depth (splats sorted by radix sort)
@@ -139,47 +178,45 @@ fn vs_main(
         let clip_z = uniforms.projMatrix[2][2] * view_z + uniforms.projMatrix[3][2];
         let clip_w = uniforms.projMatrix[2][3] * view_z + uniforms.projMatrix[3][3];
 
-        // NDC depth (0 to 1 in WebGPU)
-        ndcZ = clamp(clip_z / clip_w, 0.0, 1.0);
+        // Remap OpenGL [-1, 1] NDC depth to WebGPU [0, 1]
+        ndcZ = clamp(0.5 * (clip_z / clip_w) + 0.5, 0.0, 1.0);
     }
+
+    // Pre-multiply opacity * compensation and -0.5 * log2(e) * conic once per vertex
+    var opacity = splat.color.w;
+    if (uniforms.antialiasing != 0u) {
+        opacity *= splat.compensation;
+    }
+
     output.position = vec4<f32>(finalNdc, ndcZ, 1.0);
-    output.uv = radiusPx * quadVert;
-    output.conic = splat.conic;
-    output.color = splat.color;
+    output.uv = offsetPx;
+    output.conic = vec3<f32>(-0.7213475204444817 * c.x, -1.4426950408889634 * c.y, -0.7213475204444817 * c.z);
+    output.color = vec4<f32>(splat.color.rgb, opacity);
     output.depth = splat.depth;
-    output.compensation = splat.compensation;
 
     return output;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    var opacity = input.color.w;
-    if (opacity <= 0.0) {
+    let opacity = input.color.w;
+    if (!(opacity > 0.0)) {
         discard;
     }
 
-    // Apply anti-aliasing compensation
-    if (uniforms.antialiasing != 0u) {
-        opacity *= input.compensation;
-    }
+    // Gaussian falloff using pre-scaled conic (-0.5*log2(e)*c.x, -log2(e)*c.y, -0.5*log2(e)*c.z)
+    let d = input.uv;
+    let c = input.conic;
+    let power = d.x * (c.x * d.x + c.y * d.y) + c.z * d.y * d.y;
 
-    // Gaussian falloff using conic (inverse covariance)
-    // d2 is the Mahalanobis distance squared (unitless)
-    let d = -input.uv;
-    let conic = input.conic;
-    let d2 = conic.x * d.x * d.x + 2.0 * conic.y * d.x * d.y + conic.z * d.y * d.y;
-
-    let power = -0.5 * d2;
-
-    if (power > 0.0) {
+    if (!(power <= 0.0)) {
         discard;
     }
 
-    let alpha = min(0.99, opacity * exp(power));
+    let alpha = min(0.99, opacity * exp2(power));
 
-    // Alpha threshold
-    if (alpha < uniforms.alphaThreshold) {
+    // Alpha threshold (fail-closed on NaN)
+    if (!(alpha >= uniforms.alphaThreshold)) {
         discard;
     }
 
@@ -188,11 +225,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let farPlane = uniforms.viewport.w;
 
     if (uniforms.renderMode == RENDER_MODE_DEPTH) {
-        let normalizedDepth = clamp((input.depth - nearPlane) / (farPlane - nearPlane), 0.0, 1.0);
+        let normalizedDepth = clamp((input.depth - nearPlane) / max(farPlane - nearPlane, 1e-6), 0.0, 1.0);
         return vec4<f32>(vec3<f32>(normalizedDepth) * alpha, alpha);
     } else if (uniforms.renderMode == RENDER_MODE_RGBD) {
-        let normalizedDepth = clamp((input.depth - nearPlane) / (farPlane - nearPlane), 0.0, 1.0);
-        return vec4<f32>(input.color.rgb * alpha, normalizedDepth);
+        // Keep alpha in .a so hardware alpha blending is not corrupted by depth
+        return vec4<f32>(input.color.rgb * alpha, alpha);
     } else {
         return vec4<f32>(input.color.rgb * alpha, alpha);
     }

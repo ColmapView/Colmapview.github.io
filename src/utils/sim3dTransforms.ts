@@ -10,7 +10,9 @@ import * as THREE from 'three';
 import type { Sim3d, Sim3dEuler } from '../types/sim3d';
 import type { Image, Point3D, Reconstruction } from '../types/colmap';
 import { appLogger } from './logger';
+import { qvecToQuaternion } from './colmapTransforms';
 import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { Rig, RigId } from '../types/rig';
 
 export {
   computeDistanceScale,
@@ -89,6 +91,33 @@ export function createIdentityEuler(): Sim3dEuler {
 // Core Transformations (matching COLMAP semantics)
 // ============================================================================
 
+function buildScaledRotationMatrix(sim3d: Sim3d): [
+  number, number, number,
+  number, number, number,
+  number, number, number,
+  number, number, number,
+] {
+  const { x: qx, y: qy, z: qz, w: qw } = sim3d.rotation;
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  const inv = qLen > 0 ? 1 / qLen : 1;
+  const x = qx * inv, y = qy * inv, z = qz * inv, w = qw * inv;
+  const s = sim3d.scale;
+  return [
+    s * (1 - 2 * (y * y + z * z)),
+    s * (2 * (x * y - z * w)),
+    s * (2 * (x * z + y * w)),
+    s * (2 * (x * y + z * w)),
+    s * (1 - 2 * (x * x + z * z)),
+    s * (2 * (y * z - x * w)),
+    s * (2 * (x * z - y * w)),
+    s * (2 * (y * z + x * w)),
+    s * (1 - 2 * (x * x + y * y)),
+    sim3d.translation.x,
+    sim3d.translation.y,
+    sim3d.translation.z,
+  ];
+}
+
 /**
  * Transform a 3D point: x_new = scale * (rotation * x_old) + translation
  *
@@ -98,11 +127,13 @@ export function transformPoint(
   sim3d: Sim3d,
   xyz: [number, number, number]
 ): [number, number, number] {
-  const p = new THREE.Vector3(xyz[0], xyz[1], xyz[2]);
-  p.applyQuaternion(sim3d.rotation); // R * x
-  p.multiplyScalar(sim3d.scale); // scale * (R * x)
-  p.add(sim3d.translation); // + t
-  return [p.x, p.y, p.z];
+  const m = buildScaledRotationMatrix(sim3d);
+  const px = xyz[0], py = xyz[1], pz = xyz[2];
+  return [
+    m[0] * px + m[1] * py + m[2] * pz + m[9],
+    m[3] * px + m[4] * py + m[5] * pz + m[10],
+    m[6] * px + m[7] * py + m[8] * pz + m[11],
+  ];
 }
 
 /**
@@ -115,9 +146,16 @@ export function transformPoint(
  * - rotation_inv = rotation.inverse()
  * - translation_inv = (rotation_inv * translation) / -scale
  */
+function assertValidSim3dScale(scale: number, context: string): void {
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new Error(`Invalid Sim3d scale in ${context}: ${scale}`);
+  }
+}
+
 export function inverseSim3d(bFromA: Sim3d): Sim3d {
+  assertValidSim3dScale(bFromA.scale, 'inverseSim3d');
   const scaleInv = 1 / bFromA.scale;
-  const rotationInv = bFromA.rotation.clone().invert();
+  const rotationInv = bFromA.rotation.clone().normalize().invert();
 
   // t_inv = (R_inv * t) / -scale = R_inv * t * (-1/scale)
   const translationInv = bFromA.translation
@@ -143,6 +181,8 @@ export function inverseSim3d(bFromA: Sim3d): Sim3d {
  * - translation = t_c + scale_c * (R_c * t_b)
  */
 export function composeSim3d(cFromB: Sim3d, bFromA: Sim3d): Sim3d {
+  assertValidSim3dScale(cFromB.scale, 'composeSim3d');
+  assertValidSim3dScale(bFromA.scale, 'composeSim3d');
   const scale = cFromB.scale * bFromA.scale;
   const rotation = cFromB.rotation.clone().multiply(bFromA.rotation).normalize();
 
@@ -181,7 +221,7 @@ export function transformCameraPose(
   // Note: COLMAP uses [w, x, y, z], Three.js uses (x, y, z, w)
   const camFromWorld: Sim3d = {
     scale: 1,
-    rotation: new THREE.Quaternion(qvec[1], qvec[2], qvec[3], qvec[0]),
+    rotation: qvecToQuaternion(qvec),
     translation: new THREE.Vector3(tvec[0], tvec[1], tvec[2]),
   };
 
@@ -218,6 +258,8 @@ export function transformReconstruction(
   reconstruction: Reconstruction,
   wasmReconstruction?: WasmReconstructionWrapper | null
 ): Reconstruction {
+  assertValidSim3dScale(sim3d.scale, 'transformReconstruction');
+
   // Transform all images (camera poses)
   const transformedImages = new Map<number, Image>();
   for (const [imageId, image] of reconstruction.images) {
@@ -243,28 +285,50 @@ export function transformReconstruction(
     }
   }
 
-  // Transform all 3D points
+  // Transform all 3D points with a precomputed 3x4 affine matrix
+  const m = buildScaledRotationMatrix(sim3d);
   const transformedPoints3D = new Map<bigint, Point3D>();
   for (const [point3DId, point3D] of sourcePoints3D) {
-    const xyz = transformPoint(sim3d, point3D.xyz);
+    const [px, py, pz] = point3D.xyz;
+    const xyz: [number, number, number] = [
+      m[0] * px + m[1] * py + m[2] * pz + m[9],
+      m[3] * px + m[4] * py + m[5] * pz + m[10],
+      m[6] * px + m[7] * py + m[8] * pz + m[11],
+    ];
     transformedPoints3D.set(point3DId, {
       ...point3D,
       xyz,
     });
   }
 
-  // Transform rig frames: rigFromWorld has the same structural role as
-  // cam_from_world (world-to-body rigid transform) so it uses the same
-  // math. Sensor poses within rigs (sensor_from_rig) are rigid
-  // body-frame transforms, invariant under a world Sim3D.
+  // Transform rig frames & rigs: rigFromWorld has the same structural role as
+  // cam_from_world (world-to-body rigid transform) so it uses the same math.
+  // For sensor_from_rig poses, rotations are invariant under a world Sim(3),
+  // while translations scale linearly with sim3d.scale (t'_s = s * t_s) so that
+  // sensor_from_rig * rig_from_world == cam_from_world holds for all scales.
   let transformedRigData = reconstruction.rigData;
   if (reconstruction.rigData) {
+    const transformedRigs = new Map<RigId, Rig>();
+    for (const [rigId, rig] of reconstruction.rigData.rigs) {
+      const transformedSensors = rig.sensors.map((sensor) => {
+        if (!sensor.pose) return sensor;
+        const [tx, ty, tz] = sensor.pose.tvec;
+        return {
+          ...sensor,
+          pose: {
+            qvec: [...sensor.pose.qvec] as [number, number, number, number],
+            tvec: [tx * sim3d.scale, ty * sim3d.scale, tz * sim3d.scale] as [number, number, number],
+          },
+        };
+      });
+      transformedRigs.set(rigId, { ...rig, sensors: transformedSensors });
+    }
     const transformedFrames = new Map(reconstruction.rigData.frames);
     for (const [frameId, frame] of reconstruction.rigData.frames) {
       const { qvec, tvec } = transformCameraPose(sim3d, frame.rigFromWorld.qvec, frame.rigFromWorld.tvec);
       transformedFrames.set(frameId, { ...frame, rigFromWorld: { qvec, tvec } });
     }
-    transformedRigData = { rigs: reconstruction.rigData.rigs, frames: transformedFrames };
+    transformedRigData = { rigs: transformedRigs, frames: transformedFrames };
   }
 
   // Cameras (intrinsics) unchanged

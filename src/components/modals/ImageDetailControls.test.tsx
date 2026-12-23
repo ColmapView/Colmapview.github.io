@@ -105,6 +105,45 @@ describe('ImageDetailControls', () => {
     expect(onNext).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: /prev/i })).toBeDisabled();
   });
+
+  it('renders desktop index-only navigation for unposed images without touch border or hit target classes', () => {
+    const onNext = vi.fn();
+
+    render(
+      <DesktopImageControls
+        {...buildSharedControlProps()}
+        isUnposed
+        hasPrev={false}
+        hasNext
+        currentIndex={0}
+        imageCount={3}
+        imageDetailId={-1}
+        isEditingOpacity={false}
+        opacityInputRef={createRef<HTMLInputElement>()}
+        opacityInputValue="50"
+        setOpacityInputValue={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={onNext}
+        onMatchedImageWheel={vi.fn()}
+        onOpacityWheel={vi.fn()}
+        onOpacityDoubleClick={vi.fn()}
+        onOpacityBlur={vi.fn()}
+        onOpacityKeyDown={vi.fn()}
+        onOpenImageId={vi.fn()}
+        imageExists={() => false}
+      />
+    );
+
+    expect(screen.getByText('1 / 3')).toBeVisible();
+    const prevBtn = screen.getByRole('button', { name: /prev/i });
+    const nextBtn = screen.getByRole('button', { name: /next/i });
+    expect(prevBtn).toBeDisabled();
+    expect(prevBtn).not.toHaveClass('touch-hit-44');
+    expect(nextBtn).not.toHaveClass('touch-hit-44');
+    expect(prevBtn.parentElement).not.toHaveClass('border-t');
+    fireEvent.click(nextBtn);
+    expect(onNext).toHaveBeenCalledOnce();
+  });
 });
 
 function buildSharedControlProps() {

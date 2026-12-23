@@ -48,6 +48,7 @@ export declare class PreprocessProjectionModule implements GPUProjectionModule {
     constructor(device: GPUDevice, _options?: PreprocessProjectionOptions);
     configure(config: GPUProjectionConfig): void;
     setUniforms(uniforms: GPUProjectionUniforms): void;
+    executeInPass(pass: GPUComputePassEncoder): void;
     execute(encoder: GPUCommandEncoder): void;
     destroy(): void;
 }

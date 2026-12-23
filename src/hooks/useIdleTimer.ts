@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useUIStore } from '../store';
+import { getActiveGpuJob, subscribeActiveGpuJob } from '../utils/gpuJobLock';
 import {
   beginIdlePointerTravel,
   extendIdlePointerTravel,
@@ -35,7 +36,7 @@ export function useIdleTimer() {
 
   const isPausedByUi = useCallback(
     () =>
-      isIdleHoverPauseActive(hoveringPauseTargetRef.current) ||
+      getActiveGpuJob() !== null || isIdleHoverPauseActive(hoveringPauseTargetRef.current) ||
       (focusPauseTargetRef.current && isIdleFocusPauseTarget(document.activeElement)),
     []
   );
@@ -189,6 +190,15 @@ export function useIdleTimer() {
       if (e.key === 'Tab') resetTimer();
     };
 
+    const stopWatchingGpuJob = subscribeActiveGpuJob(() => {
+      if (getActiveGpuJob() !== null) {
+        clearTimeout(timerRef.current);
+        showFromIdle();
+      } else if (!isPausedByUi()) {
+        startTimer();
+      }
+    });
+
     el.addEventListener('pointerdown', onPointerDown, { passive: true });
     el.addEventListener('pointerup', onPointerUp, { passive: true });
     el.addEventListener('pointercancel', onPointerCancel, { passive: true });
@@ -203,6 +213,7 @@ export function useIdleTimer() {
     document.addEventListener('pointerlockchange', onPointerLockChange);
 
     return () => {
+      stopWatchingGpuJob();
       clearTimeout(timerRef.current);
       touchTravel.clear();
       el.removeEventListener('pointerdown', onPointerDown);

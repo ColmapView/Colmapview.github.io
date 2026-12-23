@@ -60,6 +60,10 @@ This software includes or depends on the following third-party components:
 - @nktkas/webp 1.0.0 (MIT License), Copyright (c) 2026 nktkas.
   On-demand lossless WebP decoder for SOG workers:
   https://github.com/nktkas/webp/tree/aeaf7623fc134b84713a94bb1c72b34b1817fe60
+- websfm-core 1.1.1-colmapview.1 (MIT License), Copyright (c) 2026 Felix Dahle.
+  Vendored in-browser SfM WebAssembly and WebGPU matching modules (inspired by
+  WebSfM): https://github.com/fdahle/websfm
+  Full crate notices: public/licenses/websfm-core.txt
 
 Every production build emits licenses/dependencies.md with the bundled
 dependencies' versions, copyright notices and full license texts. The About
@@ -79,6 +83,11 @@ BSD 3-Clause License:
 https://github.com/electronicarts/perf-gs/blob/87f287f60c1131a4620b3eed173401c83177d8f6/LICENSE
 Upstream third-party notices:
 https://github.com/electronicarts/perf-gs/blob/87f287f60c1131a4620b3eed173401c83177d8f6/NOTICE.md
+
+Design reference: Keystone
+ColmapView's independent in-browser pose refinement is inspired by Keystone
+and does not bundle or require it:
+https://github.com/sithu31296/keystone
 
 ================================================================================
 CONTACT

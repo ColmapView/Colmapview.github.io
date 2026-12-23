@@ -51,13 +51,13 @@ describe('Hugging Face URLs scoped to native models', () => {
     for (const url of [base, sceneBase]) {
       const { manifest, context, fetchFile } = await mediaContext(url, fetchImpl, imageName);
       expect(manifest.baseUrl).toBe(url);
-      expect(manifest.files.cameras).toBe(url === base ? 'cameras.bin' : `${modelDir}/cameras.bin`);
+      expect(manifest.files?.cameras).toBe(url === base ? 'cameras.bin' : `${modelDir}/cameras.bin`);
       expect(manifest.imagesPath).toBe(url === base ? sceneBase + '/images/' : 'images/');
       expect(context?.source).toEqual({ kind: 'url', baseUrl: sceneBase + '/' });
       expect(context?.selection.metadataPath).toBe(modelDir);
       expect(context?.bindings.get(imageName)).toMatchObject({ sourceImagePath: photo, mask: { path: mask, role: 'validity' } });
       expect(context?.diagnostics).toEqual([]);
-      expect(fetchFile.mock.calls[0].slice(0, 2)).toEqual([url, manifest.files.cameras]);
+      expect(fetchFile.mock.calls[0].slice(0, 2)).toEqual([url, manifest.files?.cameras]);
     }
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([modelApi, sceneApi, sceneApi]);
   });
@@ -143,7 +143,7 @@ describe('Hugging Face URLs scoped to native models', () => {
     const fetchTree = async (url: string) => url === modelApi
       ? json([...model('triangulated_model'), entry('triangulated_model/' + mask)]) : fetchImpl(url);
     const { manifest, context } = await mediaContext(base, fetchTree);
-    expect(manifest.files.cameras).toBe('cameras.bin');
+    expect(manifest.files?.cameras).toBe('cameras.bin');
     expect(context?.source).toEqual({ kind: 'url', baseUrl: base + '/' });
     expect(context?.nativeMasks?.get(name)?.path).toBe(mask);
   });

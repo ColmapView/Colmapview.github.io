@@ -5,6 +5,7 @@ import type { DatasetAccessOptions, DatasetAccessError } from '../dataset/types'
 import type { ImportedImageBinding } from '../dataset/importers/types';
 import { normalizeSourcePath } from '../dataset/importers/sourcePaths';
 import { readImageDimensions, readImageOrientation } from '../utils/imageDimensions';
+import { decodeRasterBitmap } from '../utils/rasterDecode';
 import { prepareReconstructionFiles } from './prepareReconstructionFiles';
 import { discardExportFiles, disposeExport } from './exportStorage';
 import { downloadStreamingZip, saveStreamingZip, type AddZipBlob } from './streamingZipExport';
@@ -28,7 +29,7 @@ export async function normalizeFeatureMask(file: Blob, width: number, height: nu
   if (!dimensions || dimensions.width !== width || dimensions.height !== height || await readImageOrientation(file, signal) !== 1) {
     throw new Error('Mask dimensions or orientation do not match the camera.');
   }
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'none', premultiplyAlpha: 'none' });
+  const bitmap = await decodeRasterBitmap(file, { imageOrientation: 'none', premultiplyAlpha: 'none' });
   try {
     signal.throwIfAborted();
     const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
@@ -106,7 +107,7 @@ export async function writeCameraDatasetPackage(reconstruction: Reconstruction, 
     if (!camera) throw new Error(`Camera calibration is unavailable: ${image.name}`);
     const size = await readImageDimensions(rgb, { signal });
     if (!size || size.width !== camera.width || size.height !== camera.height || await readImageOrientation(rgb, signal) !== 1) throw new Error(`Image does not match camera calibration: ${image.name}`);
-    const decoded = await awaitWithAbort(createImageBitmap(rgb, { imageOrientation: 'none', resizeWidth: 1, resizeHeight: 1 }), signal, bitmap => bitmap.close());
+    const decoded = await awaitWithAbort(decodeRasterBitmap(rgb, { imageOrientation: 'none', resizeWidth: 1, resizeHeight: 1 }), signal, bitmap => bitmap.close());
     decoded.close(); signal.throwIfAborted();
     await add(`images/${name}`, await prepareVideoFrameExport(rgb, name, signal));
     if (includeMasks) {

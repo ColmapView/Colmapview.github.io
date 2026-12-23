@@ -16,7 +16,7 @@ import {
   TransformPanel,
   ViewPanel,
 } from './panels';
-import { TrainingControl } from './TrainingControl';
+import { ReconstructAndSplatControl } from './ReconstructAndSplatControl';
 import type { ViewerControlsController } from './useViewerControlsController';
 import {
   TOOLBAR_GROUP_CLASS,
@@ -59,7 +59,7 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
     matchesPanel,
     selectionHighlightPanel,
     rigPanel,
-    trainingPanel,
+    reconstructPanel,
     screenshotPanel,
     sharePanel,
     exportPanel,
@@ -104,7 +104,7 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
       <ToolbarDivider />
 
       <div role="group" aria-label={TOOLBAR_GROUP_LABELS.capture} className={TOOLBAR_GROUP_CLASS}>
-        <TrainingControl {...trainingPanel} />
+        <ReconstructAndSplatControl {...reconstructPanel} />
         <ScreenshotPanel {...screenshotPanel} />
         <SharePanel {...sharePanel} />
         <ExportPanel {...exportPanel} />

@@ -27,7 +27,6 @@ import {
   logFileDropzoneDiagnostics,
   shouldSkipMissingImageDiagnosticForSource,
 } from './fileDropzoneDiagnostics';
-import { runImagesOnlyLoad } from './fileDropzoneImagesOnly';
 import { runPointCloudOnlyLoad } from './fileDropzonePointCloudOnly';
 import { runSplatOnlyLoad } from './fileDropzoneSplatOnly';
 import { parseColmapFiles } from './fileDropzoneColmapParser';
@@ -41,6 +40,15 @@ import { CAMERA_POINT_CLOUD_PATH } from '../dataset/importers/types';
 import { chooseMixedCameraScene, isPathInCameraScene } from '../dataset/importers/sceneDiscovery';
 import { prepareNativeMedia } from '../dataset/nativeMedia';
 import { prepareManifestVideoImages } from '../dataset/video/videoFrameMedia';
+import { buildMediaLayerFromBindings, buildMediaLayerFromVfs } from '../dataset/mediaCatalog';
+import { createEmptyMediaLayer, type MediaLayer } from '../store/sceneLayers';
+import {
+  VFS_ROOT,
+  createDroppedFilesMount,
+  createOpfsOverlayMount,
+  createSceneVfs,
+  type SceneVfs,
+} from '../vfs';
 
 type SetUrlProgress = (progress: UrlLoadProgress | null) => void;
 type SetSourceInfo = {
@@ -113,6 +121,18 @@ export interface FileDropzoneWorkflowDeps {
   setUrlLoading: (loading: boolean) => void;
   setUrlProgress: SetUrlProgress;
   setWasmReconstruction: (wasm: ReconstructionSource | null) => void;
+  setMediaLayer?: (layer: MediaLayer | null) => void;
+  setSceneVfs?: (vfs: SceneVfs | null) => void;
+  clearSfmSession?: () => void;
+  installUnposedMediaScene?: (params: {
+    sceneVfs: SceneVfs;
+    mediaLayer: MediaLayer;
+    sourceType: ReconstructionSourceType;
+    sourceUrl?: string | null;
+    sourceName?: string | null;
+    splatState?: Pick<LoadedFiles, 'splatFile' | 'splatFiles' | 'splatFileSources'>;
+    droppedFiles?: Map<string, File> | null;
+  }) => void;
 }
 
 export interface FileDropzoneWorkflowOptions {
@@ -419,6 +439,9 @@ export async function processFileDropzoneFiles(
       const splatState = getSplatState(current);
       splatFile = splatState.splatFile;
       reportSceneReplacement();
+      deps.setSceneVfs?.(null);
+      deps.clearSfmSession?.();
+      deps.setMediaLayer?.(null);
       runNewSplatOnlyLoad(files, splatState, deps, clearCaches, mapProgress, logger.info);
       return current?.splatFile;
     };
@@ -514,7 +537,6 @@ export async function processFileDropzoneFiles(
     }
 
     deps.setUrlProgress({ percent: mapProgress(5), message: 'Scanning image files...' });
-    let imageFiles = collectImageFiles(files);
     let hasMasks = hasMaskFiles(files) || Boolean(cameraImport && [...cameraImport.bindings.values()].some(binding => binding.mask));
 
     if (!camerasFile || !imagesFile || !points3DFile) {
@@ -529,7 +551,12 @@ export async function processFileDropzoneFiles(
 
       if (pointCloudFile && !splatFile) {
         await runNewPointCloudOnlyLoad(files, pointCloudFile, deps, clearCaches, mapProgress, logger.info, load.signal,
-          reportSceneReplacement, settleBeforeCommit);
+          () => {
+            reportSceneReplacement();
+            deps.setSceneVfs?.(null);
+            deps.clearSfmSession?.();
+            deps.setMediaLayer?.(null);
+          }, settleBeforeCommit);
         load.assertCurrent();
         return await complete();
       }
@@ -539,21 +566,68 @@ export async function processFileDropzoneFiles(
         const currentLoadedFiles = deps.getLoadedFiles();
         const splatState = getSplatState(currentLoadedFiles);
         splatFile = splatState.splatFile;
-        deps.setDroppedFiles(files);
-        runImagesOnlyLoad({
-          imageFiles,
-          hasMasks,
-          ...splatState,
-          mapProgress,
-          setUrlProgress: deps.setUrlProgress,
-          setLoadedFiles: loadedFiles => { deps.setLoadedFiles(loadedFiles); deps.setWasmReconstruction(null); },
-          clearSplatPsnr: deps.clearSplatPsnr,
-          clearCaches,
-          setReconstruction: deps.setReconstruction,
-          resetView: deps.resetView,
-          addNotification: deps.addNotification,
-          log: logger.info,
+        deps.setUrlProgress({ percent: mapProgress(50), message: 'Indexing photos...' });
+
+        const overlay = await createOpfsOverlayMount({ signal: load.signal });
+        const vfs = createSceneVfs({
+          overlay,
+          provenance: { kind: 'dropped', sourceName: null },
         });
+        vfs.mountLayer(
+          createDroppedFilesMount(files, { id: `dropped-${Date.now()}` }),
+          VFS_ROOT,
+        );
+        let mediaLayer: MediaLayer;
+        try {
+          mediaLayer = await buildMediaLayerFromVfs(vfs, { signal: load.signal });
+          load.assertCurrent();
+        } catch (error) {
+          await vfs.dispose().catch(() => {});
+          throw error;
+        }
+
+        if (mediaLayer.order.length === 0 && mediaLayer.pendingVideos.length === 0) {
+          await vfs.dispose().catch(() => {});
+          throw new Error(
+            mediaLayer.hasMasks
+              ? 'Drop photos or a reconstruction before adding masks.'
+              : 'No supported photos, videos, or COLMAP files found.'
+          );
+        }
+
+        clearCaches({ preserveZip: true });
+        deps.clearSplatPsnr?.();
+        deps.setUrlProgress({ percent: mapProgress(95), message: 'Finalizing...' });
+        if (deps.installUnposedMediaScene) {
+          deps.installUnposedMediaScene({
+            sceneVfs: vfs,
+            mediaLayer,
+            sourceType: deps.getSourceInfo().sourceType ?? 'local',
+            splatState,
+            droppedFiles: files,
+          });
+        } else {
+          await vfs.dispose().catch(() => {});
+          deps.setDroppedFiles(files);
+          deps.setLoadedFiles({
+            camerasFile: undefined,
+            imagesFile: undefined,
+            points3DFile: undefined,
+            ...splatState,
+            rigsFile: undefined,
+            framesFile: undefined,
+            imageFiles: collectImageFiles(files),
+            hasMasks: mediaLayer.hasMasks,
+          });
+          deps.setWasmReconstruction(null);
+          deps.setMediaLayer?.(mediaLayer);
+        }
+        deps.resetView();
+        const photoCount = mediaLayer.order.length;
+        const videoSuffix = mediaLayer.pendingVideos.length
+          ? ` (${mediaLayer.pendingVideos.length} video(s) available to extract)`
+          : '';
+        deps.addNotification('info', `Loaded ${photoCount} photos${videoSuffix}`, 5000);
         reportSceneReplacement();
         handOffCommittedSplat(currentLoadedFiles?.splatFile);
         return await complete();
@@ -569,6 +643,7 @@ export async function processFileDropzoneFiles(
       );
     }
 
+    let imageFiles = collectImageFiles(files);
     logger.info(`Scanned ${files.size} total files, ${imageFiles.size} image lookup keys`);
 
     deps.setUrlProgress({ percent: mapProgress(10), message: 'Parsing COLMAP files...' });
@@ -653,6 +728,8 @@ export async function processFileDropzoneFiles(
     // Keep the previous files and WASM snapshot alive until every fallible parse/build
     // step has succeeded. These synchronous publications form the scene commit.
     reportSceneReplacement();
+    deps.setSceneVfs?.(null);
+    deps.clearSfmSession?.();
     deps.setDroppedFiles(files);
     deps.clearSplatPsnr?.();
     const committedFiles: LoadedFiles = {
@@ -675,6 +752,12 @@ export async function processFileDropzoneFiles(
     sourceInstalled = true;
 
     deps.setReconstruction(reconstruction);
+    const committedMediaLayer = cameraImport?.bindings.size
+      ? buildMediaLayerFromBindings(cameraImport.bindings)
+      : nativeMedia?.bindings.size
+        ? buildMediaLayerFromBindings(nativeMedia.bindings, nativeMedia.nativeMasks)
+        : createEmptyMediaLayer();
+    deps.setMediaLayer?.(committedMediaLayer);
     deps.resetView();
     if (cameraImport?.pointCloud || points3DFile === pointCloudFile) deps.showUntrackedPointCloud?.();
     if (cameraImport) {

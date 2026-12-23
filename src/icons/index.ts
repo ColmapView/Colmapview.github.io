@@ -58,6 +58,7 @@ export {
 // Toolbar icons
 export {
   SplatTrainingIcon,
+  SfmReconstructIcon,
   ScreenshotIcon,
   ExportIcon,
   TransformIcon,

@@ -20,9 +20,18 @@ vi.mock('../utils/zipImageFiles', () => ({
   getZipMaskCacheStats: vi.fn(),
 }));
 
+vi.mock('./vfsMediaAdapter', () => ({
+  getVfsMediaCacheStats: vi.fn(),
+  vfsMediaAdapter: {
+    hasImages: vi.fn(() => false),
+    hasMasks: vi.fn(() => false),
+  },
+}));
+
 import { getLocalImageStats } from '../utils/imageFileUtils';
 import { getUrlImageCacheStats, getUrlMaskCacheStats } from '../utils/urlImageFiles';
 import { getZipImageCacheStats, getZipMaskCacheStats } from '../utils/zipImageFiles';
+import { getVfsMediaCacheStats, vfsMediaAdapter } from './vfsMediaAdapter';
 
 /** Frustum texture cache stats with `cached` decoded bitmaps and textures, and an idle cache. */
 function frustumCacheStats(cached: number): ReturnType<typeof getFrustumTextureCacheStats> {
@@ -50,6 +59,12 @@ describe('DatasetDiagnostics', () => {
     vi.mocked(getZipImageCacheStats).mockReturnValue({ count: 0, sizeBytes: 0 });
     vi.mocked(getZipMaskCacheStats).mockReturnValue({ count: 0, sizeBytes: 0 });
     vi.mocked(getLocalImageStats).mockReturnValue({ count: 0, sizeBytes: 0 });
+    vi.mocked(getVfsMediaCacheStats).mockReturnValue({
+      images: { count: 0, sizeBytes: 0 },
+      masks: { count: 0, sizeBytes: 0 },
+    });
+    vi.mocked(vfsMediaAdapter.hasImages).mockReturnValue(false);
+    vi.mocked(vfsMediaAdapter.hasMasks).mockReturnValue(false);
 
     state = {
       sourceType: null,
@@ -128,6 +143,27 @@ describe('DatasetDiagnostics', () => {
     expect(stats.rigs.memory).toMatchObject({ count: 1, sizeBytes: 8 });
     expect(stats.splats.memory).toMatchObject({ count: 1, sizeBytes: 9 });
     expect(stats.totalJs.sizeBytes).toBe(80 + 80 + 400 + 400 + 108 + 8 + 9);
+  });
+
+  it('includes VFS cache stats and delegates hasImages/hasMasks to vfsMediaAdapter', () => {
+    state.sourceType = 'local';
+    vi.mocked(getVfsMediaCacheStats).mockReturnValue({
+      images: { count: 4, sizeBytes: 2048 },
+      masks: { count: 2, sizeBytes: 512 },
+    });
+    vi.mocked(vfsMediaAdapter.hasImages).mockReturnValue(true);
+    vi.mocked(vfsMediaAdapter.hasMasks).mockReturnValue(true);
+
+    const cacheStats = diagnostics.getCacheStats();
+    expect(cacheStats.vfsImages).toMatchObject({ count: 4, sizeBytes: 2048 });
+    expect(cacheStats.vfsMasks).toMatchObject({ count: 2, sizeBytes: 512 });
+    expect(cacheStats.total).toMatchObject({ count: 6, sizeBytes: 2560 });
+
+    const memoryStats = diagnostics.getMemoryStats();
+    expect(memoryStats.imageFiles.available).toBe(true);
+    expect(memoryStats.imageFiles.memory).toMatchObject({ count: 4, sizeBytes: 2048 });
+    expect(memoryStats.maskFiles.available).toBe(true);
+    expect(memoryStats.maskFiles.memory).toMatchObject({ count: 2, sizeBytes: 512 });
   });
 });
 

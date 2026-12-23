@@ -15,6 +15,17 @@ const CAMERA_WORDS = 20;
 const ROLES = ['anchor', 'partner', 'witness'] as const;
 const RIG_WORDS = ROLES.length * CAMERA_WORDS + 8;
 const STEREO_MEASURE = 'colmap-gaussian-stereo';
+const CONVERT_LUMA_WGSL = `
+@group(0) @binding(0) var lumaSrc: texture_2d<f32>;
+@vertex fn convertLumaVS(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  let x = f32((idx << 1u) & 2u);
+  let y = f32(idx & 2u);
+  return vec4f(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+}
+@fragment fn convertLumaFS(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let c = textureLoad(lumaSrc, vec2i(pos.xy), 0).rgb;
+  return vec4f(dot(c, vec3f(0.299, 0.587, 0.114)), 0.0, 0.0, 1.0);
+}`;
 
 type Pose = { index: number; camera: Float32Array; center: [number, number, number] };
 type Rig<T> = Record<typeof ROLES[number], T>;
@@ -158,7 +169,7 @@ function sampler(total: number, limit: number) {
 }
 
 async function assemble(
-  sparse: Float32Array, pairs: Triplet[], depths: Float32Array, signal: AbortSignal,
+  sparse: Float32Array, pairs: Triplet[], depths: Float32Array, extent: number, signal: AbortSignal,
 ): Promise<Augmented> {
   // Only one float comes back per grid site. Positive depths are triangulated;
   // negative ones mark the lower-confidence, color-supported background.
@@ -195,7 +206,7 @@ async function assemble(
           seeds[dst + c] = center[c] + z * (m[c] * u + m[4 + c] * v + m[8 + c]);
           seeds[dst + 3 + c] = rgba[pixel + c] / 255;
         }
-        stereoRadii[added++] = Math.max(1e-5, (d > 0 ? 1.5 : farPixels) * z / focal);
+        stereoRadii[added++] = Math.max(extent * 1e-6, (d > 0 ? 1.5 : farPixels) * z / focal);
         dst += 6;
       }
     }
@@ -293,88 +304,232 @@ async function runStereo(
       size: [plan.width, plan.height, plan.layers],
     });
     resources.push(photos);
-    const rig = buffer('Stereo cameras', RIG_WORDS * 4, UNIFORM | COPY_DST);
+    const luma = device.createTexture({
+      label: 'Stereo luma', format: 'r16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      size: [plan.width, plan.height, plan.layers],
+    });
+    resources.push(luma);
+    const rigBytes = RIG_WORDS * 4;
+    const align = device.limits.minUniformBufferOffsetAlignment || 256;
+    const rigStride = Math.ceil(rigBytes / align) * align;
+    const rig = buffer('Stereo cameras', pairs.length * rigStride, UNIFORM | COPY_DST);
     const points = buffer('Stereo sparse points', seeds.byteLength, STORAGE | COPY_DST);
     const covered = buffer('Sparse coverage', scratch * 4, STORAGE | COPY_DST);
-    const matches = buffer('Stereo depth and disparity', scratch * 8, STORAGE);
+    const matches = buffer('Stereo depth and disparity', scratch * 8, STORAGE | COPY_DST);
     const depths = buffer('Stereo depth samples', sites * 4, STORAGE | COPY_SRC);
+    const candidates = buffer('Stereo forward candidates', scratch * 20, STORAGE);
+    const candidateCount = buffer('Stereo candidate count', 4, STORAGE | COPY_DST);
+    const indirectArgs = buffer('Stereo backward indirect', 12, STORAGE | GPUBufferUsage.INDIRECT);
     const bindings: GPUBindingResource[] = [
-      { buffer: rig }, photos.createView({ dimension: '2d-array' }),
+      { buffer: rig, size: rigBytes },
+      photos.createView({ dimension: '2d-array' }),
       device.createSampler({ magFilter: 'linear', minFilter: 'linear' }),
-      { buffer: points }, { buffer: covered }, { buffer: matches }, { buffer: depths },
+      { buffer: points },
+      { buffer: covered },
+      { buffer: matches },
+      { buffer: depths },
+      luma.createView({ dimension: '2d-array' }),
+      { buffer: candidates },
+      { buffer: candidateCount },
+      { buffer: indirectArgs },
+      { buffer: candidateCount },
+      { buffer: candidates },
     ];
     const module = device.createShaderModule({ label: 'Calibrated stereo', code: `const STRIDE = ${STRIDE}u;\n${stereo}` });
+    const lumaModule = device.createShaderModule({ label: 'Stereo luma convert', code: CONVERT_LUMA_WGSL });
+    const lumaLayout = device.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } }],
+    });
+    const lumaPipelinePromise = device.createRenderPipelineAsync({
+      label: 'convertLuma',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [lumaLayout] }),
+      vertex: { module: lumaModule, entryPoint: 'convertLumaVS' },
+      fragment: { module: lumaModule, entryPoint: 'convertLumaFS', targets: [{ format: 'r16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    const photoLayerGroups = Array.from({ length: plan.layers }, (_, layer) => device.createBindGroup({
+      layout: lumaLayout,
+      entries: [{ binding: 0, resource: photos.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 }) }],
+    }));
+    const lumaLayerViews = Array.from({ length: plan.layers }, (_, layer) =>
+      luma.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 }),
+    );
     async function kernel(entryPoint: string, ...indices: number[]) {
-      const pipeline = await device.createComputePipelineAsync({ label: entryPoint, layout: 'auto', compute: { module, entryPoint } });
+      const visibility = GPUShaderStage.COMPUTE;
+      const hasDynamicRig = indices.includes(0);
+      const layout = device.createBindGroupLayout({
+        entries: indices.map(binding => {
+          if (binding === 0) return { binding, visibility, buffer: { type: 'uniform', hasDynamicOffset: true } };
+          if (binding === 1 || binding === 7) return { binding, visibility, texture: { viewDimension: '2d-array' } };
+          if (binding === 2) return { binding, visibility, sampler: { type: 'filtering' } };
+          const readOnly = binding === 3 || binding === 11 || binding === 12;
+          return { binding, visibility, buffer: { type: readOnly ? 'read-only-storage' : 'storage' } };
+        }),
+      });
+      const pipeline = await device.createComputePipelineAsync({
+        label: entryPoint, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        compute: { module, entryPoint },
+      });
       signal.throwIfAborted();
       const group = device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0), entries: indices.map(binding => ({ binding, resource: bindings[binding] })),
+        layout, entries: indices.map(binding => ({ binding, resource: bindings[binding] })),
       });
-      return (pass: GPUComputePassEncoder, x: number, y = 1) => {
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, group);
-        pass.dispatchWorkgroups(x, y);
+      return {
+        dispatch(pass: GPUComputePassEncoder, rigOffset: number, x: number, y = 1) {
+          pass.setPipeline(pipeline);
+          if (hasDynamicRig) pass.setBindGroup(0, group, [rigOffset]);
+          else pass.setBindGroup(0, group);
+          pass.dispatchWorkgroups(x, y);
+        },
+        dispatchIndirect(pass: GPUComputePassEncoder, rigOffset: number, args: GPUBuffer) {
+          pass.setPipeline(pipeline);
+          if (hasDynamicRig) pass.setBindGroup(0, group, [rigOffset]);
+          else pass.setBindGroup(0, group);
+          pass.dispatchWorkgroupsIndirect(args, 0);
+        },
       };
     }
-    const [project, match, select] = await awaitWithAbort(Promise.all([
-      kernel('projectSparse', 0, 3, 4), kernel('matchStereo', 0, 1, 2, 5), kernel('selectDepth', 0, 1, 2, 4, 5, 6),
+    const [lumaPipeline, project, matchForward, prepareBackward, matchBackward, select] = await awaitWithAbort(Promise.all([
+      lumaPipelinePromise,
+      kernel('projectSparse', 0, 3, 4),
+      kernel('matchForward', 0, 1, 2, 5, 7, 8, 9),
+      kernel('prepareBackward', 10, 11),
+      kernel('matchBackward', 0, 2, 5, 7, 11, 12),
+      kernel('selectDepth', 0, 1, 2, 4, 5, 6),
     ]), signal);
 
     signal.throwIfAborted();
-    const floats = new Float32Array(RIG_WORDS), words = new Uint32Array(floats.buffer);
-    floats.set(backgroundSphere(geometry), ROLES.length * CAMERA_WORDS);
+    const rigData = new ArrayBuffer(pairs.length * rigStride);
+    const sphere = backgroundSphere(geometry);
     const queue = device.queue;
     queue.writeBuffer(points, 0, seeds.buffer, seeds.byteOffset, seeds.byteLength);
-    // Queue writes follow the preceding triplet's submit, even on eviction.
-    // Bound pending upload snapshots to four full rigs, not four dispatches.
-    const pendingLimit = Math.min(budget, 4 * ROLES.length * plan.layerBytes);
-    let offset = 0, pendingBytes = 0, uploadedBytes = 0, uploads = 0, fences = 0;
+    // Pack all rig entries once and upload with a single writeBuffer call.
+    let rigOffsetCursor = 0;
     for (let i = 0; i < pairs.length; i++) {
-      signal.throwIfAborted();
       const pair = pairs[i];
       const { columns, rows, maxDepth } = pair;
+      const rigOffset = i * rigStride;
+      const floats = new Float32Array(rigData, rigOffset, RIG_WORDS);
+      const words = new Uint32Array(rigData, rigOffset, RIG_WORDS);
+      floats.set(sphere, ROLES.length * CAMERA_WORDS);
       for (let r = 0; r < ROLES.length; r++) {
-        const { layer, upload } = plan.uses[i * ROLES.length + r];
-        const { center, view: { width, height, camera, rgba } } = pair[ROLES[r]];
+        const { layer } = plan.uses[i * ROLES.length + r];
+        const { center, view: { width, height, camera } } = pair[ROLES[r]];
         const base = r * CAMERA_WORDS;
         floats.set(camera, base);
         for (let c = 0; c < 3; c++) floats[base + 4 * c + 3] = center[c];
         floats[base + 16] = width; floats[base + 17] = height; words[base + 18] = layer;
+      }
+      words[RIG_WORDS - 4] = columns;
+      words[RIG_WORDS - 3] = rows;
+      words[RIG_WORDS - 2] = rigOffsetCursor;
+      floats[RIG_WORDS - 1] = maxDepth;
+      rigOffsetCursor += columns * rows;
+    }
+    queue.writeBuffer(rig, 0, rigData);
+    // Batch triplets into one command encoder until a layer eviction/upload
+    // requires flushing so queue.writeTexture never overwrites an in-flight layer.
+    const pendingLimit = Math.min(budget, 4 * ROLES.length * plan.layerBytes);
+    let pendingBytes = 0, uploadedBytes = 0, uploads = 0, fences = 0;
+    let encoder: GPUCommandEncoder | undefined;
+    let prevDone: Promise<undefined> | undefined;
+    const dirtyLayers = new Set<number>();
+    const pendingLuma: { layer: number; width: number; height: number }[] = [];
+    const flushEncoder = (copyReadback = false) => {
+      if (!encoder) return;
+      if (copyReadback) encoder.copyBufferToBuffer(depths, 0, readback, 0, depths.size);
+      queue.submit([encoder.finish()]);
+      encoder = undefined;
+      dirtyLayers.clear();
+    };
+    for (let i = 0; i < pairs.length; i++) {
+      signal.throwIfAborted();
+      const pair = pairs[i];
+      const { columns, rows, maxDepth } = pair;
+      const rigOffset = i * rigStride;
+      let needsUpload = false;
+      for (let r = 0; r < ROLES.length; r++) {
+        const { layer, upload } = plan.uses[i * ROLES.length + r];
+        if (upload && dirtyLayers.has(layer)) {
+          needsUpload = true;
+          break;
+        }
+      }
+      if (needsUpload) {
+        // Flush any queued triplets before uploading new texture layers.
+        flushEncoder();
+      }
+      for (let r = 0; r < ROLES.length; r++) {
+        const { layer, upload } = plan.uses[i * ROLES.length + r];
+        const { view: { width, height, rgba } } = pair[ROLES[r]];
+        dirtyLayers.add(layer);
         if (!upload) continue;
         const bytes = width * height * 4;
         if (pendingBytes + bytes > pendingLimit) {
-          await awaitWithAbort(queue.onSubmittedWorkDone(), signal);
-          signal.throwIfAborted();
+          flushEncoder();
+          if (prevDone) {
+            await awaitWithAbort(prevDone, signal);
+            signal.throwIfAborted();
+          }
+          const done = queue.onSubmittedWorkDone();
+          done.catch(() => {});
+          prevDone = done;
           pendingBytes = 0;
           fences++;
         }
         queue.writeTexture({ texture: photos, origin: [0, 0, layer] }, rgba.buffer,
           { offset: rgba.byteOffset, bytesPerRow: width * 4 }, [width, height]);
+        pendingLuma.push({ layer, width, height });
         pendingBytes += bytes;
         uploadedBytes += bytes;
         uploads++;
       }
-      words[RIG_WORDS - 4] = columns;
-      words[RIG_WORDS - 3] = rows;
-      words[RIG_WORDS - 2] = offset;
-      floats[RIG_WORDS - 1] = maxDepth;
-      queue.writeBuffer(rig, 0, floats);
-      const encoder = device.createCommandEncoder({ label: 'Stereo triplet' });
+      encoder ??= device.createCommandEncoder({ label: 'Stereo batch' });
+      if (pendingLuma.length) {
+        for (let l = 0; l < pendingLuma.length; l++) {
+          const { layer, width, height } = pendingLuma[l];
+          const lumaPass = encoder.beginRenderPass({
+            label: 'Convert stereo luma',
+            colorAttachments: [{
+              view: lumaLayerViews[layer],
+              loadOp: 'clear',
+              clearValue: { r: 0, g: 0, b: 0, a: 0 },
+              storeOp: 'store',
+            }],
+          });
+          lumaPass.setPipeline(lumaPipeline);
+          lumaPass.setBindGroup(0, photoLayerGroups[layer]);
+          lumaPass.setViewport(0, 0, width, height, 0, 1);
+          lumaPass.setScissorRect(0, 0, width, height);
+          lumaPass.draw(3);
+          lumaPass.end();
+        }
+        pendingLuma.length = 0;
+      }
       encoder.clearBuffer(covered, 0, columns * rows * 4);
-      const pass = encoder.beginComputePass();
       const x = Math.ceil(columns / 8), y = Math.ceil(rows / 8);
-      project(pass, Math.ceil(seeds.length / (6 * 128)));
-      match(pass, x, y);
-      select(pass, x, y);
-      pass.end();
-      offset += columns * rows;
-      if (i === pairs.length - 1) encoder.copyBufferToBuffer(depths, 0, readback, 0, depths.size);
-      queue.submit([encoder.finish()]);
+      if (maxDepth === 0) {
+        encoder.clearBuffer(matches, 0, columns * rows * 8);
+        const pass = encoder.beginComputePass();
+        project.dispatch(pass, rigOffset, Math.ceil(seeds.length / (6 * 128)));
+        select.dispatch(pass, rigOffset, x, y);
+        pass.end();
+      } else {
+        encoder.clearBuffer(candidateCount, 0, 4);
+        const pass = encoder.beginComputePass();
+        project.dispatch(pass, rigOffset, Math.ceil(seeds.length / (6 * 128)));
+        matchForward.dispatch(pass, rigOffset, x, y);
+        prepareBackward.dispatch(pass, rigOffset, 1);
+        matchBackward.dispatchIndirect(pass, rigOffset, indirectArgs);
+        select.dispatch(pass, rigOffset, x, y);
+        pass.end();
+      }
     }
+    flushEncoder(true);
     await awaitWithAbort(readback.mapAsync(GPUMapMode.READ), signal);
     signal.throwIfAborted();
     releaseScratch();
-    const augmented = await assemble(seeds, pairs, new Float32Array(readback.getMappedRange()), signal);
+    const augmented = await assemble(seeds, pairs, new Float32Array(readback.getMappedRange()), geometry.extent, signal);
     signal.throwIfAborted();
     performance.measure(STEREO_MEASURE, {
       start: started,

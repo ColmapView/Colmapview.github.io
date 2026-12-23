@@ -83,7 +83,7 @@ const GPU_SORT_CAPABILITIES = {
     bitonic: {
         fixedCount: true,
         indirectCount: false,
-        stable: true,
+        stable: false,
         precisionBits: 32,
         keyFormat: DEFAULT_KEY_FORMAT,
         indexFormat: DEFAULT_INDEX_FORMAT,

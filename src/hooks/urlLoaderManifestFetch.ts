@@ -317,7 +317,7 @@ async function downloadManifestFiles(manifest: ColmapManifest, deps: FetchManife
     source: { kind: 'url', baseUrl: joinManifestUrlPath(media?.baseUrl ?? manifest.baseUrl, ''),
       ...(archives && { archiveEntries: archives.entries }) },
     paths: archives ? [...(media?.paths ?? []), ...imagePaths!, ...maskPaths!] : media?.paths,
-    imagePaths: manifest.skipImages || !looseImages ? [] : imagePaths, modelDir: media?.modelDir ?? dirnameOf(manifest.files.cameras),
+    imagePaths: manifest.skipImages || !looseImages ? [] : imagePaths, modelDir: media?.modelDir ?? (manifest.files ? dirnameOf(manifest.files.cameras) : ''),
     imagesDisabled: manifest.skipImages || !looseImages,
     // Keep inferred relative mappings relative so the native index still checks
     // their physical existence; absolutizing them would bypass that check.

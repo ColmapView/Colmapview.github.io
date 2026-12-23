@@ -1,7 +1,9 @@
 import type { ReconstructionSourceType } from '../store/reconstructionStore';
 import type { ArchiveEntry, ArchiveReader } from '../archive/types';
 import type { UrlLoadProgress } from '../types/manifest';
-import { findSplatFileSources } from '../utils/fileClassification';
+import { getPreparedCameraContext } from '../dataset/importers/prepareCameraDataset';
+import { findSplatFileSources, hasColmapFiles } from '../utils/fileClassification';
+import { classifyPlyFile } from '../parsers';
 import { appLogger } from '../utils/logger';
 import {
   loadZipFromUrl,
@@ -11,6 +13,10 @@ import {
   type ZipUrlLoadOptions,
 } from '../utils/zipLoader';
 import { closeZipArchive } from '../utils/zipArchiveState';
+import { stripArchiveExtension } from '../utils/zipLoaderPolicy';
+import { getFilenameFromUrl } from '../utils/urlUtils';
+import { openUnposedMediaFromVfs } from '../dataset/sceneMediaActions';
+import { createArchiveMount, openSceneVfs } from '../vfs';
 
 type ProcessFiles = (
   files: Map<string, File>,
@@ -47,6 +53,9 @@ export interface LoadZipUrlSourceDeps {
   sourceUrl?: string;
   /** Settled after parsing, before the archive's scene replaces the open one. */
   beforeSceneCommit?: () => Promise<void>;
+  /** Called once an image-only archive replaces the active scene. */
+  onSceneReplaced?: () => void;
+  openUnposedFromVfs?: typeof openUnposedMediaFromVfs;
 }
 
 export function mapZipProgressToUrlProgress(progress: ZipProgress): UrlLoadProgress {
@@ -93,6 +102,62 @@ export async function loadZipUrlSource(
   deps.setUrlProgress({ percent: 80, message: 'Parsing reconstruction...' });
 
   log(`[URL Loader] ZIP contains ${colmapFiles.size} COLMAP files, ${imageCount} indexed images`);
+
+  const isImageOnlyArchive = !hasColmapFiles(colmapFiles) && !getPreparedCameraContext(colmapFiles) && imageCount > 0;
+  if (isImageOnlyArchive) {
+    const rawSplatSources = findSplatFileSources(colmapFiles);
+    const splatFileSources = [];
+    for (const source of rawSplatSources) {
+      if (source.file && source.file.name.toLowerCase().endsWith('.ply')) {
+        const kind = await classifyPlyFile(source.file).catch(() => 'unknown');
+        assertCurrent();
+        if (kind === 'point-cloud') continue;
+      }
+      splatFileSources.push(source);
+    }
+    const splatFiles = splatFileSources
+      .map((source) => source.file)
+      .filter((file): file is File => Boolean(file));
+    const splatState = splatFileSources.length > 0
+      ? { splatFile: splatFiles[0], splatFiles, splatFileSources }
+      : undefined;
+    const rawName = deps.archiveOptions?.filename ?? getFilenameFromUrl(sourceUrl);
+    const sourceName = rawName ? stripArchiveExtension(rawName) : null;
+    const isGoogleDrive = sourceUrl.includes('drive.google.com');
+    const vfs = await openSceneVfs({
+      provenance: {
+        kind: isGoogleDrive ? 'google-drive' : 'remote-url',
+        sourceUrl,
+        sourceName,
+      },
+      createMounts: async (_overlay, signal) => [
+        { mount: await createArchiveMount(archive, { ownsReader: true, signal }) },
+      ],
+      signal: deps.signal,
+    });
+    committed = true;
+    try {
+      await (deps.openUnposedFromVfs ?? openUnposedMediaFromVfs)(vfs, {
+        sourceType: 'zip',
+        sourceUrl,
+        sourceName,
+        splatState,
+        signal: deps.signal,
+        onBeforeInstall: () => {
+          assertCurrent();
+          deps.onSceneReplaced?.();
+        },
+      });
+      assertCurrent();
+      deps.setUrlProgress({ percent: 100, message: 'Complete' });
+      log('[URL Loader] Successfully loaded image-only archive from URL');
+      return true;
+    } catch (error) {
+      await vfs.dispose().catch(() => {});
+      throw error;
+    }
+  }
+
   log('[URL Loader] Calling processFiles...');
 
   // Only a scene this archive replaced installs it and its source. A splat merged into the open

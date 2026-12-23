@@ -467,4 +467,55 @@ describe('WebGPU splat camera frames', () => {
     expectPixelClose(projectFullPixel(400, 160), [0, 0]);
     expectPixelClose(projectFullPixel(520, 250), [120, 90]);
   });
+
+  it.each([0.01, 1000])('scales metric near/far and cullNear by Sim3D world scale %s', (scale) => {
+    const camera = buildCamera({
+      width: 800,
+      height: 400,
+      params: [400, 400, 400, 200],
+    });
+    const image = buildImage({ cameraId: camera.cameraId, tvec: [0, 0, 2] });
+    const baseNear = 0.001;
+    const baseFar = 10000;
+    const transform = {
+      scale,
+      rotationX: 0.1,
+      rotationY: -0.2,
+      rotationZ: 0.15,
+      translationX: 3,
+      translationY: -1,
+      translationZ: 2,
+    };
+    const identityFrame = createColmapMetricWebGpuSplatFrame({
+      image,
+      camera,
+      width: camera.width,
+      height: camera.height,
+      near: baseNear,
+      far: baseFar,
+    });
+    const scaledFrame = createColmapMetricWebGpuSplatFrame({
+      image,
+      camera,
+      width: camera.width,
+      height: camera.height,
+      transform,
+      near: baseNear,
+      far: baseFar,
+    });
+
+    expect(scaledFrame.camera.near).toBeCloseTo(baseNear * scale, 10);
+    expect(scaledFrame.camera.far).toBeCloseTo(baseFar * scale, 6);
+
+    const uniforms = createSplatProjectionUniforms(scaledFrame, TEST_SPLAT_SCENE);
+    expect(uniforms.cullNear).toBeCloseTo(-Math.max(1e-6, baseNear * scale), 10);
+    expect(uniforms.focalX).toBeCloseTo(400);
+    expect(uniforms.focalY).toBeCloseTo(400);
+
+    const worldPoint: [number, number, number] = [0.25, -0.15, 3.5];
+    expectPixelClose(
+      projectWebGpuSplatFramePointToPixel(scaledFrame, worldPoint),
+      projectWebGpuSplatFramePointToPixel(identityFrame, worldPoint)
+    );
+  });
 });

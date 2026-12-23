@@ -9,6 +9,7 @@ import {
 import { buildFile, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 import { beginReconstructionLoad } from '../../wasm/reconstructionLoadLifecycle';
+import { acquireGpuJob, releaseGpuJob } from '../../utils/gpuJobLock';
 import { useSplatFileTransform, useTrainingStoreFacade } from './useTrainingStoreFacade';
 
 function resetStores() {
@@ -68,8 +69,8 @@ describe('3DGS viewer training', () => {
   it('frames the first run once, then lets the viewer move freely through retries', async () => {
     const { result } = renderHook(useTrainingStoreFacade);
     const progress = { stage: 'Training', completed: 1, total: 1000 };
-    const settings = { steps: 1000, maxImageSize: 640 };
-    let requested: TrainingSettings | undefined;
+    const settings: TrainingSettings = { ...DEFAULT_TRAINING_SETTINGS, steps: 1000, maxImageSize: 640 };
+    let requested: Partial<TrainingSettings> | undefined;
     await act(() => result.current.run(async (_scene, _signal, report, options) => {
       requested = options;
       report(progress);
@@ -290,18 +291,68 @@ describe('3DGS viewer training', () => {
     expect(useNotificationStore.getState().notifications).toEqual([]);
     expect(useCameraStore.getState().showCameras).toBe(true);
     expect(useUIStore.getState()).toMatchObject({ showGrid: true, showAxes: true });
-    useSplatBackendStore.getState().setWebGpuBackendState('ready');
-    const winner = stageOutput();
-    await act(() => result.current.run(async () => winner, DEFAULT_TRAINING_SETTINGS));
+    // Finish the cancelled run's teardown so its GPU lock is released before starting the next run.
     const stale = stageOutput();
     await act(async () => {
       pending.resolve(stale);
       await run;
     });
     expect(getTrainedScene(stale)).toBeUndefined();
+    useSplatBackendStore.getState().setWebGpuBackendState('ready');
+    const winner = stageOutput();
+    await act(() => result.current.run(async () => winner, DEFAULT_TRAINING_SETTINGS));
     expect(getTrainedScene(winner)).toBeDefined();
     expect(useNotificationStore.getState().notifications).toMatchObject([{ message: '3DGS training complete' }]);
     expect(useReconstructionStore.getState().loadedFiles?.splatFile).toBe(winner);
+    expect(result.current.job).toBeNull();
+  });
+
+  it('blocks training with a warning when SfM holds the GPU lock', async () => {
+    const sfmToken = acquireGpuJob('sfm');
+    try {
+      const { result } = renderHook(useTrainingStoreFacade);
+      const trainSpy = vi.fn(async () => buildFile('never.ply'));
+      await act(() => result.current.run(trainSpy, DEFAULT_TRAINING_SETTINGS));
+      expect(trainSpy).not.toHaveBeenCalled();
+      expect(result.current.job).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('SfM reconstruction is currently using the GPU'),
+      });
+      expect(useNotificationStore.getState().notifications.some(
+        n => n.type === 'warning' && n.message.includes('SfM reconstruction is currently using the GPU'),
+      )).toBe(true);
+    } finally {
+      releaseGpuJob(sfmToken);
+    }
+  });
+
+  it('resets active training when sceneVfs or mediaLayer changes', async () => {
+    const { result } = renderHook(useTrainingStoreFacade);
+    const pending = Promise.withResolvers<File>();
+    let signal!: AbortSignal;
+    let run!: Promise<void>;
+    act(() => {
+      run = result.current.run(async (_scene, owner) => {
+        signal = owner;
+        return pending.promise;
+      }, DEFAULT_TRAINING_SETTINGS);
+    });
+    expect(result.current.job?.status).toBe('running');
+
+    await act(async () => {
+      useReconstructionStore.setState({
+        mediaLayer: {
+          entries: new Map(),
+          order: [],
+          hasMasks: false,
+          pendingVideos: [],
+        },
+      });
+      pending.resolve(buildFile('late.ply'));
+      await run;
+    });
+
+    expect(signal.aborted).toBe(true);
     expect(result.current.job).toBeNull();
   });
 });

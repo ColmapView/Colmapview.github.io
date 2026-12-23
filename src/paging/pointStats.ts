@@ -73,7 +73,7 @@ export async function analyzePoints(model: PagedModel) {
       bounds.minY = Math.min(bounds.minY, y); bounds.maxY = Math.max(bounds.maxY, y);
       bounds.minZ = Math.min(bounds.minZ, z); bounds.maxZ = Math.max(bounds.maxZ, z);
       const error = errors[i], start = offsets[i], end = offsets[i + 1];
-      if (error >= 0) {
+      if (Number.isFinite(error) && error >= 0) {
         minError = Math.min(minError, error);
         maxError = Math.max(maxError, error);
         errorSum += error;
@@ -85,14 +85,16 @@ export async function analyzePoints(model: PagedModel) {
         const image = images.get(imageIds[t]);
         if (!image) continue;
         image.points++;
-        if (error >= 0) { image.errorSum += error; image.errorCount++; }
+        if (Number.isFinite(error) && error >= 0) { image.errorSum += error; image.errorCount++; }
       }
       connections.add(imageIds, start, end);
     }
     // A finite native double can still overflow the renderer's float columns.
     // Check the full running bounds, including points skipped by the preview.
-    const extent = Math.max(-bounds.minX, bounds.maxX, -bounds.minY, bounds.maxY, -bounds.minZ, bounds.maxZ);
-    if (!Number.isFinite(Math.fround(extent))) throw new Error('Point coordinates exceed the Float32 rendering range.');
+    if (batch.count > 0) {
+      const extent = Math.max(-bounds.minX, bounds.maxX, -bounds.minY, bounds.maxY, -bounds.minZ, bounds.maxZ);
+      if (!Number.isFinite(Math.fround(extent))) throw new Error('Point coordinates exceed the Float32 rendering range.');
+    }
   });
   data.globalStats = {
     minError: errorCount ? minError : 0, maxError, avgError: errorCount ? errorSum / errorCount : 0,
@@ -171,22 +173,27 @@ export async function pagedHistogram(model: PagedModel, type: ReconstructionHist
   if (cached) return cached[type];
   const errors = new Array<number>(ERROR_BINS.length).fill(0);
   const tracks = new Array<number>(TRACK_LENGTH_BINS.length).fill(0);
-  let errorSum = 0, trackSum = 0, total = 0;
+  let errorSum = 0, errorTotal = 0, trackSum = 0, trackTotal = 0;
   for await (const batch of pointBatches(model.file, model.deleted, model.signal)) {
-    total += batch.count;
     for (let i = 0; i < batch.count; i++) {
       const length = batch.offsets[i + 1] - batch.offsets[i], error = batch.errors[i];
-      trackSum += length;
-      errorSum += error;
-      const trackBin = getHistogramBinIndex(length, TRACK_LENGTH_BINS);
-      const errorBin = getHistogramBinIndex(error, ERROR_BINS);
-      if (trackBin >= 0) tracks[trackBin]++;
-      if (errorBin >= 0) errors[errorBin]++;
+      if (Number.isFinite(length) && length >= 2) {
+        trackSum += length;
+        trackTotal++;
+        const trackBin = getHistogramBinIndex(length, TRACK_LENGTH_BINS);
+        if (trackBin >= 0) tracks[trackBin]++;
+      }
+      if (Number.isFinite(error) && error >= 0) {
+        errorSum += error;
+        errorTotal++;
+        const errorBin = getHistogramBinIndex(error, ERROR_BINS);
+        if (errorBin >= 0) errors[errorBin]++;
+      }
     }
   }
   const result = {
-    trackLength: { bins: countsToHistogramBins(tracks, TRACK_LENGTH_BINS, total), mean: total ? trackSum / total : 0, total },
-    error: { bins: countsToHistogramBins(errors, ERROR_BINS, total), mean: total ? errorSum / total : 0, total },
+    trackLength: { bins: countsToHistogramBins(tracks, TRACK_LENGTH_BINS, trackTotal), mean: trackTotal ? trackSum / trackTotal : 0, total: trackTotal },
+    error: { bins: countsToHistogramBins(errors, ERROR_BINS, errorTotal), mean: errorTotal ? errorSum / errorTotal : 0, total: errorTotal },
   };
   histograms.set(revision, result);
   return result[type];

@@ -5,7 +5,8 @@
  * These actions replace direct cross-store access in transformStore with explicit coordination.
  */
 
-import type { TransformPreset } from '../../types/sim3d.js';
+import type { Sim3d, TransformPreset } from '../../types/sim3d.js';
+import type { BoundingBox } from '../../wasm/types';
 import {
   createIdentityEuler,
   createSim3dFromEuler,
@@ -14,6 +15,7 @@ import {
   inverseSim3d,
   computeCenterAtOrigin,
   computeNormalizeScale,
+  transformPoint,
   transformReconstruction,
   isIdentityEuler,
 } from '../../utils/sim3dTransforms.js';
@@ -31,8 +33,31 @@ import { useNotificationStore } from '../stores/notificationStore';
  * @param preset - The preset to apply: 'identity', 'centerAtOrigin', or 'normalizeScale'
  * @returns true if preset was applied, false if no reconstruction is loaded
  */
+function transformBoundingBox(sim3d: Sim3d, bbox: BoundingBox): BoundingBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const x of [bbox.minX, bbox.maxX]) {
+    for (const y of [bbox.minY, bbox.maxY]) {
+      for (const z of [bbox.minZ, bbox.maxZ]) {
+        const [tx, ty, tz] = transformPoint(sim3d, [x, y, z]);
+        if (tx < minX) minX = tx;
+        if (tx > maxX) maxX = tx;
+        if (ty < minY) minY = ty;
+        if (ty > maxY) maxY = ty;
+        if (tz < minZ) minZ = tz;
+        if (tz > maxZ) maxZ = tz;
+      }
+    }
+  }
+  return { minX, minY, minZ, maxX, maxY, maxZ };
+}
+
 export function applyTransformPreset(preset: TransformPreset): boolean {
-  const { reconstruction } = useReconstructionStore.getState();
+  const { reconstruction, wasmReconstruction } = useReconstructionStore.getState();
   if (!reconstruction) return false;
 
   const transformStore = useTransformStore.getState();
@@ -43,6 +68,11 @@ export function applyTransformPreset(preset: TransformPreset): boolean {
     return true;
   }
 
+  const isPointCloudOnly = reconstruction.images.size === 0;
+  const rawBoundingBox = isPointCloudOnly
+    ? wasmReconstruction?.getBoundingBox?.() ?? null
+    : null;
+
   // Check if there's already a transform applied
   const hasCurrentTransform = !isIdentityEuler(currentTransform);
 
@@ -50,13 +80,20 @@ export function applyTransformPreset(preset: TransformPreset): boolean {
     // Transform the reconstruction with the current transform first
     // so the preset is computed based on the current scene state
     const currentSim3d = createSim3dFromEuler(currentTransform);
-    // Presets use camera centers only; do not realize the full point cloud to transform camera metadata.
-    const transformedReconstruction = transformReconstruction(currentSim3d, { ...reconstruction, points3D: new Map() });
+    // When images exist, presets use camera centers only; avoid realizing the full point cloud.
+    // For point-cloud-only reconstructions, preserve points3D and transform fallback bounding box.
+    const sourceReconstruction = isPointCloudOnly
+      ? reconstruction
+      : { ...reconstruction, points3D: new Map() };
+    const transformedReconstruction = transformReconstruction(currentSim3d, sourceReconstruction);
+    const transformedBoundingBox = rawBoundingBox
+      ? transformBoundingBox(currentSim3d, rawBoundingBox)
+      : null;
 
     // Compute the preset based on the transformed state
     const presetSim3d = preset === 'centerAtOrigin'
-      ? computeCenterAtOrigin(transformedReconstruction)
-      : computeNormalizeScale(transformedReconstruction);
+      ? computeCenterAtOrigin(transformedReconstruction, transformedBoundingBox)
+      : computeNormalizeScale(transformedReconstruction, undefined, undefined, undefined, undefined, transformedBoundingBox);
 
     // Compose: presetSim3d * currentSim3d (apply current first, then preset)
     const combinedSim3d = composeSim3d(presetSim3d, currentSim3d);
@@ -64,8 +101,8 @@ export function applyTransformPreset(preset: TransformPreset): boolean {
   } else {
     // No current transform, just apply the preset directly
     const sim3d = preset === 'centerAtOrigin'
-      ? computeCenterAtOrigin(reconstruction)
-      : computeNormalizeScale(reconstruction);
+      ? computeCenterAtOrigin(reconstruction, rawBoundingBox)
+      : computeNormalizeScale(reconstruction, undefined, undefined, undefined, undefined, rawBoundingBox);
     transformStore.setTransform(sim3dToEuler(sim3d));
   }
 
@@ -91,8 +128,10 @@ export function applyTransformToData(): boolean | Promise<boolean> {
       if (useReconstructionStore.getState().wasmReconstruction !== wasmReconstruction) return false;
       reconstructionStore.setWasmReconstruction(snapshot);
       reconstructionStore.setReconstruction(snapshot.reconstruction, { edited: true });
+      reconstructionStore.invalidateSfmExtendability('Scene transform was applied; re-run SfM from scratch to extend.');
       if (!isIdentityEuler(transform)) {
-        const nextSplatTransform = composeSim3d(createSim3dFromEuler(transform), createSim3dFromEuler(splatTransform));
+        const currentSplatTransform = useTransformStore.getState().splatTransform;
+        const nextSplatTransform = composeSim3d(createSim3dFromEuler(transform), createSim3dFromEuler(currentSplatTransform));
         transformStore.setSplatTransform(sim3dToEuler(nextSplatTransform));
       }
       const liveTransform = useTransformStore.getState().transform;
@@ -135,6 +174,7 @@ export function applyTransformToData(): boolean | Promise<boolean> {
   }
 
   reconstructionStore.setReconstruction(transformed, { edited: true });
+  reconstructionStore.invalidateSfmExtendability('Scene transform was applied; re-run SfM from scratch to extend.');
   if (!isIdentityEuler(transform)) {
     const nextSplatTransform = composeSim3d(sim3d, createSim3dFromEuler(splatTransform));
     transformStore.setSplatTransform(sim3dToEuler(nextSplatTransform));

@@ -103,6 +103,14 @@ describe('training camera calibration', () => {
     expect(plan.fy).toBe(plan.fx);
     expect(() => packCamera(buildImage({ qvec: [0, 0, 0, 0] }), plan)).toThrow(/pose/);
   });
+
+  it('bisects strong barrel distortion to a valid bijective interior crop', () => {
+    const camera = buildCamera({ width: 20, height: 20, modelId: CameraModelId.SIMPLE_RADIAL, params: [10, 10, 10, -0.6] });
+    const plan = planPhoto(camera, camera, 400);
+    expect(plan.fx).toBeGreaterThan(10);
+    expect(plan.sourceXY).toBeDefined();
+    expect(plan.sourceXY!.every(Number.isFinite)).toBe(true);
+  });
 });
 
 describe('training photo decode budget', () => {
@@ -144,6 +152,17 @@ describe('training photo decode budget', () => {
       expect(await localPhotoWorkers(images, cameras, Math.floor(trainingPhotoBytes() / (4 * images.length)), 1280)).toBe(1);
     },
   );
+
+  it('falls back to 4 threads when navigator.hardwareConcurrency is undefined or NaN', async () => {
+    vi.stubGlobal('ImageDecoder', { isTypeSupported: async () => true });
+    const maxPixels = Math.floor(trainingPhotoBytes() / (4 * images.length));
+    for (const hardwareConcurrency of [undefined, Number.NaN]) {
+      vi.stubGlobal('navigator', { deviceMemory: 8, hardwareConcurrency });
+      const slots = await localPhotoWorkers(images, cameras, maxPixels, 1280);
+      expect(Number.isInteger(slots)).toBe(true);
+      expect(slots).toBeGreaterThanOrEqual(1);
+    }
+  });
 });
 
 const registrations = Array.from({ length: 17 }, (_, i) => i);

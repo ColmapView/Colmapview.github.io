@@ -54,8 +54,8 @@ export interface ColmapManifest {
   baseUrl: string;
   /** Optional saved ColmapView presentation, relative to baseUrl. */
   viewerStatePath?: string;
-  /** Model file paths relative to baseUrl, or absolute HTTP(S) URLs. */
-  files: {
+  /** Model file paths relative to baseUrl, or absolute HTTP(S) URLs. Omit for unposed media manifests. */
+  files?: {
     cameras: string;
     images: string;
     /**
@@ -98,6 +98,8 @@ export interface ColmapManifest {
   maskRole?: 'validity' | 'foreground' | 'unknown';
   /** Optional explicit array of image file paths (overrides imagesPath inference) */
   images?: string[];
+  /** Optional explicit array of pose-free video paths/URLs relative to baseUrl or absolute HTTP(S). */
+  videos?: string[];
   /** Optional explicit array of mask file paths (overrides masksPath inference) */
   masks?: string[];
   /** Optional explicit array of splat `.spz`/`.ply`/`.sog` file paths; SPZ is preferred over PLY, then SOG. */
@@ -162,7 +164,7 @@ const manifestShape = {
     points3D: z.string().min(1).optional(),
     rigs: z.string().optional(),
     frames: z.string().optional(),
-  }),
+  }).optional(),
   imagesPath: z.string().optional(),
   masksPath: z.string().optional(),
   skipImages: z.boolean().optional(),
@@ -170,6 +172,7 @@ const manifestShape = {
   maskNameToPath: z.record(z.string(), z.string().min(1)).optional(),
   maskRole: z.enum(['validity', 'foreground', 'unknown']).optional(),
   images: z.array(z.string()).optional(),
+  videos: z.array(z.string().min(1)).min(1).optional(),
   masks: z.array(z.string()).optional(),
   splats: z.array(z.string().min(1)).optional(),
   mediaArchives: z.array(z.object({
@@ -204,12 +207,26 @@ const manifestShape = {
 export const ColmapManifestSchema = z.discriminatedUnion('version', [
   z.object({ ...manifestShape, version: z.literal([1, 2, 3, 4]), videoImages: videoImagesSchema(legacyVideoImageSchema) }),
   z.object({ ...manifestShape, version: z.literal(5), videoImages: videoImagesSchema(videoImageSchema) }),
-]).refine(value => value.version >= 4 ? value.videoImages !== undefined && !value.skipImages
-  : value.videoImages === undefined && (value.version === 1 ? value.mediaArchives === undefined && value.geometryFiles === undefined
-    : value.version === 2 ? value.mediaArchives !== undefined && value.geometryFiles === undefined : value.geometryFiles !== undefined),
+]).refine(value => {
+  if (value.files === undefined) {
+    if (value.version >= 4) return value.videoImages !== undefined && !value.skipImages;
+    return value.videoImages === undefined
+      && (value.geometryFiles === undefined || value.version === 3)
+      && (value.version !== 2 || value.mediaArchives !== undefined);
+  }
+  return value.version >= 4 ? value.videoImages !== undefined && !value.skipImages
+    : value.videoImages === undefined && (value.version === 1 ? value.mediaArchives === undefined && value.geometryFiles === undefined
+      : value.version === 2 ? value.mediaArchives !== undefined && value.geometryFiles === undefined : value.geometryFiles !== undefined);
+},
 { message: 'Media archives require version 2; archived geometry requires version 3; video frames require version 4 or 5 with images enabled.' })
+  .refine(value => value.files !== undefined
+    || (value.images?.length ?? 0) > 0
+    || (value.videos?.length ?? 0) > 0
+    || (value.mediaArchives?.length ?? 0) > 0
+    || value.videoImages !== undefined,
+  { message: 'Manifest must declare files or at least one unposed media source (images, videos, mediaArchives, or videoImages).' })
   .refine(value => !value.geometryFiles || new Set(value.geometryFiles.map(file => file.role)).size === value.geometryFiles.length
-    && !(value.files.points3D && value.geometryFiles.some(file => file.role === 'points3D'))
+    && !(value.files?.points3D && value.geometryFiles.some(file => file.role === 'points3D'))
     && !(value.splats?.length && value.geometryFiles.some(file => file.role === 'splat')),
   { message: 'Select one source for points and one for splats.' });
 

@@ -7,6 +7,8 @@ import { webpHeader } from '../test/imageHeaders';
 import { stubSpatialStorage } from '../test/spatialStorage';
 import { openCompressedSplat } from './compressedPaging';
 import { shouldPageCompressedSplat } from './compressedPreflight';
+import { getSogPacker } from './sogPaging';
+import { createPackedWebGpuGaussianCloud, WEBGPU_GAUSSIAN_STRIDE_FLOATS } from './webgpu/gaussianCloudPacking';
 
 // A lossless header followed by the raw samples that the test VideoFrame will
 // return. Chromium exercises the real WebP decoder on the reference fixture.
@@ -33,6 +35,7 @@ function webCodecs(incomplete = false) {
     close() { state.decoders--; }
     async decode() {
       const bits = new DataView(this.bytes.buffer, this.bytes.byteOffset).getUint32(21, true);
+      expect(this.bytes[24] & 0x10).toBe(0x10);
       const width = 1 + (bits & 0x3fff), height = 1 + ((bits >>> 14) & 0x3fff);
       const data = this.bytes.subarray(25, -1);
       state.frames++;
@@ -144,6 +147,28 @@ describe('SOG paging', () => {
     // The spatial index keeps only the expansion function after staging is released.
     const { expand } = packed;
     expect(expand(compact.records)).toEqual(batch.records);
+    // Direct SOG -> packed WebGPU buffers matches the decoded PLY packed layout exactly.
+    const packer = getSogPacker(expand);
+    expect(packer).toBeDefined();
+    const ply = new Blob([source.header(source.count), new Uint8Array(batch.records)]);
+    const expected = createPackedWebGpuGaussianCloud(loadPLYFromBuffer(await ply.arrayBuffer()));
+    const gaussianData = new Float32Array(source.count * WEBGPU_GAUSSIAN_STRIDE_FLOATS);
+    const shData = packer!.shTotal > 0 ? new Float32Array(source.count * packer!.shTotal) : null;
+    const bounds = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
+    expect(packer!.packInto(compact.records, 0, gaussianData, shData, bounds)).toBe(source.count);
+    for (let i = 0; i < gaussianData.length; i++) {
+      expect(gaussianData[i]).toBeCloseTo(expected.gaussianData[i], 5);
+    }
+    if (expected.shData) {
+      expect(shData).not.toBeNull();
+      for (let i = 0; i < expected.shData.length; i++) {
+        expect(shData![i]).toBeCloseTo(expected.shData[i], 5);
+      }
+    } else {
+      expect(shData).toBeNull();
+    }
+    expect([bounds.minX, bounds.minY, bounds.minZ]).toEqual(expected.bounds.min);
+    expect([bounds.maxX, bounds.maxY, bounds.maxZ]).toEqual(expected.bounds.max);
   });
 
   it('reads the same ordinal from every staged plane after a batch boundary and drops only padding', async () => {

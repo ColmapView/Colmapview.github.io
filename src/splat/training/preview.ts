@@ -34,27 +34,39 @@ export function previewBounds({ seeds, extent }: TrainingData): WebGpuGaussianCl
   return { min, max, center, size };
 }
 
+export type PreviewPipelines = {
+  full: GPUComputePipeline;
+  core: GPUComputePipeline;
+};
+
+export async function compilePreviewPipelines(device: GPUDevice): Promise<PreviewPipelines> {
+  const label = 'Gaussian training preview';
+  const module = device.createShaderModule({ label, code: `${COMMON}\nconst PREVIEW_GROUP = ${GROUP_SIZE}u;\n${preview}` });
+  const [full, core] = await Promise.all([
+    device.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint: 'packPreview' } }),
+    device.createComputePipelineAsync({ label: `${label} (core)`, layout: 'auto', compute: { module, entryPoint: 'packPreviewCore' } }),
+  ]);
+  return { full, core };
+}
+
 export type TrainingPreview = {
-  pack: (count: number, step: number) => void;
-  retain: (file: File) => void;
+  pack: (count: number, step: number, copySh?: boolean) => void;
+  retain: (file: File, bounds?: WebGpuGaussianCloudBounds) => void;
   dispose: () => void;
 };
 
 export async function createTrainingPreview(
-  ctx: KernelContext, bounds: WebGpuGaussianCloudBounds, signal: AbortSignal,
+  ctx: KernelContext,
+  bounds: WebGpuGaussianCloudBounds,
+  signal: AbortSignal,
+  precompiled?: PreviewPipelines,
 ): Promise<TrainingPreview> {
   const { device, params, bands } = ctx;
   signal.throwIfAborted();
   const allocation = getWebGpuSplatBufferRequirementsForCloudShape({ count: ctx.capacity, shDegree: SH_DEGREE });
   assertWebGpuDeviceMeetsSplatRequiredLimits(device, allocation);
   const label = 'Gaussian training preview';
-  const pipeline = await device.createComputePipelineAsync({
-    label, layout: 'auto',
-    compute: {
-      module: device.createShaderModule({ label, code: `${COMMON}\nconst PREVIEW_GROUP = ${GROUP_SIZE}u;\n${preview}` }),
-      entryPoint: 'packPreview',
-    },
-  });
+  const pipelines = precompiled ?? await compilePreviewPipelines(device);
   signal.throwIfAborted();
 
   const sceneId = `training:${crypto.randomUUID()}`;
@@ -74,22 +86,36 @@ export async function createTrainingPreview(
   const handle = new GaussianSceneHandle({
     sceneId, device, shDegree: SH_DEGREE, bounds, gaussianBuffer, shBuffer,
   }, signal);
-  let group: GPUBindGroup | undefined;
+  let fullGroup: GPUBindGroup | undefined;
+  let coreGroup: GPUBindGroup | undefined;
 
-  function pack(count: number, step: number) {
+  function pack(count: number, step: number, copySh = true) {
     signal.throwIfAborted();
-    if (!group || handle.scene?.count !== count) {
+    if (handle.scene?.count !== count) {
+      fullGroup = undefined;
+      coreGroup = undefined;
+    }
+    const pipeline = copySh ? pipelines.full : pipelines.core;
+    let group = copySh ? fullGroup : coreGroup;
+    if (!group) {
       // The final pack runs after training scratch is freed. Bind only the
       // live prefix so the shader can use arrayLength without the frame uniform.
       group = device.createBindGroup({
         label, layout: pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: params, size: count * CORE_BYTES } },
-          { binding: 1, resource: { buffer: bands, size: count * SH_BYTES } },
-          { binding: 2, resource: { buffer: gaussianBuffer } },
-          { binding: 3, resource: { buffer: shBuffer } },
-        ],
+        entries: copySh
+          ? [
+            { binding: 0, resource: { buffer: params, size: count * CORE_BYTES } },
+            { binding: 1, resource: { buffer: bands, size: count * SH_BYTES } },
+            { binding: 2, resource: { buffer: gaussianBuffer } },
+            { binding: 3, resource: { buffer: shBuffer } },
+          ]
+          : [
+            { binding: 0, resource: { buffer: params, size: count * CORE_BYTES } },
+            { binding: 2, resource: { buffer: gaussianBuffer } },
+          ],
       });
+      if (copySh) fullGroup = group;
+      else coreGroup = group;
     }
     const encoder = device.createCommandEncoder({ label });
     const pass = encoder.beginComputePass({ label });
@@ -101,5 +127,9 @@ export async function createTrainingPreview(
     device.queue.submit([encoder.finish()]);
     handle.publish(count, step);
   }
-  return { pack, retain: handle.retain, dispose: handle.dispose };
+  return {
+    pack,
+    retain: (file, updatedBounds) => handle.retain(file, undefined, updatedBounds),
+    dispose: handle.dispose,
+  };
 }

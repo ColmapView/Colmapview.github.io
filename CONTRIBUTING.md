@@ -68,6 +68,21 @@ npx playwright test --project=chromium-webgpu-bicycle --workers=1 e2e/webgpu-bic
 
 For camera rendering issues, compare `U` off and on with a known photo on the affected GPU. Check straight edges in cropped and full-frame modes where available. For a 2:1 panorama, compare the horizon and recognizable landmarks with the point cloud at the capture center. Include the camera model, browser, GPU, screenshots and any WebGL warnings in the report.
 
+### WebGPU shader verification
+
+The browser matrix checks the synthetic shader inventory and runs numeric comparisons on a GPU. It does not run the native KernelVerify prover. To check the Bicycle specialization locally, point `KV_DATASET` at the scene directory and `KERNELVERIFY` at a build with WGSL safety, render and WebGPU ABI support:
+
+```sh
+KV_DATASET=../360_v2/bicycle npm run kernelverify:capture
+export KERNELVERIFY=/path/to/kernelverify
+npm run kernelverify:verify
+node scripts/kernelverify/dispatch.mjs .tmp/kernelverify
+```
+
+`kernelverify:verify` exits with `0` for a complete proof set, `1` for runner, inventory or control failures, and `2` for missing references or unresolved proofs. Read `.tmp/kernelverify/summary.json` by entry point and assumption. A conditional proof does not establish the preceding pass's outputs. `dispatch.json` checks observed launches, not every possible input. GPU timestamps measure whole passes, not hardware efficiency.
+
+The Bicycle capture samples every twelfth photograph. For a repeat run, use a fresh directory with `node scripts/kernelverify/capture.mjs <dir>`, then pass the same directory to `verify.mjs` and `dispatch.mjs`. If a shader changes, review its contracts and both capture modes before updating the hashes in `scripts/kernelverify/contracts.json`.
+
 ## Optional tools and troubleshooting
 
 - **WASM:** `npm run check:wasm` verifies the shipped JS/WASM pair without a compiler. With the separate private `colmap-wasm/` checkout, Emscripten 4.0.23, CMake 3.31.4 and Ninja, `npm run build:wasm` compares two clean offline builds with the shipped files. For an intentional parser update only, use `npm run build:wasm -- --refresh`, review the lock and both assets together, then rerun the ordinary build verification. Keep the private sources and SDK out of this repository.

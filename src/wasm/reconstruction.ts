@@ -51,6 +51,8 @@ export class WasmReconstructionWrapper {
     if (!Reader) throw new Error('Large binary pose files require a reconstruction worker with synchronous Blob reads.');
     const indexed = await indexImageFile(file);
     if (!this.parseImagesLazy(indexed.buffer)) throw new Error('Failed to parse indexed binary poses');
+    // Observations are read directly from `this.imagesFile`; drop the shadowed index buffer.
+    this.imagesBuffer = null;
     this.imagesFile = file;
     this.observationRanges = indexed.ranges;
     const reader = new Reader();
@@ -64,6 +66,12 @@ export class WasmReconstructionWrapper {
     return range ? readImageObservations(this.imagesFile, range, this.readObservationBlob) : [];
   }
 
+  private getImageBufferObservationRange(imageId: number): ObservationRange | null {
+    if (!this.imagesBuffer) return null;
+    this.observationRanges ??= indexImageBuffer(this.imagesBuffer);
+    return this.observationRanges.get(imageId) ?? null;
+  }
+
   /** Validate original float64 observations without realizing lazy WASM arrays. */
   visitImageObservations(imageId: number, visit: ObservationVisitor): void {
     if (this._disposed) throw new Error('Reconstruction was disposed.');
@@ -72,8 +80,7 @@ export class WasmReconstructionWrapper {
       if (!range) throw new Error(`Original observations are unavailable for image ${imageId}.`);
       visitImageObservations(this.imagesFile, range, this.readObservationBlob, visit);
     } else if (this.imagesBuffer) {
-      this.observationRanges ??= indexImageBuffer(this.imagesBuffer);
-      const range = this.observationRanges.get(imageId);
+      const range = this.getImageBufferObservationRange(imageId);
       if (!range) throw new Error(`Original observations are unavailable for image ${imageId}.`);
       visitObservationBuffer(this.imagesBuffer, range, visit);
     } else {
@@ -211,15 +218,21 @@ export class WasmReconstructionWrapper {
    * Returns a copy of the data (not a view), safe to store.
    */
   loadImagePoints2D(imageId: number): ImagePoints2DData | null {
+    if (this._disposed) return null;
     if (this.imagesFile) return this.getImagePoints2D(imageId);
     if (!this.reconstruction || !this.imagesBuffer) {
       return null;
     }
-    if (!this.reconstruction.isLazyMode()) {
-      // Not in lazy mode - try getImagePoints2D instead
-      return this.getImagePoints2D(imageId);
-    }
-    return this.reconstruction.loadImagePoints2DFromBuffer(imageId, this.imagesBuffer);
+    const range = this.getImageBufferObservationRange(imageId);
+    if (!range) return null;
+    const xy = new Float32Array(range.count * 2);
+    const point3dIds = new BigInt64Array(range.count);
+    visitObservationBuffer(this.imagesBuffer, range, (i, point3DId, x, y) => {
+      xy[i * 2] = x;
+      xy[i * 2 + 1] = y;
+      point3dIds[i] = point3DId;
+    });
+    return { count: range.count, xy, point3dIds };
   }
 
   /**
@@ -539,11 +552,17 @@ export class WasmReconstructionWrapper {
    */
   getImagePoints2D(imageId: number): ImagePoints2DData | null {
     if (!this.reconstruction) return null;
-    const points = this.readFileImagePoints(imageId);
-    if (points) {
-      const xy = new Float32Array(points.length * 2);
-      for (let index = 0; index < points.length; index++) xy.set(points[index].xy, index * 2);
-      return { count: points.length, xy, point3dIds: BigInt64Array.from(points, point => point.point3DId) };
+    if (this.imagesFile && this.observationRanges && this.readObservationBlob) {
+      const range = this.observationRanges.get(imageId);
+      if (!range) return { count: 0, xy: new Float32Array(0), point3dIds: new BigInt64Array(0) };
+      const xy = new Float32Array(range.count * 2);
+      const point3dIds = new BigInt64Array(range.count);
+      visitImageObservations(this.imagesFile, range, this.readObservationBlob, (i, point3DId, x, y) => {
+        xy[i * 2] = x;
+        xy[i * 2 + 1] = y;
+        point3dIds[i] = point3DId;
+      });
+      return { count: range.count, xy, point3dIds };
     }
     const result = this.reconstruction.getImagePoints2D(imageId);
     if (!result) return null;
@@ -563,8 +582,18 @@ export class WasmReconstructionWrapper {
    * Works in both full mode (getImagePoints2D) and lazy mode (loadImagePoints2D).
    */
   getImagePoints2DArray(imageId: number): Point2D[] {
+    if (this._disposed) return [];
     const original = this.readFileImagePoints(imageId);
     if (original) return original;
+    if (this.imagesBuffer) {
+      const range = this.getImageBufferObservationRange(imageId);
+      if (!range) return [];
+      const points: Point2D[] = [];
+      visitObservationBuffer(this.imagesBuffer, range, (_i, point3DId, x, y) => {
+        points.push({ xy: [x, y], point3DId });
+      });
+      return points;
+    }
     // Try lazy loading first if in lazy mode
     let data: ImagePoints2DData | null = null;
     if (this.isLazyMode()) {

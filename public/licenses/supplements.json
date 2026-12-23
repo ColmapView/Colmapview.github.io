@@ -69,5 +69,13 @@
     "source": "https://github.com/ColmapView/Colmapview.github.io/tree/main/vendor/gs-toolbox",
     "extra": true,
     "packageRoot": "vendor/gs-toolbox"
+  },
+  {
+    "name": "websfm-core",
+    "version": "1.1.1-colmapview.1",
+    "file": "websfm-core.txt",
+    "source": "https://github.com/fdahle/websfm/tree/8c9e20b5a75426aee600ed3fa7d3c4ca11a89c1c",
+    "extra": true,
+    "packageRoot": "vendor/websfm-core"
   }
 ]

@@ -37,6 +37,9 @@ interface TouchImageDetailFrameProps {
   splitX?: number;
   isMarkedForDeletion: boolean;
   isMatchViewMode: boolean;
+  isUnposed?: boolean;
+  registrationStatus?: 'unposed' | 'unregistered';
+  hasKnownDimensions?: boolean;
   matchLineOpacity: number;
   matchLines: MatchLine[];
   matchedCamera: Camera | null | undefined;
@@ -58,6 +61,8 @@ interface TouchImageDetailFrameProps {
   verticalStackedLayout: MatchViewLayout;
   onNext: () => void;
   onPrev: () => void;
+  onRemovePhoto?: () => void;
+  onNaturalDimensions?: (width: number, height: number) => void;
 }
 
 export function TouchImageDetailFrame({
@@ -85,6 +90,9 @@ export function TouchImageDetailFrame({
   splitX,
   isMarkedForDeletion,
   isMatchViewMode,
+  isUnposed = false,
+  registrationStatus,
+  hasKnownDimensions = true,
   matchLineOpacity,
   matchLines,
   matchedCamera,
@@ -106,6 +114,8 @@ export function TouchImageDetailFrame({
   verticalStackedLayout,
   onNext,
   onPrev,
+  onRemovePhoto,
+  onNaturalDimensions,
 }: TouchImageDetailFrameProps) {
   return (
     <div className={TOUCH_IMAGE_DETAIL_FRAME_CLASS}>
@@ -115,7 +125,11 @@ export function TouchImageDetailFrame({
         image={image}
         isMarkedForDeletion={isMarkedForDeletion}
         isMatchViewMode={isMatchViewMode}
+        isUnposed={isUnposed}
+        registrationStatus={registrationStatus}
+        hasKnownDimensions={hasKnownDimensions}
         matchedImage={matchedImage}
+        onRemovePhoto={onRemovePhoto}
       />
 
       {loadErrors}
@@ -157,6 +171,7 @@ export function TouchImageDetailFrame({
             maskMode={maskMode}
             splitX={splitX}
             maskEnabled={isImageDetailMaskInteractionEnabled({ hasMask: Boolean(maskSrc), showMatchesInModal })}
+            onNaturalDimensions={onNaturalDimensions}
           />
         ))}
       </div>
@@ -164,6 +179,7 @@ export function TouchImageDetailFrame({
       {showModalControls && (
         <TouchImageControls
           mediaActive={Boolean(videoPlayer)}
+          isUnposed={isUnposed}
           isMarkedForDeletion={isMarkedForDeletion}
           showPoints2D={showPoints2D}
           showPoints3D={showPoints3D}

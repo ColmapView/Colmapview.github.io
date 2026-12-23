@@ -91,6 +91,8 @@ export declare class RadixSortModule implements GPUSortModule {
      *
      * For odd pass counts, appends 2 copy-back commands (alt → primary).
      */
+    executeInPass(pass: GPUComputePassEncoder): void;
+    copyBack(encoder: GPUCommandEncoder): void;
     executeFixed(encoder: GPUCommandEncoder): void;
     private createIndirectBindGroups;
     executeIndirect(encoder: GPUCommandEncoder, config: GPUSortIndirectConfig): void;

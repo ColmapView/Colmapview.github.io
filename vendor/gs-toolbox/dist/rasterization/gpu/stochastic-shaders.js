@@ -82,6 +82,16 @@ fn vs_main(
     // Get splat index from vertex index (6 vertices per splat)
     let vertexInSplat = vertexIndex % 6u;
     var splatIdx = vertexIndex / 6u;
+    if (splatIdx >= uniforms.numGaussians) {
+        output.position = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+        output.color = vec4<f32>(0.0);
+        output.conic = vec3<f32>(0.0);
+        output.uv = vec2<f32>(0.0);
+        output.depth = 0.0;
+        output.compensation = 0.0;
+        output.splatIndex = 0u;
+        return output;
+    }
 
     // Support reverse sort order for consistency with billboard module
     if (uniforms.reverseSort != 0u && uniforms.numGaussians > 0u) {
@@ -95,9 +105,14 @@ fn vs_main(
     // Pass splat index for PCG hash in fragment shader
     output.splatIndex = gaussianIdx;
 
-    // Check if Gaussian was culled (radius = 0)
-    if (splat.radius <= 0.0) {
-        output.color.w = 0.0;
+    // Check if Gaussian was culled (radius = 0 or NaN, fail-closed)
+    if (!(splat.radius > 0.0)) {
+        output.position = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+        output.color = vec4<f32>(0.0);
+        output.conic = vec3<f32>(0.0);
+        output.uv = vec2<f32>(0.0);
+        output.depth = 0.0;
+        output.compensation = 0.0;
         return output;
     }
 
@@ -120,12 +135,12 @@ fn vs_main(
     );
     let finalNdc = vec2<f32>(ndcX, ndcY) + quadVert * radiusNdc;
 
-    // Compute proper NDC depth for hardware depth testing
+    // Compute proper NDC depth for hardware depth testing (remap OpenGL [-1, 1] to WebGPU [0, 1])
     // splat.depth is stored as positive view-space distance (= -viewPos.z)
     let view_z = -splat.depth;
     let clip_z = uniforms.projMatrix[2][2] * view_z + uniforms.projMatrix[3][2];
     let clip_w = uniforms.projMatrix[2][3] * view_z + uniforms.projMatrix[3][3];
-    let ndcZ = clamp(clip_z / clip_w, 0.0, 1.0);
+    let ndcZ = clamp(0.5 * (clip_z / clip_w) + 0.5, 0.0, 1.0);
 
     output.position = vec4<f32>(finalNdc, ndcZ, 1.0);
     output.uv = radiusPx * quadVert;
@@ -140,7 +155,7 @@ fn vs_main(
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     var opacity = input.color.w;
-    if (opacity <= 0.0) {
+    if (!(opacity > 0.0)) {
         discard;
     }
 
@@ -156,14 +171,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     let power = -0.5 * d2;
 
-    if (power > 0.0) {
+    if (!(power <= 0.0)) {
         discard;
     }
 
     let alpha = min(0.99, opacity * exp(power));
 
-    // Alpha threshold
-    if (alpha < uniforms.alphaThreshold) {
+    // Alpha threshold (fail-closed on NaN)
+    if (!(alpha >= uniforms.alphaThreshold)) {
         discard;
     }
 
@@ -176,8 +191,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let hash = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
     let rand = f32((hash >> 22u) ^ hash) / 4294967296.0;
 
-    // Stochastic discard: keep fragment with probability = alpha
-    if (rand >= alpha) {
+    // Stochastic discard: keep fragment with probability = alpha (fail-closed on NaN)
+    if (!(rand < alpha)) {
         discard;
     }
 

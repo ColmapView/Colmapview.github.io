@@ -39,6 +39,7 @@ import {
   getDropZoneInfoLineClass,
   getDropZonePanelOverlayStyle,
   getTouchDropZoneExploreButtonClass,
+  getTouchDropZoneSelectMediaButtonClass,
   getTouchDropZoneUrlButtonClass,
   type HoveredDropZoneButton,
 } from './dropZonePanelViewModel';
@@ -59,6 +60,7 @@ export interface TouchDropZonePanelProps {
   urlLoading: boolean;
   onOpenUrlModal: () => void;
   onLoadRemoteDataset: (url: string) => void;
+  onSelectMedia?: () => void;
   onDismiss: () => void;
 }
 
@@ -240,6 +242,7 @@ export function TouchDropZonePanel({
   urlLoading,
   onOpenUrlModal,
   onLoadRemoteDataset,
+  onSelectMedia,
   onDismiss,
 }: TouchDropZonePanelProps) {
   return (
@@ -270,6 +273,18 @@ export function TouchDropZonePanel({
         </div>
 
         <div className="flex flex-col gap-2">
+          {onSelectMedia && (
+            <button
+              type="button"
+              onClick={onSelectMedia}
+              disabled={urlLoading}
+              className={getTouchDropZoneSelectMediaButtonClass(urlLoading)}
+            >
+              <PlusIcon className={DROP_ZONE_TOUCH_ACTION_ICON_CLASS} />
+              {DROP_ZONE_ACTION_LABELS.selectMedia}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenUrlModal}

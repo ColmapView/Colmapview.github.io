@@ -30,6 +30,7 @@ import {
 } from '../utils/urlImageFiles';
 import { appLogger } from '../utils/logger';
 import { getActiveZipStats } from '../utils/zipLoader';
+import { clearVfsMediaCaches, getVfsMediaCacheStats } from '../dataset/vfsMediaAdapter';
 
 // Zustand stores
 import { useFloorPlaneStore } from '../store/stores/floorPlaneStore';
@@ -188,6 +189,28 @@ export function registerAllCaches(): void {
     priority: CacheDisposalPriority.FILE_CACHE,
     clear: () => {}, // Cleared with zipCache
     getStats: getZipMaskCacheStats,
+    strategy: 'lazy',
+    memoryType: 'js',
+    showInStats: true,
+  });
+
+  CacheManager.register({
+    name: 'vfsImages',
+    label: 'VFS Images',
+    priority: CacheDisposalPriority.FILE_CACHE,
+    clear: clearVfsMediaCaches,
+    getStats: () => getVfsMediaCacheStats().images,
+    strategy: 'lazy',
+    memoryType: 'js',
+    showInStats: true,
+  });
+
+  CacheManager.register({
+    name: 'vfsMasks',
+    label: 'VFS Masks',
+    priority: CacheDisposalPriority.FILE_CACHE,
+    clear: () => {}, // Cleared with vfsImages
+    getStats: () => getVfsMediaCacheStats().masks,
     strategy: 'lazy',
     memoryType: 'js',
     showInStats: true,

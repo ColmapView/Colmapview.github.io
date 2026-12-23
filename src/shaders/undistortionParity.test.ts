@@ -507,3 +507,30 @@ describe('fisheye sub-model GLSL forward parity (per-model GLSL function vs cano
   });
 
 });
+
+describe('GLSL/JS inverse & domain guard parity', () => {
+  it('FULL_OPENCV inverse rejects near-zero denominator in glslInverseReference', () => {
+    const res = glslInverseReference('perspective-radial', { x: 1, y: 0 }, { ...BASE_I, k4: -1 });
+    expect(res.valid).toBe(false);
+    expect(fullFrameVertexShader).toContain('abs(den) < 1e-12');
+    expect(fullFrameVertexShader).toContain('fdet > 0.0 && fj11 > 0.0 && fj22 > 0.0');
+  });
+
+  it('FOV inverse guards abs(arg) in both GLSL and parity helper', () => {
+    const res = glslInverseReference('fov', { x: 2.0, y: 0 }, { ...BASE_I, omega: -1.0 });
+    expect(res.valid).toBe(false);
+    expect(fullFrameVertexShader).toContain('!(abs(arg) < 1.5707963 - 0.00001)');
+  });
+
+  it('fisheye GLSL uses non-periodic theta domain guard instead of cos(theta)', () => {
+    expect(fullFrameVertexShader).toContain('theta >= 1.5707963 - 0.001');
+    expect(fullFrameVertexShader).not.toContain('cos(theta) <= 0.001');
+  });
+
+  it('DIVISION forward marks disc2 < 0 invalid in both GLSL shader and parity helper', () => {
+    const res = glslForwardReference('division', { x: Math.SQRT1_2, y: 0 }, { ...BASE_I, kDiv: 1.0 });
+    expect(Number.isNaN(res.x)).toBe(true);
+    expect(Number.isNaN(res.y)).toBe(true);
+    expect(undistortionFragmentShader).toContain('vec2 distortDivision(vec2 p, out bool valid)');
+  });
+});

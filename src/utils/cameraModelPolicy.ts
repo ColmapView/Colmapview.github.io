@@ -38,8 +38,6 @@ const PERSPECTIVE_EXACT_CONVERSIONS: ReadonlyArray<readonly [CameraModelId, Came
   [CameraModelId.SIMPLE_PINHOLE, CameraModelId.SIMPLE_RADIAL],
   [CameraModelId.SIMPLE_PINHOLE, CameraModelId.RADIAL],
   [CameraModelId.SIMPLE_PINHOLE, CameraModelId.OPENCV],
-  [CameraModelId.PINHOLE, CameraModelId.SIMPLE_RADIAL],
-  [CameraModelId.PINHOLE, CameraModelId.RADIAL],
   [CameraModelId.PINHOLE, CameraModelId.OPENCV],
   [CameraModelId.SIMPLE_RADIAL, CameraModelId.RADIAL],
   [CameraModelId.SIMPLE_RADIAL, CameraModelId.OPENCV],
@@ -48,6 +46,8 @@ const PERSPECTIVE_EXACT_CONVERSIONS: ReadonlyArray<readonly [CameraModelId, Came
 
 const PERSPECTIVE_APPROXIMATE_CONVERSIONS: ReadonlyArray<readonly [CameraModelId, CameraModelId]> = [
   [CameraModelId.PINHOLE, CameraModelId.SIMPLE_PINHOLE],
+  [CameraModelId.PINHOLE, CameraModelId.SIMPLE_RADIAL],
+  [CameraModelId.PINHOLE, CameraModelId.RADIAL],
   [CameraModelId.RADIAL, CameraModelId.SIMPLE_RADIAL],
   [CameraModelId.OPENCV, CameraModelId.RADIAL],
   [CameraModelId.OPENCV, CameraModelId.SIMPLE_RADIAL],
@@ -129,7 +129,7 @@ export function getCameraModelCompatibility(
     return 'incompatible';
   }
   if (toModel === CameraModelId.FULL_OPENCV) {
-    return FULL_OPENCV_SOURCE_MODELS.includes(fromModel) ? 'approximate' : 'incompatible';
+    return FULL_OPENCV_SOURCE_MODELS.includes(fromModel) ? 'exact' : 'incompatible';
   }
 
   if (isPerspectiveCameraModel(fromModel) && isPerspectiveCameraModel(toModel)) {

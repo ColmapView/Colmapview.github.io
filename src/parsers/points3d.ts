@@ -61,6 +61,8 @@ export function parsePoints3DBinary(buffer: ArrayBuffer): Map<bigint, Point3D> {
   return points;
 }
 
+const MAX_UINT64_EXCLUSIVE = 1n << 64n;
+
 /**
  * Parse points3D.txt text file
  *
@@ -93,6 +95,8 @@ export function parsePoints3DText(text: string): Map<bigint, Point3D> {
 
     if (
       point3DId === null ||
+      point3DId < 0n ||
+      point3DId >= MAX_UINT64_EXCLUSIVE ||
       xyzValues === null ||
       red === null ||
       green === null ||

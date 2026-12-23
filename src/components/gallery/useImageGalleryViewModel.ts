@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { prioritizeFrustumTexture } from '../../hooks/useFrustumTexture';
 import { useMatchedImageIds } from '../../hooks/usePagedImageConnections';
+import { getUnmatchedActiveMediaEntries } from '../../store/sceneLayers';
 import { COLUMNS } from '../../theme';
 import { parseSafeIntegerString } from '../../utils/numberParsing';
 import { shouldHideChromeWithButtons } from '../layout/autoHideChromePolicy';
@@ -56,9 +57,13 @@ function getEffectiveViewMode(
 
 function getEffectiveCameraFilter(
   cameraFilter: string,
-  cameras: readonly { cameraId: number }[]
+  cameras: readonly { cameraId: number }[],
+  unregisteredCount: number
 ): CameraFilter {
   if (cameraFilter === 'all') return 'all';
+  if (cameraFilter === 'unregistered') {
+    return unregisteredCount > 0 ? 'unregistered' : 'all';
+  }
 
   const parsedCameraId = parseSafeIntegerString(String(cameraFilter));
   if (parsedCameraId === null) return 'all';
@@ -83,6 +88,7 @@ export function useImageGalleryViewModel() {
   const {
     data: {
       reconstruction,
+      mediaLayer,
       pagedSnapshot,
       dataset,
       showMatches,
@@ -127,18 +133,22 @@ export function useImageGalleryViewModel() {
     },
   } = useImageGalleryStoreFacade();
   const cameras = useMemo(() => buildGalleryCameras(reconstruction), [reconstruction]);
+  const unregisteredCount = useMemo(
+    () => (reconstruction && mediaLayer ? getUnmatchedActiveMediaEntries(reconstruction, mediaLayer).length : 0),
+    [reconstruction, mediaLayer]
+  );
+  const hasPoseData = Boolean(reconstruction);
   const viewMode = getEffectiveViewMode(galleryViewMode, touchMode);
   const effectiveGalleryColumns = normalizeGalleryColumns(galleryColumns);
   const cameraFilter = useMemo(
-    () => getEffectiveCameraFilter(galleryCameraFilter, cameras),
-    [galleryCameraFilter, cameras]
+    () => getEffectiveCameraFilter(galleryCameraFilter, cameras, unregisteredCount),
+    [galleryCameraFilter, cameras, unregisteredCount]
   );
-  const hasMasks = dataset.hasMasks();
+  const hasMasks = dataset.hasMasks() || Boolean(mediaLayer?.hasMasks);
   const effectiveThumbnailDisplayMode = hasMasks ? galleryThumbnailDisplayMode : 'image';
-  const borderColorMode = getEffectiveBorderColorMode(
-    galleryBorderColorMode,
-    splatMetricVisualizationsAvailable
-  );
+  const borderColorMode = hasPoseData
+    ? getEffectiveBorderColorMode(galleryBorderColorMode, splatMetricVisualizationsAvailable)
+    : 'none';
   const [imageCacheVersion, setImageCacheVersion] = useState(0);
   const showSplatMetricBorder = splatMetricVisualizationsAvailable;
   const showSplatMetrics = splatMetricVisualizationsAvailable
@@ -153,8 +163,11 @@ export function useImageGalleryViewModel() {
     }
     return true;
   }, [reconstruction]);
-  const effectiveSortField = (!showSplatMetrics && isSplatMetricSort) || (!showCovisibleSort && gallerySortField === 'covisibleCount')
-    ? 'name' : gallerySortField;
+  const effectiveSortField = !hasPoseData
+    ? 'name'
+    : (!showSplatMetrics && isSplatMetricSort) || (!showCovisibleSort && gallerySortField === 'covisibleCount')
+      ? 'name'
+      : gallerySortField;
 
   const setViewMode = useCallback((nextViewMode: ViewMode) => {
     setGalleryViewMode(nextViewMode);
@@ -188,6 +201,10 @@ export function useImageGalleryViewModel() {
   }, [openImageDetail]);
 
   const handleRightClick = useCallback((imageId: number) => {
+    if (!reconstruction || imageId < 0 || !reconstruction.images.has(imageId)) {
+      setSelectedImageId(imageId);
+      return;
+    }
     // A different target might be a comparison, not a flight. Keep the selection
     // (and its scan) until that distinction is known.
     if (loadingConnections && imageId !== selectedImageId) return;
@@ -269,6 +286,7 @@ export function useImageGalleryViewModel() {
     void hasMasks;
     return buildGalleryImages({
       reconstruction,
+      mediaLayer,
       imageSource: dataset,
       splatPsnrByImage: showSplatMetrics ? splatPsnrByImage : undefined,
       cameraFilter,
@@ -277,6 +295,7 @@ export function useImageGalleryViewModel() {
     });
   }, [
     reconstruction,
+    mediaLayer,
     dataset,
     hasMasks,
     showSplatMetrics,
@@ -319,6 +338,7 @@ export function useImageGalleryViewModel() {
     matchesDisplayMode,
     metricBorderColorScale,
     pendingDeletions,
+    mediaLayer,
     reconstruction,
     refreshImageCacheVersion,
     selectedImageId,
@@ -331,6 +351,8 @@ export function useImageGalleryViewModel() {
     setViewMode,
     hideImageOverlay,
     hideToolbar: false,
+    hasPoseData,
+    unregisteredCount,
     showCovisibleSort,
     showSplatMetricBorder,
     showSplatMetrics,

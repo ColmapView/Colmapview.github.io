@@ -44,9 +44,11 @@ function makeLoadedCloud(file: File): LoadedGaussianCloud {
   };
 }
 
-function makeTexture(label: string) {
+function makeTexture(label: string, width = 4, height = 3) {
   return {
     label,
+    width,
+    height,
     createView: vi.fn(() => ({ label: `${label}:view` } as unknown as GPUTextureView)),
     destroy: vi.fn(),
   } as unknown as GPUTexture & { destroy: ReturnType<typeof vi.fn> };
@@ -64,7 +66,8 @@ function makeDevice(options: {
       },
       createTexture: vi.fn((descriptor: GPUTextureDescriptor) => {
         textures.push(descriptor);
-        return makeTexture(String(descriptor.label ?? 'texture'));
+        const size = descriptor.size as { width: number; height: number };
+        return makeTexture(String(descriptor.label ?? 'texture'), size.width, size.height);
       }),
     } as unknown as GPUDevice,
   };
@@ -291,9 +294,10 @@ describe('WebGPU splat PSNR session', () => {
     expect(harness.deps.createRenderSession).toHaveBeenCalledWith(expect.objectContaining({
       device: fakeDevice.device,
       scene: harness.sceneRef,
-      format: 'rgba8unorm',
+      format: 'rgba16float',
       width: 1,
       height: 1,
+      directRgba16Float: true,
     }));
 
     session.dispose();
@@ -347,11 +351,12 @@ describe('WebGPU splat PSNR session', () => {
     expect(harness.deps.createRenderSession).toHaveBeenCalledWith(expect.objectContaining({
       device: fakeDevice.device,
       scene: harness.sceneRef,
-      format: 'rgba8unorm',
+      format: 'rgba16float',
       width: 1,
       height: 1,
       backgroundColor: [0, 0, 0, 1],
       sortAlgorithm: 'radix',
+      directRgba16Float: true,
     }));
     const renderSessionOptions = vi.mocked(harness.deps.createRenderSession).mock.calls[0][0];
     expect(renderSessionOptions).not.toHaveProperty('canvasContext');
@@ -372,7 +377,7 @@ describe('WebGPU splat PSNR session', () => {
     expect(harness.renderSession.renderToCanvas).not.toHaveBeenCalled();
     expect(fakeDevice.textures).toEqual([
       expect.objectContaining({
-        format: 'rgba8unorm',
+        format: 'rgba16float',
         size: { width: 4, height: 3 },
         usage: GPU_TEXTURE_USAGE_COPY_SRC
           | GPU_TEXTURE_USAGE_TEXTURE_BINDING
@@ -389,11 +394,12 @@ describe('WebGPU splat PSNR session', () => {
     });
     expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(1);
     expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
-    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
+    // Pooled renderedTexture is retained until session disposal.
+    expect(renderedTexture.destroy).not.toHaveBeenCalled();
     expect(getWebGpuSplatDebugCounters()).toMatchObject({
       psnrSessions: 1,
       activePsnrImageJobs: 0,
-      textures: 0,
+      textures: 1,
     });
     expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({
       name: 'psnr-image',
@@ -409,6 +415,7 @@ describe('WebGPU splat PSNR session', () => {
 
     session.dispose();
     session.dispose();
+    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
     expect(harness.renderSession.dispose).toHaveBeenCalledTimes(1);
     expect(harness.resourceManager.dispose).toHaveBeenCalledTimes(1);
     expect(getWebGpuSplatDebugCounters()).toMatchObject({
@@ -456,10 +463,11 @@ describe('WebGPU splat PSNR session', () => {
       width: 4,
       height: 3,
     });
-    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
+    expect(renderedTexture.destroy).not.toHaveBeenCalled();
     expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(1);
 
     session.dispose();
+    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('uploads an image mask texture and applies it to PSNR and SSIM reduction', async () => {
@@ -576,11 +584,11 @@ describe('WebGPU splat PSNR session', () => {
 
     expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(1);
     expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
-    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
+    expect(renderedTexture.destroy).not.toHaveBeenCalled();
     expect(getWebGpuSplatDebugCounters()).toMatchObject({
       psnrSessions: 1,
       activePsnrImageJobs: 0,
-      textures: 0,
+      textures: 1,
     });
 
     submitted.dispose();
@@ -670,8 +678,10 @@ describe('WebGPU splat PSNR session', () => {
     await expect(first.result).resolves.toEqual(metric);
     expect(renderSession.setCamera).toHaveBeenCalledTimes(1);
     expect(renderSession.renderToTexture).toHaveBeenCalledTimes(1);
-    expect(getWebGpuSplatDebugCounters()).toMatchObject({ textures: 0, activePsnrImageJobs: 0 });
+    // Two concurrent submissions allocate up to 2 pooled slots for the same size.
+    expect(getWebGpuSplatDebugCounters()).toMatchObject({ textures: 2, activePsnrImageJobs: 0 });
     session.dispose();
+    expect(getWebGpuSplatDebugCounters()).toMatchObject({ textures: 0, activePsnrImageJobs: 0 });
   });
 
   it('treats pinhole cameras with unequal fx and fy as undistorted metric inputs', async () => {
@@ -882,9 +892,11 @@ describe('WebGPU splat PSNR session', () => {
     })).rejects.toThrow('render failed');
 
     const renderedTexture = vi.mocked(renderSession.renderToTexture).mock.calls[0][0];
-    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
+    expect(renderedTexture.destroy).not.toHaveBeenCalled();
     expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(1);
     expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    session.dispose();
+    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('releases per-image resources when texture reduction fails', async () => {
@@ -911,9 +923,11 @@ describe('WebGPU splat PSNR session', () => {
     })).rejects.toThrow('reduction failed');
 
     const renderedTexture = vi.mocked(harness.renderSession.renderToTexture).mock.calls[0][0];
-    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
+    expect(renderedTexture.destroy).not.toHaveBeenCalled();
     expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(1);
     expect(harness.bitmap.close).toHaveBeenCalledTimes(1);
+    session.dispose();
+    expect(renderedTexture.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('promptly releases active per-image resources when disposed during texture reduction', async () => {
@@ -1070,16 +1084,17 @@ describe('WebGPU splat PSNR session', () => {
     expect(fakeDevice.textures).toEqual([]);
   });
 
-  it('tiles full-resolution metrics when source and target exceed the WebGPU texture limit together', async () => {
-    const fakeDevice = makeDevice({ maxTextureDimension2D: 4 });
+  it('tiles full-resolution metrics with a 5 px SSIM overlap apron and non-overlapping eval rects', async () => {
+    const fakeDevice = makeDevice({ maxTextureDimension2D: 16 });
     const computeTileReduction = vi.fn()
-      .mockResolvedValueOnce({ sumSquaredError: 0, validPixelCount: 12 })
-      .mockResolvedValueOnce({ sumSquaredError: 12, validPixelCount: 6 });
+      .mockResolvedValueOnce({ sumSquaredError: 0, validPixelCount: 110 })
+      .mockResolvedValueOnce({ sumSquaredError: 4, validPixelCount: 60 })
+      .mockResolvedValueOnce({ sumSquaredError: 8, validPixelCount: 70 });
     const harness = createHarness({
       device: fakeDevice.device,
       computePsnrTextureReductionFromTextures: computeTileReduction,
     });
-    const bitmap = makeBitmap(6, 3);
+    const bitmap = makeBitmap(24, 10);
     harness.deps.createBitmap.mockResolvedValueOnce(bitmap);
     const session = await createWebGpuSplatPsnrSession({
       device: fakeDevice.device,
@@ -1090,77 +1105,148 @@ describe('WebGPU splat PSNR session', () => {
     const metric = await session.computeImageMetric({
       imageFile: buildFile('image.jpg'),
       image: buildImage(),
-      camera: buildCamera({ width: 6, height: 3 }),
-      width: 6,
-      height: 3,
+      camera: buildCamera({ width: 24, height: 10 }),
+      width: 24,
+      height: 10,
     });
 
     expect(metric.sumSquaredError).toBe(12);
-    expect(metric.validPixelCount).toBe(18);
-    expect(metric.mse).toBeCloseTo(12 / (18 * 3));
+    expect(metric.validPixelCount).toBe(240);
+    expect(metric.mse).toBeCloseTo(12 / (240 * 3));
     expect(harness.deps.computePsnrFromTextures).not.toHaveBeenCalled();
+    // Tile 0: texture [0..16), eval [0..11) -> 5 px trailing apron
     expect(harness.deps.createGroundTruthTexture).toHaveBeenNthCalledWith(1, expect.objectContaining({
       source: bitmap,
       sourceOrigin: { x: 0, y: 0 },
-      sourceWidth: 4,
-      sourceHeight: 3,
-      targetWidth: 4,
-      targetHeight: 3,
+      sourceWidth: 16,
+      sourceHeight: 10,
+      targetWidth: 16,
+      targetHeight: 10,
     }));
-    expect(harness.deps.createGroundTruthTexture).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      source: bitmap,
-      sourceOrigin: { x: 4, y: 0 },
-      sourceWidth: 2,
-      sourceHeight: 3,
-      targetWidth: 2,
-      targetHeight: 3,
-    }));
+    // Tile 1: texture [6..22), eval [11..17) (evalWidth=6); Tile 2: texture [12..24), eval [17..24) (evalWidth=7)
     expect(harness.deps.createMetricFrame).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      width: 16,
+      height: 10,
+      tile: { fullWidth: 24, fullHeight: 10, originX: 0, originY: 0 },
+    }));
+    const calls = vi.mocked(computeTileReduction).mock.calls;
+    expect(calls).toHaveLength(3);
+    const totalEvalWidth = calls.reduce((sum, [opts]) => sum + (opts.evalSize?.width ?? 0), 0);
+    expect(totalEvalWidth).toBe(24);
+    for (const [opts] of calls) {
+      expect(opts.width).toBeLessThanOrEqual(16);
+      expect(opts.height).toBe(10);
+      expect(opts.evalSize?.height).toBe(10);
+    }
+    // Check leading apron on every tile after tile 0
+    for (let i = 1; i < calls.length; i++) {
+      expect(calls[i][0].evalOffset).toEqual({ x: 5, y: 0 });
+    }
+    // Check trailing apron on every tile before the last tile
+    for (let i = 0; i < calls.length - 1; i++) {
+      const opts = calls[i][0];
+      expect(opts.width - ((opts.evalOffset?.x ?? 0) + (opts.evalSize?.width ?? 0))).toBe(5);
+    }
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+    session.dispose();
+  });
+
+  it('pools renderedTexture, groundTruthTexture, and compute buffers and uses 1 encoder/submit per image', async () => {
+    const encoderEvents: string[] = [];
+    const createdBuffers: GPUBufferDescriptor[] = [];
+    const textures: GPUTextureDescriptor[] = [];
+    const destroyedTextures: ReturnType<typeof makeTexture>[] = [];
+    const destroyedBuffers: number[] = [];
+    const readback = new Uint32Array([0, 0, 12, 0, 12_000_000, 0, 12, 0]);
+    const commandEncoder = {
+      beginComputePass: vi.fn(() => ({
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        dispatchWorkgroups: vi.fn(),
+        end: vi.fn(),
+      })),
+      copyBufferToBuffer: vi.fn(() => encoderEvents.push('copy')),
+      finish: vi.fn(() => ({ kind: 'cmd' }) as unknown as GPUCommandBuffer),
+    };
+    const device = {
+      limits: { maxTextureDimension2D: 8192 },
+      createTexture: vi.fn((descriptor: GPUTextureDescriptor) => {
+        textures.push(descriptor);
+        const size = descriptor.size as { width: number; height: number };
+        const tex = makeTexture(String(descriptor.label ?? 'tex'), size.width, size.height);
+        tex.destroy.mockImplementation(() => destroyedTextures.push(tex));
+        return tex;
+      }),
+      createBuffer: vi.fn((descriptor: GPUBufferDescriptor) => {
+        const idx = createdBuffers.length;
+        createdBuffers.push(descriptor);
+        return {
+          mapAsync: vi.fn().mockResolvedValue(undefined),
+          getMappedRange: vi.fn(() => readback.buffer),
+          unmap: vi.fn(),
+          destroy: vi.fn(() => destroyedBuffers.push(idx)),
+        } as unknown as GPUBuffer;
+      }),
+      createShaderModule: vi.fn(() => ({} as unknown as GPUShaderModule)),
+      createComputePipeline: vi.fn(() => ({
+        getBindGroupLayout: vi.fn(() => ({} as unknown as GPUBindGroupLayout)),
+      } as unknown as GPUComputePipeline)),
+      createBindGroup: vi.fn(() => ({} as unknown as GPUBindGroup)),
+      createCommandEncoder: vi.fn(() => commandEncoder),
+      queue: {
+        writeBuffer: vi.fn(),
+        copyExternalImageToTexture: vi.fn(),
+        submit: vi.fn(),
+      },
+    } as unknown as GPUDevice;
+
+    const renderSession = makeRenderSession();
+    renderSession.encodeRenderToTexture = vi.fn(() => encoderEvents.push('render'));
+    const splatFile = buildFile('scene.spz', 'spz');
+    const sceneRelease = vi.fn();
+    const sceneRef = makeSceneRef(device, sceneRelease);
+    const deps: WebGpuSplatPsnrSessionDeps = {
+      loadGaussianCloudFromFile: vi.fn(async () => makeLoadedCloud(splatFile)),
+      createSceneResourceManager: vi.fn(() => ({ acquire: vi.fn(() => sceneRef), dispose: vi.fn() })),
+      createRenderSession: vi.fn(() => renderSession),
+      createBitmap: vi.fn(async () => makeBitmap(4, 3)),
+      createMetricFrame: vi.fn(() => makeFrame()),
+    };
+
+    const session = await createWebGpuSplatPsnrSession({ device, splatFile, deps });
+    const req = {
+      imageFile: buildFile('a.jpg'),
+      image: buildImage(),
+      camera: buildCamera({ width: 4, height: 3 }),
       width: 4,
       height: 3,
-      tile: {
-        fullWidth: 6,
-        fullHeight: 3,
-        originX: 0,
-        originY: 0,
-      },
-    }));
-    expect(harness.deps.createMetricFrame).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      width: 2,
-      height: 3,
-      tile: {
-        fullWidth: 6,
-        fullHeight: 3,
-        originX: 4,
-        originY: 0,
-      },
-    }));
-    expect(fakeDevice.textures).toEqual([
-      expect.objectContaining({ size: { width: 4, height: 3 } }),
-      expect.objectContaining({ size: { width: 2, height: 3 } }),
-    ]);
-    expect(harness.renderSession.renderToTexture).toHaveBeenCalledTimes(2);
-    const [[left], [right]] = vi.mocked(harness.renderSession.renderToTexture).mock.calls;
-    expect(computeTileReduction).toHaveBeenCalledTimes(2);
-    expect(computeTileReduction).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      renderedTexture: left, width: 4, height: 3,
-    }));
-    expect(computeTileReduction).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      renderedTexture: right, width: 2, height: 3,
-    }));
-    expect(left.destroy).toHaveBeenCalledTimes(1);
-    expect(right.destroy).toHaveBeenCalledTimes(1);
-    expect(harness.groundTruthTexture.dispose).toHaveBeenCalledTimes(2);
-    expect(bitmap.close).toHaveBeenCalledTimes(1);
-    expect(getWebGpuSplatTelemetryEvents()).toContainEqual(expect.objectContaining({
-      name: 'psnr-image',
-      details: expect.objectContaining({
-        width: 6,
-        height: 3,
-        tiled: true,
-        validPixelCount: 18,
-      }),
-    }));
+    };
+
+    await session.computeImageMetric(req);
+    await session.computeImageMetric(req);
+
+    // 1 CommandEncoder + 1 queue.submit per image
+    expect(device.createCommandEncoder).toHaveBeenCalledTimes(2);
+    expect(device.queue.submit).toHaveBeenCalledTimes(2);
+    expect(renderSession.encodeRenderToTexture).toHaveBeenCalledTimes(2);
+    expect(encoderEvents).toEqual(['render', 'copy', 'render', 'copy']);
+    // 1 pooled slot reused for both sequential images (1 rendered + 1 gt texture)
+    expect(textures).toHaveLength(2);
+    expect(textures[0].format).toBe('rgba16float');
+    expect(textures[1].format).toBe('rgba8unorm');
+    expect(destroyedTextures).toHaveLength(0);
+    expect(destroyedBuffers).toHaveLength(0);
+    const bufferCount = createdBuffers.length;
+
+    session.dispose();
+    expect(destroyedTextures).toHaveLength(2);
+    expect(destroyedBuffers).toHaveLength(bufferCount);
+    expect(getWebGpuSplatDebugCounters()).toMatchObject({
+      psnrSessions: 0,
+      activePsnrImageJobs: 0,
+      textures: 0,
+      buffers: 0,
+    });
   });
 
   it('fails clearly when texture-limit overflow would also require resizing', async () => {

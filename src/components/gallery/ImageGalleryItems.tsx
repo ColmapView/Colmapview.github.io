@@ -115,10 +115,16 @@ export const GalleryItem = memo(function GalleryItem({
       ? `${matchesBlink ? 'matches-blink' : ''}`
       : galleryStyles.itemHover;
   const itemBorderColor = getGalleryImageBorderColor(img, borderColorMode, metricBorderColorScale);
+  const registrationBadgeLabel = img.registrationStatus === 'unregistered'
+    ? 'Unregistered'
+    : img.cameraId === -1 && img.registrationStatus === 'unposed'
+      ? 'Unposed'
+      : null;
+  const frameStyle = getGalleryItemFrameStyle({ isMatched, isSelected, itemBorderColor, matchesColor });
   return (
     <div
       className={`${galleryStyles.itemAspect} group ${galleryStyles.item} ${borderClass}`}
-      style={getGalleryItemFrameStyle({ isMatched, isSelected, itemBorderColor, matchesColor })}
+      style={frameStyle}
       {...itemHandlers}
     >
       <div className={galleryStyles.itemInner}>
@@ -155,6 +161,14 @@ export const GalleryItem = memo(function GalleryItem({
           />
         )}
       </div>
+      {registrationBadgeLabel && (
+        <span
+          data-testid="registration-badge"
+          className={galleryStyles.registrationBadge}
+        >
+          {registrationBadgeLabel}
+        </span>
+      )}
       {!hideOverlay && (
         <div className={`${galleryStyles.overlay} z-20`}>
           <div className={galleryStyles.overlayText}>{img.name}</div>
@@ -233,6 +247,20 @@ export const ListItem = memo(function ListItem({
       ? `${matchesBlink ? 'matches-blink' : ''}`
       : listStyles.itemHover;
   const itemBorderColor = getGalleryImageBorderColor(img, borderColorMode, metricBorderColorScale);
+  const registrationBadgeLabel = img.registrationStatus === 'unregistered'
+    ? 'Unregistered'
+    : img.cameraId === -1 && img.registrationStatus === 'unposed'
+      ? 'Unposed'
+      : null;
+  const isUnposed = img.imageId < 0 || img.registrationStatus === 'unposed' || img.registrationStatus === 'unregistered';
+  const hasDimensions = img.cameraWidth > 0 && img.cameraHeight > 0;
+  const subtitleParts: string[] = [];
+  if (!isUnposed) {
+    subtitleParts.push(multiCamera ? `#${img.cameraId}:${img.imageId}` : `#${img.imageId}`);
+  }
+  if (hasDimensions) {
+    subtitleParts.push(`${img.cameraWidth}×${img.cameraHeight}`);
+  }
   const hasPsnr = hasSplatPsnrValue(img.splatPsnr);
   const hasSsim = hasSplatSsimValue(img.splatSsim);
   const hasSplatMetrics = hasPsnr || hasSsim;
@@ -270,7 +298,7 @@ export const ListItem = memo(function ListItem({
             className={listStyles.thumbnailPlaceholder}
             style={getDeletionPlaceholderStyle(isMarkedForDeletion)}
           >
-            {img.imageId}
+            {isUnposed ? GALLERY_THUMBNAIL_PLACEHOLDER : img.imageId}
           </div>
         )}
         {showMaskOverlay && (
@@ -287,33 +315,43 @@ export const ListItem = memo(function ListItem({
       <div className={listStyles.content}>
         <div className={listStyles.title}>{img.name}</div>
         <div className={listStyles.subtitle}>
-          {multiCamera ? `#${img.cameraId}:${img.imageId}` : `#${img.imageId}`} · {img.cameraWidth}×{img.cameraHeight}
-          {img.photoMissing && ' · Photo unavailable'}
+          {subtitleParts.join(' · ')}
+          {registrationBadgeLabel && (
+            <span data-testid="registration-badge">
+              {subtitleParts.length > 0 ? ' · ' : ''}
+              {registrationBadgeLabel}
+            </span>
+          )}
+          {img.photoMissing && `${subtitleParts.length > 0 || registrationBadgeLabel ? ' · ' : ''}Photo unavailable`}
         </div>
       </div>
-      <div className="flex-shrink-0 text-right list-stats-compact">
-        <div className="text-ds-primary text-xs whitespace-nowrap">{compactValues.join(' · ')}</div>
-        <div className="text-ds-muted text-xs whitespace-nowrap">{compactLabels.join(' · ')}</div>
-      </div>
-      <div className="flex-shrink-0 text-right list-stats-full">
-        <div className="text-ds-primary text-sm">{img.numPoints3D}<span className="text-ds-muted">/{img.numPoints2D}</span></div>
-        <div className="text-ds-muted text-xs">3D/2D pts</div>
-      </div>
-      {img.covisibleCount >= 0 && (
-        <div className="flex-shrink-0 text-right w-16 list-stats-full">
-          <div className="text-ds-primary text-sm">{img.covisibleCount}</div>
-          <div className="text-ds-muted text-xs">covisible</div>
-        </div>
-      )}
-      <div className="flex-shrink-0 text-right w-16 list-stats-full">
-        <div className="text-ds-primary text-sm">{img.avgError.toFixed(2)}</div>
-        <div className="text-ds-muted text-xs">avg err</div>
-      </div>
-      {hasSplatMetrics && (
-        <div className="flex-shrink-0 text-right w-24 list-stats-full">
-          <div className="text-ds-primary text-sm whitespace-nowrap">{splatMetricPairValue}</div>
-          <div className="text-ds-muted text-xs whitespace-nowrap">PSNR/SSIM</div>
-        </div>
+      {!isUnposed && (
+        <>
+          <div className="flex-shrink-0 text-right list-stats-compact">
+            <div className="text-ds-primary text-xs whitespace-nowrap">{compactValues.join(' · ')}</div>
+            <div className="text-ds-muted text-xs whitespace-nowrap">{compactLabels.join(' · ')}</div>
+          </div>
+          <div className="flex-shrink-0 text-right list-stats-full">
+            <div className="text-ds-primary text-sm">{img.numPoints3D}<span className="text-ds-muted">/{img.numPoints2D}</span></div>
+            <div className="text-ds-muted text-xs">3D/2D pts</div>
+          </div>
+          {img.covisibleCount >= 0 && (
+            <div className="flex-shrink-0 text-right w-16 list-stats-full">
+              <div className="text-ds-primary text-sm">{img.covisibleCount}</div>
+              <div className="text-ds-muted text-xs">covisible</div>
+            </div>
+          )}
+          <div className="flex-shrink-0 text-right w-16 list-stats-full">
+            <div className="text-ds-primary text-sm">{img.avgError.toFixed(2)}</div>
+            <div className="text-ds-muted text-xs">avg err</div>
+          </div>
+          {hasSplatMetrics && (
+            <div className="flex-shrink-0 text-right w-24 list-stats-full">
+              <div className="text-ds-primary text-sm whitespace-nowrap">{splatMetricPairValue}</div>
+              <div className="text-ds-muted text-xs whitespace-nowrap">PSNR/SSIM</div>
+            </div>
+          )}
+        </>
       )}
       {!touchMode && hovered && mousePos && (
         <ImageGalleryItemHoverCard

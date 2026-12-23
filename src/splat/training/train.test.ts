@@ -2,7 +2,7 @@ import { performance as timing } from 'node:perf_hooks';
 import { expect, it, type TestContext, vi } from 'vitest';
 import { useReconstructionStore } from '../../store/reconstructionStore';
 import { buildFile, buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders/colmapBuilders';
-import { trainGaussians, type TrainingProgress } from './train';
+import { shouldResetOpacity, trainGaussians, type TrainingProgress } from './train';
 import type { PhotoResponse } from './trainingPhoto.worker';
 
 function startTraining({ onTestFinished }: TestContext) {
@@ -25,7 +25,8 @@ function startTraining({ onTestFinished }: TestContext) {
       return request.promise;
     },
   };
-  const adapterReady = Promise.withResolvers<typeof adapter>();
+  const adapterReady = Promise.withResolvers<typeof adapter | null>();
+  const requestAdapter = vi.fn(() => adapterReady.promise);
   function releaseAdapter() {
     adapterReady.resolve(adapter);
     return requested.promise;
@@ -40,7 +41,7 @@ function startTraining({ onTestFinished }: TestContext) {
     vi.unstubAllGlobals();
   });
   vi.stubGlobal('performance', timing);
-  vi.stubGlobal('navigator', { gpu: { requestAdapter: () => adapterReady.promise } });
+  vi.stubGlobal('navigator', { gpu: { requestAdapter } });
   vi.stubGlobal('Worker', class {
     onmessage!: (event: { data: PhotoResponse }) => void;
     postMessage() { decoding.resolve(data => this.onmessage({ data })); }
@@ -52,10 +53,64 @@ function startTraining({ onTestFinished }: TestContext) {
     if (event.stage === 'Initializing Gaussians') controller.abort();
   });
   return {
-    result, controller, progress, releaseAdapter, request, device, lost, destroyed: destroyed.promise,
+    result, controller, progress, adapterReady, requestAdapter, releaseAdapter, request, device, lost, destroyed: destroyed.promise,
     decoding: decoding.promise, stopped: stopped.promise,
   };
 }
+
+it('reports no WebGPU adapter when every preference returns null and stops photo preparation', async context => {
+  const { result, decoding, stopped, adapterReady } = startTraining(context);
+  await decoding;
+  adapterReady.resolve(null);
+  await expect(result).rejects.toThrow(/returned no WebGPU adapter.*another device/i);
+  await stopped;
+});
+
+it('reports a rejected adapter request by its standard error type without exposing private details', async context => {
+  const { result, decoding, stopped, adapterReady, requestAdapter } = startTraining(context);
+  await decoding;
+  requestAdapter.mockRejectedValueOnce(new DOMException('Private URL', 'OperationError')).mockResolvedValue(null);
+  adapterReady.reject(new DOMException('Private device', 'PrivateNameError'));
+  await expect(result).rejects.toThrow(/rejected the WebGPU adapter request \(OperationError\).*another browser/i);
+  await expect(result).rejects.not.toThrow(/private/i);
+  await stopped;
+});
+
+it('reports the shared adapter timeout even if the fallbacks returned null', async context => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { result, decoding, stopped, requestAdapter } = startTraining(context);
+    await decoding;
+    requestAdapter.mockResolvedValue(null);
+    const failure = vi.fn();
+    void result.catch(failure);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(failure).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringMatching(/WebGPU adapter request timed out after 10 seconds.*retry/i),
+    }));
+    await stopped;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('cancels a pending adapter request without launching more fallbacks', async context => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { result, decoding, stopped, controller, requestAdapter, adapterReady } = startTraining(context);
+    await decoding;
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    await stopped;
+    adapterReady.resolve(null);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(requestAdapter).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('starts decoding before the adapter resolves and stops a stalled decoder on device failure', async context => {
   const { result, progress, decoding, stopped, releaseAdapter, request } = startTraining(context);
@@ -121,4 +176,11 @@ it('measures device acquisition across photo startup and honors cancellation fro
   const [photos] = timing.getEntriesByName('colmap-gaussian-photos');
   expect(gpu.startTime).toBeLessThanOrEqual(photos.startTime);
   expect(gpu.startTime + gpu.duration).toBeGreaterThanOrEqual(photos.startTime);
+});
+
+it('skips opacity reset on the final step when steps equals RESET_EVERY', () => {
+  expect(shouldResetOpacity(1200, 1200)).toBe(false);
+  expect(shouldResetOpacity(1200, 3000)).toBe(true);
+  expect(shouldResetOpacity(100, 3000)).toBe(false);
+  expect(shouldResetOpacity(2400, 3000)).toBe(false);
 });

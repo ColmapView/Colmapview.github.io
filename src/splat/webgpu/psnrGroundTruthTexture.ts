@@ -122,6 +122,11 @@ export function createWebGpuPsnrGroundTruthTextureFromBitmap({
     throw error;
   }
 
+  // The resize command buffer has already been submitted; release the full-res
+  // staging texture immediately so only the resized target remains live.
+  sourceTexture.destroy();
+  releaseSourceTextureCounter();
+
   let disposed = false;
   return {
     texture: targetTexture,
@@ -131,9 +136,7 @@ export function createWebGpuPsnrGroundTruthTextureFromBitmap({
       if (disposed) return;
       disposed = true;
       targetTexture.destroy();
-      sourceTexture.destroy();
       releaseTargetTextureCounter();
-      releaseSourceTextureCounter();
     },
   };
 }
@@ -210,7 +213,7 @@ function getGroundTruthResizePipeline(device: GPUDevice): WebGpuPsnrGroundTruthR
 
 function createAndWriteUniformBuffer(
   device: GPUDevice,
-  data: Uint32Array
+  data: Uint32Array<ArrayBuffer>
 ): { buffer: GPUBuffer; releaseCounter: () => void } {
   const buffer = device.createBuffer({
     size: Math.max(16, data.byteLength),
@@ -218,9 +221,7 @@ function createAndWriteUniformBuffer(
   });
   const releaseCounter = trackWebGpuSplatDebugCounter('buffers');
   try {
-    const upload = new Uint8Array(data.byteLength);
-    upload.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-    device.queue.writeBuffer(buffer, 0, upload);
+    device.queue.writeBuffer(buffer, 0, data);
     return { buffer, releaseCounter };
   } catch (error) {
     buffer.destroy();

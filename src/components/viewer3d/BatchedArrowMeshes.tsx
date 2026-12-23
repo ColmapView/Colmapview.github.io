@@ -126,21 +126,20 @@ export function BatchedArrowMeshes({
   });
 
   const shaftLength = cameraScale * 0.8;
-  const shaftRadius = cameraScale * 0.04;
   const coneLength = cameraScale * 0.2;
-  const coneRadius = cameraScale * 0.08;
 
+  // Unit geometries: cameraScale is folded into instance matrices so scaling never rebuilds GPU buffers.
   const shaftGeometry = useMemo(() => {
-    const geo = new THREE.CylinderGeometry(shaftRadius, shaftRadius, shaftLength, 8);
+    const geo = new THREE.CylinderGeometry(0.04, 0.04, 0.8, 8);
     geo.computeBoundingSphere();
     return geo;
-  }, [shaftRadius, shaftLength]);
+  }, []);
 
   const coneGeometry = useMemo(() => {
-    const geo = new THREE.ConeGeometry(coneRadius, coneLength, 12);
+    const geo = new THREE.ConeGeometry(0.08, 0.2, 12);
     geo.computeBoundingSphere();
     return geo;
-  }, [coneRadius, coneLength]);
+  }, []);
 
   const shaftMaterial = useMemo(() => new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }), []);
   const coneMaterial = useMemo(() => new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }), []);
@@ -210,7 +209,8 @@ export function BatchedArrowMeshes({
         matchesBlinkFactor: getMatchesBlinkFactor(matchesBlinkPhaseRef.current),
       });
 
-      tempScale.set(style.scale, style.scale, style.scale);
+      const instanceScale = style.scale * cameraScale;
+      tempScale.set(instanceScale, instanceScale, instanceScale);
 
       switch (style.colorSource) {
         case 'deleted':
@@ -298,11 +298,105 @@ export function BatchedArrowMeshes({
     if (cone.instanceColor) cone.instanceColor.needsUpdate = true;
   });
 
-  useEffect(() => {
-    needsUpdateRef.current = true;
+  useLayoutEffect(() => {
+    if (!shaftRef.current || !coneRef.current) return;
+    const shaft = shaftRef.current;
+    const cone = coneRef.current;
+    const blinkPhase = 0;
+
+    for (let i = 0; i < frustums.length; i++) {
+      const f = frustums[i];
+      const isSelected = f.image.imageId === selectedImageId;
+      const isHovered = f.image.imageId === hoveredImageId;
+      const isMatched = matchedImageIds.has(f.image.imageId);
+      const isPendingDeletion = pendingDeletions?.has(f.image.imageId) ?? false;
+
+      const style = getFrustumArrowStyle({
+        isSelected,
+        isHovered,
+        isMatched,
+        isPendingDeletion,
+        matchesOpacity,
+        selectionColorMode,
+        matchesDisplayMode,
+        selectionBlinkFactor: (Math.sin(blinkPhase) + 1) / 2,
+        matchesBlinkFactor: getMatchesBlinkFactor(matchesBlinkPhaseRef.current),
+      });
+
+      const instanceScale = style.scale * cameraScale;
+      tempScale.set(instanceScale, instanceScale, instanceScale);
+
+      switch (style.colorSource) {
+        case 'deleted':
+          tempColor.set(VIZ_COLORS.frustum.deleted ?? '#ff4444');
+          break;
+        case 'hover':
+          tempColor.set(VIZ_COLORS.frustum.hover);
+          break;
+        case 'selectionRainbow':
+          setRainbowColor(tempColor, rainbowHueRef.current);
+          break;
+        case 'selection':
+          tempColor.set(selectionColor);
+          break;
+        case 'matches':
+          tempColor.set(matchesColor);
+          break;
+        case 'base':
+          tempColor.set(getFrustumBaseColor(
+            frustumColorMode,
+            cameraModelSupportsSplatMetric(f.camera.modelId),
+            f.cameraIndex,
+            f.image.imageId,
+            imageFrameIndexMap,
+            frustumSingleColor,
+            splatPsnrByImage,
+            metricColorScale
+          ));
+          break;
+      }
+
+      if (style.colorIntensity !== 1) {
+        tempColor.multiplyScalar(style.colorIntensity);
+      }
+
+      tempEuler.set(Math.PI / 2, 0, 0);
+      tempQuaternion.setFromEuler(tempEuler);
+      tempQuaternion.premultiply(f.quaternion);
+
+      tempPosition.set(0, 0, shaftLength / 2);
+      tempPosition.applyQuaternion(f.quaternion);
+      tempPosition.add(f.position);
+
+      tempMatrix.compose(tempPosition, tempQuaternion, tempScale);
+      shaft.setMatrixAt(i, tempMatrix);
+      shaft.setColorAt(i, tempColor);
+
+      tempPosition.set(0, 0, shaftLength + coneLength / 2);
+      tempPosition.applyQuaternion(f.quaternion);
+      tempPosition.add(f.position);
+
+      tempMatrix.compose(tempPosition, tempQuaternion, tempScale);
+      cone.setMatrixAt(i, tempMatrix);
+      cone.setColorAt(i, tempColor);
+    }
+
+    shaft.instanceMatrix.needsUpdate = true;
+    cone.instanceMatrix.needsUpdate = true;
+    if (shaft.instanceColor) shaft.instanceColor.needsUpdate = true;
+    if (cone.instanceColor) cone.instanceColor.needsUpdate = true;
+    shaft.computeBoundingSphere();
+    cone.computeBoundingSphere();
+    prevSelectedRef.current = selectedImageId;
+    prevHoveredRef.current = hoveredImageId;
+    needsUpdateRef.current = false;
   }, [
     frustums,
+    selectedImageId,
+    hoveredImageId,
     cameraScale,
+    shaftLength,
+    coneLength,
     matchedImageIds,
     matchesOpacity,
     matchesDisplayMode,
@@ -318,40 +412,6 @@ export function BatchedArrowMeshes({
     pendingDeletions,
   ]);
 
-  useLayoutEffect(() => {
-    if (!shaftRef.current || !coneRef.current) return;
-    const shaft = shaftRef.current;
-    const cone = coneRef.current;
-
-    frustums.forEach((f, i) => {
-      const isSelected = f.image.imageId === selectedImageId;
-      tempScale.set(isSelected ? 0 : 1, isSelected ? 0 : 1, isSelected ? 0 : 1);
-
-      tempEuler.set(Math.PI / 2, 0, 0);
-      tempQuaternion.setFromEuler(tempEuler);
-      tempQuaternion.premultiply(f.quaternion);
-
-      tempPosition.set(0, 0, shaftLength / 2);
-      tempPosition.applyQuaternion(f.quaternion);
-      tempPosition.add(f.position);
-
-      tempMatrix.compose(tempPosition, tempQuaternion, tempScale);
-      shaft.setMatrixAt(i, tempMatrix);
-
-      tempPosition.set(0, 0, shaftLength + coneLength / 2);
-      tempPosition.applyQuaternion(f.quaternion);
-      tempPosition.add(f.position);
-
-      tempMatrix.compose(tempPosition, tempQuaternion, tempScale);
-      cone.setMatrixAt(i, tempMatrix);
-    });
-
-    shaft.instanceMatrix.needsUpdate = true;
-    cone.instanceMatrix.needsUpdate = true;
-    shaft.computeBoundingSphere();
-    cone.computeBoundingSphere();
-  }, [frustums, selectedImageId, shaftLength, coneLength]);
-
   useEffect(() => {
     const opacity = selectedImageId === null ? frustumStandbyOpacity : unselectedCameraOpacity;
     syncMaterialOpacity(shaftMaterial, opacity);
@@ -360,7 +420,7 @@ export function BatchedArrowMeshes({
 
   if (frustums.length === 0) return null;
 
-  const meshKey = `arrows-${frustums.length}-${frustums[0]?.image.imageId ?? 0}-${cameraScale.toFixed(4)}`;
+  const meshKey = `arrows-${frustums.length}-${frustums[0]?.image.imageId ?? 0}`;
 
   return (
     <>

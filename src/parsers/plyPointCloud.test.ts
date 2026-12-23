@@ -236,6 +236,33 @@ describe('PLY point cloud parser', () => {
     expect(points.get(2n)?.xyz).toEqual([-1, -2, -3]);
     expect(points.get(2n)?.rgb).toEqual([200, 210, 220]);
   });
+
+  it('preserves binary payload offset when header comments contain non-UTF-8 bytes', async () => {
+    const headerLines = [
+      'ply',
+      'format binary_little_endian 1.0',
+      'comment caf',
+    ].join('\n');
+    const headerTail = '\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n';
+    const encoder = new TextEncoder();
+    const headBytes = encoder.encode(headerLines);
+    const tailBytes = encoder.encode(headerTail);
+    const payload = new ArrayBuffer(12);
+    const payloadView = new DataView(payload);
+    payloadView.setFloat32(0, 1.5, true);
+    payloadView.setFloat32(4, -2.5, true);
+    payloadView.setFloat32(8, 3.25, true);
+
+    const bytes = new Uint8Array(headBytes.length + 1 + tailBytes.length + payload.byteLength);
+    bytes.set(headBytes, 0);
+    bytes[headBytes.length] = 0xE9;
+    bytes.set(tailBytes, headBytes.length + 1);
+    bytes.set(new Uint8Array(payload), headBytes.length + 1 + tailBytes.length);
+
+    const points = await parsePointCloudPlyFile(new File([bytes], 'latin1-comment.ply'));
+    expect(points.size).toBe(1);
+    expect(points.get(1n)?.xyz).toEqual([1.5, -2.5, 3.25]);
+  });
 });
 
 describe('getPlyHeaderVertexCount', () => {
@@ -257,5 +284,28 @@ describe('getPlyHeaderVertexCount', () => {
   it('returns null for non-PLY text and headers without a vertex element', () => {
     expect(getPlyHeaderVertexCount('not a ply')).toBeNull();
     expect(getPlyHeaderVertexCount('ply\nformat ascii 1.0\nelement face 3\nend_header\n')).toBeNull();
+  });
+});
+
+describe('cloud-level float color scale', () => {
+  it('treats float colors in a 0..255 cloud uniformly instead of scaling <=1 channels per vertex', async () => {
+    const body = [
+      'ply',
+      'format ascii 1.0',
+      'element vertex 2',
+      'property float x',
+      'property float y',
+      'property float z',
+      'property float red',
+      'property float green',
+      'property float blue',
+      'end_header',
+      '0 0 0 1 0.5 0',
+      '1 0 0 200 100 50',
+      '',
+    ].join('\n');
+    const points = await parsePointCloudPlyFile(new File([body], 'float255.ply'));
+    expect(points.get(1n)?.rgb).toEqual([1, 1, 0]);
+    expect(points.get(2n)?.rgb).toEqual([200, 100, 50]);
   });
 });

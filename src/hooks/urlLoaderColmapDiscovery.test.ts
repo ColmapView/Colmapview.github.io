@@ -161,14 +161,14 @@ describe('COLMAP layout discovery requests', () => {
 describe('withDiscoveredColmapPaths', () => {
   it('rewrites the manifest COLMAP paths to the discovered locations', async () => {
     const manifest = createDefaultManifest(RESOLVE_BASE);
-    expect(manifest.files.cameras).toBe('sparse/0/cameras.bin'); // default before discovery
+    expect(manifest.files?.cameras).toBe('sparse/0/cameras.bin'); // default before discovery
 
     const fetchImpl = vi.fn(async () => jsonResponse(sweetCoralsTree));
     const updated = await withDiscoveredColmapPaths(manifest, { fetchImpl });
 
-    expect(updated.files.cameras).toBe('colmap/cameras.bin');
-    expect(updated.files.images).toBe('colmap/images.bin');
-    expect(updated.files.points3D).toBe('colmap/points3D.bin');
+    expect(updated.files?.cameras).toBe('colmap/cameras.bin');
+    expect(updated.files?.images).toBe('colmap/images.bin');
+    expect(updated.files?.points3D).toBe('colmap/points3D.bin');
     expect(updated.imagesPath).toBe('corrected/images/');
   });
 

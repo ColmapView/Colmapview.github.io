@@ -1,6 +1,23 @@
 import { encodeUrlPath } from './urlUtils';
 
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'];
+export const RAW_VIDEO_EXTENSION_RE = /\.(mp4|m4v|mov|webm)$/i;
+export const ADD_MEDIA_ACCEPT = 'image/*,video/mp4,video/quicktime,video/webm,.tif,.tiff,.mov,.m4v';
+
+const IMAGE_EXTENSION_RE = /\.(?:jpg|jpeg|png|gif|bmp|webp|tiff|tif)$/i;
+
+export function isRawVideoPath(path: string): boolean {
+  return RAW_VIDEO_EXTENSION_RE.test(path);
+}
+
+export function stripVideoExtension(filename: string): string {
+  const stripped = filename.replace(RAW_VIDEO_EXTENSION_RE, '');
+  return stripped.length > 0 ? stripped : filename;
+}
+
+export function stripImageExtension(path: string): string {
+  return path.replace(IMAGE_EXTENSION_RE, '');
+}
 
 const AUXILIARY_IMAGE_SEGMENTS = new Set([
   'alpha',
@@ -26,7 +43,7 @@ const AUXILIARY_IMAGE_SEGMENTS = new Set([
 ]);
 const generatedMaskDirectory = /^(?:sky|actor|dynamic|static)[_-]masks?$/i;
 
-function isCanonicalImageRootSegment(segment: string): boolean {
+export function isCanonicalImageRootSegment(segment: string): boolean {
   const lowerSegment = segment.toLowerCase();
   return (
     lowerSegment === 'image'

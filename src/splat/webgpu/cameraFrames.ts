@@ -143,7 +143,6 @@ export function createColmapMetricWebGpuSplatFrame({
   far = 10000,
   tile,
 }: ColmapMetricWebGpuSplatFrameOptions): WebGpuSplatCameraFrame {
-  const metricCamera = createColmapMetricThreeCamera(image, camera, width, height, transform, near, far, tile);
   const resolvedModelMatrix = modelMatrix !== undefined
     ? modelMatrix
     : modelTransform
@@ -151,6 +150,24 @@ export function createColmapMetricWebGpuSplatFrame({
       : transform
         ? sim3dToMatrix4(createSim3dFromEuler(transform))
         : null;
+  const rawScale = resolvedModelMatrix
+    ? Math.hypot(
+      resolvedModelMatrix.elements[0],
+      resolvedModelMatrix.elements[1],
+      resolvedModelMatrix.elements[2]
+    )
+    : 1;
+  const worldScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+  const metricCamera = createColmapMetricThreeCamera(
+    image,
+    camera,
+    width,
+    height,
+    transform,
+    near * worldScale,
+    far * worldScale,
+    tile
+  );
   return createWebGpuSplatFrameFromThreeCamera({
     camera: metricCamera,
     width,

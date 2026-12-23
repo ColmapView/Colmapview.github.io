@@ -67,6 +67,11 @@ interface SplatPsnrRenderSessionCache {
 
 const BACKGROUND_PSNR_START_DELAY_MS = 1500;
 const WEBGPU_METRIC_ADAPTER_RETRY_DELAY_MS = 5000;
+const PSNR_IDLE_POOL_TRIM_DELAY_MS = 10_000;
+
+function serializeSplatTransformKey(transform: Sim3dEuler): string {
+  return `${transform.scale},${transform.rotationX},${transform.rotationY},${transform.rotationZ},${transform.translationX},${transform.translationY},${transform.translationZ}`;
+}
 
 function getWebGpuDeviceLostMessage(info: GPUDeviceLostInfo): string {
   const detail = info.message || info.reason;
@@ -162,7 +167,9 @@ export function SplatPsnrEvaluator() {
   const lastHandledRequestRef = useRef(0);
   const activeTaskRef = useRef<SplatPsnrTaskControl | null>(null);
   const cachedRenderSessionRef = useRef<SplatPsnrRenderSessionCache | null>(null);
+  const idlePoolTrimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoPsnrDataIdentityRef = useRef<SplatPsnrDataIdentity | null>(null);
+  const splatTransformKey = useMemo(() => serializeSplatTransformKey(splatTransform), [splatTransform]);
   // Check the original file even across a backend handoff: an old device may
   // still be ready, but neither its last page nor a full-file decode is valid.
   const paged = !!splatFile && shouldPageSplat(splatFile);
@@ -187,7 +194,15 @@ export function SplatPsnrEvaluator() {
     setSplatPsnrPending,
   ]);
 
+  const clearIdlePoolTrimTimer = useCallback(() => {
+    if (idlePoolTrimTimerRef.current !== null) {
+      clearTimeout(idlePoolTrimTimerRef.current);
+      idlePoolTrimTimerRef.current = null;
+    }
+  }, []);
+
   const releaseCachedRenderSession = useCallback((renderSession?: SplatPsnrRenderSession | null) => {
+    clearIdlePoolTrimTimer();
     const cached = cachedRenderSessionRef.current;
     if (cached && (!renderSession || cached.renderSession === renderSession)) {
       cached.renderSession.dispose();
@@ -196,9 +211,26 @@ export function SplatPsnrEvaluator() {
     }
 
     renderSession?.dispose();
-  }, []);
+  }, [clearIdlePoolTrimTimer]);
+
+  const scheduleIdlePoolTrim = useCallback(() => {
+    clearIdlePoolTrimTimer();
+    idlePoolTrimTimerRef.current = setTimeout(() => {
+      idlePoolTrimTimerRef.current = null;
+      if (activeTaskRef.current) return;
+      const cached = cachedRenderSessionRef.current;
+      if (!cached) return;
+      const trimPools = (cached.renderSession as SplatPsnrRenderSession & { trimPools?: () => void }).trimPools;
+      if (typeof trimPools === 'function') {
+        trimPools.call(cached.renderSession);
+      } else {
+        releaseCachedRenderSession();
+      }
+    }, PSNR_IDLE_POOL_TRIM_DELAY_MS);
+  }, [clearIdlePoolTrimTimer, releaseCachedRenderSession]);
 
   const getCachedRenderSession = useCallback(async (task: SplatPsnrTaskControl) => {
+    clearIdlePoolTrimTimer();
     const { dataIdentity } = task;
     const file = dataIdentity.splatFile;
     const cached = cachedRenderSessionRef.current;
@@ -212,7 +244,7 @@ export function SplatPsnrEvaluator() {
     // A cancelled task releases its late session without replacing the new task's cache.
     if (!task.cancelled) cachedRenderSessionRef.current = next;
     return next.renderSession;
-  }, [releaseCachedRenderSession]);
+  }, [clearIdlePoolTrimTimer, releaseCachedRenderSession]);
 
   const latestSnapshotRef = useLatestRef<SplatPsnrEvaluatorSnapshot | null>({
     reconstruction,
@@ -391,6 +423,7 @@ export function SplatPsnrEvaluator() {
       reconstruction: snapshot.reconstruction,
       datasetIdentity: snapshot.datasetIdentity,
       splatFile: snapshot.splatFile,
+      splatTransformKey: serializeSplatTransformKey(snapshot.splatTransform),
     });
     const cached = cachedRenderSessionRef.current;
     const mismatchReason = getSplatPsnrDataIdentityMismatchReason(task.dataIdentity, nextIdentity)
@@ -410,6 +443,7 @@ export function SplatPsnrEvaluator() {
     releaseCachedRenderSession,
     reconstruction,
     splatFile,
+    splatTransformKey,
     trainedScene,
   ]);
 
@@ -426,6 +460,7 @@ export function SplatPsnrEvaluator() {
       reconstruction,
       datasetIdentity,
       splatFile,
+      splatTransformKey,
     });
     if (getSplatPsnrDataIdentityMismatchReason(cached.dataIdentity, nextIdentity)) {
       releaseCachedRenderSession();
@@ -436,6 +471,7 @@ export function SplatPsnrEvaluator() {
     reconstruction,
     releaseCachedRenderSession,
     splatFile,
+    splatTransformKey,
     trainedScene,
   ]);
 
@@ -454,6 +490,7 @@ export function SplatPsnrEvaluator() {
       reconstruction,
       datasetIdentity,
       splatFile,
+      splatTransformKey,
     });
     if (hasSameSplatPsnrDataIdentity(autoPsnrDataIdentityRef.current, dataIdentity)) {
       return;
@@ -475,6 +512,7 @@ export function SplatPsnrEvaluator() {
         reconstruction: snapshot.reconstruction,
         datasetIdentity: snapshot.datasetIdentity,
         splatFile: snapshot.splatFile,
+        splatTransformKey: serializeSplatTransformKey(snapshot.splatTransform),
       });
       if (!hasSameSplatPsnrDataIdentity(dataIdentity, latestIdentity)) {
         return;
@@ -495,6 +533,7 @@ export function SplatPsnrEvaluator() {
     requestSplatPsnrCompute,
     splatFile,
     splatPsnrComputeRequest,
+    splatTransformKey,
   ]);
 
   useEffect(() => {
@@ -566,6 +605,7 @@ export function SplatPsnrEvaluator() {
       reconstruction: snapshot.reconstruction,
       datasetIdentity: snapshot.datasetIdentity,
       splatFile: snapshot.splatFile,
+      splatTransformKey: serializeSplatTransformKey(snapshot.splatTransform),
     });
     const task: SplatPsnrTaskControl = {
       requestId: nextRequestId,
@@ -588,6 +628,7 @@ export function SplatPsnrEvaluator() {
       releaseRenderSession: releaseCachedRenderSession,
     };
 
+    clearIdlePoolTrimTimer();
     activeTaskRef.current = task;
     lastHandledRequestRef.current = nextRequestId;
 
@@ -597,8 +638,10 @@ export function SplatPsnrEvaluator() {
       }
       activeTaskRef.current = null;
       taskSnapshot.actions.finishSplatPsnrCompute();
+      scheduleIdlePoolTrim();
     });
   }, [
+    clearIdlePoolTrimTimer,
     currentActions,
     featureReady,
     getCachedRenderSession,
@@ -606,6 +649,7 @@ export function SplatPsnrEvaluator() {
     paged,
     releaseCachedRenderSession,
     requestId,
+    scheduleIdlePoolTrim,
   ]);
 
   return null;

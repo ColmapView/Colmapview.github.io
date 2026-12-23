@@ -6,8 +6,8 @@ if (!/^\d{2,5}$/.test(testPort)) throw new Error('COLMAP_WEBVIEW_E2E_PORT must b
 const testOrigin = `http://localhost:${testPort}`;
 
 const webGpuSpec = /.*webgpu.*\.spec\.ts/;
-const webGpuSoftwareSpec = /.*webgpu-(paged|psnr|psnr-app|psnr-isolation|render|sog|training|tiled-capacity)\.spec\.ts/;
-const webGpuHardwareSpec = /.*webgpu-(render|tiled-capacity)\.spec\.ts/;
+const webGpuSoftwareSpec = /.*webgpu-(numerics|paged|psnr|psnr-app|psnr-isolation|render|sog|training|tiled-capacity)\.spec\.ts/;
+const webGpuHardwareSpec = /.*webgpu-(numerics|render|tiled-capacity)\.spec\.ts/;
 const webGpuBicycleSpec = /.*webgpu-bicycle\.spec\.ts/;
 const defaultLaunchArgs = ['--enable-webgl', '--use-gl=angle', '--ignore-gpu-blocklist'];
 const webGpuLaunchArgs = [

@@ -13,6 +13,7 @@ import {
   getWebGpuSplatBufferRequirementsForCloudShape, type WebGpuSplatCloudShape, type WebGpuSplatRequiredLimits,
 } from './webgpu/webGpuSplatLimits';
 import type { PagedSplatRequest, PagedSplatResponse } from './pagedSplatProtocol';
+import type { PackedWebGpuGaussianCloud } from './webgpu/gaussianCloudPacking';
 import { disposeWorker } from '../utils/disposeWorker';
 
 const classification = new WeakMap<Pick<File, 'name' | 'size'>, boolean | Error>();
@@ -144,16 +145,39 @@ export interface GaussianPageSource {
 export class PagedSplatSource {
   private initialFile?: File;
   private readonly onPreview: (page: File) => void;
+  private readonly onPreviewPacked?: (cloud: PackedWebGpuGaussianCloud) => void;
   private worker?: Worker;
-  private pending?: PromiseWithResolvers<File | null>;
+  private pending?: {
+    format: 'ply' | 'packed';
+    resolve: (value: File | PackedWebGpuGaussianCloud | null) => void;
+    reject: (reason?: unknown) => void;
+  };
   private lastPage: File | null = null;
+  private lastPacked: PackedWebGpuGaussianCloud | null = null;
 
-  constructor(file: File, onPreview: (page: File) => void) {
+  constructor(
+    file: File,
+    onPreview: (page: File) => void,
+    onPreviewPacked?: (cloud: PackedWebGpuGaussianCloud) => void,
+  ) {
     this.initialFile = file;
     this.onPreview = onPreview;
+    this.onPreviewPacked = onPreviewPacked;
   }
 
   async read(clip: number[], limit: number): Promise<File | null> {
+    return this.requestRead(clip, limit, 'ply') as Promise<File | null>;
+  }
+
+  async readPacked(clip: number[], limit: number): Promise<PackedWebGpuGaussianCloud | null> {
+    return this.requestRead(clip, limit, 'packed') as Promise<PackedWebGpuGaussianCloud | null>;
+  }
+
+  private async requestRead(
+    clip: number[],
+    limit: number,
+    format: 'ply' | 'packed',
+  ): Promise<File | PackedWebGpuGaussianCloud | null> {
     if (this.pending) throw new Error('A Gaussian view is already loading');
     if (!this.worker) {
       if (!this.initialFile) throw new DOMException('Gaussian source disposed', 'AbortError');
@@ -172,8 +196,14 @@ export class PagedSplatSource {
       };
       this.worker = worker;
     }
-    const pending = this.pending = Promise.withResolvers<File | null>();
-    const request: PagedSplatRequest = { type: 'read', clip, limit };
+    const deferred = Promise.withResolvers<File | PackedWebGpuGaussianCloud | null>();
+    this.pending = { format, resolve: deferred.resolve, reject: deferred.reject };
+    const request: PagedSplatRequest = {
+      type: 'read',
+      clip,
+      limit,
+      ...(format === 'packed' ? { format: 'packed' } : {}),
+    };
     if (this.initialFile) {
       request.file = this.initialFile;
       // A worker cannot query the primary pointer on a desktop-UA iPad.
@@ -185,7 +215,7 @@ export class PagedSplatSource {
     } catch (error) {
       this.fail(error);
     }
-    return pending.promise;
+    return deferred.promise;
   }
 
   private receive(message: PagedSplatResponse): void {
@@ -194,9 +224,16 @@ export class PagedSplatSource {
       this.onPreview(message.page);
       return;
     }
+    if (message.type === 'preview-packed') {
+      this.onPreviewPacked?.(message.cloud);
+      return;
+    }
     if (message.type === 'page') this.lastPage = message.page;
-    this.pending?.resolve(this.lastPage);
+    if (message.type === 'packed') this.lastPacked = message.cloud;
+    const current = this.pending;
     this.pending = undefined;
+    if (!current) return;
+    current.resolve(current.format === 'packed' ? this.lastPacked : this.lastPage);
   }
 
   private fail(error: unknown): void {
@@ -210,6 +247,7 @@ export class PagedSplatSource {
     this.pending = undefined;
     this.initialFile = undefined;
     this.lastPage = null;
+    this.lastPacked = null;
     const worker = this.worker;
     if (!worker) return;
     this.worker = undefined;

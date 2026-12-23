@@ -214,7 +214,7 @@ test('training improves both calibrated views after PLY export and changes geome
     }
   });
   console.log('WebGPU training (ms from start, including setup)', result);
-  expect(result.rawStride).toBe(48);
+  expect(result.rawStride).toBe(40);
   expect(result.finite).toBe(true);
   expect(result.first.step).toBe(1);
   expect(result.last.step).toBe(result.steps);
@@ -388,10 +388,10 @@ test('GPU growth ranks complete axis families, prunes weak splats and resets opa
       const projection = await createProjection(ctx);
       const params = seedGaussians(seeds, 1);
       const bands = new Float32Array(capacity * SH_FLOATS);
-      const history = new Float32Array(capacity * 12);
+      const history = new Float32Array(capacity * 10);
       const counters = new Uint32Array(history.buffer);
       for (let i = 0; i < capacity; i++) {
-        const p = i * stride, h = i * 12;
+        const p = i * stride, h = i * 10;
         const scale = i === 1 ? 0.0005 : 0.04;
         params[p + 3] = i === 0 ? Math.log(19) : Math.log(2 / 3);
         params.fill(Math.log(scale), p + 4, p + 7);
@@ -404,7 +404,7 @@ test('GPU growth ranks complete axis families, prunes weak splats and resets opa
         history[h + 2] = 2;
         counters[h + 4] = 5;
         counters[h + 5] = i < 2 ? 5 : 3;
-        history.set([2, 4, 0], h + 8); // Y outranks X
+        history.set([2, 4, 0], h + 7); // Y outranks X
       }
       const historyOffset = params.byteLength + bands.byteLength;
       const countOffset = historyOffset + history.byteLength;
@@ -427,13 +427,13 @@ test('GPU growth ranks complete axis families, prunes weak splats and resets opa
         const active = words[words.length - 1];
         if (!active || active > capacity) throw new Error(`Invalid growth count: ${active}`);
         const rows = Array.from({ length: active }, (_, i) => {
-          const p = i * stride, b = params.length + i * SH_FLOATS, h = historyOffset / 4 + i * 12;
+          const p = i * stride, b = params.length + i * SH_FLOATS, h = historyOffset / 4 + i * 10;
           return {
             tag: values[b + SH_FLOATS - 2], sh1: values[b], dc: values[p + 12],
             x: values[p], y: values[p + 1],
             sx: Math.exp(values[p + 4]), sy: Math.exp(values[p + 5]),
             alpha: 1 / (1 + Math.exp(-values[p + 3])),
-            views: words[h + 1], observations: words[h + 4], etaY: values[h + 9],
+            views: words[h + 1], observations: words[h + 4], etaY: values[h + 8],
           };
         });
         readback.unmap();
@@ -452,10 +452,10 @@ test('GPU growth ranks complete axis families, prunes weak splats and resets opa
       const limited = await tick(1000, 9);
       // Four slots: afford the full XY grid plus a clone. Prune by low
       // structure, transparency and mean blend, but not absence of evidence.
-      counters.set([5, 0, 5], 2 * 12 + 4);
+      counters.set([5, 0, 5], 2 * 10 + 4);
       params[3 * stride + 3] = Math.log(1 / 19);
-      history[4 * 12 + 2] = 0.3;
-      history.fill(0, 5 * 12, 6 * 12);
+      history[4 * 10 + 2] = 0.3;
+      history.fill(0, 5 * 10, 6 * 10);
       upload();
       const full = await tick(1000, 6);
       const reset = await tick(1200, full.length);
@@ -516,12 +516,12 @@ test('GPU batches train a new workgroup, reset and prune it without an interveni
       const params = seedGaussians(seeds, 1);
       for (let i = 0; i < count; i++) params[i * CORE_FLOATS + 3] = i === 0 ? 0.5 : 0;
       params.fill(Math.log(0.04), 4, 7);
-      const history = new Float32Array(12);
+      const history = new Float32Array(10);
       const counters = new Uint32Array(history.buffer);
       history[0] = 0.001;
       history[2] = 2;
       counters[1] = counters[4] = counters[5] = 1;
-      history[10] = 4; // split along Z, so each child's mip sigma must use its own depth
+      history[9] = 4; // split along Z, so each child's mip sigma must use its own depth
       device.queue.writeBuffer(ctx.params, 0, params);
       device.queue.writeBuffer(projection.history, 0, history);
       // A stale negative red gradient would brighten the new child against a black target.
@@ -568,7 +568,7 @@ test('GPU batches train a new workgroup, reset and prune it without an interveni
       return {
         grownCount, finalCount, depth: child[2], sigma: child[7], red: child[12], updatedRed: updated[12],
         // Looking along +Z, the degree-one Z and degree-two ZZ bases are both positive.
-        redZ: bands[4], redZZ: bands[20],
+        redZ: bands[3], redZZ: bands[15],
         finalDepth: survivor[2], finalSigma: survivor[7], finalAlpha: 1 / (1 + Math.exp(-survivor[3])),
       };
     } finally {
@@ -643,23 +643,27 @@ async function openCardTraining(page: Page) {
   });
   await dropDatasetFiles(page, files);
   const capture = page.getByRole('group', { name: 'Capture', exact: true });
-  const trainingTool = capture.getByRole('button', { name: '3DGS training', exact: true });
+  const trainingTool = capture.getByRole('button', { name: 'Reconstruct & 3DGS', exact: true });
   await expect(trainingTool).toBeVisible({ timeout: 20_000 });
   const buttons = capture.getByRole('button');
-  await expect(buttons.first()).toHaveAccessibleName('3DGS training');
+  await expect(buttons.nth(0)).toHaveAccessibleName('Reconstruct & 3DGS');
   await expect(buttons.nth(1)).toHaveAccessibleName('Save screenshot');
   await trainingTool.click();
-  const panel = page.getByRole('region', { name: '3DGS training' });
+  const panel = page.getByRole('region', { name: 'Reconstruct & 3DGS' });
+  await panel.getByRole('tab', { name: '3DGS Splats' }).click();
   const train = panel.getByRole('button', { name: 'Train', exact: true });
   await expect(train).toBeEnabled({ timeout: 20_000 });
   const settings = panel.locator('select');
-  await expect(settings).toHaveCount(2);
-  await expect(settings.first()).toHaveAccessibleName('Iterations');
-  await expect(settings.last()).toHaveAccessibleName('Max image size');
+  const iterations = panel.getByLabel('Iterations');
+  const maxImageSize = panel.getByLabel('Max image size');
+  await expect(settings).toHaveCount(7);
+  await expect(iterations).toBeVisible();
+  await expect(maxImageSize).toBeVisible();
+  await expect(panel.getByTestId('training-quality-presets').getByRole('button')).toHaveCount(4);
   await expect(panel.getByRole('switch')).toHaveCount(0);
   await expect(panel.getByRole('checkbox')).toHaveCount(0);
-  await expect(panel.getByRole('button')).toHaveCount(1);
-  return { trainingTool, panel, train, settings, errors };
+  await expect(panel.getByRole('button')).toHaveCount(5);
+  return { trainingTool, panel, train, settings, iterations, maxImageSize, errors };
 }
 
 async function openPlyExport(page: Page) {
@@ -672,10 +676,10 @@ async function openPlyExport(page: Page) {
 }
 
 test('Train 3DGS keeps updating while navigating and cancels without replacing the dropped scene', async ({ page }) => {
-  const { trainingTool, panel, train, settings, errors } = await openCardTraining(page);
+  const { trainingTool, panel, train, settings, iterations, maxImageSize, errors } = await openCardTraining(page);
   // Leave room to interact even on hardware that trains this small card quickly.
-  await settings.first().selectOption('7000');
-  await settings.last().selectOption('640');
+  await iterations.selectOption('7000');
+  await maxImageSize.selectOption('640');
   await train.click();
   await expect(panel.getByRole('progressbar', { name: 'Training' })).toBeVisible({ timeout: 30_000 });
   await expect(settings).toHaveCount(0);
@@ -698,8 +702,8 @@ test('Train 3DGS keeps updating while navigating and cancels without replacing t
   await cancel.click();
   await expect(preview).toHaveCount(0);
   await expect(train).toBeEnabled({ timeout: 10_000 });
-  await expect(settings.first()).toHaveValue('7000');
-  await expect(settings.last()).toHaveValue('640');
+  await expect(iterations).toHaveValue('7000');
+  await expect(maxImageSize).toHaveValue('640');
   await expect(panel.getByRole('alert')).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Download PLY' })).toHaveCount(0);
   await expect(await openPlyExport(page)).toHaveCount(0);
@@ -710,8 +714,8 @@ test('Train 3DGS keeps updating while navigating and cancels without replacing t
 
 test('Train 3DGS hands the final model to the native viewer without reloading the PLY', async ({ page }) => {
   test.setTimeout(180_000); // Run all 1,000 steps on SwiftShader.
-  const { trainingTool, panel, train, settings, errors } = await openCardTraining(page);
-  await settings.first().selectOption('1000');
+  const { trainingTool, panel, train, settings, iterations, errors } = await openCardTraining(page);
+  await iterations.selectOption('1000');
   await expect(page.getByAltText('Loading', { exact: true })).toHaveCount(0);
 
   // Hold the real worker script, not the training code. Even this tiny card must
@@ -790,8 +794,8 @@ test('Train 3DGS hands the final model to the native viewer without reloading th
 
   await trainingTool.click();
   await expect(train).toBeEnabled();
-  await expect(settings.first()).toHaveValue('1000');
-  await expect(panel.getByRole('button')).toHaveCount(1);
+  await expect(iterations).toHaveValue('1000');
+  await expect(panel.getByRole('button')).toHaveCount(5);
   await expect(trainingDownload).toHaveCount(0);
 
   // Compare the whole download to the active scene file, not just its vertex count.

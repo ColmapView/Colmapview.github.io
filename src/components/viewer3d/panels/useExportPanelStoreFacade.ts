@@ -1,6 +1,8 @@
 import {
   applyDeletionsToData,
+  confirmCloseScene,
   confirmReload,
+  resetSession,
   useDeletionStore,
   useNotificationStore,
   useReconstructionStore,
@@ -10,6 +12,7 @@ import {
   type TransformState,
 } from '../../../store';
 import { getSplatFileTransform } from '../../../store/trainedSplat';
+import type { MediaLayer, SfmSessionLayer } from '../../../store/sceneLayers';
 import type { LoadedFiles, Reconstruction } from '../../../types/colmap';
 import type { ReconstructionSource } from '../../../wasm/reconstructionService';
 
@@ -22,6 +25,8 @@ interface ExportPanelDataFacade {
   reconstruction: Reconstruction | null;
   loadedFiles: LoadedFiles | null;
   droppedFiles: Map<string, File> | null;
+  mediaLayer: MediaLayer | null;
+  sfmSessionLayer: SfmSessionLayer | null;
   getLiveReconstruction: () => ExportPanelLiveReconstruction;
 }
 
@@ -38,7 +43,9 @@ interface ExportPanelDeletionFacade {
 
 interface ExportPanelActionsFacade {
   addNotification: NotificationState['addNotification'];
+  confirmCloseScene: typeof confirmCloseScene;
   confirmReload: typeof confirmReload;
+  resetSession: typeof resetSession;
 }
 
 export interface ExportPanelStoreFacade {
@@ -52,6 +59,8 @@ export function useExportPanelStoreFacade(): ExportPanelStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const loadedFiles = useReconstructionStore((s) => s.loadedFiles);
   const droppedFiles = useReconstructionStore((s) => s.droppedFiles);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
+  const sfmSessionLayer = useReconstructionStore((s) => s.sfmSessionLayer);
   const pendingDeletions = useDeletionStore((s) => s.pendingDeletions);
   const addNotification = useNotificationStore((s) => s.addNotification);
 
@@ -60,6 +69,8 @@ export function useExportPanelStoreFacade(): ExportPanelStoreFacade {
       reconstruction,
       loadedFiles,
       droppedFiles,
+      mediaLayer,
+      sfmSessionLayer,
       getLiveReconstruction: () => {
         const liveStore = useReconstructionStore.getState();
         return {
@@ -82,7 +93,9 @@ export function useExportPanelStoreFacade(): ExportPanelStoreFacade {
     },
     actions: {
       addNotification,
+      confirmCloseScene,
       confirmReload,
+      resetSession,
     },
   };
 }

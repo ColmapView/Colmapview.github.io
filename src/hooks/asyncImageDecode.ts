@@ -1,3 +1,5 @@
+import { decodeRasterBitmap } from '../utils/rasterDecode';
+
 type TimerId = ReturnType<typeof setTimeout>;
 
 export type ImageBitmapDecoder = (file: File) => Promise<ImageBitmap>;
@@ -96,7 +98,7 @@ export async function createImageBitmapWithTimeout(
   timeout: number,
   options: ImageBitmapTimeoutOptions = {}
 ): Promise<ImageBitmap> {
-  const decode = options.decode ?? createImageBitmap;
+  const decode = options.decode ?? decodeRasterBitmap;
   const setTimer = options.setTimer ?? setTimeout;
   const clearTimer = options.clearTimer ?? clearTimeout;
 

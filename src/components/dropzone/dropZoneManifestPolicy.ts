@@ -20,6 +20,14 @@ export function createExampleManifest(): ColmapManifest {
   };
 }
 
+export function extractDroppedManifestFile(files: FileList | readonly File[]): File | null {
+  if (files.length !== 1) return null;
+  const file = files[0];
+  if (!file) return null;
+  const baseName = file.name.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  return baseName === 'manifest.json' || baseName.endsWith('.manifest.json') ? file : null;
+}
+
 export function parseManifestContent(content: string): ManifestContentParseResult {
   let data: unknown;
 

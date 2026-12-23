@@ -3,6 +3,7 @@ import { useThree } from '@react-three/fiber';
 import type { Matrix4 } from 'three';
 import {
   getTrainingPreview,
+  setTrainingPreviewBusy,
   subscribeTrainingPreview,
   type TrainingPreviewFrame,
 } from '../../splat/training/previewChannel';
@@ -52,6 +53,10 @@ export function TrainingPreviewBridge({
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      if (rendering) {
+        rendering = false;
+        setTrainingPreviewBusy(false);
+      }
       signal.removeEventListener('abort', dispose);
       unsubscribe();
       draw.current = null;
@@ -62,6 +67,7 @@ export function TrainingPreviewBridge({
 
     const submit = async (frame: TrainingPreviewFrame, view: WebGpuSplatFrameSnapshot) => {
       rendering = true;
+      setTrainingPreviewBusy(true);
       const { scene } = frame;
       try {
         session ??= createSplatCanvasSession(canvas, attachWebGpuSplatCanvas(canvas, scene.device));
@@ -77,10 +83,13 @@ export function TrainingPreviewBridge({
         dispose();
         onError(error);
       } finally {
-        rendering = false;
-        if (pending && !disposed) {
-          pending = false;
-          invalidate();
+        if (!disposed) {
+          rendering = false;
+          setTrainingPreviewBusy(false);
+          if (pending) {
+            pending = false;
+            invalidate();
+          }
         }
       }
     };

@@ -15,10 +15,24 @@ const SUBOCTANTS = OCTANTS.flatMap(inner => OCTANTS.map(outer => {
 }));
 
 export function copyRow(dest: DataView, to: number, src: DataView, from: number, length: number) {
-  // Avoid allocating a subarray per point. Payloads need not be aligned.
-  const end = from + length;
-  for (; from + 4 <= end; from += 4, to += 4) dest.setUint32(to, src.getUint32(from, true), true);
-  for (; from < end; from++, to++) dest.setUint8(to, src.getUint8(from));
+  let i = 0;
+  const wordEnd = length & ~3;
+  for (; i < wordEnd; i += 4) {
+    dest.setUint32(to + i, src.getUint32(from + i, true), true);
+  }
+  for (; i < length; i++) {
+    dest.setUint8(to + i, src.getUint8(from + i));
+  }
+}
+
+function copyRowBytes(dest: Uint8Array, to: number, src: Uint8Array, from: number, length: number): void {
+  if (length >= 64) {
+    dest.set(src.subarray(from, from + length), to);
+    return;
+  }
+  for (let i = 0; i < length; i++) {
+    dest[to + i] = src[from + i];
+  }
 }
 
 /** Deterministic jitter avoids aliasing an interleaved source with a fixed stride. */
@@ -40,6 +54,7 @@ export class SpatialNode implements BoundingBox {
   readonly pages: SpatialPage[] = [];
   children: SpatialNode[] = [];
   staging?: DataView;
+  stagingBytes?: Uint8Array;
 }
 
 /** Spatial fan-out for a single partition pass. Dense nodes split two octree
@@ -88,6 +103,7 @@ class Partition {
       if (count) node.pages.push(tree.pages.save(node.staging!, count, node.count === count));
       tree.pool.push(node.staging!);
       node.staging = undefined;
+      node.stagingBytes = undefined;
     }
     return nodes;
   }
@@ -125,11 +141,18 @@ export class SpatialTree {
     return this.float64 ? Math.fround(src.getFloat64(xyz + axis * 8, true)) : src.getFloat32(xyz + axis * 4, true);
   }
 
-  private append(partition: Partition, src: DataView, from: number, x: number, y: number, z: number, r: number) {
+  private append(partition: Partition, srcBytes: Uint8Array, from: number, x: number, y: number, z: number, r: number) {
     const node = partition.bin(x, y, z);
-    const dest = node.staging ??= this.pool.pop() ?? new DataView(new ArrayBuffer(this.pages.pageBytes));
+    let dest = node.staging;
+    let destBytes = node.stagingBytes;
+    if (!dest || !destBytes) {
+      dest = this.pool.pop() ?? new DataView(new ArrayBuffer(this.pages.pageBytes));
+      destBytes = new Uint8Array(dest.buffer, dest.byteOffset, dest.byteLength);
+      node.staging = dest;
+      node.stagingBytes = destBytes;
+    }
     const to = (node.count % this.pages.capacity) * this.pages.rowBytes;
-    copyRow(dest, to, src, from, this.stride);
+    copyRowBytes(destBytes, to, srcBytes, from, this.stride);
     if (this.appendXYZ) {
       dest.setFloat32(to + this.xyz, x, true);
       dest.setFloat32(to + this.xyz + 4, y, true);
@@ -146,11 +169,10 @@ export class SpatialTree {
     if ((this.radius >= 0) !== !!radii) throw new Error('Inconsistent spatial radius layout.');
     this.total += positions.length / 3;
     await this.pages.reserve(this.total, signal);
-    const src = new DataView(records.buffer, records.byteOffset, records.byteLength);
     for (let i = 0, offset = 0; i < positions.length; i += 3, offset += this.stride) {
       const x = positions[i], y = positions[i + 1], z = positions[i + 2], r = radii?.[i / 3] ?? 0;
       if (!Number.isFinite(x + y + z + r) || r < 0) throw new Error('Invalid spatial position or radius.');
-      this.append(this.first, src, offset, x, y, z, r);
+      this.append(this.first, records, offset, x, y, z, r);
     }
   }
 
@@ -163,6 +185,7 @@ export class SpatialTree {
     const partition = new Partition(node, node.count >= 64 * capacity ? 4 : 2);
     const count = Math.min(capacity, Math.floor(node.count / 2));
     const sample = this.pool.pop() ?? new DataView(new ArrayBuffer(this.pages.pageBytes));
+    const sampleBytes = new Uint8Array(sample.buffer, sample.byteOffset, sample.byteLength);
     const random = spatialRandom();
     const sampleAt = (i: number) => {
       const start = Math.floor(i * node.count / count);
@@ -172,13 +195,14 @@ export class SpatialTree {
     for (const page of node.pages) {
       await pause();
       const src = this.pages.read(page, scratch, true);
+      const srcBytes = new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
       for (let j = 0, from = 0; j < page.count; j++, from += rowBytes, ordinal++) {
         if (ordinal === next) {
-          copyRow(sample, selected++ * rowBytes, src, from, rowBytes);
+          copyRowBytes(sampleBytes, selected++ * rowBytes, srcBytes, from, rowBytes);
           next = selected === count ? -1 : sampleAt(selected);
         } else {
           const xyz = from + this.xyz;
-          this.append(partition, src, from, this.coordinate(src, xyz, 0), this.coordinate(src, xyz, 1),
+          this.append(partition, srcBytes, from, this.coordinate(src, xyz, 0), this.coordinate(src, xyz, 1),
             this.coordinate(src, xyz, 2), this.radius < 0 ? 0 : src.getFloat32(from + this.radius, true));
         }
       }

@@ -38,6 +38,22 @@ describe('TouchStatusBar', () => {
     expect(container.querySelector('footer')).toBeNull();
   });
 
+  it('gives the scene the whole screen for an unposed mediaLayer scene', () => {
+    useReconstructionStore.setState({
+      reconstruction: null,
+      mediaLayer: {
+        entries: new Map(),
+        order: [],
+        hasMasks: false,
+        pendingVideos: [],
+      },
+    });
+
+    const { container } = render(<TouchStatusBar />);
+
+    expect(container.querySelector('footer')).toBeNull();
+  });
+
   it('sizes the tap target from the bar itself, not a synthetic tap box', () => {
     render(<TouchStatusBar />);
 

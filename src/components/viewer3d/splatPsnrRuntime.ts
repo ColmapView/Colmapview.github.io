@@ -11,6 +11,7 @@ import {
   type WebGpuSplatGpuProvider,
 } from '../../splat/webgpu/webGpuSplatDevice';
 import { trackWebGpuSplatDebugCounter } from '../../splat/webgpu/webGpuSplatDebugCounters';
+import { CacheDisposalPriority, CacheManager } from '../../cache/CacheManager';
 
 type SplatPsnrWebGpuDeviceLossListener = (info: GPUDeviceLostInfo, device: GPUDevice) => void;
 
@@ -99,6 +100,18 @@ export function resetSplatPsnrWebGpuDeviceProvider(): void {
   releaseCachedWebGpuPsnrDevice();
   webGpuPsnrDeviceProvider = null;
 }
+
+export function clearSplatPsnrWebGpuDevice(): void {
+  releaseCachedWebGpuPsnrDevice();
+}
+
+CacheManager.register({
+  name: 'splatPsnrWebGpuDevice',
+  label: 'WebGPU PSNR device',
+  priority: CacheDisposalPriority.STORE_STATE,
+  clear: releaseCachedWebGpuPsnrDevice,
+  showInStats: false,
+});
 
 export function subscribeSplatPsnrWebGpuDeviceLoss(
   listener: SplatPsnrWebGpuDeviceLossListener

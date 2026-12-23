@@ -240,7 +240,7 @@ describe('rig frame transformation under Sim3D', () => {
     }
   });
 
-  it('leaves sensor_from_rig poses untouched (rigid body-frame)', () => {
+  it('keeps sensor_from_rig rotations unchanged and scales translations by Sim3D scale', () => {
     const { reconstruction } = makeSyntheticRigData();
     const sim3d = createSim3dFromEuler({
       scale: 2,
@@ -260,7 +260,9 @@ describe('rig frame transformation under Sim3D', () => {
       expect(newSensor.hasPose).toBe(origSensor.hasPose);
       if (origSensor.pose) {
         expect(newSensor.pose!.qvec).toEqual(origSensor.pose.qvec);
-        expect(newSensor.pose!.tvec).toEqual(origSensor.pose.tvec);
+        expect(newSensor.pose!.tvec[0]).toBeCloseTo(sim3d.scale * origSensor.pose.tvec[0], 12);
+        expect(newSensor.pose!.tvec[1]).toBeCloseTo(sim3d.scale * origSensor.pose.tvec[1], 12);
+        expect(newSensor.pose!.tvec[2]).toBeCloseTo(sim3d.scale * origSensor.pose.tvec[2], 12);
       }
     }
   });

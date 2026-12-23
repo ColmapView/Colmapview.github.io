@@ -1,49 +1,144 @@
 // Bit-level encoding/decoding primitives
 // --- Quaternion codecs ---
+const _f32 = new Float32Array(1);
+const _u32 = new Uint32Array(_f32.buffer);
+let _halfToFloatLut = null;
+function initHalfToFloatLut() {
+    const lut = new Float32Array(65536);
+    for (let h = 0; h < 65536; h++) {
+        const sign = (h >>> 15) & 1;
+        const exp = (h >>> 10) & 0x1F;
+        const mantissa = h & 0x3FF;
+        if (exp === 0) {
+            if (mantissa === 0) {
+                lut[h] = sign ? -0 : 0;
+            }
+            else {
+                let m = mantissa;
+                let e = -14;
+                while ((m & 0x400) === 0) {
+                    m <<= 1;
+                    e--;
+                }
+                m &= 0x3FF;
+                _u32[0] = (sign << 31) | ((e + 127) << 23) | (m << 13);
+                lut[h] = _f32[0];
+            }
+        }
+        else if (exp === 31) {
+            lut[h] = mantissa ? NaN : (sign ? -Infinity : Infinity);
+        }
+        else {
+            _u32[0] = (sign << 31) | ((exp - 15 + 127) << 23) | (mantissa << 13);
+            lut[h] = _f32[0];
+        }
+    }
+    _halfToFloatLut = lut;
+    return lut;
+}
+function writeNormalizedQuat(out, offset, w, x, y, z) {
+    const lenSq = w * w + x * x + y * y + z * z;
+    if (lenSq > 1e-20) {
+        const inv = 1 / Math.sqrt(lenSq);
+        out[offset] = w * inv;
+        out[offset + 1] = x * inv;
+        out[offset + 2] = y * inv;
+        out[offset + 3] = z * inv;
+    }
+    else {
+        out[offset] = 1;
+        out[offset + 1] = 0;
+        out[offset + 2] = 0;
+        out[offset + 3] = 0;
+    }
+}
 /**
- * Decode smallest-three quaternion from 32 bits (SPZ format).
+ * Decode smallest-three quaternion from 32 bits (SPZ format) directly into `out`.
  * Layout: 2 bits mode, 10+10+10 bits for 3 smallest components.
- * Returns [w, x, y, z].
+ * Writes normalized [w, x, y, z].
  */
-export function decodeSmallestThree32(packed) {
+export function decodeSmallestThree32Into(packed, out, offset) {
     const mode = packed & 0x3;
-    const a10 = (packed >> 2) & 0x3FF;
-    const b10 = (packed >> 12) & 0x3FF;
-    const c10 = (packed >> 22) & 0x3FF;
-    const scale = 1 / 511.5;
-    const SQRT1_2 = 0.7071067811865475;
-    const a = (a10 - 511.5) * scale * SQRT1_2;
-    const b = (b10 - 511.5) * scale * SQRT1_2;
-    const c = (c10 - 511.5) * scale * SQRT1_2;
+    const a10 = (packed >>> 2) & 0x3FF;
+    const b10 = (packed >>> 12) & 0x3FF;
+    const c10 = (packed >>> 22) & 0x3FF;
+    const scale = 0.7071067811865475 / 511.5;
+    const a = (a10 - 511.5) * scale;
+    const b = (b10 - 511.5) * scale;
+    const c = (c10 - 511.5) * scale;
     const sumSq = a * a + b * b + c * c;
     const largest = Math.sqrt(Math.max(0, 1 - sumSq));
     switch (mode) {
-        case 0: return [largest, a, b, c]; // w largest
-        case 1: return [a, largest, b, c]; // x largest
-        case 2: return [a, b, largest, c]; // y largest
-        case 3: return [a, b, c, largest]; // z largest
-        default: return [1, 0, 0, 0];
+        case 0:
+            writeNormalizedQuat(out, offset, largest, a, b, c);
+            break;
+        case 1:
+            writeNormalizedQuat(out, offset, a, largest, b, c);
+            break;
+        case 2:
+            writeNormalizedQuat(out, offset, a, b, largest, c);
+            break;
+        case 3:
+            writeNormalizedQuat(out, offset, a, b, c, largest);
+            break;
+        default:
+            out[offset] = 1;
+            out[offset + 1] = 0;
+            out[offset + 2] = 0;
+            out[offset + 3] = 0;
+            break;
+    }
+}
+/**
+ * Decode smallest-three quaternion from 32 bits (SPZ format).
+ * Layout: 2 bits mode, 10+10+10 bits for 3 smallest components.
+ * Returns normalized [w, x, y, z].
+ */
+export function decodeSmallestThree32(packed) {
+    const out = [1, 0, 0, 0];
+    decodeSmallestThree32Into(packed, out, 0);
+    return out;
+}
+/**
+ * Decode smallest-three quaternion from 3x8-bit RGB + 2-bit mode directly into `out`.
+ * Writes normalized [w, x, y, z].
+ */
+export function decodeSmallestThree888Into(r, g, b, mode, out, offset) {
+    const scale = 0.7071067811865475 / 127.5;
+    const a = (r - 127.5) * scale;
+    const c = (g - 127.5) * scale;
+    const d = (b - 127.5) * scale;
+    const sumSq = a * a + c * c + d * d;
+    const largest = Math.sqrt(Math.max(0, 1 - sumSq));
+    switch (mode) {
+        case 0:
+            writeNormalizedQuat(out, offset, largest, a, c, d);
+            break;
+        case 1:
+            writeNormalizedQuat(out, offset, a, largest, c, d);
+            break;
+        case 2:
+            writeNormalizedQuat(out, offset, a, c, largest, d);
+            break;
+        case 3:
+            writeNormalizedQuat(out, offset, a, c, d, largest);
+            break;
+        default:
+            out[offset] = 1;
+            out[offset + 1] = 0;
+            out[offset + 2] = 0;
+            out[offset + 3] = 0;
+            break;
     }
 }
 /**
  * Decode smallest-three quaternion from 3x8-bit RGB + 2-bit mode.
- * Returns [w, x, y, z].
+ * Returns normalized [w, x, y, z].
  */
 export function decodeSmallestThree888(r, g, b, mode) {
-    const scale = 1 / 127.5;
-    const SQRT1_2 = 0.7071067811865475;
-    const a = (r - 127.5) * scale * SQRT1_2;
-    const c = (g - 127.5) * scale * SQRT1_2;
-    const d = (b - 127.5) * scale * SQRT1_2;
-    const sumSq = a * a + c * c + d * d;
-    const largest = Math.sqrt(Math.max(0, 1 - sumSq));
-    switch (mode) {
-        case 0: return [largest, a, c, d]; // w largest
-        case 1: return [a, largest, c, d]; // x largest
-        case 2: return [a, c, largest, d]; // y largest
-        case 3: return [a, c, d, largest]; // z largest
-        default: return [1, 0, 0, 0];
-    }
+    const out = [1, 0, 0, 0];
+    decodeSmallestThree888Into(r, g, b, mode, out, 0);
+    return out;
 }
 /**
  * Decode 2-10-10-10 packed quaternion (compressed PLY format).
@@ -93,65 +188,59 @@ export function unpack8888(packed) {
     return [r, g, b, a];
 }
 // --- Half-float ---
-/** Convert float32 to float16 (as uint16) */
+/** Convert float32 to float16 (as uint16) using round-to-nearest-even and clamping overflow to ±65504 */
 export function toHalf(f) {
-    const buf = new ArrayBuffer(4);
-    const view = new DataView(buf);
-    view.setFloat32(0, f, true);
-    const bits = view.getUint32(0, true);
+    _f32[0] = f;
+    const bits = _u32[0];
     const sign = (bits >>> 31) & 1;
-    let exp = (bits >>> 23) & 0xFF;
-    let mantissa = bits & 0x7FFFFF;
+    const signBit = sign << 15;
+    const exp = (bits >>> 23) & 0xFF;
+    const mantissa = bits & 0x7FFFFF;
     if (exp === 0xFF) {
-        // Inf/NaN
-        return (sign << 15) | 0x7C00 | (mantissa ? 0x200 : 0);
+        // NaN stays quiet NaN; ±Inf clamps to ±65504
+        return mantissa ? (signBit | 0x7E00) : (signBit | 0x7BFF);
     }
     if (exp === 0) {
-        // Zero/denorm
-        return sign << 15;
+        // Zero / float32 subnormal → ±0
+        return signBit;
     }
-    exp = exp - 127 + 15;
-    if (exp >= 31)
-        return (sign << 15) | 0x7C00; // Overflow → Inf
-    if (exp <= 0) {
-        // Underflow to denorm or zero
-        if (exp < -10)
-            return sign << 15;
-        mantissa = (mantissa | 0x800000) >> (1 - exp);
-        return (sign << 15) | (mantissa >> 13);
+    const halfExp = exp - 127 + 15;
+    if (halfExp >= 31) {
+        return signBit | 0x7BFF; // Overflow → ±65504
     }
-    return (sign << 15) | (exp << 10) | (mantissa >> 13);
-}
-/** Convert float16 (uint16) to float32 */
-export function fromHalf(h) {
-    const sign = (h >>> 15) & 1;
-    const exp = (h >>> 10) & 0x1F;
-    const mantissa = h & 0x3FF;
-    if (exp === 0) {
-        if (mantissa === 0)
-            return sign ? -0 : 0;
-        // Denorm
-        let m = mantissa;
-        let e = -14;
-        while ((m & 0x400) === 0) {
-            m <<= 1;
-            e--;
+    if (halfExp <= 0) {
+        // Underflow to half subnormal or ±0 (round-to-nearest-even)
+        if (halfExp < -10) {
+            return signBit;
         }
-        m &= 0x3FF;
-        const f32Bits = (sign << 31) | ((e + 127) << 23) | (m << 13);
-        const buf = new ArrayBuffer(4);
-        const view = new DataView(buf);
-        view.setUint32(0, f32Bits, true);
-        return view.getFloat32(0, true);
+        const fullMant = mantissa | 0x800000;
+        const shift = 14 - halfExp;
+        let halfMant = fullMant >>> shift;
+        const rem = fullMant & ((1 << shift) - 1);
+        const halfWay = 1 << (shift - 1);
+        if (rem > halfWay || (rem === halfWay && (halfMant & 1) === 1)) {
+            halfMant++;
+        }
+        return signBit | halfMant;
     }
-    if (exp === 31) {
-        return mantissa ? NaN : (sign ? -Infinity : Infinity);
+    // Normal half (round-to-nearest-even)
+    let halfMant = mantissa >>> 13;
+    const rem = mantissa & 0x1FFF;
+    if (rem > 0x1000 || (rem === 0x1000 && (halfMant & 1) === 1)) {
+        halfMant++;
+        if (halfMant === 0x400) {
+            const nextExp = halfExp + 1;
+            if (nextExp >= 31) {
+                return signBit | 0x7BFF; // Carry overflow → ±65504
+            }
+            return signBit | (nextExp << 10);
+        }
     }
-    const f32Bits = (sign << 31) | ((exp - 15 + 127) << 23) | (mantissa << 13);
-    const buf = new ArrayBuffer(4);
-    const view = new DataView(buf);
-    view.setUint32(0, f32Bits, true);
-    return view.getFloat32(0, true);
+    return signBit | (halfExp << 10) | halfMant;
+}
+/** Convert float16 (uint16) to float32 via lazily initialized 65,536-entry LUT */
+export function fromHalf(h) {
+    return (_halfToFloatLut || initHalfToFloatLut())[h & 0xFFFF];
 }
 // --- Scale codecs ---
 /** Decode SPZ log-encoded scale byte: exp(byte/255 * 16 - 10) */
@@ -208,8 +297,8 @@ export function encodeFixed24(data, offset, value, scale, bias) {
 export function encodeSmallestThree32(w, x, y, z) {
     // Normalize
     const len = Math.sqrt(w * w + x * x + y * y + z * z);
-    if (len < 1e-10)
-        return 0; // identity fallback (mode=0, all zeros → w=1)
+    if (!(len >= 1e-10))
+        return ((512 << 2) | (512 << 12) | (512 << 22)) >>> 0; // identity fallback (0x80200800)
     w /= len;
     x /= len;
     y /= len;
@@ -260,7 +349,7 @@ export function encodeSmallestThree32(w, x, y, z) {
     const a10 = Math.round(Math.max(0, Math.min(1023, a * scale + 511.5)));
     const b10 = Math.round(Math.max(0, Math.min(1023, b * scale + 511.5)));
     const c10 = Math.round(Math.max(0, Math.min(1023, c * scale + 511.5)));
-    return mode | (a10 << 2) | (b10 << 12) | (c10 << 22);
+    return (mode | (a10 << 2) | (b10 << 12) | (c10 << 22)) >>> 0;
 }
 // --- Fixed point ---
 /**

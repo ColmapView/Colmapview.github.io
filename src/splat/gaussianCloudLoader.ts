@@ -2,6 +2,7 @@ import {
   loadPLYFromBuffer as defaultLoadPLYFromBuffer,
   loadSPZFromBuffer as defaultLoadSPZFromBuffer,
 } from 'gs-toolbox';
+import { CacheDisposalPriority, CacheManager } from '../cache/CacheManager';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
 import { PAGED_SPLAT_BYTES } from './pagedSplatLimits';
 import {
@@ -112,9 +113,20 @@ export async function loadGaussianCloudFromFile(
   return loadGaussianCloudFromFileUncached(file, deps);
 }
 
-export function clearGaussianCloudLoadCacheForTests(): void {
+export function clearGaussianCloudLoadCache(): void {
   gaussianCloudLoadCache = new WeakMap<File, Promise<LoadedGaussianCloud>>();
   residentCloud = new WeakMap<File, Promise<LoadedGaussianCloud>>();
+}
+
+CacheManager.register({
+  name: 'gaussianCloudLoader',
+  label: 'Gaussian Cloud Cache',
+  priority: CacheDisposalPriority.FILE_CACHE,
+  clear: clearGaussianCloudLoadCache,
+});
+
+export function clearGaussianCloudLoadCacheForTests(): void {
+  clearGaussianCloudLoadCache();
 }
 
 async function loadGaussianCloudFromFileUncached(
@@ -129,23 +141,35 @@ async function loadGaussianCloudFromFileUncached(
     loadedBytes: 0,
     totalBytes: file.size,
   });
-  const buffer = await readFileAsArrayBuffer(file, (loadedBytes, totalBytes) => {
+  let byteLength = file.size;
+  let loaded: { cloud: GaussianCloud; packed: PackedWebGpuGaussianCloud | null };
+  const worker = createGaussianCloudWorkerIfAvailable(deps);
+  if (worker) {
+    // Pass the File/Blob directly to the worker to avoid a main-thread FileReader stall.
+    loaded = await decodeGaussianCloudFileInWorker(worker, format, file, deps);
+    deps.signal?.throwIfAborted();
+  } else {
+    const buffer = await readFileAsArrayBuffer(file, (loadedBytes, totalBytes) => {
+      deps.onProgress?.({
+        phase: 'reading',
+        loadedBytes,
+        totalBytes,
+      });
+    }, deps.signal);
+    deps.signal?.throwIfAborted();
+    byteLength = buffer.byteLength;
     deps.onProgress?.({
       phase: 'reading',
-      loadedBytes,
-      totalBytes,
+      loadedBytes: byteLength,
+      totalBytes: byteLength,
     });
-  }, deps.signal);
-  deps.signal?.throwIfAborted();
-  const byteLength = buffer.byteLength;
-  deps.onProgress?.({
-    phase: 'reading',
-    loadedBytes: byteLength,
-    totalBytes: byteLength,
-  });
-  deps.onProgress?.({ phase: 'decoding' });
-  deps.signal?.throwIfAborted();
-  const loaded = await decodeGaussianCloud(format, buffer, deps);
+    deps.onProgress?.({ phase: 'decoding' });
+    deps.signal?.throwIfAborted();
+    loaded = {
+      cloud: await decodeGaussianCloudInProcess(format, buffer, deps),
+      packed: null,
+    };
+  }
   deps.signal?.throwIfAborted();
   const cloud = loaded.cloud;
 
@@ -185,30 +209,17 @@ function shouldUseGaussianCloudLoadCache(deps: GaussianCloudLoaderDeps): boolean
     && deps.createWorker === undefined;
 }
 
-async function decodeGaussianCloud(
-  format: GaussianCloudFormat,
-  buffer: ArrayBuffer,
+function createGaussianCloudWorkerIfAvailable(
   deps: GaussianCloudLoaderDeps
-): Promise<{ cloud: GaussianCloud; packed: PackedWebGpuGaussianCloud | null }> {
+): Worker | null {
   if (deps.loadPLYFromBuffer || deps.loadSPZFromBuffer) {
-    return {
-      cloud: await decodeGaussianCloudInProcess(format, buffer, deps),
-      packed: null,
-    };
+    return null;
   }
 
   const workerFactory = deps.createWorker === undefined
     ? createDefaultGaussianCloudLoaderWorker
     : deps.createWorker;
-  const worker = workerFactory?.();
-  if (!worker) {
-    return {
-      cloud: await decodeGaussianCloudInProcess(format, buffer, deps),
-      packed: null,
-    };
-  }
-
-  return decodeGaussianCloudInWorker(worker, format, buffer, deps);
+  return workerFactory?.() ?? null;
 }
 
 async function decodeGaussianCloudInProcess(
@@ -239,10 +250,14 @@ function createDefaultGaussianCloudLoaderWorker(): Worker | null {
   }
 }
 
-function decodeGaussianCloudInWorker(
+type GaussianCloudWorkerFileDecodeRequest = Omit<GaussianCloudWorkerDecodeRequest, 'buffer'> & {
+  file: Blob;
+};
+
+function decodeGaussianCloudFileInWorker(
   worker: Worker,
   format: GaussianCloudFormat,
-  buffer: ArrayBuffer,
+  file: Blob,
   { onProgress, signal }: GaussianCloudLoaderDeps
 ): Promise<{ cloud: GaussianCloud; packed: PackedWebGpuGaussianCloud }> {
   const id = nextWorkerRequestId++;
@@ -294,14 +309,14 @@ function decodeGaussianCloudInWorker(
 
     worker.onmessageerror = () => settle(() => reject(new Error('Unable to receive the decoded Gaussian cloud')));
     signal?.addEventListener('abort', abort, { once: true });
-    const request: GaussianCloudWorkerDecodeRequest = {
+    const request: GaussianCloudWorkerFileDecodeRequest = {
       type: 'decode',
       id,
       format,
-      buffer,
+      file,
     };
     try {
-      worker.postMessage(request, [buffer]);
+      worker.postMessage(request);
     } catch (error) {
       settle(() => reject(error));
     }

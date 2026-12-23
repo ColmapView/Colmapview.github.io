@@ -226,6 +226,68 @@ describe('WebGPU splat device initialization', () => {
     }
   });
 
+  it('accepts a slow preferred adapter while the default request is pending and stops scheduling', async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter } = createDeviceHarness();
+      const preferred = createDeferred<typeof adapter>();
+      const fallback = createDeferred<typeof adapter>();
+      const requestAdapter = vi.fn()
+        .mockReturnValueOnce(preferred.promise)
+        .mockReturnValueOnce(fallback.promise);
+      const result = requestPreferredWebGpuSplatAdapter({ requestAdapter }, undefined, 30);
+
+      await vi.advanceTimersByTimeAsync(12);
+      expect(requestAdapter).toHaveBeenNthCalledWith(2);
+      preferred.resolve(adapter);
+      await expect(result).resolves.toBe(adapter);
+      expect(vi.getTimerCount()).toBe(0);
+
+      fallback.resolve(null);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(requestAdapter).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps waiting for a slow adapter after both fallbacks return null', async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter } = createDeviceHarness();
+      const preferred = createDeferred<typeof adapter>();
+      const requestAdapter = vi.fn().mockReturnValueOnce(preferred.promise).mockResolvedValue(null);
+      const result = requestPreferredWebGpuSplatAdapter({ requestAdapter }, undefined, 30);
+
+      await vi.advanceTimersByTimeAsync(29);
+      expect(requestAdapter).toHaveBeenNthCalledWith(3, { powerPreference: 'low-power' });
+      preferred.resolve(adapter);
+      await expect(result).resolves.toBe(adapter);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns null at the shared deadline and observes late rejections', async () => {
+    vi.useFakeTimers();
+    try {
+      const late = Promise.withResolvers<GPUAdapter | null>();
+      const requestAdapter = vi.fn(() => late.promise);
+      const result = requestPreferredWebGpuSplatAdapter({ requestAdapter }, undefined, 30);
+
+      await vi.advanceTimersByTimeAsync(30);
+      await expect(result).resolves.toBeNull();
+      expect(requestAdapter).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+      late.reject(new Error('Late rejection'));
+      await vi.advanceTimersByTimeAsync(30);
+      expect(requestAdapter).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('redistributes unused adapter timeout budget to later fallback attempts', async () => {
     vi.useFakeTimers();
     try {

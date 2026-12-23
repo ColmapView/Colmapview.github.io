@@ -30,10 +30,11 @@ export function TouchStatusBar() {
     showAutoHideEditor,
     urlLoading,
     reconstruction,
+    hasMediaLayer,
     setShowHotkeyHelp,
   } = useTouchStatusBarStoreFacade();
   const emptyStatusText = getTouchEmptyStatusText({
-    hasReconstruction: Boolean(reconstruction),
+    hasReconstruction: Boolean(reconstruction) || hasMediaLayer,
     urlLoading,
   });
 

@@ -17,7 +17,7 @@ export function convertPerspectiveCameraModel(
     case CameraModelId.PINHOLE:
       return convertFromPinhole(to, params);
     case CameraModelId.SIMPLE_RADIAL:
-      return convertFromSimpleRadial(to, params);
+      return convertFromSimpleRadial(to, params, threshold);
     case CameraModelId.RADIAL:
       return convertFromRadial(to, params, threshold);
     case CameraModelId.OPENCV:
@@ -46,10 +46,8 @@ function convertFromSimplePinhole(
       return { type: 'exact', params: [f, f, cx, cy, 0, 0, 0, 0] };
     case CameraModelId.FULL_OPENCV:
       return {
-        type: 'approximate',
+        type: 'exact',
         params: [f, f, cx, cy, 0, 0, 0, 0, 0, 0, 0, 0],
-        maxError: 0,
-        warning: 'FULL_OPENCV uses rational polynomial formula; behavior differs from simpler models',
       };
     default:
       return incompatible('SIMPLE_PINHOLE', to);
@@ -73,10 +71,8 @@ function convertFromPinhole(
       return { type: 'exact', params: [fx, fy, cx, cy, 0, 0, 0, 0] };
     case CameraModelId.FULL_OPENCV:
       return {
-        type: 'approximate',
+        type: 'exact',
         params: [fx, fy, cx, cy, 0, 0, 0, 0, 0, 0, 0, 0],
-        maxError: 0,
-        warning: 'FULL_OPENCV uses rational polynomial formula; behavior differs from simpler models',
       };
     default:
       return incompatible('PINHOLE', to);
@@ -85,7 +81,8 @@ function convertFromPinhole(
 
 function convertFromSimpleRadial(
   to: CameraModelId,
-  params: number[]
+  params: number[],
+  threshold: number
 ): ConversionResult {
   const [f, cx, cy, k] = params;
 
@@ -96,26 +93,11 @@ function convertFromSimpleRadial(
       return { type: 'exact', params: [f, f, cx, cy, k, 0, 0, 0] };
     case CameraModelId.FULL_OPENCV:
       return {
-        type: 'approximate',
+        type: 'exact',
         params: [f, f, cx, cy, k, 0, 0, 0, 0, 0, 0, 0],
-        maxError: 0,
-        warning: 'FULL_OPENCV uses rational polynomial formula; behavior differs from OPENCV',
       };
-    case CameraModelId.FOV: {
-      if (k <= 0) {
-        return {
-          type: 'incompatible',
-          reason: 'FOV model requires positive distortion (k > 0)',
-        };
-      }
-      const omega = Math.sqrt(3 * k);
-      return {
-        type: 'approximate',
-        params: [f, f, cx, cy, omega],
-        maxError: omega > 0.1 ? 0.1 : 0.01,
-        warning: `Taylor approximation; omega=${omega.toFixed(4)} radians`,
-      };
-    }
+    case CameraModelId.FOV:
+      return convertRadialLikeToFov(f, cx, cy, k, 0, threshold);
     default:
       return incompatible('SIMPLE_RADIAL', to);
   }
@@ -144,32 +126,11 @@ function convertFromRadial(
       return { type: 'exact', params: [f, f, cx, cy, k1, k2, 0, 0] };
     case CameraModelId.FULL_OPENCV:
       return {
-        type: 'approximate',
+        type: 'exact',
         params: [f, f, cx, cy, k1, k2, 0, 0, 0, 0, 0, 0],
-        maxError: 0,
-        warning: 'FULL_OPENCV uses rational polynomial formula; behavior differs from OPENCV',
       };
-    case CameraModelId.FOV: {
-      if (Math.abs(k2) > threshold) {
-        return {
-          type: 'incompatible',
-          reason: 'FOV model cannot represent k2 distortion',
-        };
-      }
-      if (k1 <= 0) {
-        return {
-          type: 'incompatible',
-          reason: 'FOV model requires positive distortion (k1 > 0)',
-        };
-      }
-      const omega = Math.sqrt(3 * k1);
-      return {
-        type: 'approximate',
-        params: [f, f, cx, cy, omega],
-        maxError: omega > 0.1 ? 0.1 : 0.01,
-        warning: `Taylor approximation; omega=${omega.toFixed(4)} radians`,
-      };
-    }
+    case CameraModelId.FOV:
+      return convertRadialLikeToFov(f, cx, cy, k1, k2, threshold);
     default:
       return incompatible('RADIAL', to);
   }
@@ -211,10 +172,8 @@ function convertFromOpencv(
       });
     case CameraModelId.FULL_OPENCV:
       return {
-        type: 'approximate',
+        type: 'exact',
         params: [fx, fy, cx, cy, k1, k2, p1, p2, 0, 0, 0, 0],
-        maxError: 0,
-        warning: 'FULL_OPENCV uses rational polynomial formula; not mathematically equivalent to OPENCV',
       };
     default:
       return incompatible('OPENCV', to);
@@ -225,16 +184,57 @@ function convertFromFov(
   to: CameraModelId,
   params: number[]
 ): ConversionResult {
-  const [fx, _fy, cx, cy, omega] = params;
+  const [fx, fy, cx, cy, omega] = params;
 
   switch (to) {
     case CameraModelId.SIMPLE_RADIAL:
-      return convertFovToRadialLike(fx, cx, cy, omega, false);
+      return convertFovToRadialLike(fx, fy, cx, cy, omega, false);
     case CameraModelId.RADIAL:
-      return convertFovToRadialLike(fx, cx, cy, omega, true);
+      return convertFovToRadialLike(fx, fy, cx, cy, omega, true);
     default:
       return incompatible('FOV', to);
   }
+}
+
+function computeAspectDiff(fx: number, fy: number): number | null {
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || fx === 0 || fy === 0) {
+    return null;
+  }
+  if (Math.sign(fx) !== Math.sign(fy)) {
+    return null;
+  }
+  return Math.abs(fx - fy) / Math.max(Math.abs(fx), Math.abs(fy));
+}
+
+function convertRadialLikeToFov(
+  f: number,
+  cx: number,
+  cy: number,
+  k1: number,
+  k2: number,
+  threshold: number
+): ConversionResult {
+  if (Math.abs(k2) > threshold) {
+    return {
+      type: 'incompatible',
+      reason: 'FOV model cannot represent k2 distortion',
+    };
+  }
+  if (!Number.isFinite(k1) || k1 >= 0) {
+    return {
+      type: 'incompatible',
+      reason: 'FOV model requires negative barrel distortion (k1 < 0)',
+    };
+  }
+  const a = Math.sqrt(-3 * k1);
+  const omega = 2 * Math.atan(a / 2);
+  const fFov = f * (omega / a);
+  return {
+    type: 'approximate',
+    params: [fFov, fFov, cx, cy, omega],
+    maxError: omega > 0.1 ? 0.1 : 0.01,
+    warning: `Taylor approximation; omega=${omega.toFixed(4)} radians`,
+  };
 }
 
 function convertPinholeToSingleFocal(
@@ -244,13 +244,19 @@ function convertPinholeToSingleFocal(
   cy: number,
   tailParams: number[]
 ): ConversionResult {
-  const aspectDiff = Math.abs(fx - fy) / fx;
+  const aspectDiff = computeAspectDiff(fx, fy);
+  if (aspectDiff === null) {
+    return {
+      type: 'incompatible',
+      reason: `Invalid focal lengths for single-focal conversion: fx=${fx}, fy=${fy}`,
+    };
+  }
   if (aspectDiff > ASPECT_RATIO_THRESHOLD) {
     const fMean = (fx + fy) / 2;
     return {
       type: 'approximate',
       params: [fMean, ...tailParams],
-      maxError: (Math.abs(fx - fMean) / fMean) * Math.max(cx, cy),
+      maxError: (Math.abs(fx - fMean) / Math.abs(fMean)) * Math.max(Math.abs(cx), Math.abs(cy)),
       warning: `Using mean f=${fMean.toFixed(2)} (fx=${fx.toFixed(2)}, fy=${fy.toFixed(2)}, diff ${(aspectDiff * 100).toFixed(2)}%)`,
     };
   }
@@ -296,11 +302,17 @@ function convertOpencvToRadialLike({
     maxError = Math.max(maxError, tangentialError);
   }
 
-  const aspectDiff = Math.abs(fx - fy) / fx;
+  const aspectDiff = computeAspectDiff(fx, fy);
+  if (aspectDiff === null) {
+    return {
+      type: 'incompatible',
+      reason: `Invalid focal lengths for single-focal conversion: fx=${fx}, fy=${fy}`,
+    };
+  }
   const fOut = aspectDiff > ASPECT_RATIO_THRESHOLD ? (fx + fy) / 2 : fx;
   if (aspectDiff > ASPECT_RATIO_THRESHOLD) {
     warnings.push(`Using mean f=${fOut.toFixed(2)} (fx=${fx.toFixed(2)}, fy=${fy.toFixed(2)})`);
-    maxError = Math.max(maxError, (Math.abs(fx - fOut) / fOut) * Math.max(cx, cy));
+    maxError = Math.max(maxError, (Math.abs(fx - fOut) / Math.abs(fOut)) * Math.max(Math.abs(cx), Math.abs(cy)));
   }
 
   const outputParams = includeK2
@@ -321,20 +333,47 @@ function convertOpencvToRadialLike({
 
 function convertFovToRadialLike(
   fx: number,
+  fy: number,
   cx: number,
   cy: number,
   omega: number,
   includeK2: boolean
 ): ConversionResult {
-  const k1 = (omega * omega) / 3;
+  if (!Number.isFinite(omega) || omega < 0 || omega >= Math.PI) {
+    return {
+      type: 'incompatible',
+      reason: `Invalid FOV omega parameter: ${omega}`,
+    };
+  }
+  const aspectDiff = computeAspectDiff(fx, fy);
+  if (aspectDiff === null) {
+    return {
+      type: 'incompatible',
+      reason: `Invalid focal lengths for FOV conversion: fx=${fx}, fy=${fy}`,
+    };
+  }
+  const fSingle = aspectDiff > ASPECT_RATIO_THRESHOLD ? (fx + fy) / 2 : fx;
+  const a = 2 * Math.tan(omega / 2);
+  const fOut = Math.abs(omega) < 1e-6 ? fSingle : fSingle * (a / omega);
+  const k1 = -(a * a) / 3;
+  const k2 = (a * a * a * a) / 5;
   const quality = omega < 0.1 ? 'good' : omega < 0.5 ? 'rough' : 'poor';
-  const params = includeK2 ? [fx, cx, cy, k1, 0] : [fx, cx, cy, k1];
+  const params = includeK2 ? [fOut, cx, cy, k1, k2] : [fOut, cx, cy, k1];
+
+  const warnings: string[] = [
+    `Taylor approximation (${quality}); omega=${omega.toFixed(4)} radians (${(omega * 180 / Math.PI).toFixed(1)}°)`,
+  ];
+  let maxError = quality === 'good' ? 0.01 : quality === 'rough' ? 0.1 : 0.5;
+  if (aspectDiff > ASPECT_RATIO_THRESHOLD) {
+    warnings.push(`Using mean f=${fSingle.toFixed(2)} (fx=${fx.toFixed(2)}, fy=${fy.toFixed(2)})`);
+    maxError = Math.max(maxError, (Math.abs(fx - fSingle) / Math.abs(fSingle)) * Math.max(Math.abs(cx), Math.abs(cy)));
+  }
 
   return {
     type: 'approximate',
     params,
-    maxError: quality === 'good' ? 0.01 : quality === 'rough' ? 0.1 : 0.5,
-    warning: `Taylor approximation (${quality}); omega=${omega.toFixed(4)} radians (${(omega * 180 / Math.PI).toFixed(1)}°)`,
+    maxError,
+    warning: warnings.join('; '),
   };
 }
 

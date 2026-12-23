@@ -14,11 +14,13 @@ import {
 } from '../../store';
 import { shouldExposeSplatMetricVisualizations } from '../../utils/splatBackendPolicy';
 import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
+import type { MediaLayer } from '../../store/sceneLayers';
 import type { Reconstruction } from '../../types/colmap';
 import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
 
 interface ImageGalleryDataFacade {
   reconstruction: Reconstruction | null;
+  mediaLayer: MediaLayer | null;
   pagedSnapshot: ReconstructionSnapshot | null;
   dataset: DatasetManager;
   showMatches: UIState['showMatches'];
@@ -71,6 +73,7 @@ export interface ImageGalleryStoreFacade {
 
 export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
   const pagedSnapshot = useReconstructionStore(selectPagedSnapshot);
   const hasMetricCapableCamera = useMemo(
     () => reconstructionHasSplatMetricCapableCamera(reconstruction),
@@ -118,7 +121,6 @@ export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
   const selectedImageId = useCameraStore((s) => s.selectedImageId);
   const setSelectedImageId = useCameraStore((s) => s.setSelectedImageId);
   const flyToImage = useCameraStore((s) => s.flyToImage);
-  const currentViewState = useCameraStore((s) => s.currentViewState);
   const pushNavigationHistory = useCameraStore((s) => s.pushNavigationHistory);
   const popNavigationHistory = useCameraStore((s) => s.popNavigationHistory);
   const peekNavigationHistory = useCameraStore((s) => s.peekNavigationHistory);
@@ -128,6 +130,7 @@ export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
   return {
     data: {
       reconstruction,
+      mediaLayer,
       pagedSnapshot,
       dataset,
       showMatches,
@@ -150,7 +153,9 @@ export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
       splatPsnrByImage,
       activeSplatFile,
       selectedImageId,
-      currentViewState,
+      get currentViewState() {
+        return useCameraStore.getState().currentViewState;
+      },
       navigationHistory,
     },
     actions: {

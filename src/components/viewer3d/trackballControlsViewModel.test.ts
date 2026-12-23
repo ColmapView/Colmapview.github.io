@@ -66,6 +66,40 @@ describe('trackball controls view-model helpers', () => {
     expect(shouldCaptureMovementKey({ key: 'w', ctrlKey: false, metaKey: false, target: input })).toBe(false);
   });
 
+  it('ignores Space and movement keys on buttons, selects, links, and inside dialogs', () => {
+    const button = document.createElement('button');
+    const buttonIcon = document.createElement('span');
+    button.appendChild(buttonIcon);
+
+    const select = document.createElement('select');
+    const link = document.createElement('a');
+    link.href = 'https://example.com';
+
+    const roleDialog = document.createElement('div');
+    roleDialog.setAttribute('role', 'dialog');
+    const insideRoleDialog = document.createElement('div');
+    roleDialog.appendChild(insideRoleDialog);
+
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    const insideAriaModal = document.createElement('div');
+    ariaModal.appendChild(insideAriaModal);
+
+    for (const target of [button, buttonIcon, select, link, insideRoleDialog, insideAriaModal]) {
+      expect(shouldCaptureMovementKey({ key: ' ', ctrlKey: false, metaKey: false, target })).toBe(false);
+      expect(shouldCaptureMovementKey({ key: 'w', ctrlKey: false, metaKey: false, target })).toBe(false);
+      expect(shouldCaptureMovementKey({ key: 'ArrowUp', ctrlKey: false, metaKey: false, target })).toBe(false);
+    }
+
+    document.body.appendChild(button);
+    button.focus();
+    try {
+      expect(shouldCaptureMovementKey({ key: ' ', ctrlKey: false, metaKey: false, target: window })).toBe(false);
+    } finally {
+      button.remove();
+    }
+  });
+
   it('builds keyboard acceleration from pressed movement keys', () => {
     const basis = {
       forward: new THREE.Vector3(0, 0, -1),

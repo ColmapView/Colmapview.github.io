@@ -26,6 +26,24 @@
 //   | radix-8bit | 1      | 3          | 3.1ms | 3.9ms | 5.6ms | 8.9ms  |
 import { UnsupportedGPUSortCapabilityError } from './types';
 import { radixHistogramSource, radixIndirectCopyBackSource, radixIndirectHistogramSource, radixIndirectScanSource, radixIndirectScatterSource, radixScanSource, radixScatterSource, } from './shaders';
+// Per-device cache for compiled shader modules and compute pipelines
+const radixSortDeviceCache = new WeakMap();
+function getRadixSortCache(device) {
+    let cache = radixSortDeviceCache.get(device);
+    if (!cache) {
+        cache = {
+            histogramPipeline: null,
+            scanPipeline: null,
+            scatterPipeline: null,
+            indirectHistogramPipeline: null,
+            indirectScanPipeline: null,
+            indirectScatterPipeline: null,
+            indirectCopyBackPipeline: null,
+        };
+        radixSortDeviceCache.set(device, cache);
+    }
+    return cache;
+}
 /**
  * GPU radix sort module — O(n) stable sort with configurable precision.
  *
@@ -50,6 +68,8 @@ export class RadixSortModule {
         // Per-configure state
         this.configured = false;
         this.count = 0;
+        this.allocatedCapacity = 0;
+        this.allocatedWorkgroups = 0;
         this.numWorkgroups = 0;
         this.buffers = null;
         // Internal buffers (created in configure)
@@ -89,42 +109,71 @@ export class RadixSortModule {
             indexFormat: 'u32-index',
             requiresPowerOfTwo: false,
         };
-        // Create pipelines (reusable across configure calls)
-        const histogramModule = device.createShaderModule({ code: radixHistogramSource });
-        this.histogramPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: histogramModule, entryPoint: 'main' },
-        });
-        const scanModule = device.createShaderModule({ code: radixScanSource });
-        this.scanPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: scanModule, entryPoint: 'main' },
-        });
-        const scatterModule = device.createShaderModule({ code: radixScatterSource });
-        this.scatterPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: scatterModule, entryPoint: 'main' },
-        });
-        const indirectHistogramModule = device.createShaderModule({ code: radixIndirectHistogramSource });
-        this.indirectHistogramPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: indirectHistogramModule, entryPoint: 'main' },
-        });
-        const indirectScanModule = device.createShaderModule({ code: radixIndirectScanSource });
-        this.indirectScanPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: indirectScanModule, entryPoint: 'main' },
-        });
-        const indirectScatterModule = device.createShaderModule({ code: radixIndirectScatterSource });
-        this.indirectScatterPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: indirectScatterModule, entryPoint: 'main' },
-        });
-        const indirectCopyBackModule = device.createShaderModule({ code: radixIndirectCopyBackSource });
-        this.indirectCopyBackPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: { module: indirectCopyBackModule, entryPoint: 'main' },
-        });
+        // Reuse cached fixed pipelines per GPUDevice; indirect pipelines compile lazily
+        this.deviceCache = getRadixSortCache(device);
+        if (!this.deviceCache.histogramPipeline) {
+            const histogramModule = device.createShaderModule({ code: radixHistogramSource });
+            this.deviceCache.histogramPipeline = device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: histogramModule, entryPoint: 'main' },
+            });
+        }
+        if (!this.deviceCache.scanPipeline) {
+            const scanModule = device.createShaderModule({ code: radixScanSource });
+            this.deviceCache.scanPipeline = device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: scanModule, entryPoint: 'main' },
+            });
+        }
+        if (!this.deviceCache.scatterPipeline) {
+            const scatterModule = device.createShaderModule({ code: radixScatterSource });
+            this.deviceCache.scatterPipeline = device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: scatterModule, entryPoint: 'main' },
+            });
+        }
+        this.histogramPipeline = this.deviceCache.histogramPipeline;
+        this.scanPipeline = this.deviceCache.scanPipeline;
+        this.scatterPipeline = this.deviceCache.scatterPipeline;
+        this.indirectHistogramPipeline = null;
+        this.indirectScanPipeline = null;
+        this.indirectScatterPipeline = null;
+        this.indirectCopyBackPipeline = null;
+    }
+    ensureIndirectPipelines() {
+        const cache = this.deviceCache;
+        if (!cache.indirectHistogramPipeline) {
+            const mod = this.device.createShaderModule({ code: radixIndirectHistogramSource });
+            cache.indirectHistogramPipeline = this.device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: mod, entryPoint: 'main' },
+            });
+        }
+        if (!cache.indirectScanPipeline) {
+            const mod = this.device.createShaderModule({ code: radixIndirectScanSource });
+            cache.indirectScanPipeline = this.device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: mod, entryPoint: 'main' },
+            });
+        }
+        if (!cache.indirectScatterPipeline) {
+            const mod = this.device.createShaderModule({ code: radixIndirectScatterSource });
+            cache.indirectScatterPipeline = this.device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: mod, entryPoint: 'main' },
+            });
+        }
+        if (!cache.indirectCopyBackPipeline) {
+            const mod = this.device.createShaderModule({ code: radixIndirectCopyBackSource });
+            cache.indirectCopyBackPipeline = this.device.createComputePipeline({
+                layout: 'auto',
+                compute: { module: mod, entryPoint: 'main' },
+            });
+        }
+        this.indirectHistogramPipeline = cache.indirectHistogramPipeline;
+        this.indirectScanPipeline = cache.indirectScanPipeline;
+        this.indirectScatterPipeline = cache.indirectScatterPipeline;
+        this.indirectCopyBackPipeline = cache.indirectCopyBackPipeline;
     }
     /**
      * (Re)configure internal buffers and bind groups for the given Gaussian count.
@@ -137,34 +186,73 @@ export class RadixSortModule {
      * - Per-pass bind groups for histogram, scan, and scatter pipelines
      */
     configure(config) {
-        // Destroy previous internal buffers
-        this.destroyInternalBuffers();
         if (config.count === 0) {
             this.configured = false;
+            this.count = 0;
             return;
         }
+        const prevBuffers = this.buffers;
+        const prevCount = this.count;
+        const prevNumWorkgroups = this.numWorkgroups;
+        const buffersChanged = !prevBuffers
+            || prevBuffers.depth !== config.buffers.depth
+            || prevBuffers.index !== config.buffers.index;
         this.count = config.count;
         this.buffers = config.buffers;
         this.numWorkgroups = Math.min(1024, Math.ceil(config.count / 256));
-        // Create internal ping-pong buffers
-        // COPY_SRC needed for copy-back when passes is odd
-        this.depthAlt = this.device.createBuffer({
-            size: config.count * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-        });
-        this.indexAlt = this.device.createBuffer({
-            size: config.count * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-        });
-        this.histogramBuffer = this.device.createBuffer({
-            size: 256 * this.numWorkgroups * 4,
-            usage: GPUBufferUsage.STORAGE,
-        });
-        this.globalOffsetsBuffer = this.device.createBuffer({
-            size: 256 * 4,
-            usage: GPUBufferUsage.STORAGE,
-        });
-        this.createBindGroups();
+        const needsRealloc = config.count > this.allocatedCapacity
+            || this.numWorkgroups > this.allocatedWorkgroups
+            || !this.depthAlt
+            || !this.indexAlt
+            || !this.histogramBuffer
+            || !this.globalOffsetsBuffer;
+        if (needsRealloc) {
+            this.destroyInternalBuffers();
+            this.allocatedCapacity = config.count;
+            this.allocatedWorkgroups = this.numWorkgroups;
+            // Create internal ping-pong buffers
+            // COPY_SRC needed for copy-back when passes is odd
+            this.depthAlt = this.device.createBuffer({
+                size: config.count * 4,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+            });
+            this.indexAlt = this.device.createBuffer({
+                size: config.count * 4,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+            });
+            this.histogramBuffer = this.device.createBuffer({
+                size: 256 * this.numWorkgroups * 4,
+                usage: GPUBufferUsage.STORAGE,
+            });
+            this.globalOffsetsBuffer = this.device.createBuffer({
+                size: 256 * 4,
+                usage: GPUBufferUsage.STORAGE,
+            });
+            this.createBindGroups();
+        }
+        else if (buffersChanged || this.uniformBuffers.length === 0) {
+            this.destroyIndirectBuffers();
+            for (const buf of this.uniformBuffers)
+                buf.destroy();
+            this.uniformBuffers = [];
+            this.createBindGroups();
+        }
+        else if (prevCount !== this.count || prevNumWorkgroups !== this.numWorkgroups) {
+            for (let pass = 0; pass < this.passes; pass++) {
+                const shift = this.startShift + pass * 8;
+                const uniformData = new Uint32Array([this.count, shift, this.numWorkgroups, 0]);
+                this.device.queue.writeBuffer(this.uniformBuffers[pass * 2], 0, uniformData);
+                const scanUniformData = new Uint32Array([this.numWorkgroups, 0, 0, 0]);
+                this.device.queue.writeBuffer(this.uniformBuffers[pass * 2 + 1], 0, scanUniformData);
+            }
+            if (this.indirectCountBuffer) {
+                for (let pass = 0; pass < this.passes; pass++) {
+                    const shift = this.startShift + pass * 8;
+                    const uniformData = new Uint32Array([this.indirectMaxCount, shift, this.numWorkgroups, 0]);
+                    this.device.queue.writeBuffer(this.indirectUniformBuffers[pass], 0, uniformData);
+                }
+            }
+        }
         this.configured = true;
     }
     createBindGroups() {
@@ -240,40 +328,38 @@ export class RadixSortModule {
      *
      * For odd pass counts, appends 2 copy-back commands (alt → primary).
      */
-    executeFixed(encoder) {
+    executeInPass(computePass) {
         if (!this.configured)
             return;
         for (let pass = 0; pass < this.passes; pass++) {
             // 1. Histogram
-            {
-                const computePass = encoder.beginComputePass();
-                computePass.setPipeline(this.histogramPipeline);
-                computePass.setBindGroup(0, this.histogramBindGroups[pass]);
-                computePass.dispatchWorkgroups(this.numWorkgroups);
-                computePass.end();
-            }
+            computePass.setPipeline(this.histogramPipeline);
+            computePass.setBindGroup(0, this.histogramBindGroups[pass]);
+            computePass.dispatchWorkgroups(this.numWorkgroups);
             // 2. Scan (prefix sum)
-            {
-                const computePass = encoder.beginComputePass();
-                computePass.setPipeline(this.scanPipeline);
-                computePass.setBindGroup(0, this.scanBindGroups[pass]);
-                computePass.dispatchWorkgroups(1);
-                computePass.end();
-            }
+            computePass.setPipeline(this.scanPipeline);
+            computePass.setBindGroup(0, this.scanBindGroups[pass]);
+            computePass.dispatchWorkgroups(1);
             // 3. Scatter
-            {
-                const computePass = encoder.beginComputePass();
-                computePass.setPipeline(this.scatterPipeline);
-                computePass.setBindGroup(0, this.scatterBindGroups[pass]);
-                computePass.dispatchWorkgroups(this.numWorkgroups);
-                computePass.end();
-            }
+            computePass.setPipeline(this.scatterPipeline);
+            computePass.setBindGroup(0, this.scatterBindGroups[pass]);
+            computePass.dispatchWorkgroups(this.numWorkgroups);
         }
+    }
+    copyBack(encoder) {
+        if (!this.configured || this.passes % 2 === 0)
+            return;
         // If odd number of passes, result is in alt buffers — copy back to primary
-        if (this.passes % 2 !== 0) {
-            encoder.copyBufferToBuffer(this.depthAlt, 0, this.buffers.depth, 0, this.count * 4);
-            encoder.copyBufferToBuffer(this.indexAlt, 0, this.buffers.index, 0, this.count * 4);
-        }
+        encoder.copyBufferToBuffer(this.depthAlt, 0, this.buffers.depth, 0, this.count * 4);
+        encoder.copyBufferToBuffer(this.indexAlt, 0, this.buffers.index, 0, this.count * 4);
+    }
+    executeFixed(encoder) {
+        if (!this.configured)
+            return;
+        const computePass = encoder.beginComputePass();
+        this.executeInPass(computePass);
+        computePass.end();
+        this.copyBack(encoder);
     }
     createIndirectBindGroups(countBuffer, maxCount) {
         this.destroyIndirectBuffers();
@@ -348,39 +434,28 @@ export class RadixSortModule {
         if (config.maxCount > this.count) {
             throw new Error(`${this.name} indirect maxCount ${config.maxCount} exceeds configured capacity ${this.count}`);
         }
+        this.ensureIndirectPipelines();
         if (this.indirectCountBuffer !== config.countBuffer || this.indirectMaxCount !== config.maxCount) {
             this.createIndirectBindGroups(config.countBuffer, config.maxCount);
         }
+        const computePass = encoder.beginComputePass();
         for (let pass = 0; pass < this.passes; pass++) {
-            {
-                const computePass = encoder.beginComputePass();
-                computePass.setPipeline(this.indirectHistogramPipeline);
-                computePass.setBindGroup(0, this.indirectHistogramBindGroups[pass]);
-                computePass.dispatchWorkgroups(this.numWorkgroups);
-                computePass.end();
-            }
-            {
-                const computePass = encoder.beginComputePass();
-                computePass.setPipeline(this.indirectScanPipeline);
-                computePass.setBindGroup(0, this.indirectScanBindGroups[pass]);
-                computePass.dispatchWorkgroups(1);
-                computePass.end();
-            }
-            {
-                const computePass = encoder.beginComputePass();
-                computePass.setPipeline(this.indirectScatterPipeline);
-                computePass.setBindGroup(0, this.indirectScatterBindGroups[pass]);
-                computePass.dispatchWorkgroups(this.numWorkgroups);
-                computePass.end();
-            }
+            computePass.setPipeline(this.indirectHistogramPipeline);
+            computePass.setBindGroup(0, this.indirectHistogramBindGroups[pass]);
+            computePass.dispatchWorkgroups(this.numWorkgroups);
+            computePass.setPipeline(this.indirectScanPipeline);
+            computePass.setBindGroup(0, this.indirectScanBindGroups[pass]);
+            computePass.dispatchWorkgroups(1);
+            computePass.setPipeline(this.indirectScatterPipeline);
+            computePass.setBindGroup(0, this.indirectScatterBindGroups[pass]);
+            computePass.dispatchWorkgroups(this.numWorkgroups);
         }
         if (this.passes % 2 !== 0) {
-            const computePass = encoder.beginComputePass();
             computePass.setPipeline(this.indirectCopyBackPipeline);
             computePass.setBindGroup(0, this.indirectCopyBackBindGroup);
             computePass.dispatchWorkgroups(this.numWorkgroups);
-            computePass.end();
         }
+        computePass.end();
     }
     execute(encoder) {
         this.executeFixed(encoder);
@@ -397,6 +472,8 @@ export class RadixSortModule {
         this.indexAlt = null;
         this.histogramBuffer = null;
         this.globalOffsetsBuffer = null;
+        this.allocatedCapacity = 0;
+        this.allocatedWorkgroups = 0;
         this.uniformBuffers = [];
         this.histogramBindGroups = [];
         this.scanBindGroups = [];

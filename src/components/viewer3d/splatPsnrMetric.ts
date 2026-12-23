@@ -468,6 +468,9 @@ function getPixelByteView(
   byteLength: number
 ): Uint8Array<ArrayBuffer> {
   const view = new Uint8Array(pixels.buffer, pixels.byteOffset, byteLength);
+  if (pixels.buffer instanceof ArrayBuffer) {
+    return view as Uint8Array<ArrayBuffer>;
+  }
   const copy = new Uint8Array(byteLength);
   copy.set(view);
   return copy;
@@ -534,8 +537,7 @@ export async function computePsnrFromRgbaWebGpu(
     device.queue.submit([commandEncoder.finish()]);
 
     await readbackBuffer.mapAsync(GPU_MAP_MODE_READ);
-    const partials = new Uint32Array(readbackBuffer.getMappedRange().slice(0));
-    readbackBuffer.unmap();
+    const partials = new Uint32Array(readbackBuffer.getMappedRange());
 
     let squaredError = 0;
     let validPixelCount = 0;
@@ -543,6 +545,7 @@ export async function computePsnrFromRgbaWebGpu(
       squaredError += partials[index];
       validPixelCount += partials[index + 1];
     }
+    readbackBuffer.unmap();
 
     if (validPixelCount === 0) {
       return { psnr: NaN, mse: NaN, validPixelCount: 0 };

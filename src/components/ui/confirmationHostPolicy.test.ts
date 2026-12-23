@@ -17,5 +17,6 @@ describe('confirmation host policy', () => {
     expect(getConfirmationDialogClass()).toContain('w-full');
     expect(getConfirmationDialogStyle()).toEqual({ maxWidth: 420 });
     expect(getConfirmationDialogStyle('compact')).toEqual({ maxWidth: 340 });
+    expect(getConfirmationDialogStyle('wide')).toEqual({ maxWidth: 480 });
   });
 });

@@ -139,7 +139,9 @@ describe('image gallery keyboard navigation policy', () => {
 
   it('ignores non-navigation keys and text-entry targets', () => {
     const input = document.createElement('input');
+    const select = document.createElement('select');
 
+    expect(isGalleryKeyboardTextTarget(select)).toBe(true);
     expect(getImageGalleryKeyboardNavigationAction({
       key: 'Enter',
       target: document.body,
@@ -158,5 +160,48 @@ describe('image gallery keyboard navigation policy', () => {
       viewMode: 'gallery',
       galleryColumns: 2,
     })).toBeNull();
+    expect(getImageGalleryKeyboardNavigationAction({
+      key: 'ArrowDown',
+      target: select,
+      shiftKey: false,
+      images,
+      selectedImageId: 1,
+      viewMode: 'gallery',
+      galleryColumns: 2,
+    })).toBeNull();
+  });
+
+  it('ignores arrow navigation when a select is focused or an aria-modal dialog is open', () => {
+    const select = document.createElement('select');
+    document.body.appendChild(select);
+    select.focus();
+    try {
+      expect(getGalleryKeyboardNavigationImageId({
+        key: 'ArrowDown',
+        target: window,
+        images,
+        selectedImageId: 1,
+        viewMode: 'gallery',
+        galleryColumns: 2,
+      })).toBeNull();
+    } finally {
+      select.remove();
+    }
+
+    const modal = document.createElement('div');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+    try {
+      expect(getGalleryKeyboardNavigationImageId({
+        key: 'ArrowRight',
+        target: document.body,
+        images,
+        selectedImageId: 1,
+        viewMode: 'gallery',
+        galleryColumns: 2,
+      })).toBeNull();
+    } finally {
+      modal.remove();
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CacheManager } from '../cache/CacheManager';
 import {
   clearGaussianCloudLoadCacheForTests,
   getGaussianCloudFormatForFile,
@@ -244,8 +245,9 @@ describe('gaussian cloud loader', () => {
   it('can decode through a worker and terminate it after loading', async () => {
     const cloud = makeCloud(4);
     const worker = createFakeWorker(cloud);
+    const file = new File(['ply'], 'scene.ply');
 
-    const loaded = await loadGaussianCloudFromFile(new File(['ply'], 'scene.ply'), {
+    const loaded = await loadGaussianCloudFromFile(file, {
       createWorker: () => worker,
     });
 
@@ -254,10 +256,21 @@ describe('gaussian cloud loader', () => {
       expect.objectContaining({
         type: 'decode',
         format: 'ply',
-      }),
-      expect.any(Array)
+        file,
+      })
     );
     expect(worker.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears cached Gaussian clouds when CacheManager.clearAll runs', async () => {
+    const file = makeBinaryPlyFile();
+    const first = await loadGaussianCloudFromFile(file);
+    expect(await loadGaussianCloudFromFile(file)).toBe(first);
+
+    CacheManager.clearAll();
+
+    const second = await loadGaussianCloudFromFile(file);
+    expect(second).not.toBe(first);
   });
 
   it('terminates a superseded page decode and does not publish a late result', async () => {

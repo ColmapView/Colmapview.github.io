@@ -78,7 +78,7 @@ struct IntersectParams {
     maxIsects: u32,
     farPlane: f32,
     tileSize: u32,
-    _pad0: u32,
+    nearPlane: f32,
     _pad1: u32,
 };
 
@@ -94,22 +94,42 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (idx >= params.numGaussians) { return; }
 
     let splat = splatData[idx];
-    if (splat.radius <= 0.0) { return; }
+    let r = splat.radius;
+    if (!(r > 0.0) || !(splat.depth == splat.depth)) { return; }
 
     let mean = splat.mean2d;
-    let r = splat.radius;
     let ts = f32(params.tileSize);
+    let tw = f32(params.tileWidth);
+    let th = f32(params.tileHeight);
 
-    // Compute tile bounding box (clamped to grid)
-    let rawMinX = i32(floor((mean.x - r) / ts));
-    let rawMinY = i32(floor((mean.y - r) / ts));
-    let rawMaxX = i32(ceil((mean.x + r) / ts));
-    let rawMaxY = i32(ceil((mean.y + r) / ts));
+    // Compute tight axis-aligned ellipse half-extents rx = extend*sqrt(cov00), ry = extend*sqrt(cov11)
+    var rx = r;
+    var ry = r;
+    let c = splat.conic;
+    let detC = c.x * c.z - c.y * c.y;
+    if (detC > 0.0 && c.x > 0.0 && c.z > 0.0) {
+        // Cancel common 1/detC factor in cov00/lam1 and cov11/lam1
+        let mid = 0.5 * (c.z + c.x);
+        let halfDiff = 0.5 * (c.z - c.x);
+        let Lambda = mid + sqrt(halfDiff * halfDiff + c.y * c.y);
+        if (Lambda > 0.0) {
+            let invLam = 1.0 / Lambda;
+            rx = min(r, r * sqrt(max(0.0, c.z * invLam)));
+            ry = min(r, r * sqrt(max(0.0, c.x * invLam)));
+        }
+    }
 
-    let minTileX = u32(max(0, rawMinX));
-    let minTileY = u32(max(0, rawMinY));
-    let maxTileX = u32(clamp(rawMaxX, 0, i32(params.tileWidth)));
-    let maxTileY = u32(clamp(rawMaxY, 0, i32(params.tileHeight)));
+    // Reject off-screen and non-finite splats before clamping tile bounds (fail-closed on NaN)
+    if (!(mean.x + rx > 0.0) || !(mean.y + ry > 0.0) ||
+        !(mean.x - rx < tw * ts) || !(mean.y - ry < th * ts)) {
+        return;
+    }
+
+    // Clamp float tile bounds to [0, tileWidth/Height] BEFORE i32() conversion to prevent INT_MIN wrap
+    let minTileX = u32(i32(clamp(floor((mean.x - rx) / ts), 0.0, tw)));
+    let minTileY = u32(i32(clamp(floor((mean.y - ry) / ts), 0.0, th)));
+    let maxTileX = u32(i32(clamp(ceil((mean.x + rx) / ts), 0.0, tw)));
+    let maxTileY = u32(i32(clamp(ceil((mean.y + ry) / ts), 0.0, th)));
 
     if (maxTileX <= minTileX || maxTileY <= minTileY) { return; }
 
@@ -127,8 +147,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         pos = reservation.old_value;
     }
 
-    // Quantize depth to 16 bits
-    let depth16 = u32(clamp(splat.depth / params.farPlane, 0.0, 1.0) * 65535.0);
+    // Quantize depth to 16 bits relative to [nearPlane, farPlane] (fail-closed on NaN)
+    let depthRange = max(params.farPlane - params.nearPlane, 1e-6);
+    let rawNormDepth = (splat.depth - params.nearPlane) / depthRange;
+    if (!(rawNormDepth == rawNormDepth)) { return; }
+    let depth16 = u32(clamp(rawNormDepth, 0.0, 1.0) * 65535.0);
 
     for (var ty = minTileY; ty < maxTileY; ty++) {
         for (var tx = minTileX; tx < maxTileX; tx++) {
@@ -199,21 +222,49 @@ export const offsetFixSource = /* wgsl */ `
 @group(0) @binding(1) var<storage, read> counter: array<u32>;
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
 
+var<workgroup> s_min: array<u32, 256>;
+
 @compute @workgroup_size(256)
 fn main(@builtin(local_invocation_index) lidx: u32) {
-    if (lidx != 0u) { return; }
-
     let numTiles = params.x;
     let totalIsects = counter[0];
 
-    // Set end sentinel
-    tileOffsets[numTiles] = totalIsects;
+    if (lidx == 0u) {
+        tileOffsets[numTiles] = totalIsects;
+    }
 
-    // Backward propagation: empty tiles inherit next tile's start offset
-    for (var i = i32(numTiles) - 1; i >= 0; i--) {
-        if (tileOffsets[u32(i)] == 0xFFFFFFFFu) {
-            tileOffsets[u32(i)] = tileOffsets[u32(i) + 1u];
+    // Parallel suffix-min scan in backward 256-tile chunks.
+    // Valid offsets are strictly increasing and < 0xFFFFFFFFu, so suffix-min
+    // over empty sentinels (0xFFFFFFFFu) is identical to backward propagation.
+    var suffixCarry = totalIsects;
+    let numChunks = (numTiles + 255u) / 256u;
+    for (var c = 0u; c < numChunks; c++) {
+        let chunkStart = (numChunks - 1u - c) * 256u;
+        let idx = chunkStart + lidx;
+        var val = 0xFFFFFFFFu;
+        if (idx < numTiles) {
+            val = tileOffsets[idx];
         }
+        s_min[lidx] = val;
+        workgroupBarrier();
+
+        for (var stride = 1u; stride < 256u; stride *= 2u) {
+            let cur = s_min[lidx];
+            var rhs = 0xFFFFFFFFu;
+            if (lidx + stride < 256u) {
+                rhs = s_min[lidx + stride];
+            }
+            workgroupBarrier();
+            s_min[lidx] = min(cur, rhs);
+            workgroupBarrier();
+        }
+
+        let resolved = min(s_min[lidx], suffixCarry);
+        if (idx < numTiles) {
+            tileOffsets[idx] = resolved;
+        }
+        suffixCarry = min(s_min[0], suffixCarry);
+        workgroupBarrier();
     }
 }
 `;
@@ -282,6 +333,8 @@ struct RasterUniforms {
 var<workgroup> s_mean2d: array<vec2<f32>, BATCH_SIZE>;
 var<workgroup> s_conic: array<vec4<f32>, BATCH_SIZE>;
 var<workgroup> s_color: array<vec4<f32>, BATCH_SIZE>;
+var<workgroup> aliveCount: atomic<u32>;
+var<workgroup> aliveFlag: u32;
 
 @compute @workgroup_size(16, 16)
 fn main(
@@ -313,8 +366,23 @@ fn main(
     var accDepth = 0.0f;
 
     for (var b = 0u; b < numBatches; b++) {
-        // Synchronize before loading new batch
+        // Early-exit once all 256 pixels in this tile are done (T < 1e-4 or outside viewport).
+        if (lidx == 0u) {
+            atomicStore(&aliveCount, 0u);
+        }
         workgroupBarrier();
+
+        if (!done) {
+            atomicAdd(&aliveCount, 1u);
+        }
+        workgroupBarrier();
+
+        if (lidx == 0u) {
+            aliveFlag = atomicLoad(&aliveCount);
+        }
+        if (workgroupUniformLoad(&aliveFlag) == 0u) {
+            break;
+        }
 
         // Collaborative load into shared memory
         let batchStart = rangeStart + b * BATCH_SIZE;
@@ -323,8 +391,16 @@ fn main(
             let g = isectVals[loadIdx];
             let splat = splatData[g];
             s_mean2d[lidx] = splat.mean2d;
-            // Pack depth into conic.w for depth/rgbd modes
-            s_conic[lidx] = vec4<f32>(splat.conic, splat.depth);
+            // Pre-scale conic for exp2(-0.7213475204444817 * (c.x*dx^2 - 2*c.y*dx*dy + c.z*dy^2))
+            // Y-axis is flipped relative to OpenGL clip space, so negate off-diagonal cross term.
+            // Pack depth into conic.w for depth/rgbd modes.
+            let c = splat.conic;
+            s_conic[lidx] = vec4<f32>(
+                -0.7213475204444817 * c.x,
+                1.4426950408889634 * c.y,
+                -0.7213475204444817 * c.z,
+                splat.depth
+            );
 
             var opacity = splat.color.a;
             if (uniforms.antialiasing != 0u) {
@@ -347,21 +423,16 @@ fn main(
             let rgba = s_color[t];
 
             let delta = mean - vec2<f32>(px, py);
-            let sigma = 0.5 * (conic.x * delta.x * delta.x +
-                               conic.z * delta.y * delta.y) +
-                        conic.y * delta.x * delta.y;
+            let power = delta.x * (conic.x * delta.x + conic.y * delta.y) +
+                        conic.z * delta.y * delta.y;
 
-            if (sigma < 0.0) { continue; }
+            if (!(rgba.a > 0.0)) { continue; }
+            if (!(power <= 0.0)) { continue; }
 
-            let alpha = min(0.99, rgba.a * exp(-sigma));
-            if (alpha < uniforms.alphaThreshold) { continue; }
+            let alpha = min(0.99, rgba.a * exp2(power));
+            if (!(alpha >= uniforms.alphaThreshold)) { continue; }
 
-            let nextT = T * (1.0 - alpha);
-            if (nextT < 1e-4) {
-                done = true;
-                break;
-            }
-
+            // Accumulate threshold-crossing splat before terminating transmittance
             let weight = alpha * T;
             color += rgba.rgb * weight;
 
@@ -369,7 +440,12 @@ fn main(
                 accDepth += splatDepth * weight;
             }
 
+            let nextT = T * (1.0 - alpha);
             T = nextT;
+            if (nextT < 1e-4) {
+                done = true;
+                break;
+            }
         }
     }
 
@@ -381,12 +457,13 @@ fn main(
         if (uniforms.renderMode == RENDER_MODE_DEPTH) {
             let nearP = uniforms.nearPlane;
             let farP = uniforms.farPlane;
-            let normDepth = clamp((accDepth - nearP * (1.0 - T)) / (farP - nearP), 0.0, 1.0);
-            outputColor[pixelId] = vec4<f32>(vec3<f32>(normDepth) * rasterAlpha, rasterAlpha);
+            // normDepth is already premultiplied by rasterAlpha (= sum(weight_i))
+            let normDepth = clamp((accDepth - nearP * rasterAlpha) / max(farP - nearP, 1e-6), 0.0, 1.0);
+            outputColor[pixelId] = vec4<f32>(vec3<f32>(normDepth), rasterAlpha);
         } else if (uniforms.renderMode == RENDER_MODE_RGBD) {
             let nearP = uniforms.nearPlane;
             let farP = uniforms.farPlane;
-            let normDepth = clamp((accDepth - nearP * (1.0 - T)) / (farP - nearP), 0.0, 1.0);
+            let normDepth = clamp((accDepth - nearP * rasterAlpha) / max(farP - nearP, 1e-6), 0.0, 1.0);
             outputColor[pixelId] = vec4<f32>(color, normDepth);
         } else {
             outputColor[pixelId] = vec4<f32>(color, rasterAlpha);

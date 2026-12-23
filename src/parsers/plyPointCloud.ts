@@ -125,7 +125,7 @@ export function parsePointCloudPlyHeader(buffer: ArrayBuffer): PointCloudPlyHead
 export function parsePointCloudPlyBuffer(buffer: ArrayBuffer): Map<bigint, Point3D> {
   const { header, indices } = parsePointCloudPlyHeader(buffer);
   return header.format === 'ascii'
-    ? parseAsciiPointCloudPly(new TextDecoder('utf-8').decode(buffer), header, indices)
+    ? parseAsciiPointCloudPly(new TextDecoder('utf-8').decode(new Uint8Array(buffer, header.headerByteLength)), header, indices)
     : parseBinaryPointCloudPly(buffer, header, indices);
 }
 
@@ -181,13 +181,13 @@ export function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
 }
 
 function decodePlyHeaderText(buffer: ArrayBuffer): string {
-  const text = new TextDecoder('utf-8').decode(buffer);
-  const match = /end_header(?:\r\n|\n|\r|$)/.exec(text);
-  if (!match) {
-    throw new Error('PLY header is missing end_header');
+  const end = Math.min(buffer.byteLength, PLY_HEADER_READ_LIMIT_BYTES);
+  const text = new TextDecoder('latin1').decode(new Uint8Array(buffer, 0, end));
+  const match = PLY_HEADER_END.exec(text);
+  if (match) {
+    return text.slice(0, match.index + match[0].length);
   }
-
-  return text.slice(0, match.index + match[0].length);
+  throw new Error('PLY header is missing end_header');
 }
 
 function parsePlyHeader(text: string): PlyHeader {
@@ -256,7 +256,9 @@ function parsePlyHeader(text: string): PlyHeader {
     throw new Error('PLY header is missing format');
   }
 
-  const headerByteLength = new TextEncoder().encode(text).byteLength;
+  // Header text from binary buffers is decoded as latin1 (1 code unit per byte),
+  // so text.length matches the exact byte offset even when comments contain raw bytes.
+  const headerByteLength = text.length;
   return { format, headerByteLength, elements };
 }
 
@@ -272,44 +274,202 @@ function classifyPlyHeader(header: PlyHeader): PlyCloudKind {
     : 'unknown';
 }
 
+function finalizeCloudColors(
+  points: Map<bigint, Point3D>,
+  indices: PointPropertyIndices,
+  rawFloatColors: number[] | null,
+  rawPointIds: bigint[] | null,
+  sawFloatOutOfUnit: boolean,
+): void {
+  if (!indices.colorIndices || !rawFloatColors || !rawPointIds) return;
+  const scaleFloat = !sawFloatOutOfUnit;
+  for (let i = 0; i < rawPointIds.length; i++) {
+    const pt = points.get(rawPointIds[i]);
+    if (!pt) continue;
+    const base = i * 3;
+    pt.rgb = [
+      normalizeColor(rawFloatColors[base], indices.normalizedColors[0] && scaleFloat),
+      normalizeColor(rawFloatColors[base + 1], indices.normalizedColors[1] && scaleFloat),
+      normalizeColor(rawFloatColors[base + 2], indices.normalizedColors[2] && scaleFloat),
+    ];
+  }
+}
+
+function recordPointRaw(
+  points: Map<bigint, Point3D>,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  r: number,
+  g: number,
+  b: number,
+  indices: PointPropertyIndices,
+  rawFloatColors: number[] | null,
+  rawPointIds: bigint[] | null,
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return false;
+  }
+  const point3DId = BigInt(index + 1);
+  let outOfUnit = false;
+  let rgb: [number, number, number];
+  if (!indices.colorIndices) {
+    rgb = [255, 255, 255];
+  } else if (rawFloatColors && rawPointIds) {
+    if (
+      (indices.normalizedColors[0] && Number.isFinite(r) && (r < 0 || r > 1)) ||
+      (indices.normalizedColors[1] && Number.isFinite(g) && (g < 0 || g > 1)) ||
+      (indices.normalizedColors[2] && Number.isFinite(b) && (b < 0 || b > 1))
+    ) {
+      outOfUnit = true;
+    }
+    rawFloatColors.push(r, g, b);
+    rawPointIds.push(point3DId);
+    rgb = [255, 255, 255];
+  } else {
+    rgb = [
+      normalizeColor(r, false),
+      normalizeColor(g, false),
+      normalizeColor(b, false),
+    ];
+  }
+  points.set(point3DId, {
+    point3DId,
+    xyz: [x, y, z],
+    rgb,
+    error: 0,
+    track: [],
+  });
+  return outOfUnit;
+}
+
+function skipAsciiListElementLines(lines: string[], startLine: number, element: PlyElement): number {
+  let cursor = startLine;
+  for (let i = 0; i < element.count; i++) {
+    while (cursor < lines.length && lines[cursor].trim() === '') cursor++;
+    if (cursor >= lines.length) throw new Error(`PLY element ${element.name} row is truncated`);
+    cursor++;
+  }
+  return cursor;
+}
+
 function parseAsciiPointCloudPly(
-  text: string,
+  dataText: string,
   header: PlyHeader,
   indices: PointPropertyIndices
 ): Map<bigint, Point3D> {
   const vertexElement = getVertexElement(header);
-  const dataText = text.slice(header.headerByteLength);
   const lines = dataText.split(/\r\n|\n|\r/);
-  const vertexStartLine = getAsciiElementStartLine(header, vertexElement.name);
+  let cursor = 0;
+  for (const element of header.elements) {
+    if (element.name === vertexElement.name) break;
+    cursor = skipAsciiListElementLines(lines, cursor, element);
+  }
   const points = new Map<bigint, Point3D>();
   const variable = vertexElement.properties.some(property => property.kind === 'list');
+  const needFloatScale = Boolean(indices.colorIndices && indices.normalizedColors.some(Boolean));
+  const rawFloatColors: number[] | null = needFloatScale ? [] : null;
+  const rawPointIds: bigint[] | null = needFloatScale ? [] : null;
+  let sawFloatOutOfUnit = false;
+  const colorIdx = indices.colorIndices;
+  const props = vertexElement.properties;
+  const scalarValues = new Array<number>(props.length);
 
   for (let index = 0; index < vertexElement.count; index += 1) {
-    const line = lines[vertexStartLine + index];
+    while (cursor < lines.length && lines[cursor].trim() === '') cursor++;
+    const line = lines[cursor++];
     if (line === undefined) {
-      if (variable) throw new Error('PLY vertex row is truncated');
-      break;
+      throw new Error('PLY vertex row is truncated');
     }
-    const values = line.trim().split(/\s+/).map(Number);
+    const tokens = line.trim().split(/\s+/);
     if (variable) {
       let offset = 0;
-      const scalarValues = vertexElement.properties.map(property => {
+      for (let p = 0; p < props.length; p++) {
+        const property = props[p];
         if (property.kind === 'scalar') {
-          if (offset >= values.length) throw new Error('PLY vertex row is truncated');
-          return values[offset++];
+          if (offset >= tokens.length) throw new Error('PLY vertex row is truncated');
+          scalarValues[p] = Number(tokens[offset++]);
+        } else {
+          validateListCountType(property.countType);
+          if (offset >= tokens.length) throw new Error('PLY vertex row is truncated');
+          const count = Number(tokens[offset++]);
+          if (!Number.isSafeInteger(count) || count < 0 || count > tokens.length - offset) {
+            throw new Error('Invalid or truncated PLY list');
+          }
+          offset += count;
+          scalarValues[p] = NaN;
         }
-        validateListCountType(property.countType);
-        const count = values[offset++];
-        if (!Number.isSafeInteger(count) || count < 0 || count > values.length - offset) throw new Error('Invalid or truncated PLY list');
-        offset += count;
-        return NaN;
-      });
-      if (offset !== values.length) throw new Error('PLY vertex row has unexpected values');
-      addPoint(points, index, scalarValues, indices);
-    } else addPoint(points, index, values, indices);
+      }
+      if (offset !== tokens.length) throw new Error('PLY vertex row has unexpected values');
+      const r = colorIdx ? scalarValues[colorIdx[0]] : 255;
+      const g = colorIdx ? scalarValues[colorIdx[1]] : 255;
+      const b = colorIdx ? scalarValues[colorIdx[2]] : 255;
+      if (recordPointRaw(
+        points, index,
+        scalarValues[indices.xIndex], scalarValues[indices.yIndex], scalarValues[indices.zIndex],
+        r, g, b, indices, rawFloatColors, rawPointIds,
+      )) sawFloatOutOfUnit = true;
+    } else {
+      if (tokens.length < props.length) {
+        throw new Error('PLY vertex row is truncated');
+      }
+      const x = Number(tokens[indices.xIndex]);
+      const y = Number(tokens[indices.yIndex]);
+      const z = Number(tokens[indices.zIndex]);
+      const r = colorIdx ? Number(tokens[colorIdx[0]]) : 255;
+      const g = colorIdx ? Number(tokens[colorIdx[1]]) : 255;
+      const b = colorIdx ? Number(tokens[colorIdx[2]]) : 255;
+      if (recordPointRaw(points, index, x, y, z, r, g, b, indices, rawFloatColors, rawPointIds)) {
+        sawFloatOutOfUnit = true;
+      }
+    }
   }
 
+  finalizeCloudColors(points, indices, rawFloatColors, rawPointIds, sawFloatOutOfUnit);
   return points;
+}
+
+function skipBinaryElementBytes(
+  view: DataView,
+  startOffset: number,
+  element: PlyElement,
+  littleEndian: boolean,
+): number {
+  let offset = startOffset;
+  if (!element.properties.some(p => p.kind === 'list')) {
+    let rowBytes = 0;
+    for (const property of element.properties) {
+      if (property.kind === 'scalar') rowBytes += getScalarTypeSize(property.type);
+    }
+    const total = rowBytes * element.count;
+    if (!Number.isSafeInteger(total) || total > view.byteLength - offset) {
+      throw new Error(`PLY element ${element.name} is truncated`);
+    }
+    return offset + total;
+  }
+
+  for (let i = 0; i < element.count; i++) {
+    for (const property of element.properties) {
+      if (property.kind === 'scalar') {
+        const size = getScalarTypeSize(property.type);
+        if (size > view.byteLength - offset) throw new Error(`PLY element ${element.name} is truncated`);
+        offset += size;
+      } else {
+        validateListCountType(property.countType);
+        const countSize = getScalarTypeSize(property.countType);
+        if (countSize > view.byteLength - offset) throw new Error(`PLY element ${element.name} is truncated`);
+        const count = readScalar(view, offset, property.countType, littleEndian);
+        offset += countSize;
+        const itemBytes = count * getScalarTypeSize(property.itemType);
+        if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(itemBytes) || itemBytes > view.byteLength - offset) {
+          throw new Error(`Invalid or truncated PLY list in element ${element.name}`);
+        }
+        offset += itemBytes;
+      }
+    }
+  }
+  return offset;
 }
 
 function parseBinaryPointCloudPly(
@@ -318,42 +478,96 @@ function parseBinaryPointCloudPly(
   indices: PointPropertyIndices
 ): Map<bigint, Point3D> {
   const vertexElement = getVertexElement(header);
-  const vertexOffset = getElementDataOffset(header, vertexElement.name);
+  const littleEndian = header.format === 'binary_little_endian';
+  const fullView = new DataView(buffer);
+  if (header.headerByteLength > buffer.byteLength) {
+    throw new Error('PLY vertex data is truncated');
+  }
+  let vertexOffset = header.headerByteLength;
+  let foundVertex = false;
+  for (const element of header.elements) {
+    if (element.name === vertexElement.name) {
+      foundVertex = true;
+      break;
+    }
+    vertexOffset = skipBinaryElementBytes(fullView, vertexOffset, element, littleEndian);
+  }
+  if (!foundVertex) {
+    throw new Error(`PLY element not found: ${vertexElement.name}`);
+  }
+
   const view = new DataView(buffer, vertexOffset);
   const points = new Map<bigint, Point3D>();
+  const needFloatScale = Boolean(indices.colorIndices && indices.normalizedColors.some(Boolean));
+  const rawFloatColors: number[] | null = needFloatScale ? [] : null;
+  const rawPointIds: bigint[] | null = needFloatScale ? [] : null;
+  let sawFloatOutOfUnit = false;
+  const colorIdx = indices.colorIndices;
   let offset = 0;
-  const littleEndian = header.format === 'binary_little_endian';
+
   if (vertexElement.properties.some(property => property.kind === 'list')) {
+    const props = vertexElement.properties;
+    const values = new Array<number>(props.length);
     for (let index = 0; index < vertexElement.count; index++) {
-      const values = vertexElement.properties.map(property => {
+      for (let p = 0; p < props.length; p++) {
+        const property = props[p];
         const type = property.kind === 'scalar' ? property.type : property.countType;
         if (property.kind === 'list') validateListCountType(type);
         const size = getScalarTypeSize(type);
         if (size > view.byteLength - offset) throw new Error('PLY vertex row is truncated');
         const value = readScalar(view, offset, type, littleEndian);
         offset += size;
-        if (property.kind === 'scalar') return value;
-        const bytes = value * getScalarTypeSize(property.itemType);
-        if (!Number.isSafeInteger(value) || value < 0 || !Number.isSafeInteger(bytes) || bytes > view.byteLength - offset) {
-          throw new Error('Invalid or truncated PLY list');
+        if (property.kind === 'scalar') {
+          values[p] = value;
+        } else {
+          const bytes = value * getScalarTypeSize(property.itemType);
+          if (!Number.isSafeInteger(value) || value < 0 || !Number.isSafeInteger(bytes) || bytes > view.byteLength - offset) {
+            throw new Error('Invalid or truncated PLY list');
+          }
+          offset += bytes;
+          values[p] = NaN;
         }
-        offset += bytes;
-        return NaN;
-      });
-      addPoint(points, index, values, indices);
+      }
+      const r = colorIdx ? values[colorIdx[0]] : 255;
+      const g = colorIdx ? values[colorIdx[1]] : 255;
+      const b = colorIdx ? values[colorIdx[2]] : 255;
+      if (recordPointRaw(
+        points, index,
+        values[indices.xIndex], values[indices.yIndex], values[indices.zIndex],
+        r, g, b, indices, rawFloatColors, rawPointIds,
+      )) sawFloatOutOfUnit = true;
     }
+    finalizeCloudColors(points, indices, rawFloatColors, rawPointIds, sawFloatOutOfUnit);
     return points;
   }
-  const rowLayout = getFixedScalarRowLayout(vertexElement);
 
-  for (let index = 0; index < vertexElement.count; index += 1) {
-    const values = rowLayout.properties.map((property) =>
-      readScalar(view, offset + property.offset, property.type, littleEndian)
-    );
-    offset += rowLayout.byteLength;
-    addPoint(points, index, values, indices);
+  const rowLayout = getFixedScalarRowLayout(vertexElement);
+  const requiredBytes = vertexElement.count * rowLayout.byteLength;
+  if (!Number.isSafeInteger(requiredBytes) || requiredBytes > view.byteLength) {
+    throw new Error('PLY vertex data is truncated');
   }
 
+  const xProp = rowLayout.properties[indices.xIndex];
+  const yProp = rowLayout.properties[indices.yIndex];
+  const zProp = rowLayout.properties[indices.zIndex];
+  const rProp = colorIdx ? rowLayout.properties[colorIdx[0]] : null;
+  const gProp = colorIdx ? rowLayout.properties[colorIdx[1]] : null;
+  const bProp = colorIdx ? rowLayout.properties[colorIdx[2]] : null;
+
+  for (let index = 0; index < vertexElement.count; index += 1) {
+    const x = readScalar(view, offset + xProp.offset, xProp.type, littleEndian);
+    const y = readScalar(view, offset + yProp.offset, yProp.type, littleEndian);
+    const z = readScalar(view, offset + zProp.offset, zProp.type, littleEndian);
+    const r = rProp ? readScalar(view, offset + rProp.offset, rProp.type, littleEndian) : 255;
+    const g = gProp ? readScalar(view, offset + gProp.offset, gProp.type, littleEndian) : 255;
+    const b = bProp ? readScalar(view, offset + bProp.offset, bProp.type, littleEndian) : 255;
+    offset += rowLayout.byteLength;
+    if (recordPointRaw(points, index, x, y, z, r, g, b, indices, rawFloatColors, rawPointIds)) {
+      sawFloatOutOfUnit = true;
+    }
+  }
+
+  finalizeCloudColors(points, indices, rawFloatColors, rawPointIds, sawFloatOutOfUnit);
   return points;
 }
 
@@ -392,30 +606,6 @@ function getColorPropertyIndices(lookup: Map<string, number>): [number, number, 
   return null;
 }
 
-function getElementDataOffset(header: PlyHeader, elementName: string): number {
-  let offset = header.headerByteLength;
-  for (const element of header.elements) {
-    if (element.name === elementName) {
-      return offset;
-    }
-    offset += getFixedScalarRowLayout(element).byteLength * element.count;
-  }
-
-  throw new Error(`PLY element not found: ${elementName}`);
-}
-
-function getAsciiElementStartLine(header: PlyHeader, elementName: string): number {
-  let lineOffset = 0;
-  for (const element of header.elements) {
-    if (element.name === elementName) {
-      return lineOffset;
-    }
-    lineOffset += element.count;
-  }
-
-  throw new Error(`PLY element not found: ${elementName}`);
-}
-
 function getFixedScalarRowLayout(element: PlyElement): {
   byteLength: number;
   properties: Array<{ type: string; offset: number }>;
@@ -438,38 +628,6 @@ export function validateListCountType(type: string): void {
   if (!['char', 'int8', 'uchar', 'uint8', 'short', 'int16', 'ushort', 'uint16', 'int', 'int32', 'uint', 'uint32'].includes(type)) {
     throw new Error('PLY list counts must use an integer type');
   }
-}
-
-function addPoint(
-  points: Map<bigint, Point3D>,
-  index: number,
-  values: number[],
-  indices: PointPropertyIndices
-): void {
-  const xyz: [number, number, number] = [
-    values[indices.xIndex],
-    values[indices.yIndex],
-    values[indices.zIndex],
-  ];
-  if (!xyz.every(Number.isFinite)) {
-    return;
-  }
-
-  const rgb: [number, number, number] = indices.colorIndices
-    ? [
-        normalizeColor(values[indices.colorIndices[0]], indices.normalizedColors[0]),
-        normalizeColor(values[indices.colorIndices[1]], indices.normalizedColors[1]),
-        normalizeColor(values[indices.colorIndices[2]], indices.normalizedColors[2]),
-      ]
-    : [255, 255, 255];
-  const point3DId = BigInt(index + 1);
-  points.set(point3DId, {
-    point3DId,
-    xyz,
-    rgb,
-    error: 0,
-    track: [],
-  });
 }
 
 export function normalizeColor(value: number, normalized: boolean): number {

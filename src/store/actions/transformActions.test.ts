@@ -4,7 +4,7 @@ import { createSim3dFromEuler, transformPoint } from '../../utils/sim3dTransform
 import { useFloorPlaneStore } from '../stores/floorPlaneStore';
 import { useReconstructionStore } from '../reconstructionStore';
 import { useTransformStore } from '../stores/transformStore';
-import { applyTransformToData } from './transformActions';
+import { applyTransformPreset, applyTransformToData } from './transformActions';
 
 const activeTransform = {
   scale: 2,
@@ -76,5 +76,42 @@ describe('transform actions', () => {
     expect(
       transformPoint(createSim3dFromEuler(useTransformStore.getState().splatTransform), [0, 0, 0])
     ).toEqual([3, 4, 0]);
+  });
+
+  it('applies centerAtOrigin and normalizeScale presets to point-cloud-only reconstructions', () => {
+    const reconstruction = buildReconstruction({
+      images: [],
+      points3D: [
+        buildPoint3D({ point3DId: 1n, xyz: [0, 0, 0] }),
+        buildPoint3D({ point3DId: 2n, xyz: [10, 0, 0] }),
+      ],
+    });
+    useReconstructionStore.setState({ reconstruction });
+
+    expect(applyTransformPreset('centerAtOrigin')).toBe(true);
+    expect(useTransformStore.getState().transform.translationX).toBeCloseTo(-5);
+
+    useTransformStore.getState().resetTransform();
+    expect(applyTransformPreset('normalizeScale')).toBe(true);
+    expect(useTransformStore.getState().transform.scale).toBeGreaterThan(1);
+  });
+
+  it('falls back to wasm boundingBox for point-cloud-only presets without realized points3D', () => {
+    const reconstruction = buildReconstruction({ images: [] });
+    useReconstructionStore.setState({
+      reconstruction,
+      wasmReconstruction: {
+        getBoundingBox: () => ({ minX: 2, minY: 4, minZ: 6, maxX: 12, maxY: 4, maxZ: 6 }),
+      } as never,
+    });
+
+    expect(applyTransformPreset('centerAtOrigin')).toBe(true);
+    expect(useTransformStore.getState().transform.translationX).toBeCloseTo(-7);
+    expect(useTransformStore.getState().transform.translationY).toBeCloseTo(-4);
+    expect(useTransformStore.getState().transform.translationZ).toBeCloseTo(-6);
+
+    expect(applyTransformPreset('normalizeScale')).toBe(true);
+    expect(useTransformStore.getState().transform.scale).toBeCloseTo(1);
+    expect(useTransformStore.getState().transform.translationX).toBeCloseTo(-7);
   });
 });

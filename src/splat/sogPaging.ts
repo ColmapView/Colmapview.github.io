@@ -1,10 +1,75 @@
 import type { decode as decodeWebp, RawImageData } from '@nktkas/webp';
-import { decodeSmallestThree888, sigmoid } from 'gs-toolbox';
+import { sigmoid } from 'gs-toolbox';
 import type { SpatialFile } from '../paging/spatialFile';
 import { gaussianPlyBatch } from './gaussianPlyBatch';
 import { readSogTexture, SogBundleError, type SogTexture, type SogTextures } from './sogBundle';
+import { WEBGPU_GAUSSIAN_STRIDE_FLOATS } from './webgpu/gaussianCloudPacking';
 
 const STRIP_BYTES = 1024 * 1024;
+const IS_LITTLE_ENDIAN = (() => {
+  const b = new ArrayBuffer(4);
+  new Uint32Array(b)[0] = 1;
+  return new Uint8Array(b)[0] === 1;
+})();
+const SQRT1_2_OVER_127_5 = 0.7071067811865475 / 127.5;
+
+function writeSmallestThree888(r: number, g: number, b: number, mode: number, out: Float32Array, offset: number) {
+  const a = (r - 127.5) * SQRT1_2_OVER_127_5;
+  const c = (g - 127.5) * SQRT1_2_OVER_127_5;
+  const d = (b - 127.5) * SQRT1_2_OVER_127_5;
+  const s = a * a + c * c + d * d;
+  if (s <= 1) {
+    const largest = Math.sqrt(1 - s);
+    switch (mode) {
+      case 0: out[offset] = largest; out[offset + 1] = a; out[offset + 2] = c; out[offset + 3] = d; return;
+      case 1: out[offset] = a; out[offset + 1] = largest; out[offset + 2] = c; out[offset + 3] = d; return;
+      case 2: out[offset] = a; out[offset + 1] = c; out[offset + 2] = largest; out[offset + 3] = d; return;
+      case 3: out[offset] = a; out[offset + 1] = c; out[offset + 2] = d; out[offset + 3] = largest; return;
+      default: out[offset] = 1; out[offset + 1] = 0; out[offset + 2] = 0; out[offset + 3] = 0; return;
+    }
+  }
+  const inv = 1 / Math.sqrt(s);
+  const na = a * inv;
+  const nc = c * inv;
+  const nd = d * inv;
+  switch (mode) {
+    case 0: out[offset] = 0; out[offset + 1] = na; out[offset + 2] = nc; out[offset + 3] = nd; break;
+    case 1: out[offset] = na; out[offset + 1] = 0; out[offset + 2] = nc; out[offset + 3] = nd; break;
+    case 2: out[offset] = na; out[offset + 1] = nc; out[offset + 2] = 0; out[offset + 3] = nd; break;
+    case 3: out[offset] = na; out[offset + 1] = nc; out[offset + 2] = nd; out[offset + 3] = 0; break;
+    default: out[offset] = 1; out[offset + 1] = 0; out[offset + 2] = 0; out[offset + 3] = 0; break;
+  }
+}
+
+export interface SogPackedBounds {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+export interface SogPacker {
+  readonly shDegree: number;
+  readonly shTotal: number;
+  packInto(
+    records: Uint8Array,
+    dstStart: number,
+    gaussianData: Float32Array,
+    shData: Float32Array | null,
+    bounds: SogPackedBounds,
+  ): number;
+}
+
+type SogExpandFn = (records: Uint8Array) => Uint8Array<ArrayBuffer>;
+const sogPackers = new WeakMap<SogExpandFn, SogPacker>();
+
+export function getSogPacker(
+  expand: SogExpandFn | undefined,
+): SogPacker | undefined {
+  return expand ? sogPackers.get(expand) : undefined;
+}
 
 /** V1 uses per-channel ranges; V2 replaces each range with a shared codebook.
  * https://developer.playcanvas.com/user-manual/gaussian-splatting/formats/sog-v2/ */
@@ -63,8 +128,10 @@ function palette(meta: SogTextures) {
 interface SogTables {
   position: ((code: number) => number)[];
   scales: Float32Array[];
+  rawScales: Float32Array[];
   colors: Float32Array[];
   alpha: Float32Array;
+  rawAlpha: Float32Array;
   sh?: { entries: number; degree: number; coeffs: number; values: Float32Array; pixels: Uint8Array };
 }
 
@@ -83,14 +150,18 @@ function positionDecoder(min: number, max: number, count: number) {
 
 function scaleTable(values: Float32Array) {
   // Validate every possible scale and support radius before any row can be
-  // hidden by culling. Expansion must also be able to take the logarithm.
+  // hidden by culling. Precompute raw log-scales once so expandPacked writes
+  // directly without per-splat exp/log round-trips.
+  const raw = new Float32Array(values.length);
   for (let i = 0; i < values.length; i++) {
-    values[i] = Math.exp(values[i]);
-    if (!(values[i] > 0) || !Number.isFinite(Math.fround(4 * values[i]))) {
+    const linear = Math.exp(values[i]);
+    if (!(linear > 0) || !Number.isFinite(Math.fround(4 * linear))) {
       throw new SogBundleError('Invalid SOG scale or support radius.');
     }
+    values[i] = linear;
+    raw[i] = Math.log(values[i]);
   }
-  return values;
+  return { linear: values, raw };
 }
 
 function decodeTables(meta: SogTextures): SogTables {
@@ -111,25 +182,29 @@ function decodeTables(meta: SogTextures): SogTables {
     throw new SogBundleError('Unsupported SOG quaternion encoding.');
   }
   const position = mins.map((min, i) => positionDecoder(min, maxs[i], meta.count));
-  let scales: Float32Array[], colors: Float32Array[], alpha: Float32Array;
+  let scales: Float32Array[], rawScales: Float32Array[], colors: Float32Array[], alpha: Float32Array;
   if (meta.version === 2) {
-    const scale = scaleTable(book(meta.scales, 'scale'));
+    const { linear: scale, raw: rawScale } = scaleTable(book(meta.scales, 'scale'));
     const color = book(meta.sh0, 'colour');
     scales = [scale, scale, scale];
+    rawScales = [rawScale, rawScale, rawScale];
     colors = [color, color, color];
     alpha = linearTable(0, 1);
   } else {
-    scales = channelTables(meta.scales, 3, 'scale').map(scaleTable);
+    const scalePairs = channelTables(meta.scales, 3, 'scale').map(scaleTable);
+    scales = scalePairs.map(pair => pair.linear);
+    rawScales = scalePairs.map(pair => pair.raw);
     colors = channelTables(meta.sh0, 4, 'colour');
     alpha = colors[3].map(sigmoid);
   }
-  return { position, scales, colors, alpha, sh: palette(meta) };
+  const rawAlpha = Float32Array.from({ length: alpha.length }, (_, i) => {
+    const a = alpha[i];
+    return a === 0 ? -128 : a === 1 ? 128 : Math.log(a / (1 - a));
+  });
+  return { position, scales, rawScales, colors, alpha, rawAlpha, sh: palette(meta) };
 }
 
 function decodeRgba(decode: typeof decodeWebp, { name, width, height }: SogTexture, bytes: Uint8Array) {
-  // VP8L's alpha_is_used is only a hint. Set it on our CRC-checked, private
-  // buffer so the decoder never replaces opacity or quaternion modes with 255.
-  bytes[24] |= 0x10;
   let image: RawImageData;
   try {
     image = decode(bytes);
@@ -149,6 +224,10 @@ async function copyTexture(texture: SogTexture, count: number, signal: AbortSign
   const { name, width, height } = texture;
   const bytes = await readSogTexture(texture, signal);
   signal.throwIfAborted();
+  // VP8L's alpha_is_used is only a hint. Set it on our CRC-checked, private
+  // buffer before branching so neither native nor JS decoders replace opacity
+  // or quaternion modes with 255.
+  if (bytes.byteLength > 24) bytes[24] |= 0x10;
   if (fallback) {
     const data = decodeRgba(fallback, texture, bytes);
     const end = count * 4;
@@ -223,7 +302,7 @@ function decodeCloud(tables: SogTables, planes: Uint8Array[], rows: number, step
       sh0[3 * row + c] = colors[c][color[pixel + c]];
     }
     opacities[row] = alpha[color[pixel + 3]];
-    rotations.set(decodeSmallestThree888(quat[pixel], quat[pixel + 1], quat[pixel + 2], quat[pixel + 3] - 252), 4 * row);
+    writeSmallestThree888(quat[pixel], quat[pixel + 1], quat[pixel + 2], quat[pixel + 3] - 252, rotations, 4 * row);
     if (sh && shN) {
       const label = labels[pixel] | (labels[pixel + 1] << 8);
       for (let i = 0; i < sh.coeffs; i++) {
@@ -240,8 +319,116 @@ function decodeCloud(tables: SogTables, planes: Uint8Array[], rows: number, step
 function expandPacked(tables: SogTables, stride: number, records: Uint8Array) {
   const rows = records.byteLength / stride;
   if (!Number.isInteger(rows)) throw new SogBundleError('Incomplete packed SOG row.');
-  const planes = Array.from({ length: stride / 4 }, (_, i) => records.subarray(i * 4));
-  return gaussianPlyBatch(decodeCloud(tables, planes, rows, stride)).records;
+  if (!IS_LITTLE_ENDIAN) {
+    const planes = Array.from({ length: stride / 4 }, (_, i) => records.subarray(i * 4));
+    return gaussianPlyBatch(decodeCloud(tables, planes, rows, stride)).records;
+  }
+  const { position, rawScales, colors, rawAlpha, sh } = tables;
+  const [posX, posY, posZ] = position;
+  const [rsx, rsy, rsz] = rawScales;
+  const [c0, c1, c2] = colors;
+  const shFloats = sh ? sh.coeffs * 3 : 0;
+  const floatsPerRow = 14 + shFloats;
+  const out = new Float32Array(rows * floatsPerRow);
+  for (let row = 0, base = 0, dst = 0; row < rows; row++, base += stride) {
+    // Positions (lo at base+0..2, hi at base+4..6)
+    out[dst++] = posX(records[base] | (records[base + 4] << 8));
+    out[dst++] = posY(records[base + 1] | (records[base + 5] << 8));
+    out[dst++] = posZ(records[base + 2] | (records[base + 6] << 8));
+    // SH0 DC (color at base+16..18)
+    out[dst++] = c0[records[base + 16]];
+    out[dst++] = c1[records[base + 17]];
+    out[dst++] = c2[records[base + 18]];
+    // Higher-order SH in PLY channel-first order (labels at base+20..21)
+    if (sh) {
+      const label = records[base + 20] | (records[base + 21] << 8);
+      const palBase = label * sh.coeffs * 4;
+      const { pixels, values, coeffs } = sh;
+      for (let channel = 0; channel < 3; channel++) {
+        for (let k = 0; k < coeffs; k++) {
+          out[dst++] = values[pixels[palBase + k * 4 + channel]];
+        }
+      }
+    }
+    // Raw logit opacity & log scales (no exp/log or sigmoid/logit round-trip)
+    out[dst++] = rawAlpha[records[base + 19]];
+    out[dst++] = rsx[records[base + 8]];
+    out[dst++] = rsy[records[base + 9]];
+    out[dst++] = rsz[records[base + 10]];
+    // Normalized smallest-three quaternion (quat at base+12..15)
+    writeSmallestThree888(records[base + 12], records[base + 13], records[base + 14], records[base + 15] - 252, out, dst);
+    dst += 4;
+  }
+  return new Uint8Array(out.buffer);
+}
+
+function packIntoPacked(
+  tables: SogTables,
+  stride: number,
+  records: Uint8Array,
+  dstStart: number,
+  gaussianData: Float32Array,
+  shData: Float32Array | null,
+  bounds: SogPackedBounds,
+): number {
+  const rows = records.byteLength / stride;
+  if (!Number.isInteger(rows)) throw new SogBundleError('Incomplete packed SOG row.');
+  const { position, scales, colors, alpha, sh } = tables;
+  const [posX, posY, posZ] = position;
+  const [sxT, syT, szT] = scales;
+  const [c0, c1, c2] = colors;
+  const shTotal = sh ? sh.coeffs * 3 : 0;
+  let minX = bounds.minX;
+  let minY = bounds.minY;
+  let minZ = bounds.minZ;
+  let maxX = bounds.maxX;
+  let maxY = bounds.maxY;
+  let maxZ = bounds.maxZ;
+  for (let row = 0, base = 0; row < rows; row++, base += stride) {
+    const i = dstStart + row;
+    const out = i * WEBGPU_GAUSSIAN_STRIDE_FLOATS;
+    const x = Math.fround(posX(records[base] | (records[base + 4] << 8)));
+    const y = Math.fround(posY(records[base + 1] | (records[base + 5] << 8)));
+    const z = Math.fround(posZ(records[base + 2] | (records[base + 6] << 8)));
+    gaussianData[out + 0] = x;
+    gaussianData[out + 1] = y;
+    gaussianData[out + 2] = z;
+    gaussianData[out + 3] = alpha[records[base + 19]];
+    gaussianData[out + 4] = sxT[records[base + 8]];
+    gaussianData[out + 5] = syT[records[base + 9]];
+    gaussianData[out + 6] = szT[records[base + 10]];
+    gaussianData[out + 7] = 0;
+    writeSmallestThree888(records[base + 12], records[base + 13], records[base + 14], records[base + 15] - 252, gaussianData, out + 8);
+    gaussianData[out + 12] = c0[records[base + 16]];
+    gaussianData[out + 13] = c1[records[base + 17]];
+    gaussianData[out + 14] = c2[records[base + 18]];
+    gaussianData[out + 15] = 0;
+    if (sh && shData) {
+      const label = records[base + 20] | (records[base + 21] << 8);
+      const palBase = label * sh.coeffs * 4;
+      const { pixels, values, coeffs } = sh;
+      let shBase = i * shTotal;
+      for (let k = 0; k < coeffs; k++) {
+        const src = palBase + k * 4;
+        shData[shBase++] = values[pixels[src]];
+        shData[shBase++] = values[pixels[src + 1]];
+        shData[shBase++] = values[pixels[src + 2]];
+      }
+    }
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  bounds.minX = minX;
+  bounds.minY = minY;
+  bounds.minZ = minZ;
+  bounds.maxX = maxX;
+  bounds.maxY = maxY;
+  bounds.maxZ = maxZ;
+  return rows;
 }
 
 /** Decode one bounded texture at a time. Only the small, randomly addressed
@@ -276,15 +463,24 @@ export async function stageSog(meta: SogTextures, storage: SpatialFile, signal: 
       storage.read(i * planeBytes + 4 * first, rows * 4 === plane.length ? plane : plane.subarray(0, rows * 4));
     }
   }
+  const expand = expandPacked.bind(null, tables, stride);
+  const shDegree = sh?.degree ?? 0;
+  const packer: SogPacker = {
+    shDegree,
+    shTotal: sh ? sh.coeffs * 3 : 0,
+    packInto: packIntoPacked.bind(null, tables, stride),
+  };
+  sogPackers.set(expand, packer);
   return {
-    count, shDegree: sh?.degree ?? 0,
+    count, shDegree,
     read(first: number, rows: number) {
       readPlanes(first, rows);
       return decodeCloud(tables, planes, rows, 4);
     },
     packed: {
       stride,
-      expand: expandPacked.bind(null, tables, stride),
+      expand,
+      packInto: packer.packInto,
       read(first: number, rows: number) {
         readPlanes(first, rows);
         // Transpose whole RGBA words without conversion or per-row views.

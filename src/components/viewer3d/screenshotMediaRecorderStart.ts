@@ -102,6 +102,7 @@ export function startScreenshotMediaRecorderRecording({
     };
 
     recorder.onstop = () => {
+      stream.getTracks().forEach((track) => track.stop());
       const blob = new Blob(webmChunksRef.current, { type: blobType });
       const url = createObjectUrl(blob);
       setGifBlobUrl(url);
@@ -122,7 +123,16 @@ export function startScreenshotMediaRecorderRecording({
     isRecordingWebmRef.current = true;
     lastProgressNotificationTimeRef.current = 0;
 
-    recorder.start();
+    try {
+      recorder.start();
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      webmRecorderRef.current = null;
+      webmCanvasRef.current = null;
+      isRecordingWebmRef.current = false;
+      webmResolveRef.current = null;
+      throw error;
+    }
     setIsRecordingGif(true);
   });
 }

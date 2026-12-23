@@ -75,6 +75,9 @@ export type ImageDetailNavigationControlsStateOptions =
   })
   | (SharedImageDetailNavigationControlsStateOptions & {
     variant: 'desktop';
+    currentIndex?: number;
+    imageCount?: number;
+    showJumpInput?: boolean;
   });
 
 export interface ImageDetailNavigationControlsState {
@@ -89,6 +92,7 @@ export interface ImageDetailNavigationControlsState {
 
 const TOUCH_NAVIGATION_CONTAINER_CLASS = 'flex items-center gap-1.5 px-2 py-1.5 border-t border-ds';
 const TOUCH_NAVIGATION_LABEL_CLASS = 'text-ds-primary text-xs px-1';
+const DESKTOP_NAVIGATION_LABEL_CLASS = 'text-ds-secondary text-xs px-1';
 const DESKTOP_NAVIGATION_CONTAINER_CLASS = 'flex items-center gap-2';
 
 // `relative touch-hit-44`: 36px-tall compact touch buttons get an invisible
@@ -148,6 +152,19 @@ export function getImageDetailNavigationControlsState(
       label: formatImageDetailNavigationLabel(options.currentIndex, options.imageCount),
       labelClassName: TOUCH_NAVIGATION_LABEL_CLASS,
       buttonStyle: { minHeight: TOUCH.compactButtonHeight },
+      showJumpInput: false,
+    };
+  }
+
+  const showJumpInput = options.showJumpInput !== false;
+  if (!showJumpInput) {
+    return {
+      containerClassName: DESKTOP_NAVIGATION_CONTAINER_CLASS,
+      previousButton,
+      nextButton,
+      label: formatImageDetailNavigationLabel(options.currentIndex ?? 0, options.imageCount ?? 0),
+      labelClassName: DESKTOP_NAVIGATION_LABEL_CLASS,
+      buttonStyle: undefined,
       showJumpInput: false,
     };
   }

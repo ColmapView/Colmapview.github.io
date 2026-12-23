@@ -17,8 +17,8 @@ it('keeps two interactive batches within a preview interval despite paired map c
   let size = 1;
   for (const interval of [150, 0, 150, 0]) size = next(size, interval, size * 4);
   const queuedMs = 2 * size * 4;
-  expect(queuedMs).toBeGreaterThanOrEqual(60);
-  expect(queuedMs).toBeLessThanOrEqual(80);
+  expect(queuedMs).toBeGreaterThanOrEqual(40);
+  expect(queuedMs).toBeLessThanOrEqual(56);
 });
 
 it('respects streamed photo slots and backs off to one step on sustained slow GPU work', () => {

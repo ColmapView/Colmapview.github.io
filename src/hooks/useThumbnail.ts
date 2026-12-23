@@ -8,26 +8,29 @@ import { createImageCache } from './useAsyncImageCache';
 import { isOffscreenCanvas } from '../utils/canvasTypeGuards';
 
 const THUMBNAIL_SIZE = 256;
+const DEFAULT_THUMBNAIL_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const thumbnailBlobSizes = new Map<string, number>();
 
 /**
  * Process canvas to blob URL for thumbnails.
  */
 async function canvasToBlobUrl(canvas: HTMLCanvasElement | OffscreenCanvas): Promise<string | null> {
   return new Promise((resolve) => {
+    const finish = (blob: Blob | null) => {
+      if (!blob) {
+        resolve(null);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      thumbnailBlobSizes.set(url, blob.size);
+      resolve(url);
+    };
     if (isOffscreenCanvas(canvas)) {
-      canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 }).then((blob) => {
-        resolve(URL.createObjectURL(blob));
-      }).catch(() => {
+      canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 }).then(finish).catch(() => {
         resolve(null);
       });
     } else {
-      canvas.toBlob((blob) => {
-        if (blob) {
-          resolve(URL.createObjectURL(blob));
-        } else {
-          resolve(null);
-        }
-      }, 'image/jpeg', 0.75);
+      canvas.toBlob(finish, 'image/jpeg', 0.75);
     }
   });
 }
@@ -36,9 +39,14 @@ async function canvasToBlobUrl(canvas: HTMLCanvasElement | OffscreenCanvas): Pro
 const thumbnailCache = createImageCache<string>({
   maxSize: THUMBNAIL_SIZE,
   processCanvas: canvasToBlobUrl,
-  dispose: (url) => URL.revokeObjectURL(url),
-  idleTimeout: 500,
+  dispose: (url) => {
+    thumbnailBlobSizes.delete(url);
+    URL.revokeObjectURL(url);
+  },
+  idleTimeout: 100,
   idleFallback: 16,
+  maxBytes: DEFAULT_THUMBNAIL_CACHE_MAX_BYTES,
+  estimateSize: (url) => thumbnailBlobSizes.get(url) ?? 0,
 });
 
 /**
@@ -47,6 +55,7 @@ const thumbnailCache = createImageCache<string>({
  */
 export function clearThumbnailCache(): void {
   thumbnailCache.clear();
+  thumbnailBlobSizes.clear();
 }
 
 /**

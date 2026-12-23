@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import pkg from './package.json';
 import { resolveViteLocalAliasPolicy } from './viteLocalAliasPolicy';
 import { videoDecoderAsset } from './viteVideoDecoderAsset';
+import { libarchiveAsset, libarchiveWasmUrlGuard } from './viteLibarchiveAsset';
 import { licenseNotices } from './viteLicenseNotices';
 
 export default defineConfig(({ mode }) => {
@@ -20,8 +21,8 @@ export default defineConfig(({ mode }) => {
   const topLevelThreePath = path.resolve(__dirname, 'node_modules/three').replace(/\\/g, '/');
 
   return {
-    plugins: [react(), videoDecoderAsset(), licenseNotices(__dirname)],
-    worker: { format: 'es' },
+    plugins: [react(), videoDecoderAsset(), ...libarchiveAsset(), licenseNotices(__dirname)],
+    worker: { format: 'es', plugins: () => [libarchiveWasmUrlGuard()] },
 
     test: {
       globals: true,

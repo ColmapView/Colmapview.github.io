@@ -59,6 +59,7 @@ describe('useStatusBarStoreFacade', () => {
       isIdle: false,
       showAutoHideEditor: false,
       setShowHotkeyHelp: useUIStore.getState().setShowHotkeyHelp,
+      unposedPhotoCount: 0,
     });
   });
 });

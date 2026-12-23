@@ -5,6 +5,7 @@ import {
   uploadWebGpuGaussianSceneResources,
   WEBGPU_BUFFER_USAGE_COPY_DST,
   WEBGPU_BUFFER_USAGE_STORAGE,
+  WEBGPU_MIN_GAUSSIAN_STORAGE_BUFFER_BYTES,
   WEBGPU_MIN_STORAGE_BUFFER_BYTES,
   type WebGpuGaussianBufferUploader,
   type WebGpuUploadedBuffer,
@@ -149,9 +150,20 @@ describe('WebGPU Gaussian scene resources', () => {
     expect(getWebGpuSplatDebugCounters().buffers).toBe(0);
   });
 
-  it('can upload packed Gaussian buffers in yielded chunks', async () => {
+  it('can upload packed Gaussian buffers in yielded chunks and flush queue between chunks', async () => {
     const { uploader, writes } = createFakeUploader();
-    const yieldToMainThread = vi.fn(async () => undefined);
+    const events: string[] = [];
+    const origWrite = uploader.writeBuffer;
+    uploader.writeBuffer = vi.fn((buffer, data, offsetBytes = 0) => {
+      events.push(`write:${offsetBytes}:${data.byteLength}`);
+      origWrite(buffer, data, offsetBytes);
+    });
+    uploader.flushQueue = vi.fn(() => {
+      events.push('flush');
+    });
+    const yieldToMainThread = vi.fn(async () => {
+      events.push('yield');
+    });
     const onProgress = vi.fn();
 
     const resources = await uploadPackedWebGpuGaussianSceneResourcesAsync(uploader, {
@@ -175,6 +187,14 @@ describe('WebGPU Gaussian scene resources', () => {
     expect(writes.map((write) => write.data.byteLength)).toEqual([16, 16, 16, 16, 16]);
     expect(writes.map((write) => write.offsetBytes)).toEqual([0, 16, 32, 0, 16]);
     expect(yieldToMainThread).toHaveBeenCalledTimes(3);
+    expect(uploader.flushQueue).toHaveBeenCalledTimes(3);
+    expect(events).toEqual([
+      'write:0:16', 'flush', 'yield',
+      'write:16:16', 'flush', 'yield',
+      'write:32:16',
+      'write:0:16', 'flush', 'yield',
+      'write:16:16',
+    ]);
     expect(onProgress).toHaveBeenCalledWith({
       phase: 'uploading',
       uploadedBytes: 0,
@@ -206,7 +226,7 @@ describe('WebGPU Gaussian scene resources', () => {
     expect(resources.shByteLength).toBe(0);
     expect(buffers).toHaveLength(2);
     expect(buffers[0]).toMatchObject({
-      size: WEBGPU_MIN_STORAGE_BUFFER_BYTES,
+      size: WEBGPU_MIN_GAUSSIAN_STORAGE_BUFFER_BYTES,
       usage: WEBGPU_BUFFER_USAGE_STORAGE | WEBGPU_BUFFER_USAGE_COPY_DST,
     });
     expect(buffers[1]).toMatchObject({

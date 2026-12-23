@@ -28,10 +28,24 @@ export const POPUP_LAYER_INVENTORY: PopupSurfaceInventoryItem[] = [
     firstPassMigration: false,
   },
   {
+    id: 'drop-routing-host',
+    kind: 'blocking-dialog',
+    ownerPath: 'src/components/ui/DropRoutingHost.tsx',
+    layerSource: 'Z_INDEX.mouseTooltip + 1',
+    firstPassMigration: false,
+  },
+  {
     id: 'url-input-modal',
     kind: 'blocking-dialog',
     ownerPath: 'src/components/modals/UrlInputModal.tsx',
     layerSource: 'getUrlInputModalOverlayStyle()',
+    firstPassMigration: true,
+  },
+  {
+    id: 'video-extract-modal',
+    kind: 'blocking-dialog',
+    ownerPath: 'src/components/modals/VideoExtractModal.tsx',
+    layerSource: 'Z_INDEX.modalOverlay',
     firstPassMigration: true,
   },
   {
