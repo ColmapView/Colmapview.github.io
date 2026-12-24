@@ -9,7 +9,7 @@ import { controlPanelStyles } from '../../../theme';
 import { ExportIcon } from '../../../icons';
 import { ControlButton, type PanelType } from '../ControlComponents';
 import { exportReconstructionText, exportReconstructionBinary, exportPointsPLY, downloadReconstructionZip, downloadImagesZip, downloadMasksZip } from '../../../parsers';
-import { useDataset } from '../../../dataset';
+import { useDataset, useLiveDataset } from '../../../dataset';
 import type { ImportedImageBinding } from '../../../dataset/importers/types';
 import { createSim3dFromEuler, isIdentityEuler, transformReconstruction } from '../../../utils/sim3dTransforms';
 import { preserveSceneDownloads } from '../../../utils/sceneFiles';
@@ -153,6 +153,7 @@ export const ExportPanel = memo(function ExportPanel({
     },
   } = useExportPanelStoreFacade();
   const dataset = useDataset();
+  const liveDataset = useLiveDataset();
   const { reloadFiles } = useFileDropzone();
 
   const hasPendingDeletions = pendingDeletions.size > 0;
@@ -162,8 +163,8 @@ export const ExportPanel = memo(function ExportPanel({
   const exportSource = useMemo(() => ({ dataset, reconstruction }), [dataset, reconstruction]);
   const { progress: imageExportProgress, run: runImages, cancel: cancelImages } = useCancellableExport(exportSource);
   const { progress: maskExportProgress, run: runMasks, cancel: cancelMasks } = useCancellableExport(exportSource);
-  // Applying confirmed deletions changes the reconstruction, but keeps this dataset.
-  const { progress: reconstructionExportProgress, run: runModel, cancel: cancelModel } = useCancellableExport(dataset);
+  // Applying confirmed deletions updates reconstruction and mediaLayer without replacing this dataset.
+  const { progress: reconstructionExportProgress, run: runModel, cancel: cancelModel } = useCancellableExport(liveDataset);
 
   // Format export state
   const [exportFormat, setExportFormat] = useState<ExportFormat>('binary');
@@ -189,18 +190,24 @@ export const ExportPanel = memo(function ExportPanel({
       retainOverlayPaths([outputPrefix]);
     }
     const legacyBindings = (loadedFiles?.cameraImport ?? loadedFiles?.nativeMedia)?.bindings;
-    const mediaBindingLookup = buildMediaBindingLookup(mediaLayer ?? liveStore.mediaLayer);
+    let cachedMediaLayer = mediaLayer ?? liveStore.mediaLayer;
+    let cachedBindingLookup = buildMediaBindingLookup(cachedMediaLayer);
     await runModel((signal, setProgress) => runReconstructionExport({
       exportFormat,
       saveToFile,
       loadedImageFiles: loadedFiles?.imageFiles,
       media: {
-        getOriginalImage: (name, options) => dataset.getOriginalImage(name, options),
-        getMask: (name, options) => dataset.getMask(name, options),
+        getOriginalImage: (name, options) => liveDataset.getOriginalImage(name, options),
+        getMask: (name, options) => liveDataset.getMask(name, options),
         getBinding: name => {
           const legacy = legacyBindings?.get(name);
           if (legacy) return legacy;
-          const entry = mediaBindingLookup.get(name);
+          const currentMediaLayer = useReconstructionStore.getState().mediaLayer ?? mediaLayer;
+          if (currentMediaLayer !== cachedMediaLayer) {
+            cachedMediaLayer = currentMediaLayer;
+            cachedBindingLookup = buildMediaBindingLookup(currentMediaLayer);
+          }
+          const entry = cachedBindingLookup.get(name);
           return entry ? toImportedBinding(entry) : undefined;
         },
       },
@@ -246,7 +253,7 @@ export const ExportPanel = memo(function ExportPanel({
     getLiveReconstruction,
     addNotification,
     runModel,
-    dataset,
+    liveDataset,
   ]);
   const handleExportFormat = useCallback(() => runExportFormat(false), [runExportFormat]);
   const handleSaveToFile = useCallback(() => runExportFormat(true), [runExportFormat]);

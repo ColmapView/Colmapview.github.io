@@ -343,8 +343,9 @@ export function computeDefaultReferenceCameraPose(
   const transformedRotateCenter = rawRotateCenter
     ? rawRotateCenter.clone().applyQuaternion(sim3d.rotation).multiplyScalar(sim3d.scale).add(sim3d.translation)
     : null;
+  if (!rawRotateCenter || !transformedRotateCenter) return null;
 
-  const selectionFocus = rawRotateCenter && hasForwardFacingCandidate(reconstruction, rawRotateCenter)
+  const selectionFocus = hasForwardFacingCandidate(reconstruction, rawRotateCenter)
     ? rawRotateCenter
     : rawFocus;
   const referenceImageId = selectDefaultReferenceImageId(reconstruction, selectionFocus);
@@ -366,24 +367,15 @@ export function computeDefaultReferenceCameraPose(
   let orbitTarget: THREE.Vector3;
   let distance: number;
   let lookDir = forward;
-  if (transformedRotateCenter !== null) {
-    const toRotateCenter = transformedRotateCenter.clone().sub(transformedPos);
-    const camCenterDist = toRotateCenter.length();
-    const cosToCamCenter = camCenterDist >= CONTROLS.minDistance
-      ? forward.dot(toRotateCenter.clone().divideScalar(camCenterDist))
-      : -1;
-    if (camCenterDist >= CONTROLS.minDistance && cosToCamCenter > 0.1) {
-      orbitTarget = transformedRotateCenter.clone();
-      distance = camCenterDist;
-      lookDir = toRotateCenter.divideScalar(camCenterDist);
-    } else {
-      const projDepth = transformedTarget.clone().sub(transformedPos).dot(forward);
-      const minDist = Math.max(CONTROLS.minDistance, sceneRadius * 0.08);
-      const maxDist = Math.max(sceneRadius * 2.5, CONTROLS.minDistance * 10);
-      const rawDist = projDepth > 0 ? projDepth : Math.max(CONTROLS.minDistance, sceneRadius * 0.6);
-      distance = Math.max(minDist, Math.min(maxDist, rawDist));
-      orbitTarget = transformedPos.clone().addScaledVector(forward, distance);
-    }
+  const toRotateCenter = transformedRotateCenter.clone().sub(transformedPos);
+  const camCenterDist = toRotateCenter.length();
+  const cosToCamCenter = camCenterDist >= CONTROLS.minDistance
+    ? forward.dot(toRotateCenter.clone().divideScalar(camCenterDist))
+    : -1;
+  if (camCenterDist >= CONTROLS.minDistance && cosToCamCenter > 0.1) {
+    orbitTarget = transformedRotateCenter.clone();
+    distance = camCenterDist;
+    lookDir = toRotateCenter.divideScalar(camCenterDist);
   } else {
     const projDepth = transformedTarget.clone().sub(transformedPos).dot(forward);
     const minDist = Math.max(CONTROLS.minDistance, sceneRadius * 0.08);

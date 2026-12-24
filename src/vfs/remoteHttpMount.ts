@@ -95,6 +95,16 @@ export function discoverRemotePhotoPaths(filePaths: readonly string[]): VfsPath[
   return photos.sort(compareVfsPaths);
 }
 
+async function fileFromBlob(blob: Blob, filename: string): Promise<File> {
+  if (typeof Blob !== 'undefined' && !(blob instanceof Blob)) {
+    const raw: Blob = blob;
+    return new File([await raw.arrayBuffer()], filename, { type: raw.type });
+  }
+  const file = new File([blob], filename, { type: blob.type });
+  if (file.size === blob.size) return file;
+  return new File([await blob.arrayBuffer()], filename, { type: blob.type });
+}
+
 export async function readRemoteUrlFile(
   url: string,
   filename: string,
@@ -113,7 +123,7 @@ export async function readRemoteUrlFile(
     });
     if (outcome.kind === 'success') {
       options?.signal?.throwIfAborted();
-      return new File([outcome.blob], filename, { type: outcome.blob.type });
+      return await fileFromBlob(outcome.blob, filename);
     }
     if (outcome.kind !== 'failure') {
       if (outcome.kind === 'aborted') {
@@ -155,7 +165,7 @@ export async function readRemoteUrlFile(
   }
   const blob = await response.blob();
   options?.signal?.throwIfAborted();
-  return new File([blob], filename, { type: blob.type });
+  return await fileFromBlob(blob, filename);
 }
 
 export async function readRemoteUrlRange(

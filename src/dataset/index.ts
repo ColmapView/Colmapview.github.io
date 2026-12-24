@@ -97,6 +97,33 @@ export function getDatasetDiagnostics(): DatasetDiagnostics {
 // ===========================================================================
 
 /**
+ * React hook returning a DatasetManager whose identity stays stable across
+ * intra-scene mediaLayer edits (such as applying image deletions) while still
+ * reading the latest mediaLayer on each call and invalidating on dataset change.
+ */
+export function useLiveDataset(): DatasetManager {
+  const sourceType = useReconstructionStore((s) => s.sourceType);
+  const imageUrlBase = useReconstructionStore((s) => s.imageUrlBase);
+  const maskUrlBase = useReconstructionStore((s) => s.maskUrlBase);
+  const imageNameToUrl = useReconstructionStore((s) => s.imageNameToUrl);
+  const loadedFiles = useReconstructionStore((s) => s.loadedFiles);
+  const sceneVfs = useReconstructionStore((s) => s.sceneVfs);
+
+  return useMemo(
+    () => new DatasetManager(() => ({
+      sourceType,
+      imageUrlBase,
+      maskUrlBase,
+      imageNameToUrl,
+      loadedFiles,
+      sceneVfs,
+      mediaLayer: useReconstructionStore.getState().mediaLayer,
+    }), readCurrentDatasetState),
+    [sourceType, imageUrlBase, maskUrlBase, imageNameToUrl, loadedFiles, sceneVfs]
+  );
+}
+
+/**
  * React hook for accessing the DatasetManager.
  * Subscribes to source type changes to trigger re-renders when dataset changes.
  *
