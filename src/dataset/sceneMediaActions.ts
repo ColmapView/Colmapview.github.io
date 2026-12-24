@@ -781,7 +781,8 @@ export async function extractAndCommitRawVideo(
   const latestStore = useReconstructionStore.getState();
   if (mode === 'append-to-scene') {
     const sceneChanged =
-      latestStore.reconstruction !== initialReconstruction
+      latestStore.sceneGeneration !== initialStore.sceneGeneration
+      || latestStore.reconstruction !== initialReconstruction
       || (initialSceneVfs !== null && latestStore.sceneVfs !== initialSceneVfs);
     if (sceneChanged) {
       await vfs.overlay.removePrefix(assertVfsPath(`media/video/${videoId}`)).catch(() => {});

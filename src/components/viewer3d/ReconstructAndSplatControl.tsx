@@ -33,6 +33,7 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
   const [pendingAutoStart, setPendingAutoStart] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingAnchorRef = useRef<{
+    sceneGeneration: number;
     vfs: ReturnType<typeof useReconstructionStore.getState>['sceneVfs'];
     rec: ReturnType<typeof useReconstructionStore.getState>['reconstruction'];
   } | null>(null);
@@ -105,7 +106,11 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
   useEffect(() => {
     const unsubscribeTrigger = subscribeOpenAndStartTraining(() => {
       const state = useReconstructionStore.getState();
-      pendingAnchorRef.current = { vfs: state.sceneVfs, rec: state.reconstruction };
+      pendingAnchorRef.current = {
+        sceneGeneration: state.sceneGeneration,
+        vfs: state.sceneVfs,
+        rec: state.reconstruction,
+      };
       setUserTab('training');
       setPendingAutoStart(true);
       setActivePanelRef.current('reconstruct');
@@ -113,7 +118,7 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
     const unsubscribeStore = useReconstructionStore.subscribe((state) => {
       const anchor = pendingAnchorRef.current;
       if (!anchor) return;
-      if (state.sceneVfs !== anchor.vfs) {
+      if (state.sceneGeneration !== anchor.sceneGeneration || (anchor.vfs !== null && state.sceneVfs !== anchor.vfs)) {
         cancelPendingAutoStart();
         return;
       }

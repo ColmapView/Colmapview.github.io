@@ -1,4 +1,4 @@
-import { getDatasetManager, type DatasetManager } from '../../dataset';
+import { getDatasetManager, isSameDatasetIdentity, type DatasetManager, type DatasetState } from '../../dataset';
 import { MAX_CAMERA_MEDIA_BYTES } from '../../dataset/importers/sourceAccess';
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
@@ -92,17 +92,40 @@ export async function prepareTraining(
   scene: Reconstruction, session: AbortSignal, report: (progress: TrainingProgress) => void,
   maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize, deviceReady?: Promise<GPUDevice>,
 ): Promise<TrainingData> {
-  const { wasmReconstruction, loadedFiles, sceneVfs, mediaLayer } = useReconstructionStore.getState();
+  const initialState = useReconstructionStore.getState();
+  const { wasmReconstruction, loadedFiles, sceneVfs, mediaLayer } = initialState;
+  const initialDatasetState: DatasetState = {
+    sceneGeneration: initialState.sceneGeneration,
+    sourceType: initialState.sourceType,
+    imageUrlBase: initialState.imageUrlBase,
+    maskUrlBase: initialState.maskUrlBase,
+    imageNameToUrl: initialState.imageNameToUrl,
+    loadedFiles: initialState.loadedFiles,
+    sceneVfs: initialState.sceneVfs,
+    mediaLayer: initialState.mediaLayer,
+  };
   const dataset = getDatasetManager();
   const stop = new AbortController();
   const signal = anySignal([session, stop.signal]);
   function watchScene() {
     const current = useReconstructionStore.getState();
-    if (current.reconstruction !== scene || current.loadedFiles !== loadedFiles
+    const currentDatasetState: DatasetState = {
+      sceneGeneration: current.sceneGeneration,
+      sourceType: current.sourceType,
+      imageUrlBase: current.imageUrlBase,
+      maskUrlBase: current.maskUrlBase,
+      imageNameToUrl: current.imageNameToUrl,
+      loadedFiles: current.loadedFiles,
+      sceneVfs: current.sceneVfs,
+      mediaLayer: current.mediaLayer,
+    };
+    if (
+      current.reconstruction !== scene
       || current.wasmReconstruction !== wasmReconstruction
-      || current.sceneVfs !== sceneVfs
-      || current.mediaLayer !== mediaLayer
-      || (isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.reconstruction !== scene)) {
+      || current.mediaLayer !== initialDatasetState.mediaLayer
+      || !isSameDatasetIdentity(initialDatasetState, currentDatasetState)
+      || (isReconstructionSnapshot(wasmReconstruction) && wasmReconstruction.reconstruction !== scene)
+    ) {
       stop.abort(new DOMException('Training cancelled or reconstruction changed.', 'AbortError'));
     }
   }

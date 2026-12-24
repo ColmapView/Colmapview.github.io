@@ -10,7 +10,7 @@ import { isPsnrMetricImageDimensionMismatchError } from '../webgpu/psnrMetricIma
 import { getSplatPsnrRenderSize, type PsnrResult } from './psnrTypes';
 
 export type SplatPsnrDatasetIdentity = Pick<DatasetState,
-  'sourceType' | 'imageUrlBase' | 'maskUrlBase' | 'loadedFiles'>;
+  'sceneGeneration' | 'sourceType' | 'imageUrlBase' | 'maskUrlBase' | 'loadedFiles'>;
 
 export interface SplatPsnrRenderSession {
   computeImageMetric: (options: {
@@ -122,6 +122,13 @@ export function getSplatPsnrDataIdentityMismatchReason(
   b: SplatPsnrDataIdentity
 ): string | null {
   if (a.reconstruction !== b.reconstruction) return 'reconstruction changed';
+  if (
+    a.dataset.sceneGeneration !== undefined
+    && b.dataset.sceneGeneration !== undefined
+    && a.dataset.sceneGeneration !== b.dataset.sceneGeneration
+  ) {
+    return 'scene changed';
+  }
   if (a.dataset.sourceType !== b.dataset.sourceType) return 'dataset source type changed';
   if (a.dataset.imageUrlBase !== b.dataset.imageUrlBase) return 'dataset image base changed';
   if (a.dataset.maskUrlBase !== b.dataset.maskUrlBase) return 'dataset mask base changed';

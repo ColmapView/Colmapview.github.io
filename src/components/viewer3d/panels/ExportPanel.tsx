@@ -9,7 +9,7 @@ import { controlPanelStyles } from '../../../theme';
 import { ExportIcon } from '../../../icons';
 import { ControlButton, type PanelType } from '../ControlComponents';
 import { exportReconstructionText, exportReconstructionBinary, exportPointsPLY, downloadReconstructionZip, downloadImagesZip, downloadMasksZip } from '../../../parsers';
-import { useDataset, useLiveDataset } from '../../../dataset';
+import { useDataset } from '../../../dataset';
 import type { ImportedImageBinding } from '../../../dataset/importers/types';
 import { createSim3dFromEuler, isIdentityEuler, transformReconstruction } from '../../../utils/sim3dTransforms';
 import { preserveSceneDownloads } from '../../../utils/sceneFiles';
@@ -153,7 +153,6 @@ export const ExportPanel = memo(function ExportPanel({
     },
   } = useExportPanelStoreFacade();
   const dataset = useDataset();
-  const liveDataset = useLiveDataset();
   const { reloadFiles } = useFileDropzone();
 
   const hasPendingDeletions = pendingDeletions.size > 0;
@@ -164,7 +163,7 @@ export const ExportPanel = memo(function ExportPanel({
   const { progress: imageExportProgress, run: runImages, cancel: cancelImages } = useCancellableExport(exportSource);
   const { progress: maskExportProgress, run: runMasks, cancel: cancelMasks } = useCancellableExport(exportSource);
   // Applying confirmed deletions updates reconstruction and mediaLayer without replacing this dataset.
-  const { progress: reconstructionExportProgress, run: runModel, cancel: cancelModel } = useCancellableExport(liveDataset);
+  const { progress: reconstructionExportProgress, run: runModel, cancel: cancelModel } = useCancellableExport(dataset);
 
   // Format export state
   const [exportFormat, setExportFormat] = useState<ExportFormat>('binary');
@@ -197,8 +196,8 @@ export const ExportPanel = memo(function ExportPanel({
       saveToFile,
       loadedImageFiles: loadedFiles?.imageFiles,
       media: {
-        getOriginalImage: (name, options) => liveDataset.getOriginalImage(name, options),
-        getMask: (name, options) => liveDataset.getMask(name, options),
+        getOriginalImage: (name, options) => dataset.getOriginalImage(name, options),
+        getMask: (name, options) => dataset.getMask(name, options),
         getBinding: name => {
           const legacy = legacyBindings?.get(name);
           if (legacy) return legacy;
@@ -253,7 +252,7 @@ export const ExportPanel = memo(function ExportPanel({
     getLiveReconstruction,
     addNotification,
     runModel,
-    liveDataset,
+    dataset,
   ]);
   const handleExportFormat = useCallback(() => runExportFormat(false), [runExportFormat]);
   const handleSaveToFile = useCallback(() => runExportFormat(true), [runExportFormat]);
