@@ -29,6 +29,8 @@ export type DatasetSource = 'local' | 'url' | 'manifest' | 'zip';
 
 /** Read-only dataset state from reconstruction store */
 export interface DatasetState {
+  /** Monotonic scene lifecycle counter; only bumped when a scene is replaced or cleared. */
+  sceneGeneration?: number;
   /** Source type of the loaded dataset */
   sourceType: DatasetSource | null;
   /** Base URL for fetching images (for 'url' and 'manifest' sources) */

@@ -415,4 +415,135 @@ describe('DatasetManager', () => {
       expect(manager.hasMasks()).toBe(true);
     });
   });
+
+  describe('principled scene identity', () => {
+    it('survives mediaLayer updates and reads the live mediaLayer', async () => {
+      const photo = new File(['img'], '00000.png', { type: 'image/png' });
+      const path = 'train/00000.png' as import('../vfs/types').VfsPath;
+      const vfs = {
+        mounts: [],
+        overlay: { stat: vi.fn(async () => null) },
+        readFile: vi.fn(async () => photo),
+      } as unknown as import('../vfs/types').SceneVfs;
+      const makeLayer = (deleted: boolean) => ({
+        entries: new Map([[path, {
+          path,
+          registeredName: 'train/00000.png',
+          orientation: 1,
+          sourceKind: 'photo' as const,
+          registrationStatus: 'unposed' as const,
+          ...(deleted ? { deleted: true } : {}),
+        }]]),
+        order: [path],
+        hasMasks: false,
+        pendingVideos: [],
+      });
+
+      const boundState: DatasetState = {
+        sceneGeneration: 1,
+        sourceType: 'local',
+        imageUrlBase: null,
+        maskUrlBase: null,
+        imageNameToUrl: null,
+        loadedFiles: { imageFiles: new Map(), hasMasks: false },
+        sceneVfs: vfs,
+        mediaLayer: makeLayer(false),
+      };
+      let currentState = boundState;
+      const bound = new DatasetManager(() => boundState, () => currentState);
+
+      await expect(bound.getOriginalImage('train/00000.png')).resolves.toBe(photo);
+      expect(bound.hasImages()).toBe(true);
+
+      // Update mediaLayer in-place (delete the entry) while keeping the same scene.
+      currentState = { ...boundState, mediaLayer: makeLayer(true) };
+      expect(bound.hasImages()).toBe(false);
+      await expect(bound.getOriginalImage('train/00000.png')).resolves.toBeNull();
+    });
+
+    it('survives on-demand null -> vfs1 attachment, then invalidates when vfs1 changes to vfs2 or null', async () => {
+      const photo = new File(['img'], '00000.png', { type: 'image/png' });
+      const path = 'train/00000.png' as import('../vfs/types').VfsPath;
+      const vfs1 = {
+        mounts: [],
+        overlay: { stat: vi.fn(async () => null) },
+        readFile: vi.fn(async () => photo),
+      } as unknown as import('../vfs/types').SceneVfs;
+      const vfs2 = {
+        mounts: [],
+        overlay: { stat: vi.fn(async () => null) },
+        readFile: vi.fn(async () => photo),
+      } as unknown as import('../vfs/types').SceneVfs;
+      const mediaLayer = {
+        entries: new Map([[path, {
+          path,
+          registeredName: 'train/00000.png',
+          orientation: 1,
+          sourceKind: 'photo' as const,
+          registrationStatus: 'unposed' as const,
+        }]]),
+        order: [path],
+        hasMasks: false,
+        pendingVideos: [],
+      };
+      const boundState: DatasetState = {
+        sceneGeneration: 1,
+        sourceType: 'local',
+        imageUrlBase: null,
+        maskUrlBase: null,
+        imageNameToUrl: null,
+        loadedFiles: { imageFiles: new Map(), hasMasks: false },
+        sceneVfs: null,
+        mediaLayer,
+      };
+      let currentState = boundState;
+      const bound = new DatasetManager(() => boundState, () => currentState);
+
+      currentState = { ...boundState, sceneVfs: vfs1 };
+      await expect(bound.getOriginalImage('train/00000.png')).resolves.toBe(photo);
+      expect(vfs1.readFile).toHaveBeenCalledTimes(1);
+
+      currentState = { ...boundState, sceneVfs: vfs2 };
+      await expect(bound.getOriginalImage('train/00000.png')).resolves.toBeNull();
+
+      currentState = { ...boundState, sceneVfs: null };
+      await expect(bound.getOriginalImage('train/00000.png')).resolves.toBeNull();
+    });
+
+    it('survives splat-tile switches on loadedFiles, then invalidates on imageFiles or sceneGeneration change', async () => {
+      const photo = new File(['img'], 'test.jpg');
+      vi.mocked(getImageFile).mockReturnValue(photo);
+      const imageFiles = new Map([['test.jpg', photo]]);
+      const boundState: DatasetState = {
+        sceneGeneration: 2,
+        sourceType: 'local',
+        imageUrlBase: null,
+        maskUrlBase: null,
+        imageNameToUrl: null,
+        loadedFiles: { imageFiles, hasMasks: false, splatFile: new File(['a'], 'a.ply') },
+        sceneVfs: null,
+        mediaLayer: null,
+      };
+      let currentState = boundState;
+      const bound = new DatasetManager(() => boundState, () => currentState);
+
+      // Switching splat tile wraps loadedFiles while keeping identical media references.
+      currentState = {
+        ...boundState,
+        loadedFiles: { imageFiles, hasMasks: false, splatFile: new File(['b'], 'b.ply') },
+      };
+      await expect(bound.getOriginalImage('test.jpg')).resolves.toBe(photo);
+
+      // Replacing imageFiles invalidates the handle.
+      currentState = {
+        ...boundState,
+        loadedFiles: { imageFiles: new Map(), hasMasks: false },
+      };
+      await expect(bound.getOriginalImage('test.jpg')).resolves.toBeNull();
+
+      // Incrementing sceneGeneration invalidates even when imageFiles match.
+      currentState = { ...boundState, sceneGeneration: 3 };
+      await expect(bound.getOriginalImage('test.jpg')).resolves.toBeNull();
+    });
+  });
 });

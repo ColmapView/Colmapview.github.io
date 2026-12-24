@@ -326,7 +326,7 @@ export function useSfmStoreFacade() {
     const stopWatchingLoads = onReconstructionLoadStart(resetForSceneChange);
     const unsubscribe = useReconstructionStore.subscribe((state, previous) => {
       if (isCommittingRef.current) return;
-      if (state.sceneVfs !== previous.sceneVfs) {
+      if (state.sceneGeneration !== previous.sceneGeneration || (previous.sceneVfs !== null && state.sceneVfs !== previous.sceneVfs)) {
         resetForSceneChange();
       } else if (state.urlLoadActive && !previous.urlLoadActive && activeRef.current) {
         cancel();

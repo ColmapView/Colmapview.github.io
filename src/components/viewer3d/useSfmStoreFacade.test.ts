@@ -712,4 +712,80 @@ describe('useSfmStoreFacade', () => {
       expect(mocks.clearTrainingPhotoPrewarm).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('reads photos through dataset after on-demand sceneVfs initialization', async () => {
+    const photo1 = buildFile('00000.png', 'png-1');
+    const photo2 = buildFile('00001.png', 'png-2');
+    const initialLoadedFiles = {
+      imageFiles: new Map([
+        ['train/00000.png', photo1],
+        ['train/00001.png', photo2],
+      ]),
+      hasMasks: false,
+    };
+    useReconstructionStore.setState({
+      sceneVfs: null,
+      sourceType: 'local',
+      droppedFiles: initialLoadedFiles.imageFiles,
+      loadedFiles: initialLoadedFiles,
+      mediaLayer: makeMediaLayer([
+        makeMediaEntry('train/00000.png'),
+        makeMediaEntry('train/00001.png'),
+      ]),
+    });
+
+    let readBeforeReplace: File | null = null;
+    let capturedDataset: import('../../dataset').DatasetManager | null = null;
+    let initializedVfs: SceneVfs | null = null;
+    mocks.runSfmReconstruction.mockImplementation(async (opts) => {
+      initializedVfs = useReconstructionStore.getState().sceneVfs;
+      expect(initializedVfs).not.toBeNull();
+      capturedDataset = opts.dataset;
+      readBeforeReplace = await opts.dataset.getOriginalImage('train/00000.png');
+      return {
+        commit: makeCommit(2, 12),
+        sessionLayer: makeSessionLayer(),
+        secondaryModels: [],
+        secondaryModelPayloads: [],
+        bakedCopies: [],
+        preparedPhotos: [],
+        rawKeypointsByUuid: new Map(),
+      };
+    });
+
+    const { result } = renderHook(useSfmStoreFacade);
+    await act(async () => {
+      const ok = await result.current.run(DEFAULT_SFM_SETTINGS, 'fresh');
+      expect(ok).toBe(true);
+    });
+
+    expect(readBeforeReplace).toBe(photo1);
+    expect(capturedDataset).not.toBeNull();
+
+    const baseGeneration = useReconstructionStore.getState().sceneGeneration;
+    act(() => {
+      useReconstructionStore.setState({ sceneVfs: makeMockVfs() });
+    });
+    expect(await capturedDataset!.getOriginalImage('train/00000.png')).toBeNull();
+
+    act(() => {
+      useReconstructionStore.setState({
+        sceneVfs: initializedVfs,
+        sceneGeneration: baseGeneration + 1,
+      });
+    });
+    expect(await capturedDataset!.getOriginalImage('train/00000.png')).toBeNull();
+
+    act(() => {
+      useReconstructionStore.setState({
+        sceneVfs: initializedVfs,
+        sceneGeneration: baseGeneration,
+        loadedFiles: {
+          imageFiles: new Map(),
+          hasMasks: false,
+        },
+      });
+    });
+    expect(await capturedDataset!.getOriginalImage('train/00000.png')).toBeNull();
+  });
 });

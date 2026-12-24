@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-24
+
+### Fixed
+
+- Track explicit scene identity (`sceneGeneration`) and unify `useDataset()` so intra-scene VFS attachment, media edits, and splat tile switches never invalidate photo reads (fixes `Failed to read photo ...` when running SfM on URL, archive, or imported camera datasets).
+
 ## [0.27.0] - 2026-12-23
 
 ### Added

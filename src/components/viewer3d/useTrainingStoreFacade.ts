@@ -75,7 +75,8 @@ export function useTrainingStoreFacade() {
     const stopWatchingLoads = onReconstructionLoadStart(interrupt);
     const unsubscribe = useReconstructionStore.subscribe((state, previous) => {
       if (resident.current && state.loadedFiles?.splatFile !== resident.current) releaseResident();
-      if (state.reconstruction !== previous.reconstruction || state.wasmReconstruction !== previous.wasmReconstruction
+      if (state.sceneGeneration !== previous.sceneGeneration
+        || state.reconstruction !== previous.reconstruction || state.wasmReconstruction !== previous.wasmReconstruction
         || state.loadedFiles?.imageFiles !== previous.loadedFiles?.imageFiles
         || state.imageUrlBase !== previous.imageUrlBase || state.imageNameToUrl !== previous.imageNameToUrl
         || state.sceneVfs !== previous.sceneVfs || state.mediaLayer !== previous.mediaLayer) {

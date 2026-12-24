@@ -563,8 +563,13 @@ describe('vfsMediaAdapter', () => {
     await manager.prefetchImages(['bound.jpg', 'added/extra.jpg'], 2);
     expect(mockImportedGetImage).toHaveBeenCalledTimes(2);
 
-    // Switching mediaLayer invalidates obsolete manager reads via isCurrent().
+    // Updating mediaLayer stays live for the same scene (reads updated catalog).
     currentState = { ...state, mediaLayer: makeMediaLayer([]) };
+    expect(manager.isImageKnownMissing('added/extra.jpg')).toBe(true);
+    expect(manager.hasMasks()).toBe(false);
+
+    // Replacing sceneVfs invalidates obsolete manager reads via isCurrent().
+    currentState = { ...state, sceneVfs: makeMockVfs(new Map()) };
     expect(await manager.getImage('added/extra.jpg')).toBeNull();
     expect(manager.getImageSync('added/extra.jpg')).toBeUndefined();
     expect(manager.getMaskSync('added/extra.jpg')).toBeUndefined();

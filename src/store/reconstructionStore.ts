@@ -377,10 +377,12 @@ interface ReconstructionState {
   urlProgress: UrlLoadProgress | null;
   urlError: UrlLoadError | null;
 
+  /** Monotonic scene lifecycle counter; only bumped when a scene is replaced or cleared. */
+  sceneGeneration: number;
   /** Committed edits since the current dataset was loaded. Not persisted. */
   reconstructionEditRevision: number;
-  /** Without `{ edited: true }` this is a scene load: the edit revision resets, pending deletion marks are cleared and the scene transform returns to identity. */
-  setReconstruction: (rec: Reconstruction, options?: { edited?: boolean }) => void;
+  /** Without `{ edited: true }` this is a scene load: the edit revision resets, pending deletion marks are cleared and the scene transform returns to identity. Pass `{ sameScene: true }` when replacing the geometry inside the same scene (e.g. fresh SfM/Keystone commit) so `sceneGeneration` stays stable. */
+  setReconstruction: (rec: Reconstruction, options?: { edited?: boolean; sameScene?: boolean }) => void;
   setWasmReconstruction: (wasm: ReconstructionSource | null) => void;
   setSceneVfs: (vfs: SceneVfs | null) => void;
   setMediaLayer: (layer: MediaLayer | null) => void;
@@ -448,6 +450,7 @@ interface ReconstructionState {
 
 export const useReconstructionStore = create<ReconstructionState>((set, get) => ({
   reconstruction: null,
+  sceneGeneration: 0,
   reconstructionEditRevision: 0,
   wasmReconstruction: null,
   sceneVfs: null,
@@ -496,6 +499,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     set({
       reconstruction,
       sparseLayer,
+      sceneGeneration: options?.edited || options?.sameScene ? get().sceneGeneration : get().sceneGeneration + 1,
       reconstructionEditRevision: options?.edited ? get().reconstructionEditRevision + 1 : 0,
       loading: false,
       progress: 100,
@@ -596,6 +600,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     updateObservationIntegrityNotification();
     set({
       reconstruction: null,
+      sceneGeneration: get().sceneGeneration + 1,
       reconstructionEditRevision: 0,
       wasmReconstruction: null,
       sparseLayer: null,
@@ -722,7 +727,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     }
 
     get().setWasmReconstruction(wasmReconstruction);
-    get().setReconstruction(reconstruction, isExtend ? { edited: true } : undefined);
+    get().setReconstruction(reconstruction, { edited: isExtend, sameScene: true });
     set({
       sparseLayer: { reconstruction, source: wasmReconstruction, origin: 'websfm' },
       sfmSessionLayer: sessionLayer,
@@ -1046,6 +1051,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     }
     set({
       reconstruction: null,
+      sceneGeneration: get().sceneGeneration + 1,
       reconstructionEditRevision: 0,
       wasmReconstruction: null,
       sceneVfs: null,

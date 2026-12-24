@@ -52,6 +52,7 @@ export interface SplatPsnrEvaluatorStoreFacade {
 
 export function useSplatPsnrEvaluatorStoreFacade(): SplatPsnrEvaluatorStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
+  const sceneGeneration = useReconstructionStore((s) => s.sceneGeneration);
   const sourceType = useReconstructionStore((s) => s.sourceType);
   const imageUrlBase = useReconstructionStore((s) => s.imageUrlBase);
   const maskUrlBase = useReconstructionStore((s) => s.maskUrlBase);
@@ -80,6 +81,7 @@ export function useSplatPsnrEvaluatorStoreFacade(): SplatPsnrEvaluatorStoreFacad
       reconstruction,
       dataset,
       datasetIdentity: {
+        sceneGeneration,
         sourceType,
         imageUrlBase,
         maskUrlBase,
