@@ -246,4 +246,54 @@ describe('ExportPanel', () => {
       mask: { kind: 'file', path: maskPath, role: 'validity', invert: false },
     });
   });
+
+  it('keeps an active reconstruction export alive across mediaLayer updates, but aborts when the dataset changes', async () => {
+    const photoPath = assertVfsPath('images/001.jpg');
+    const mediaLayer: MediaLayer = {
+      entries: new Map([[photoPath, {
+        path: photoPath,
+        registeredName: '001.jpg',
+        orientation: 1,
+        sourceKind: 'photo',
+        registrationStatus: 'registered',
+      }]]),
+      order: [photoPath],
+      hasMasks: false,
+      pendingVideos: [],
+    };
+    useReconstructionStore.setState({
+      loadedFiles: buildLoadedFiles(),
+      mediaLayer,
+    });
+    let activeSignal: AbortSignal | undefined;
+    let finishExport!: () => void;
+    vi.mocked(runReconstructionExport).mockImplementationOnce(async (options) => {
+      activeSignal = options.signal;
+      await new Promise<void>((resolve) => {
+        finishExport = resolve;
+      });
+    });
+
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'Download COLMAP' }));
+
+    await waitFor(() => expect(activeSignal).toBeDefined());
+    expect(activeSignal?.aborted).toBe(false);
+
+    // Updating mediaLayer (as applyDeletionsToData does) must not cancel the in-flight export.
+    act(() => {
+      useReconstructionStore.getState().markDeletedMediaPaths(['001.jpg']);
+    });
+    expect(activeSignal?.aborted).toBe(false);
+
+    // Replacing loadedFiles (a new dataset) must abort the in-flight export.
+    act(() => {
+      useReconstructionStore.setState({ loadedFiles: buildLoadedFiles() });
+    });
+    expect(activeSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      finishExport();
+    });
+  });
 });

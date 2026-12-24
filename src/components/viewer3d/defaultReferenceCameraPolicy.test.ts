@@ -101,8 +101,23 @@ describe('defaultReferenceCameraPolicy', () => {
 
   it('computes a Three.js camera pose looking down -Z toward the clamped orbit target', () => {
     const cam = buildCamera({ cameraId: 1, modelId: CameraModelId.PINHOLE });
-    const img = makeImageAt(10, 1, new THREE.Vector3(0, 1, 5), new THREE.Vector3(0, -1, -5));
-    const rec = buildReconstruction({ cameras: [cam], images: [img] });
+    const singleImg = makeImageAt(10, 1, new THREE.Vector3(0, 1, 5), new THREE.Vector3(0, -1, -5));
+    const singleRec = buildReconstruction({ cameras: [cam], images: [singleImg] });
+    expect(
+      computeDefaultReferenceCameraPose(
+        singleRec,
+        IDENTITY_TRANSFORM,
+        [0, 0, 0],
+        10,
+        'off',
+        new THREE.Vector3(0, 1, 0),
+      ),
+    ).toBeNull();
+
+    // Converging two-camera toe-in scene has a valid ray-overlap center.
+    const leftImg = makeImageAt(10, 1, new THREE.Vector3(-2, 1, 5), new THREE.Vector3(2, -1, -5));
+    const rightImg = makeImageAt(11, 1, new THREE.Vector3(2, 1, 5), new THREE.Vector3(-2, -1, -5));
+    const rec = buildReconstruction({ cameras: [cam], images: [leftImg, rightImg] });
 
     const pose = computeDefaultReferenceCameraPose(
       rec,
@@ -114,7 +129,7 @@ describe('defaultReferenceCameraPolicy', () => {
     );
     expect(pose).not.toBeNull();
     expect(pose!.referenceImageId).toBe(10);
-    expect(pose!.position.distanceTo(new THREE.Vector3(0, 1, 5))).toBeLessThan(1e-4);
+    expect(pose!.position.distanceTo(new THREE.Vector3(-2, 1, 5))).toBeLessThan(1e-4);
 
     // Three.js forward (-Z in camera space) points from position toward target.
     const threeForward = new THREE.Vector3(0, 0, -1).applyQuaternion(pose!.quaternion).normalize();
@@ -202,19 +217,21 @@ describe('defaultReferenceCameraPolicy', () => {
       ],
     });
 
-    const pose = computeDefaultReferenceCameraPose(
-      rec,
-      IDENTITY_TRANSFORM,
-      [0, 0, 5],
-      6,
-      'off',
-      new THREE.Vector3(0, 1, 0),
-    );
-    expect(pose).not.toBeNull();
-    const threeForward = new THREE.Vector3(0, 0, -1).applyQuaternion(pose!.quaternion).normalize();
-    expect(threeForward.dot(new THREE.Vector3(0, 0, 1))).toBeGreaterThan(0.9999);
-    expect(pose!.target.z).toBeCloseTo(5, 4);
     expect(computeCameraRayOverlapCenter(rec, IDENTITY_TRANSFORM)).toBeNull();
+    expect(
+      computeDefaultReferenceCameraPose(
+        rec,
+        IDENTITY_TRANSFORM,
+        [0, 0, 5],
+        6,
+        'off',
+        new THREE.Vector3(0, 1, 0),
+      ),
+    ).toBeNull();
+
+    const rotateCenter = computeCameraRotateCenter(rec, IDENTITY_TRANSFORM);
+    expect(rotateCenter).not.toBeNull();
+    expect(rotateCenter!.distanceTo(new THREE.Vector3(0, 0, 0))).toBeLessThan(1e-5);
   });
 
   it('converges on the ray-overlap subject for a tilted 360-degree camera ring', () => {
