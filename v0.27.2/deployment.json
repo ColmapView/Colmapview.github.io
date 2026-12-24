@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "sourceSha": "b3bf9f740ddc3ed4719c194b3f607cc133374a5a",
+  "version": "0.27.2",
+  "release": "v0.27.2",
+  "profile": "github",
+  "base": "/v0.27.2/",
+  "indexHtmlSha256": "6f14c01fb1f3711b6e9a64b319b2a5a222a632253bbd358ebf98472869bed47b",
+  "googleDrive": {
+    "enabled": false,
+    "allowedOrigin": null
+  }
+}
