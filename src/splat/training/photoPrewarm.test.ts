@@ -9,8 +9,11 @@ import { prepareTraining } from './inputs';
 import { trainingPhotoBytes } from './photoBudget';
 import {
   clearTrainingPhotoPrewarm,
+  getTrainingPhotoPrewarmRemainingBytes,
   hasPrewarmedPhoto,
+  initTrainingPhotoPrewarmSession,
   type PrewarmPhotoEntry,
+  putPrewarmedPhoto,
   startTrainingPhotoPrewarm,
   stopTrainingPhotoPrewarmWorkers,
   takePrewarmedPhoto,
@@ -286,5 +289,57 @@ describe('training photo prewarm', () => {
     expect(hasPrewarmedPhoto(sceneKey, 'done.jpg')).toBe(true);
     expect(takePrewarmedPhoto(sceneKey, 'done.jpg', 4, 4, 4, 4)).toEqual(rgba);
     expect(hasPrewarmedPhoto(sceneKey, 'done.jpg')).toBe(false);
+  });
+
+  it('reuses entries added via putPrewarmedPhoto and skips re-decoding them when preserveExisting is true', async () => {
+    const sceneKey = { id: 'sfm-chained' };
+    const predecoded = new Uint8Array(4 * 4 * 4).fill(55);
+    initTrainingPhotoPrewarmSession(sceneKey);
+    const before = getTrainingPhotoPrewarmRemainingBytes(sceneKey);
+    expect(before).toBeGreaterThan(predecoded.byteLength);
+    expect(putPrewarmedPhoto(sceneKey, 'already.jpg', {
+      width: 4, height: 4, sourceWidth: 8, sourceHeight: 8, rgba: predecoded,
+    })).toBe(true);
+    expect(getTrainingPhotoPrewarmRemainingBytes(sceneKey)).toBe(before - predecoded.byteLength);
+    // Reject duplicate and wrong-scene puts.
+    expect(putPrewarmedPhoto(sceneKey, 'already.jpg', {
+      width: 4, height: 4, sourceWidth: 8, sourceHeight: 8, rgba: predecoded,
+    })).toBe(false);
+    expect(putPrewarmedPhoto({ id: 'other' }, 'x.jpg', {
+      width: 4, height: 4, sourceWidth: 8, sourceHeight: 8, rgba: predecoded,
+    })).toBe(false);
+    // Reject oversized puts.
+    expect(putPrewarmedPhoto(sceneKey, 'too-big.jpg', {
+      width: 4, height: 4, sourceWidth: 8, sourceHeight: 8,
+      rgba: new Uint8Array(getTrainingPhotoPrewarmRemainingBytes(sceneKey) + 4),
+    })).toBe(false);
+
+    const seen: string[] = [];
+    installMockPrewarmWorker(worker => {
+      worker.reply({
+        mode: 'prewarm', width: 4, height: 4, sourceWidth: 8, sourceHeight: 8,
+        rgba: new Uint8Array(64).fill(99),
+      });
+    });
+
+    startTrainingPhotoPrewarm({
+      sceneKey,
+      photos: [
+        { registeredName: 'already.jpg', width: 8, height: 8 },
+        { registeredName: 'missing.jpg', width: 8, height: 8 },
+      ],
+      dataset: {
+        getSourceType: () => 'local',
+        getOriginalImage: async name => {
+          seen.push(name);
+          return buildFile(name);
+        },
+      },
+      preserveExisting: true,
+    });
+
+    await vi.waitFor(() => expect(hasPrewarmedPhoto(sceneKey, 'missing.jpg')).toBe(true));
+    expect(seen).toEqual(['missing.jpg']);
+    expect(takePrewarmedPhoto(sceneKey, 'already.jpg', 4, 4, 8, 8)).toEqual(predecoded);
   });
 });

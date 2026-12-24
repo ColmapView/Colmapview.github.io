@@ -45,9 +45,23 @@ vi.mock('./importers/importedMedia', () => ({
   },
 }));
 
+const mockGetUrlImageCached = vi.fn<
+  (name: string, base?: string | null, explicitUrl?: string) => File | undefined
+>(() => undefined);
+const mockGetZipImageCached = vi.fn<(name: string) => File | undefined>(() => undefined);
+
 vi.mock('../utils/imageFileCompression', () => ({
   compressAndResizeToJpeg: (blob: Blob, filename: string) =>
     mockCompressAndResizeToJpeg(blob, filename),
+}));
+
+vi.mock('../utils/urlImageFiles', () => ({
+  getUrlImageCached: (name: string, base?: string | null, explicitUrl?: string) =>
+    mockGetUrlImageCached(name, base, explicitUrl),
+}));
+
+vi.mock('../utils/zipImageFiles', () => ({
+  getZipImageCached: (name: string) => mockGetZipImageCached(name),
 }));
 
 import {
@@ -753,5 +767,53 @@ describe('vfsMediaAdapter', () => {
       images: { count: 0, sizeBytes: 0 },
       masks: { count: 0, sizeBytes: 0 },
     });
+  });
+
+  it('reuses cached URL and ZIP display images without hitting vfs.readFile when effectivePath is unset', async () => {
+    const imgPath = assertVfsPath('images/cached.jpg');
+    const urlCached = makeFile('url-cached', 'cached.jpg');
+    const zipCached = makeFile('zip-cached', 'cached.jpg');
+    const vfs = makeMockVfs(new Map<VfsPath, File>());
+    const readSpy = vi.spyOn(vfs, 'readFile');
+    const mediaLayer = makeMediaLayer([{
+      path: imgPath,
+      registeredName: 'images/cached.jpg',
+      orientation: 1,
+      sourceKind: 'photo',
+      registrationStatus: 'registered',
+    }]);
+
+    mockGetUrlImageCached.mockReturnValueOnce(urlCached);
+    const urlState = makeState({
+      sourceType: 'url',
+      imageUrlBase: 'https://example.com/',
+      sceneVfs: vfs,
+      mediaLayer,
+    });
+    expect(await vfsMediaAdapter.getImage(urlState, 'images/cached.jpg')).toBe(urlCached);
+
+    mockGetZipImageCached.mockReturnValueOnce(zipCached);
+    const zipState = makeState({
+      sourceType: 'zip',
+      sceneVfs: vfs,
+      mediaLayer,
+    });
+    expect(await vfsMediaAdapter.getImage(zipState, 'images/cached.jpg')).toBe(zipCached);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    // EXIF-baked effectivePath must bypass legacy display caches and read the VFS overlay.
+    const bakedPath = assertVfsPath('media/baked/cached.jpg');
+    const bakedFile = makeFile('baked', 'cached.jpg');
+    const bakedVfs = makeMockVfs(new Map<VfsPath, File>([[bakedPath, bakedFile]]));
+    mockGetUrlImageCached.mockReturnValueOnce(urlCached);
+    const bakedLayer = makeMediaLayer([{
+      path: imgPath,
+      effectivePath: bakedPath,
+      registeredName: 'images/cached.jpg',
+      orientation: 1,
+      sourceKind: 'photo',
+      registrationStatus: 'registered',
+    }]);
+    expect(await vfsMediaAdapter.getImage({ ...urlState, sceneVfs: bakedVfs, mediaLayer: bakedLayer }, 'images/cached.jpg')).toBe(bakedFile);
   });
 });

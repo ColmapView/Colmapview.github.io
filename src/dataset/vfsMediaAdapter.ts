@@ -1,5 +1,7 @@
 import { getActiveMediaEntries, type MediaEntry, type MediaLayer } from '../store/sceneLayers';
 import { compressAndResizeToJpeg } from '../utils/imageFileCompression';
+import { getUrlImageCached } from '../utils/urlImageFiles';
+import { getZipImageCached } from '../utils/zipImageFiles';
 import type { DroppedFilesMount } from '../vfs/droppedFilesMount';
 import { VFS_ROOT, hasPrefixVfsPath, stripPrefixVfsPath } from '../vfs/paths';
 import type { SceneVfs, VfsMountKind, VfsPath } from '../vfs/types';
@@ -383,6 +385,16 @@ export const vfsMediaAdapter: Omit<DatasetSourceAdapter, 'prefetchImages'> = {
     const cache = getVfsCache(vfs);
     const cached = cache.displayCache.get(key);
     if (cached) return cached;
+
+    if (!entry.effectivePath) {
+      if ((state.sourceType === 'url' || state.sourceType === 'manifest') && (state.imageUrlBase || state.imageNameToUrl)) {
+        const legacyCached = getUrlImageCached(imageName, state.imageUrlBase, state.imageNameToUrl?.[imageName]);
+        if (legacyCached) return legacyCached;
+      } else if (state.sourceType === 'zip') {
+        const legacyCached = getZipImageCached(imageName);
+        if (legacyCached) return legacyCached;
+      }
+    }
 
     return coalesceInFlight(cache.inFlightImages, key, options, async (sharedOptions) => {
       const startClearGen = cache.clearGeneration;

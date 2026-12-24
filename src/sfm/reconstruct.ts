@@ -35,9 +35,13 @@ import {
   resolveRefineIntrinsics,
 } from './settings';
 import type { SerializedReconstructResult, SerializedSfmCamera } from './sfm.worker';
+import { trainingPhotoBytes } from '../splat/training/photoBudget';
+import { DEFAULT_TRAINING_SETTINGS } from '../splat/training/settings';
+import { computeTrainingTargetSize } from '../splat/training/trainingCamera';
 import {
   SIFT_DESC_LEN,
   SIFT_KP_STRIDE,
+  computeDetectScale,
   featureRecordToKeypointSet,
   planPairStrategy,
   sampleImageRowsU8,
@@ -234,6 +238,21 @@ export interface SfmRunOptions {
   readonly onProgress?: (progress: SfmProgress) => void;
   readonly onLog?: (message: string, level: string, category: string) => void;
   readonly pool?: SfmWorkerPool;
+  /** Optional hook to downsample training RGBA frames during Stage 2 SIFT decode. */
+  readonly prewarmTraining?: {
+    readonly maxImageSize?: number;
+    readonly hasBudget: (bytes: number) => boolean;
+    readonly onDecoded: (
+      registeredName: string,
+      entry: {
+        width: number;
+        height: number;
+        sourceWidth: number;
+        sourceHeight: number;
+        rgba: Uint8Array<ArrayBuffer>;
+      },
+    ) => void;
+  };
 }
 
 export interface SfmExtendOptions extends SfmRunOptions {
@@ -1112,6 +1131,28 @@ async function executeSfmPipeline(
         }
 
         const trainImageIdx = trainIndexByUuid.get(photo.uuid);
+        let prewarmTarget: { readonly targetWidth: number; readonly targetHeight: number } | null = null;
+        if (options.prewarmTraining && photo.width > 0 && photo.height > 0) {
+          try {
+            const viewCount = Math.min(512, Math.max(1, detectTotalHint));
+            const maxPixels = Math.floor(trainingPhotoBytes() / (4 * viewCount));
+            const target = computeTrainingTargetSize(
+              { width: photo.width, height: photo.height },
+              maxPixels,
+              options.prewarmTraining.maxImageSize ?? DEFAULT_TRAINING_SETTINGS.maxImageSize,
+            );
+            const detectScaled = computeDetectScale(photo.width, photo.height, settings.maxImageSize);
+            if (
+              detectScaled.targetWidth >= target.width &&
+              detectScaled.targetHeight >= target.height &&
+              options.prewarmTraining.hasBudget(target.width * target.height * 4)
+            ) {
+              prewarmTarget = { targetWidth: target.width, targetHeight: target.height };
+            }
+          } catch {
+            prewarmTarget = null;
+          }
+        }
         const out = await pool.runDetect({
           uuid: photo.uuid,
           blob,
@@ -1130,7 +1171,23 @@ async function executeSfmPipeline(
                 }
               : null,
           cacheDirect: opfsDirectoryName ? { dirName: opfsDirectoryName, key } : null,
+          prewarmTraining: prewarmTarget,
         });
+
+        if (
+          options.prewarmTraining &&
+          out.prewarmRgba &&
+          out.prewarmWidth &&
+          out.prewarmHeight
+        ) {
+          options.prewarmTraining.onDecoded(catalogLookupName, {
+            width: out.prewarmWidth,
+            height: out.prewarmHeight,
+            sourceWidth: photo.width,
+            sourceHeight: photo.height,
+            rgba: out.prewarmRgba,
+          });
+        }
 
         if (out.skippedMaskReason) {
           options.onLog?.(out.skippedMaskReason, 'info', 'Mask');

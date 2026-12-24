@@ -54,6 +54,10 @@ export interface DetectWorkerRequest {
   readonly mask?: DetectWorkerMaskSpec | null;
   readonly sampleForCodebook?: DetectWorkerCodebookSampleSpec | null;
   readonly cacheDirect?: DetectWorkerCacheDirect | null;
+  readonly prewarmTraining?: {
+    readonly targetWidth: number;
+    readonly targetHeight: number;
+  } | null;
 }
 
 export type DetectWorkerResponse =
@@ -71,6 +75,9 @@ export type DetectWorkerResponse =
       readonly rgb?: Uint8Array;
       readonly skippedMaskReason?: string;
       readonly codebookSample?: Float32Array;
+      readonly prewarmRgba?: Uint8Array<ArrayBuffer>;
+      readonly prewarmWidth?: number;
+      readonly prewarmHeight?: number;
     }
   | {
       readonly id: number;
@@ -81,6 +88,9 @@ export type DetectWorkerResponse =
       readonly storedDirect: false;
       readonly skippedMaskReason?: string;
       readonly codebookSample?: Float32Array;
+      readonly prewarmRgba?: Uint8Array<ArrayBuffer>;
+      readonly prewarmWidth?: number;
+      readonly prewarmHeight?: number;
     }
   | {
       readonly id: number;
@@ -213,6 +223,9 @@ async function handleMessage(
     let maskWidth: number | undefined;
     let maskHeight: number | undefined;
     let skippedMaskReason: string | undefined;
+    let prewarmRgba: Uint8Array<ArrayBuffer> | undefined;
+    let prewarmWidth: number | undefined;
+    let prewarmHeight: number | undefined;
 
     try {
       if (preScaled) {
@@ -267,6 +280,31 @@ async function handleMessage(
           });
           maskLut = translated.lut;
           skippedMaskReason = translated.skippedReason;
+        }
+      }
+
+      if (msg.prewarmTraining) {
+        const prewarmW = Math.round(msg.prewarmTraining.targetWidth);
+        const prewarmH = Math.round(msg.prewarmTraining.targetHeight);
+        if (prewarmW > 0 && prewarmH > 0 && targetWidth >= prewarmW && targetHeight >= prewarmH) {
+          if (targetWidth === prewarmW && targetHeight === prewarmH) {
+            prewarmRgba = new Uint8Array(imageData.data.byteLength);
+            prewarmRgba.set(imageData.data);
+          } else {
+            const prewarmCtx = getSharedCanvasContext(prewarmW, prewarmH);
+            const prevOp = prewarmCtx.globalCompositeOperation;
+            prewarmCtx.globalCompositeOperation = 'copy';
+            prewarmCtx.drawImage(bitmap, 0, 0, prewarmW, prewarmH);
+            prewarmCtx.globalCompositeOperation = prevOp;
+            const prewarmData = prewarmCtx.getImageData(0, 0, prewarmW, prewarmH);
+            prewarmRgba = new Uint8Array(
+              prewarmData.data.buffer as ArrayBuffer,
+              prewarmData.data.byteOffset,
+              prewarmData.data.byteLength,
+            );
+          }
+          prewarmWidth = prewarmW;
+          prewarmHeight = prewarmH;
         }
       }
     } finally {
@@ -345,11 +383,17 @@ async function handleMessage(
         rgb: features.rgb,
         ...(skippedMaskReason ? { skippedMaskReason } : {}),
         ...(codebookSample ? { codebookSample } : {}),
+        ...(prewarmRgba && prewarmWidth && prewarmHeight
+          ? { prewarmRgba, prewarmWidth, prewarmHeight }
+          : {}),
       };
       const transfer: Transferable[] = [
         features.xyScaleRespAngle.buffer,
         features.rgb.buffer,
         ...(codebookSample ? [codebookSample.buffer] : []),
+        ...(prewarmRgba && prewarmRgba.byteOffset === 0 && prewarmRgba.byteLength === prewarmRgba.buffer.byteLength
+          ? [prewarmRgba.buffer]
+          : []),
       ];
       workerScope.postMessage(response, transfer);
       return;
@@ -364,12 +408,18 @@ async function handleMessage(
       storedDirect: false,
       ...(skippedMaskReason ? { skippedMaskReason } : {}),
       ...(codebookSample ? { codebookSample } : {}),
+      ...(prewarmRgba && prewarmWidth && prewarmHeight
+        ? { prewarmRgba, prewarmWidth, prewarmHeight }
+        : {}),
     };
     const transfer: Transferable[] = [
       features.xyScaleRespAngle.buffer,
       features.rgb.buffer,
       features.descriptorsU8.buffer,
       ...(codebookSample ? [codebookSample.buffer] : []),
+      ...(prewarmRgba && prewarmRgba.byteOffset === 0 && prewarmRgba.byteLength === prewarmRgba.buffer.byteLength
+        ? [prewarmRgba.buffer]
+        : []),
     ];
     workerScope.postMessage(response, transfer);
   } catch (error) {

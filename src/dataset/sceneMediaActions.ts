@@ -206,6 +206,14 @@ async function mountExistingSourceOntoVfs(
     return true;
   }
 
+  if (state.loadedFiles?.imageFiles && state.loadedFiles.imageFiles.size > 0) {
+    vfs.mountLayer(
+      createDroppedFilesMount(state.loadedFiles.imageFiles, { id: nextDroppedMountId('existing-local-images') }),
+      VFS_ROOT,
+    );
+    return true;
+  }
+
   if (state.sourceType === 'zip') {
     const activeArchive = getActiveZipArchive();
     if (activeArchive) {
