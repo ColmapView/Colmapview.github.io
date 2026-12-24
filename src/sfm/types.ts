@@ -152,4 +152,10 @@ export interface SfmCommitResult {
   readonly unregisteredPaths: readonly VfsPath[];
   readonly cameraCount: number;
   readonly pointCount: number;
+  /** In-memory COLMAP model for non-paged commits, avoiding immediate .bin re-parsing. */
+  readonly directModel?: {
+    readonly cameras: Map<import('../types/colmap').CameraId, import('../types/colmap').Camera>;
+    readonly images: Map<import('../types/colmap').ImageId, import('../types/colmap').Image>;
+    readonly points3D: Map<import('../types/colmap').Point3DId, import('../types/colmap').Point3D>;
+  };
 }

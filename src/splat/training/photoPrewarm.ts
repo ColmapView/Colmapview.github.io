@@ -23,6 +23,7 @@ export interface StartTrainingPhotoPrewarmInput {
   readonly overlay?: WritableVfsOverlay | null;
   readonly maxImageSize?: number;
   readonly signal?: AbortSignal;
+  readonly preserveExisting?: boolean;
 }
 
 interface CachedPrewarmPhoto {
@@ -145,8 +146,30 @@ export function takePrewarmedPhoto(
   return entry.rgba;
 }
 
-export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput): void {
+export function initTrainingPhotoPrewarmSession(sceneKey: unknown): void {
   clearTrainingPhotoPrewarm();
+  activeSceneKey = sceneKey;
+}
+
+export function getTrainingPhotoPrewarmRemainingBytes(sceneKey: unknown): number {
+  if (sceneKey !== activeSceneKey) return 0;
+  return Math.max(0, trainingPhotoBytes() - cachedBytes);
+}
+
+export function putPrewarmedPhoto(
+  sceneKey: unknown,
+  name: string,
+  entry: CachedPrewarmPhoto,
+): boolean {
+  if (sceneKey !== activeSceneKey || entries.has(name)) return false;
+  const budgetBytes = trainingPhotoBytes();
+  if (cachedBytes + entry.rgba.byteLength > budgetBytes) return false;
+  entries.set(name, entry);
+  cachedBytes += entry.rgba.byteLength;
+  return true;
+}
+
+export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput): void {
   const {
     sceneKey,
     photos,
@@ -154,7 +177,13 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
     overlay,
     maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize,
     signal: externalSignal,
+    preserveExisting = false,
   } = input;
+  if (preserveExisting && activeSceneKey === sceneKey) {
+    stopTrainingPhotoPrewarmWorkers();
+  } else {
+    clearTrainingPhotoPrewarm();
+  }
   if (!photos.length || externalSignal?.aborted || typeof Worker === 'undefined') return;
 
   const selected = selectPrewarmPhotos(photos);
@@ -182,6 +211,7 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
     while (runId === generation && !signal.aborted && next < selected.length) {
       if (cachedBytes >= budgetBytes) return;
       const entry = selected[next++];
+      if (entries.has(entry.registeredName)) continue;
       if (entry.width && entry.height && entry.width > 0 && entry.height > 0) {
         try {
           const estimate = computeTrainingTargetSize(

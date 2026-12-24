@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-24
+
+### Changed
+
+- Eliminate redundant COLMAP `.bin` re-parsing on non-paged SfM and Keystone commits by passing the in-memory `directModel` straight to reconstruction building.
+- Downsample 3DGS training RGBA frames directly from SfM Stage 2's decoded bitmap during chained **Reconstruct & Train 3DGS**, skipping redundant photo re-reads and re-decodes.
+- Reuse cached URL/ZIP display images in `vfsMediaAdapter` when no EXIF-baked override is active, and mount `loadedFiles.imageFiles` fallback during on-demand VFS initialization.
+- Remove 1.35 MiB of unreferenced static assets from production builds, serve `e2e-webgpu-harness.html` from Vite dev server only, and cache Playwright Chromium binaries in read-only CI validation jobs.
+
 ## [0.27.1] - 2026-12-24
 
 ### Fixed
@@ -1304,7 +1313,9 @@ Prepared and superseded by 0.23.4 before deployment.
 - TypeScript for type safety
 - Deno native test runner for testing
 
-[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.2...HEAD
+[0.27.2]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.1...v0.27.2
+[0.27.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.25.19...v0.26.0

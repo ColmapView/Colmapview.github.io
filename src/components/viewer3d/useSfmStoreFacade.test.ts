@@ -788,4 +788,49 @@ describe('useSfmStoreFacade', () => {
     });
     expect(await capturedDataset!.getOriginalImage('train/00000.png')).toBeNull();
   });
+
+  it('bypasses parseColmapFiles when commit.directModel is provided', async () => {
+    const vfs = makeMockVfs();
+    useReconstructionStore.setState({
+      sceneVfs: vfs,
+      mediaLayer: makeMediaLayer([makeMediaEntry('a.jpg'), makeMediaEntry('b.jpg')]),
+    });
+
+    const builtRec = buildReconstruction({ points3D: [buildPoint3D()] });
+    mocks.runSfmReconstruction.mockResolvedValue({
+      commit: {
+        ...makeCommit(2, 1),
+        directModel: {
+          cameras: builtRec.cameras,
+          images: builtRec.images,
+          points3D: builtRec.points3D,
+        },
+      },
+      sessionLayer: makeSessionLayer(),
+      secondaryModels: [],
+      secondaryModelPayloads: [],
+      bakedCopies: [],
+      preparedPhotos: [],
+      rawKeypointsByUuid: new Map(),
+    });
+
+    const { result } = renderHook(useSfmStoreFacade);
+    await act(async () => {
+      const ok = await result.current.run(DEFAULT_SFM_SETTINGS, 'fresh');
+      expect(ok).toBe(true);
+    });
+
+    expect(mocks.parseColmapFiles).not.toHaveBeenCalled();
+    expect(mocks.buildColmapReconstruction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parseResult: expect.objectContaining({
+          cameras: builtRec.cameras,
+          images: builtRec.images,
+          points3D: builtRec.points3D,
+          wasmWrapper: null,
+          usedWasmPath: false,
+        }),
+      }),
+    );
+  });
 });

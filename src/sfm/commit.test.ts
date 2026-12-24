@@ -516,4 +516,46 @@ describe('buildColmapFromWebSfm binary round-trip', () => {
     expect(pt1.point3DId).toBe(1n);
     expect(pt2.point3DId).toBe(1n);
   });
+
+  it('returns an in-memory directModel matching parsed COLMAP binaries bit-for-bit', async () => {
+    const overlay = makeInMemoryOverlay();
+    const K = { fx: 1000, fy: 1000, cx: 500, cy: 400 };
+    const result = await buildColmapFromWebSfm({
+      solvedCameras: [
+        makeCamera({ uuid: 'u1', K, distortion: { k1: -0.1 } }),
+        makeCamera({ uuid: 'u2', K, distortion: { k1: -0.1 }, t: [1, 0, 0] }),
+      ],
+      solvedPoints: [
+        {
+          xyz: [0.5, 0.25, 4],
+          rgb: [10, 200, 30],
+          error: 0.125,
+          views: [
+            { uuid: 'u1', featureIdx: 0, x: 510, y: 420 },
+            { uuid: 'u2', featureIdx: 0, x: 490, y: 380 },
+          ],
+        },
+      ],
+      photos: [
+        { uuid: 'u1', path: 'images/001.jpg' as VfsPath, registeredName: '001.jpg' },
+        { uuid: 'u2', path: 'images/002.jpg' as VfsPath, registeredName: '002.jpg' },
+      ],
+      rawKeypointsByUuid: new Map([
+        ['u1', new Float32Array([510, 420, 1, 1, 0, 100, 200, 1, 1, 0])],
+        ['u2', new Float32Array([490, 380, 1, 1, 0])],
+      ]),
+      lensModel: 'radial',
+      overlay,
+    });
+
+    expect(result.directModel).toBeDefined();
+    const parsedCameras = parseCamerasBinary(await readBlobArrayBuffer(result.camerasFile));
+    const parsedImages = parseImagesBinary(await readBlobArrayBuffer(result.imagesFile));
+    const parsedPoints = parsePoints3DBinary(await readBlobArrayBuffer(result.points3DFile));
+
+    expect(result.directModel!.cameras).toEqual(parsedCameras);
+    expect(result.directModel!.images).toEqual(parsedImages);
+    expect(result.directModel!.points3D).toEqual(parsedPoints);
+    expect(result.directModel!.images.get(1)!.points2D[1].point3DId).toBe(UNMATCHED_POINT3D_ID);
+  });
 });

@@ -1,9 +1,13 @@
+import { shouldPageReconstruction } from '../paging/policy';
 import { writeCamerasBinary } from '../parsers/colmapBinaryWriters';
 import {
   CameraModelId,
+  UNMATCHED_POINT3D_ID,
   type Camera,
   type CameraId,
+  type Image as ColmapImage,
   type ImageId,
+  type Point2D,
   type Point3D,
   type Point3DId,
   type TrackElement,
@@ -425,6 +429,34 @@ function writePoints3DBinaryFast(points3D: ReadonlyMap<Point3DId, Point3D>): Arr
   return writer.toArrayBuffer();
 }
 
+function flatImageBufferToColmapImage(buf: FlatImageBuffer): ColmapImage {
+  const extraLen = buf.extraXs.length;
+  const total = buf.baseCount + extraLen;
+  const points2D: Point2D[] = new Array(total);
+  for (let i = 0; i < buf.baseCount; i++) {
+    const pid = buf.point3DIds[i];
+    points2D[i] = {
+      xy: [buf.xs[i], buf.ys[i]],
+      point3DId: pid === 0 ? UNMATCHED_POINT3D_ID : BigInt(pid),
+    };
+  }
+  for (let i = 0; i < extraLen; i++) {
+    points2D[buf.baseCount + i] = {
+      xy: [buf.extraXs[i], buf.extraYs[i]],
+      point3DId: BigInt(buf.extraPoint3DIds[i]),
+    };
+  }
+  return {
+    imageId: buf.imageId,
+    qvec: [buf.qvec[0], buf.qvec[1], buf.qvec[2], buf.qvec[3]],
+    tvec: [buf.tvec[0], buf.tvec[1], buf.tvec[2]],
+    cameraId: buf.cameraId,
+    name: buf.name,
+    points2D,
+    numPoints2D: total,
+  };
+}
+
 async function writeAndOpenBinary(
   overlay: WritableVfsOverlay,
   path: VfsPath,
@@ -615,6 +647,15 @@ export async function buildColmapFromWebSfm(
     writeAndOpenBinary(overlay, points3DPath, 'points3D.bin', points3DBuffer, signal),
   ]);
 
+  let directModel: SfmCommitResult['directModel'];
+  if (!shouldPageReconstruction({ camerasFile, imagesFile, points3DFile })) {
+    const directImages = new Map<ImageId, ColmapImage>();
+    for (const [imageId, buf] of images) {
+      directImages.set(imageId, flatImageBufferToColmapImage(buf));
+    }
+    directModel = { cameras, images: directImages, points3D };
+  }
+
   return {
     camerasFile,
     imagesFile,
@@ -623,5 +664,6 @@ export async function buildColmapFromWebSfm(
     unregisteredPaths,
     cameraCount: images.size,
     pointCount: points3D.size,
+    ...(directModel ? { directModel } : {}),
   };
 }

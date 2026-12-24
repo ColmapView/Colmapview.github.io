@@ -69,6 +69,10 @@ export interface DetectTaskInput {
     readonly dirName: string;
     readonly key: string;
   } | null;
+  readonly prewarmTraining?: {
+    readonly targetWidth: number;
+    readonly targetHeight: number;
+  } | null;
 }
 
 export type DetectTaskOutput =
@@ -84,6 +88,9 @@ export type DetectTaskOutput =
       readonly rgb?: Uint8Array;
       readonly skippedMaskReason?: string;
       readonly codebookSample?: Float32Array;
+      readonly prewarmRgba?: Uint8Array<ArrayBuffer>;
+      readonly prewarmWidth?: number;
+      readonly prewarmHeight?: number;
     }
   | {
       readonly uuid: string;
@@ -92,6 +99,9 @@ export type DetectTaskOutput =
       readonly storedDirect: false;
       readonly skippedMaskReason?: string;
       readonly codebookSample?: Float32Array;
+      readonly prewarmRgba?: Uint8Array<ArrayBuffer>;
+      readonly prewarmWidth?: number;
+      readonly prewarmHeight?: number;
     };
 
 export interface MatchPairDescriptor {
@@ -523,6 +533,7 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
         mask: task.mask ?? null,
         sampleForCodebook: task.sampleForCodebook ?? null,
         cacheDirect: task.cacheDirect ?? null,
+        prewarmTraining: task.prewarmTraining ?? null,
       };
       const transfer: Transferable[] = [];
       if (
@@ -549,6 +560,13 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
           ...(response.rgb ? { rgb: response.rgb } : {}),
           ...(response.skippedMaskReason ? { skippedMaskReason: response.skippedMaskReason } : {}),
           ...(response.codebookSample ? { codebookSample: response.codebookSample } : {}),
+          ...(response.prewarmRgba && response.prewarmWidth && response.prewarmHeight
+            ? {
+                prewarmRgba: response.prewarmRgba,
+                prewarmWidth: response.prewarmWidth,
+                prewarmHeight: response.prewarmHeight,
+              }
+            : {}),
         };
       }
       return {
@@ -558,6 +576,13 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
         storedDirect: false,
         ...(response.skippedMaskReason ? { skippedMaskReason: response.skippedMaskReason } : {}),
         ...(response.codebookSample ? { codebookSample: response.codebookSample } : {}),
+        ...(response.prewarmRgba && response.prewarmWidth && response.prewarmHeight
+          ? {
+              prewarmRgba: response.prewarmRgba,
+              prewarmWidth: response.prewarmWidth,
+              prewarmHeight: response.prewarmHeight,
+            }
+          : {}),
       };
     });
   };

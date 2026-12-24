@@ -20,8 +20,24 @@ export default defineConfig(({ mode }) => {
   });
   const topLevelThreePath = path.resolve(__dirname, 'node_modules/three').replace(/\\/g, '/');
 
+  const e2eHarnessPlugin = {
+    name: 'e2e-webgpu-harness',
+    configureServer(server: import('vite').ViteDevServer) {
+      const harnessPath = path.resolve(__dirname, 'e2e/webgpu-harness.html');
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split('?')[0] !== '/e2e-webgpu-harness.html') {
+          next();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(fs.readFileSync(harnessPath));
+      });
+    },
+  };
+
   return {
-    plugins: [react(), videoDecoderAsset(), ...libarchiveAsset(), licenseNotices(__dirname)],
+    plugins: [react(), videoDecoderAsset(), ...libarchiveAsset(), licenseNotices(__dirname), e2eHarnessPlugin],
     worker: { format: 'es', plugins: () => [libarchiveWasmUrlGuard()] },
 
     test: {

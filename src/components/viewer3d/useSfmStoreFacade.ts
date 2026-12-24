@@ -225,16 +225,24 @@ async function commitParsedColmap(params: {
   const { commit, sessionLayer, bakedCopies, isExtend, registeredInputPaths, signal, isCommittingRef } = params;
   if (signal.aborted) return false;
 
-  const parseResult = await parseColmapFiles({
-    camerasFile: commit.camerasFile,
-    imagesFile: commit.imagesFile,
-    points3DFile: commit.points3DFile,
-    signal,
-    addNotification: (type, message, duration) => {
-      if (isDuplicatePointCountNotice(type, message)) return;
-      useNotificationStore.getState().addNotification(type, message, duration);
-    },
-  });
+  const parseResult = commit.directModel
+    ? {
+        cameras: commit.directModel.cameras,
+        images: commit.directModel.images,
+        points3D: commit.directModel.points3D,
+        wasmWrapper: null,
+        usedWasmPath: false,
+      }
+    : await parseColmapFiles({
+        camerasFile: commit.camerasFile,
+        imagesFile: commit.imagesFile,
+        points3DFile: commit.points3DFile,
+        signal,
+        addNotification: (type, message, duration) => {
+          if (isDuplicatePointCountNotice(type, message)) return;
+          useNotificationStore.getState().addNotification(type, message, duration);
+        },
+      });
   if (signal.aborted) {
     parseResult.wasmWrapper?.dispose();
     return false;
@@ -408,6 +416,19 @@ export function useSfmStoreFacade() {
       const latestSession = useReconstructionStore.getState().sfmSessionLayer;
       const shouldExtend = effectiveMode === 'extend' && latestSession !== null;
 
+      let prewarmMod: typeof import('../../splat/training/photoPrewarm') | null = null;
+      if (options?.chainTraining) {
+        try {
+          prewarmMod = await import('../../splat/training/photoPrewarm');
+          if (!signal.aborted) {
+            prewarmState.mod = prewarmMod;
+            prewarmMod.initTrainingPhotoPrewarmSession(latestMediaLayer);
+          }
+        } catch {
+          // Best-effort pre-warm; training prepares photos normally on fallback.
+        }
+      }
+
       const opts = {
         mediaLayer: latestMediaLayer,
         dataset,
@@ -415,32 +436,59 @@ export function useSfmStoreFacade() {
         settings,
         opfsDirectoryName: vfs.overlay.opfsDirectoryName,
         signal,
+        ...(prewarmMod
+          ? {
+              prewarmTraining: {
+                maxImageSize: options?.maxTrainingImageSize,
+                hasBudget: (bytes: number) =>
+                  prewarmMod!.getTrainingPhotoPrewarmRemainingBytes(latestMediaLayer) >= bytes,
+                onDecoded: (
+                  registeredName: string,
+                  entry: {
+                    width: number;
+                    height: number;
+                    sourceWidth: number;
+                    sourceHeight: number;
+                    rgba: Uint8Array<ArrayBuffer>;
+                  },
+                ) => {
+                  prewarmMod!.putPrewarmedPhoto(latestMediaLayer, registeredName, entry);
+                },
+              },
+            }
+          : {}),
         onProgress: (progress: SfmProgress) => {
           if (!signal.aborted) {
             setJob({ status: 'running', mode: effectiveMode, progress });
             if (options?.chainTraining && !prewarmStarted && progress.stage === 'reconstructing') {
               prewarmStarted = true;
-              void import('../../splat/training/photoPrewarm')
-                .then((mod) => {
-                  prewarmState.mod = mod;
-                  if (signal.aborted || (finished && !succeeded)) {
-                    mod.clearTrainingPhotoPrewarm();
-                    return;
-                  }
-                  const activeLayer = useReconstructionStore.getState().mediaLayer;
-                  if (!activeLayer) return;
-                  mod.startTrainingPhotoPrewarm({
-                    sceneKey: activeLayer,
-                    photos: getActiveMediaEntries(activeLayer),
-                    dataset,
-                    overlay: useReconstructionStore.getState().sceneVfs?.overlay ?? null,
-                    maxImageSize: options?.maxTrainingImageSize,
-                    signal,
-                  });
-                })
-                .catch(() => {
-                  // Best-effort pre-warm; training prepares photos normally on fallback.
+              const startWith = (mod: typeof import('../../splat/training/photoPrewarm')) => {
+                prewarmState.mod = mod;
+                if (signal.aborted || (finished && !succeeded)) {
+                  mod.clearTrainingPhotoPrewarm();
+                  return;
+                }
+                const activeLayer = useReconstructionStore.getState().mediaLayer;
+                if (!activeLayer) return;
+                mod.startTrainingPhotoPrewarm({
+                  sceneKey: activeLayer,
+                  photos: getActiveMediaEntries(activeLayer),
+                  dataset,
+                  overlay: useReconstructionStore.getState().sceneVfs?.overlay ?? null,
+                  maxImageSize: options?.maxTrainingImageSize,
+                  preserveExisting: true,
+                  signal,
                 });
+              };
+              if (prewarmMod) {
+                startWith(prewarmMod);
+              } else {
+                void import('../../splat/training/photoPrewarm')
+                  .then(startWith)
+                  .catch(() => {
+                    // Best-effort pre-warm; training prepares photos normally on fallback.
+                  });
+              }
             }
           }
         },
