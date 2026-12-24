@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "sourceSha": "b944568c2d4e60fbfbf1b147f7648a163f792381",
-  "version": "0.27.0",
-  "release": "v0.27.0",
+  "sourceSha": "611d32b908748b0fdf3ba98959be32347c2a3160",
+  "version": "0.27.1",
+  "release": "v0.27.1",
   "profile": "github",
   "base": "/latest/",
-  "indexHtmlSha256": "083f9c9ff97f64509a62156e70616d0d932b5b13513f4dc4e03c90c26699315c",
+  "indexHtmlSha256": "72e3e238263b2c6f629ef7611176f6b1acac3344bfcd56a374f36063b19bfc06",
   "googleDrive": {
     "enabled": false,
     "allowedOrigin": null
