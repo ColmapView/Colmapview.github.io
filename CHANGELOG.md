@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.4] - 2026-12-24
+
+### Fixed
+
+- Read archived `gh-pages` release pages directly from the already-fetched `FETCH_HEAD` Git snapshot in `scripts/deployment/prepare-archived-pages.mjs` instead of unauthenticated `api.github.com` / `raw.githubusercontent.com` HTTP requests, eliminating GitHub Actions runner IP rate-limit (HTTP 403) and transient CDN (HTTP 503) release failures and preventing commit drift against `hub-site.mjs --preserve-published`.
+
 ## [0.27.3] - 2026-12-24
 
 ### Changed
