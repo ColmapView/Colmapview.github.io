@@ -118,7 +118,7 @@ Cloudflare Pages may redirect `/about.html` to `/about`, and likewise for Privac
 
 Release builds also run `scripts/deployment/prepare-archived-pages.mjs` before any
 upload. It reads the public `gh-pages` tree at one commit, checks every version's
-HTML with bounded requests, and prepares only known Google tag/initializer and
+HTML from the fetched `gh-pages` snapshot (`FETCH_HEAD`) with bounded blob reads, and prepares only known Google tag/initializer and
 Google Fonts link removals. Unknown Google integrations fail the release. The
 root upload merges these HTML patches and bundled OFL notices without replacing
 versioned viewer bundles, deleting archives or changing source release tags.

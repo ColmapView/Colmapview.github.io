@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { fetchVerifiedArtifact, htmlSha256, verifyPolicyHtml } from './artifact-
 import { cloudflareStaticHeaders } from './headers.mjs';
 import { startArtifactServer } from './static-server.mjs';
 import { githubRootTarget, githubShareTarget } from './github-share-redirect.mjs';
-import { archivedPage } from './prepare-archived-pages.mjs';
+import { archivedPage, prepareArchivedPages } from './prepare-archived-pages.mjs';
 
 test('archive privacy patches remove only known analytics and remote font integrations', () => {
   const content = '<script type="module" src="/v0.3.3/assets/viewer.js"></script><link href="/v0.3.3/assets/style.css" rel="stylesheet">';
@@ -30,8 +30,69 @@ test('archive privacy patches remove only known analytics and remote font integr
   const steps = yaml.load(readFileSync('.github/workflows/deploy.yml', 'utf8')).jobs.deploy.steps;
   const preparation = steps.findIndex(step => step.name === 'Prepare archived pages without Google analytics or font requests');
   assert.ok(preparation > steps.findIndex(step => step.name === 'Create root redirect'));
+  assert.ok(preparation > steps.findIndex(step => step.name === 'Merge verified public Hub frontend into root'));
   assert.ok(preparation < steps.findIndex(step => step.name === 'Smoke prepared artifacts'));
   assert.equal(steps[preparation].if, "steps.target.outputs.is_release == 'true'");
+});
+
+test('prepareArchivedPages reads fixed FETCH_HEAD Git objects with mode and size bounds', async t => {
+  mkdirSync('.tmp', { recursive: true });
+  const out = mkdtempSync('.tmp/archive-mock-out-');
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const validSha = 'a'.repeat(40);
+  const ok = stdout => ({ status: 0, stdout: Buffer.from(stdout) });
+  const mockGit = ({ rev = validSha, top = `040000 tree ${'b'.repeat(40)}\tv0.1.0\n`, entry = `100644 blob ${'c'.repeat(40)}\tv0.1.0/index.html\n`, html = '<head></head>' } = {}) => args => {
+    if (args[0] === 'rev-parse') return ok(`${rev}\n`);
+    if (args[0] === 'ls-tree' && args.length === 2) return ok(top);
+    if (args[0] === 'ls-tree') return ok(entry);
+    if (args[0] === 'show') return ok(html);
+    return { status: 1, stdout: Buffer.alloc(0) };
+  };
+  await assert.rejects(prepareArchivedPages(out, () => ({ status: 128, stdout: Buffer.alloc(0) })), /git rev-parse failed/);
+  await assert.rejects(prepareArchivedPages(out, mockGit({ rev: 'not-a-sha' })), /Invalid archive commit/);
+  await assert.rejects(prepareArchivedPages(out, mockGit({ entry: `120000 blob ${'c'.repeat(40)}\tv0.1.0/index.html\n` })), /Unsafe archived page entry/);
+  await assert.rejects(prepareArchivedPages(out, mockGit({ entry: '' })), /Missing or unsafe archived page/);
+  await assert.rejects(prepareArchivedPages(out, mockGit({ html: 'x'.repeat(128 * 1024 + 1) })), /exceeds 128 KiB/);
+  await assert.rejects(prepareArchivedPages(out, mockGit({ html: '<head><script>gtag("config", "unknown");</script></head>' })), /Unrecognized/);
+
+  const repo = mkdtempSync('.tmp/archive-git-test-');
+  const outDir = mkdtempSync('.tmp/archive-git-out-');
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outDir, { recursive: true, force: true });
+  });
+  const realGit = args => spawnSync('git', args, { cwd: repo, windowsHide: true });
+  const writeRepoFile = (rel, content) => {
+    mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    writeFileSync(path.join(repo, rel), content);
+  };
+  writeRepoFile('v0.1.0/index.html', '<html><head><script async src="https://www.googletagmanager.com/gtag/js?id=G-7K5H83SEMY"></script>'
+    + '<link href="https://fonts.googleapis.com/css2?family=Roboto" rel="stylesheet"></head><body>old</body></html>');
+  writeRepoFile('v0.2.0/index.html', '<html><head><title>clean</title></head><body>clean</body></html>');
+  writeRepoFile('latest/index.html', '<html><head><script>gtag("config", "ignored");</script></head></html>');
+  for (const args of [
+    ['init'],
+    ['config', 'core.autocrlf', 'false'],
+    ['config', 'commit.gpgSign', 'false'],
+    ['add', '.'],
+    ['-c', 'user.name=Archive test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Archive fixture'],
+    ['branch', 'gh-pages'],
+    ['remote', 'add', 'origin', path.resolve(repo)],
+    ['fetch', '--no-tags', '--depth=1', 'origin', 'refs/heads/gh-pages'],
+  ]) assert.equal(realGit(args).status, 0, args.join(' '));
+  const expectedCommit = realGit(['rev-parse', 'FETCH_HEAD']).stdout.toString('utf8').trim();
+  const commit = await prepareArchivedPages(outDir, realGit);
+  assert.equal(commit, expectedCommit);
+  const patchedHtml = readFileSync(path.join(outDir, 'v0.1.0/index.html'), 'utf8');
+  assert.doesNotMatch(patchedHtml, /googletagmanager|fonts\.googleapis|gtag\(/);
+  assert.match(patchedHtml, /name="colmapview-hosted-privacy-update"/);
+  assert.equal(existsSync(path.join(outDir, 'v0.2.0/index.html')), false);
+  for (const version of ['v0.1.0', 'v0.2.0']) {
+    for (const notice of ['OFL.txt', 'JetBrainsMono-OFL.txt']) {
+      assert.equal(existsSync(path.join(outDir, version, 'fonts', notice)), true, `${version}/fonts/${notice}`);
+    }
+  }
+  assert.equal(existsSync(path.join(outDir, 'latest')), false);
 });
 
 test('GitHub root forwarding retains dataset queries and fragments at the fixed latest path', () => {
