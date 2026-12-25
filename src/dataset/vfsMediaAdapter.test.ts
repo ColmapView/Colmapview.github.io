@@ -104,6 +104,7 @@ function makeMockVfs(
     overlay: {} as SceneVfs['overlay'],
     provenance: { kind: 'dropped', sourceName: 'test' },
     mounts,
+    ensureWritableOverlay: vi.fn(async () => ({}) as NonNullable<SceneVfs['overlay']>),
     mountLayer: () => {},
     unmountLayer: async () => {},
     allocateUniquePrefix: (baseName: string) => assertVfsPath(baseName),

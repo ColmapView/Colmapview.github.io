@@ -56,41 +56,8 @@ class UnionFind {
 }
 
 // ---------------------------------------------------------------------------
-// Lightweight 2-view verification helper (homography degeneracy fallback)
+// Lightweight 2-view match sanitization helper
 // ---------------------------------------------------------------------------
-
-/**
- * Filter verified matches with a planar-homography degeneracy check matching
- * Keystone's `verify_pair`: when a homography explains `>= planarInlierRatio * epipolarInliers`,
- * keep the homography inliers instead of rejecting the pair as degenerate.
- */
-export function selectVerifiedInliersWithPlanarFallback(
-  epipolarInliers: Uint32Array,
-  epipolarCount: number,
-  homographyInliers: Uint32Array | null,
-  homographyCount: number,
-  minNumInliers: number,
-  planarInlierRatio: number,
-): { readonly inliers: Uint32Array; readonly planarFallback: boolean } | null {
-  let chosen = epipolarInliers;
-  let chosenCount = epipolarCount;
-  let planarFallback = false;
-
-  if (
-    homographyInliers &&
-    homographyCount > 0 &&
-    homographyCount >= planarInlierRatio * epipolarCount
-  ) {
-    chosen = homographyInliers;
-    chosenCount = homographyCount;
-    planarFallback = true;
-  }
-
-  if (chosenCount < minNumInliers || chosen.length < chosenCount * 2) {
-    return null;
-  }
-  return { inliers: chosen, planarFallback };
-}
 
 /**
  * Deduplicate and validate interleaved `[ia0, ib0, ...]` matches against keypoint bounds

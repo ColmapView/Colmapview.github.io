@@ -1,6 +1,12 @@
 import type { Camera, CameraIntrinsics, Image } from '../../types/colmap';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { getCameraModelDescriptor } from '../../utils/cameraModelRegistry';
+import {
+  COLMAP_PIXEL_CENTER_SHIFT,
+  evalBrownConradyForwardAndJacobian,
+  isValidBrownConradyJacobian,
+  type BrownConradyOut,
+} from '../../utils/cameraUndistortion';
 import type { ImageDimensions } from '../../utils/imageDimensions';
 import { DEFAULT_TRAINING_SETTINGS } from './settings';
 import { tryPackCamera } from './trainingPose';
@@ -17,21 +23,10 @@ export interface PhotoPlan extends ImageDimensions {
 
 // Evaluate perspective-radial distortion and verify a strictly orientation-preserving
 // Jacobian (j11 > 0, j22 > 0, det > 0) without allocating a per-pixel object.
+const _distortOut: BrownConradyOut = { x: 0, y: 0, j11: 1, j12: 0, j22: 1, det: 1, valid: true };
+
 function hasValidDistortion(x: number, y: number, i: CameraIntrinsics): boolean {
-  const r2 = x * x + y * y;
-  const r4 = r2 * r2;
-  const r6 = r4 * r2;
-  const num = 1 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
-  const den = 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
-  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) return false;
-  const R = num / den - 1;
-  const numP = i.k1 + 2 * i.k2 * r2 + 3 * i.k3 * r4;
-  const denP = i.k4 + 2 * i.k5 * r2 + 3 * i.k6 * r4;
-  const Rp = (numP * den - num * denP) / (den * den);
-  const j11 = 1 + R + 2 * x * x * Rp + 2 * i.p1 * y + 6 * i.p2 * x;
-  const j12 = 2 * x * y * Rp + 2 * i.p1 * x + 2 * i.p2 * y;
-  const j22 = 1 + R + 2 * y * y * Rp + 6 * i.p1 * y + 2 * i.p2 * x;
-  return j11 > 0 && j22 > 0 && j11 * j22 - j12 * j12 > 0;
+  return isValidBrownConradyJacobian(x, y, i.k1, i.k2, i.p1, i.p2, i.k3, i.k4, i.k5, i.k6);
 }
 
 /** Fit the pinhole view inside the photo and keep the map bijective. The loss
@@ -41,16 +36,11 @@ function inscribedScale(width: number, height: number, i: CameraIntrinsics): num
   function inside(u: number, v: number, scale: number) {
     const x = (u - cx) * scale / fx;
     const y = (v - cy) * scale / fy;
-    const r2 = x * x + y * y;
-    const r4 = r2 * r2;
-    const r6 = r4 * r2;
-    const den = 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
-    if (!Number.isFinite(den) || Math.abs(den) < 1e-12) return false;
-    const R = (1 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6) / den - 1;
-    const dx = x * (1 + R) + 2 * i.p1 * x * y + i.p2 * (r2 + 2 * x * x);
-    const dy = y * (1 + R) + i.p1 * (r2 + 2 * y * y) + 2 * i.p2 * x * y;
-    const px = dx * fx + cx, py = dy * fy + cy;
-    return px >= 0 && px <= width && py >= 0 && py <= height && hasValidDistortion(x, y, i);
+    if (!evalBrownConradyForwardAndJacobian(x, y, i.k1, i.k2, i.p1, i.p2, i.k3, i.k4, i.k5, i.k6, _distortOut)) {
+      return false;
+    }
+    const px = _distortOut.x * fx + cx, py = _distortOut.y * fy + cy;
+    return px >= 0 && px <= width && py >= 0 && py <= height;
   }
   const interiorX = Math.min(width, 16);
   const interiorY = Math.min(height, 16);
@@ -88,27 +78,19 @@ function rectificationMap(plan: PhotoPlan, i: CameraIntrinsics): Float32Array {
   const uv = new Float32Array(width * height * 2);
   let offset = 0;
   for (let y = 0; y < height; y++) {
-    const rayY = (y + 0.5 - cy) * invPlanFy;
-    const ry2 = rayY * rayY;
+    const rayY = (y + COLMAP_PIXEL_CENTER_SHIFT - cy) * invPlanFy;
     for (let x = 0; x < width; x++, offset += 2) {
       // Backward warp: project a pinhole ray INTO the original lens, scalar-only (no allocations).
-      const rayX = (x + 0.5 - cx) * invPlanFx;
-      const r2 = rayX * rayX + ry2;
-      const r4 = r2 * r2;
-      const r6 = r4 * r2;
-      const den = 1 + k4 * r2 + k5 * r4 + k6 * r6;
-      if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
-        throw new Error(`Camera distortion maps outside the photograph. ${RECTIFY_HINT}`);
+      const rayX = (x + COLMAP_PIXEL_CENTER_SHIFT - cx) * invPlanFx;
+      if (!evalBrownConradyForwardAndJacobian(rayX, rayY, k1, k2, p1, p2, k3, k4, k5, k6, _distortOut)) {
+        throw new Error(`Camera distortion maps outside the photograph or folds over itself. ${RECTIFY_HINT}`);
       }
-      const scale = (1 + k1 * r2 + k2 * r4 + k3 * r6) / den;
-      const dx = rayX * scale + 2 * p1 * rayX * rayY + p2 * (r2 + 2 * rayX * rayX);
-      const dy = rayY * scale + p1 * (r2 + 2 * ry2) + 2 * p2 * rayX * rayY;
-      const u = dx * iFx + cx, v = dy * iFy + cy;
+      const u = _distortOut.x * iFx + cx, v = _distortOut.y * iFy + cy;
       if (!(u >= 0 && u <= width && v >= 0 && v <= height)) {
         throw new Error(`Camera distortion maps outside the photograph. ${RECTIFY_HINT}`);
       }
-      uv[offset] = u - 0.5;
-      uv[offset + 1] = v - 0.5;
+      uv[offset] = u - COLMAP_PIXEL_CENTER_SHIFT;
+      uv[offset + 1] = v - COLMAP_PIXEL_CENTER_SHIFT;
       // Reject folded lenses, even if their perimeter landed back inside the photo.
       if (x && y) {
         const left = offset - 2, above = offset - 2 * width;

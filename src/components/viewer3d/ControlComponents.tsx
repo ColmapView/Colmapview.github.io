@@ -28,7 +28,7 @@ import {
   type ControlPanelPosition,
 } from './controlButtonPolicy';
 import { KeyboardHintsProvider, stripKeyHints } from './keyboardHintsContext';
-import { useControlButtonStoreFacade } from './useControlButtonStoreFacade';
+import { useControlButtonState } from '../../store/selectors/uiSelectors';
 export { SelectRow, ToggleRow } from './controlRows/BasicRows';
 export type { SelectRowProps, ToggleRowProps } from './controlRows/BasicRows';
 export { ColorPickerRow, HueRow, HueSliderRow } from './controlRows/ColorRows';
@@ -63,7 +63,7 @@ function getFocusableControls(parent: ParentNode): HTMLElement[] {
 }
 
 // Panel type for control buttons
-export type PanelType = 'view' | 'points' | 'reconstruct' | 'sfm' | 'training' | 'scale' | 'matches' | 'selectionColor' | 'axes' | 'bg' | 'camera' | 'prefetch' | 'frustumColor' | 'screenshot' | 'share' | 'export' | 'transform' | 'align' | 'gallery' | 'rig' | 'settings' | null;
+export type PanelType = 'view' | 'points' | 'reconstruct' | 'scale' | 'matches' | 'selectionColor' | 'axes' | 'bg' | 'camera' | 'screenshot' | 'share' | 'export' | 'transform' | 'align' | 'gallery' | 'rig' | 'settings' | null;
 
 export interface PanelWrapperProps {
   id?: string;
@@ -209,7 +209,7 @@ export const ControlButton = memo(function ControlButton({
   const {
     touchMode,
     contextMenuOpen,
-  } = useControlButtonStoreFacade();
+  } = useControlButtonState();
   const isHovered = activePanel === panelId && !contextMenuOpen;
   const containerRef = useRef<HTMLDivElement>(null);
 

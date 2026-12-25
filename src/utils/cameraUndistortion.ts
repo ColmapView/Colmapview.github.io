@@ -31,6 +31,233 @@ export interface UndistortResult extends Vec2 {
   valid: boolean;
 }
 
+/**
+ * COLMAP / 3DGS pixel-center convention offset relative to 0-indexed pixel centers
+ * (used by WebSfM). Pixel `(i, j)` has center `(i + 0.5, j + 0.5)` in COLMAP.
+ */
+export const COLMAP_PIXEL_CENTER_SHIFT = 0.5;
+
+/** Mutable scratch output for zero-allocation scalar Brown-Conrady evaluation. */
+export interface BrownConradyOut {
+  x: number;
+  y: number;
+  j11: number;
+  j12: number;
+  j22: number;
+  det: number;
+  valid: boolean;
+}
+
+const _bcScratch: BrownConradyOut = {
+  x: 0,
+  y: 0,
+  j11: 1,
+  j12: 0,
+  j22: 1,
+  det: 1,
+  valid: true,
+};
+
+/**
+ * Zero-allocation forward rational Brown-Conrady distortion (`FULL_OPENCV` form).
+ * Reduces exactly to SIMPLE_RADIAL / RADIAL / OPENCV when unused coeffs are 0.
+ * Writes distorted normalized `(x, y)` into `out.x`, `out.y` and returns `false`
+ * if the rational denominator is non-finite or near zero (`|den| < 1e-12`).
+ */
+export function evalBrownConradyForward(
+  x: number,
+  y: number,
+  k1: number,
+  k2: number,
+  p1: number,
+  p2: number,
+  k3 = 0,
+  k4 = 0,
+  k5 = 0,
+  k6 = 0,
+  out: Pick<BrownConradyOut, 'x' | 'y'> = _bcScratch,
+): boolean {
+  const r2 = x * x + y * y;
+  const r4 = r2 * r2;
+  const r6 = r4 * r2;
+  const hasDen = k4 !== 0 || k5 !== 0 || k6 !== 0;
+  const num = 1 + k1 * r2 + k2 * r4 + k3 * r6;
+  const den = hasDen ? 1 + k4 * r2 + k5 * r4 + k6 * r6 : 1;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
+    out.x = NaN;
+    out.y = NaN;
+    return false;
+  }
+  const radial = hasDen ? num / den : num;
+  const xy2 = 2 * x * y;
+  out.x = x * radial + p1 * xy2 + p2 * (r2 + 2 * x * x);
+  out.y = y * radial + p1 * (r2 + 2 * y * y) + p2 * xy2;
+  return Number.isFinite(out.x) && Number.isFinite(out.y);
+}
+
+/**
+ * Zero-allocation forward rational Brown-Conrady distortion AND analytic Jacobian
+ * (`j11`, `j12 = j21`, `j22`, `det`). Sets `out.valid` using the strict
+ * orientation-preserving guard `det > 0 && j11 > 0 && j22 > 0`.
+ */
+export function evalBrownConradyForwardAndJacobian(
+  x: number,
+  y: number,
+  k1: number,
+  k2: number,
+  p1: number,
+  p2: number,
+  k3 = 0,
+  k4 = 0,
+  k5 = 0,
+  k6 = 0,
+  out: BrownConradyOut = _bcScratch,
+): boolean {
+  const r2 = x * x + y * y;
+  const r4 = r2 * r2;
+  const r6 = r4 * r2;
+  const hasDen = k4 !== 0 || k5 !== 0 || k6 !== 0;
+  const num = 1 + k1 * r2 + k2 * r4 + k3 * r6;
+  const den = hasDen ? 1 + k4 * r2 + k5 * r4 + k6 * r6 : 1;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
+    out.x = NaN;
+    out.y = NaN;
+    out.j11 = NaN;
+    out.j12 = NaN;
+    out.j22 = NaN;
+    out.det = NaN;
+    out.valid = false;
+    return false;
+  }
+  const radial = hasDen ? num / den : num;
+  const numP = k1 + 2 * k2 * r2 + 3 * k3 * r4;
+  const rp = hasDen
+    ? (numP * den - num * (k4 + 2 * k5 * r2 + 3 * k6 * r4)) / (den * den)
+    : numP;
+  const xy2 = 2 * x * y;
+  const p1y2 = 2 * p1 * y;
+  const p2x2 = 2 * p2 * x;
+  out.x = x * radial + p1 * xy2 + p2 * (r2 + 2 * x * x);
+  out.y = y * radial + p1 * (r2 + 2 * y * y) + p2 * xy2;
+  out.j11 = radial + 2 * x * x * rp + p1y2 + 6 * p2 * x;
+  out.j12 = xy2 * rp + 2 * p1 * x + p2 * y * 2;
+  out.j22 = radial + 2 * y * y * rp + 6 * p1 * y + p2x2;
+  out.det = out.j11 * out.j22 - out.j12 * out.j12;
+  out.valid = Number.isFinite(out.x)
+    && Number.isFinite(out.y)
+    && out.det > 0
+    && out.j11 > 0
+    && out.j22 > 0;
+  return out.valid;
+}
+
+/**
+ * Orientation-preserving Jacobian check for rational Brown-Conrady distortion
+ * at normalized coordinate `(x, y)` without allocating.
+ */
+export function isValidBrownConradyJacobian(
+  x: number,
+  y: number,
+  k1: number,
+  k2: number,
+  p1: number,
+  p2: number,
+  k3 = 0,
+  k4 = 0,
+  k5 = 0,
+  k6 = 0,
+): boolean {
+  return evalBrownConradyForwardAndJacobian(x, y, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch);
+}
+
+/**
+ * Zero-allocation 2D Newton-Raphson inverse for rational Brown-Conrady distortion
+ * (`FULL_OPENCV` form). Validates post-update residual and strict orientation-preserving
+ * Jacobian `det > 0 && j11 > 0 && j22 > 0`.
+ * Writes undistorted `(x, y)` into `out.x`, `out.y` (or `(xd, yd)` when invalid)
+ * and sets `out.valid`.
+ */
+export function undistortBrownConradyScalar(
+  xd: number,
+  yd: number,
+  k1: number,
+  k2: number,
+  p1: number,
+  p2: number,
+  k3 = 0,
+  k4 = 0,
+  k5 = 0,
+  k6 = 0,
+  out: Pick<BrownConradyOut, 'x' | 'y' | 'valid'> = _bcScratch,
+  maxIters = 20,
+  stepTolSq = 1e-20,
+  residTol = PERSPECTIVE_INVERSE_RESIDUAL_TOL,
+): boolean {
+  if (k1 === 0 && k2 === 0 && p1 === 0 && p2 === 0 && k3 === 0 && k4 === 0 && k5 === 0 && k6 === 0) {
+    out.x = xd;
+    out.y = yd;
+    out.valid = true;
+    return true;
+  }
+
+  let x = xd;
+  let y = yd;
+  let singular = false;
+  const scratch = _bcScratch;
+
+  for (let iter = 0; iter < maxIters; iter++) {
+    const r2 = x * x + y * y;
+    const r4 = r2 * r2;
+    const r6 = r4 * r2;
+    const hasDen = k4 !== 0 || k5 !== 0 || k6 !== 0;
+    const num = 1 + k1 * r2 + k2 * r4 + k3 * r6;
+    const den = hasDen ? 1 + k4 * r2 + k5 * r4 + k6 * r6 : 1;
+    if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
+      singular = true;
+      break;
+    }
+    const radial = hasDen ? num / den : num;
+    const numP = k1 + 2 * k2 * r2 + 3 * k3 * r4;
+    const rp = hasDen
+      ? (numP * den - num * (k4 + 2 * k5 * r2 + 3 * k6 * r4)) / (den * den)
+      : numP;
+    const xy2 = 2 * x * y;
+    const gx = x * radial + p1 * xy2 + p2 * (r2 + 2 * x * x) - xd;
+    const gy = y * radial + p1 * (r2 + 2 * y * y) + p2 * xy2 - yd;
+    const j11 = radial + 2 * x * x * rp + 2 * p1 * y + 6 * p2 * x;
+    const j12 = xy2 * rp + 2 * p1 * x + 2 * p2 * y;
+    const j22 = radial + 2 * y * y * rp + 6 * p1 * y + 2 * p2 * x;
+    const det = j11 * j22 - j12 * j12;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-15) break;
+    const stepX = (j22 * gx - j12 * gy) / det;
+    const stepY = (j11 * gy - j12 * gx) / det;
+    x -= stepX;
+    y -= stepY;
+    if (stepX * stepX + stepY * stepY < stepTolSq) break;
+  }
+
+  if (singular || !Number.isFinite(x) || !Number.isFinite(y)) {
+    out.x = xd;
+    out.y = yd;
+    out.valid = false;
+    return false;
+  }
+
+  const okJac = evalBrownConradyForwardAndJacobian(x, y, k1, k2, p1, p2, k3, k4, k5, k6, scratch);
+  const resid = Math.hypot(scratch.x - xd, scratch.y - yd);
+  const valid = okJac && resid <= residTol;
+  if (valid) {
+    out.x = x;
+    out.y = y;
+    out.valid = true;
+  } else {
+    out.x = xd;
+    out.y = yd;
+    out.valid = false;
+  }
+  return valid;
+}
+
 interface DistortionStrategy {
   forward(p: Vec2, i: CameraIntrinsics): Vec2;            // undistorted → distorted
   inverse(d: Vec2, i: CameraIntrinsics): UndistortResult; // distorted → undistorted
@@ -62,100 +289,17 @@ const FISHEYE_MAX_THETA = Math.PI / 2 - 1e-3;
 //   RADIAL/OPENCV  k3=k4=k5=k6=0             →  R ≈ k1·r² + k2·r⁴
 //   FULL_OPENCV    all coefficients           →  full rational form + tangential
 
-function _prDen(r2: number, i: CameraIntrinsics): number {
-  const r4 = r2 * r2;
-  const r6 = r4 * r2;
-  return 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
-}
-
-function _prFactor(r2: number, i: CameraIntrinsics): number {
-  const r4 = r2 * r2;
-  const r6 = r4 * r2;
-  const num = 1 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
-  const den = 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
-  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) return NaN;
-  return num / den - 1;
-}
-
-function _prDeriv(r2: number, i: CameraIntrinsics): number {
-  const r4 = r2 * r2;
-  const r6 = r4 * r2;
-  const num = 1 + i.k1 * r2 + i.k2 * r4 + i.k3 * r6;
-  const den = 1 + i.k4 * r2 + i.k5 * r4 + i.k6 * r6;
-  if (!Number.isFinite(den) || Math.abs(den) < 1e-12) return NaN;
-  const numP = i.k1 + 2 * i.k2 * r2 + 3 * i.k3 * r4;
-  const denP = i.k4 + 2 * i.k5 * r2 + 3 * i.k6 * r4;
-  return (numP * den - num * denP) / (den * den);
-}
-
 const perspectiveRadialStrategy: DistortionStrategy = {
   forward(p: Vec2, i: CameraIntrinsics): Vec2 {
-    const { x, y } = p;
-    const r2 = x * x + y * y;
-    const R = _prFactor(r2, i);
-    // Tangential terms vanish exactly when p1=p2=0 (SIMPLE_RADIAL, RADIAL).
-    const dx = x * R + 2 * i.p1 * x * y + i.p2 * (r2 + 2 * x * x);
-    const dy = y * R + i.p1 * (r2 + 2 * y * y) + 2 * i.p2 * x * y;
-    return { x: x + dx, y: y + dy };
+    const out = { x: 0, y: 0 };
+    evalBrownConradyForward(p.x, p.y, i.k1, i.k2, i.p1, i.p2, i.k3, i.k4, i.k5, i.k6, out);
+    return out;
   },
 
   inverse(p: Vec2, i: CameraIntrinsics): UndistortResult {
-    let x = p.x;
-    let y = p.y;
-    let singular = false;
-    for (let iter = 0; iter < 20; iter++) {
-      const r2 = x * x + y * y;
-      const den = _prDen(r2, i);
-      if (!Number.isFinite(den) || Math.abs(den) < 1e-12) {
-        singular = true;
-        break;
-      }
-      const R = _prFactor(r2, i);
-      const Rp = _prDeriv(r2, i);
-
-      const dx = x * R + 2 * i.p1 * x * y + i.p2 * (r2 + 2 * x * x);
-      const dy = y * R + i.p1 * (r2 + 2 * y * y) + 2 * i.p2 * x * y;
-
-      // Jacobian of (u + delta(u)) w.r.t. u.
-      // Tangential Jacobian terms vanish exactly when p1=p2=0.
-      const j11 = 1 + R + 2 * x * x * Rp + 2 * i.p1 * y + 6 * i.p2 * x;
-      const j12 = 2 * x * y * Rp + 2 * i.p1 * x + 2 * i.p2 * y;
-      const j21 = 2 * x * y * Rp + 2 * i.p1 * x + 2 * i.p2 * y;
-      const j22 = 1 + R + 2 * y * y * Rp + 6 * i.p1 * y + 2 * i.p2 * x;
-
-      const gx = x + dx - p.x;
-      const gy = y + dy - p.y;
-      const det = j11 * j22 - j12 * j21;
-      if (!Number.isFinite(det) || Math.abs(det) < 1e-15) break;
-      const stepX = (j22 * gx - j12 * gy) / det;
-      const stepY = (j11 * gy - j21 * gx) / det;
-      x -= stepX;
-      y -= stepY;
-      if (stepX * stepX + stepY * stepY < 1e-20) break;
-    }
-    if (singular) {
-      return { x: p.x, y: p.y, valid: false };
-    }
-    // Evaluate residual and orientation-preserving Jacobian AFTER the final
-    // Newton update. Rejects non-physical roots (folded barrel map), NaN, and
-    // 180-degree-inverted negative branches where det <= 0 or j11/j22 <= 0.
-    const r2F = x * x + y * y;
-    const denF = _prDen(r2F, i);
-    if (!Number.isFinite(denF) || Math.abs(denF) < 1e-12) {
-      return { x: p.x, y: p.y, valid: false };
-    }
-    const RF = _prFactor(r2F, i);
-    const RpF = _prDeriv(r2F, i);
-    const dxF = x * RF + 2 * i.p1 * x * y + i.p2 * (r2F + 2 * x * x);
-    const dyF = y * RF + i.p1 * (r2F + 2 * y * y) + 2 * i.p2 * x * y;
-    const resid = Math.hypot(x + dxF - p.x, y + dyF - p.y);
-    const j11F = 1 + RF + 2 * x * x * RpF + 2 * i.p1 * y + 6 * i.p2 * x;
-    const j12F = 2 * x * y * RpF + 2 * i.p1 * x + 2 * i.p2 * y;
-    const j21F = 2 * x * y * RpF + 2 * i.p1 * x + 2 * i.p2 * y;
-    const j22F = 1 + RF + 2 * y * y * RpF + 6 * i.p1 * y + 2 * i.p2 * x;
-    const detF = j11F * j22F - j12F * j21F;
-    const valid = resid <= PERSPECTIVE_INVERSE_RESIDUAL_TOL && detF > 0 && j11F > 0 && j22F > 0;
-    return { x, y, valid };
+    const out = { x: p.x, y: p.y, valid: false };
+    undistortBrownConradyScalar(p.x, p.y, i.k1, i.k2, i.p1, i.p2, i.k3, i.k4, i.k5, i.k6, out);
+    return out;
   },
 };
 

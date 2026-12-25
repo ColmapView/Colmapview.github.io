@@ -5,6 +5,8 @@ import {
 } from './splatFilePolicy';
 import {
   getImagePathLookupSuffixes,
+  isColmapFilename,
+  isImageFile,
 } from './imageFileLookupPolicy';
 import { resolveColmapPaths } from './colmapPathResolver';
 
@@ -28,21 +30,6 @@ export const ARCHIVE_MIME_TYPES: ReadonlySet<string> = new Set([
   'application/x-7z-compressed',
 ]);
 
-const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'];
-
-const COLMAP_FILENAMES = new Set([
-  'cameras.bin',
-  'cameras.txt',
-  'images.bin',
-  'images.txt',
-  'points3d.bin',
-  'points3d.txt',
-  'rigs.bin',
-  'rigs.txt',
-  'frames.bin',
-  'frames.txt',
-]);
-
 export function hasArchiveExtension(pathname: string): boolean {
   const lower = pathname.toLowerCase();
   return ARCHIVE_EXTENSIONS.some(ext => lower.endsWith(ext));
@@ -60,13 +47,12 @@ export function isArchiveMimeType(type: string): boolean {
 }
 
 export function isArchiveImagePath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return IMAGE_EXTENSIONS.some(ext => lower.endsWith(ext));
+  return isImageFile(path);
 }
 
 export function isArchiveColmapPath(path: string): boolean {
-  const filename = path.split('/').pop()?.toLowerCase() ?? '';
-  return COLMAP_FILENAMES.has(filename);
+  const filename = path.split('/').pop() ?? '';
+  return isColmapFilename(filename);
 }
 
 export function isArchiveSplatPath(path: string): boolean {

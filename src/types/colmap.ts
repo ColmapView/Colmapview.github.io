@@ -16,9 +16,6 @@ export const UNMATCHED_POINT3D_ID = BigInt(-1);
 import type { CameraModelId } from './cameraModelId';
 export { CameraModelId } from './cameraModelId';
 
-// Param counts now derive from the registry (single source of truth).
-export { CAMERA_MODEL_NUM_PARAMS } from '../utils/cameraModelNumParams';
-
 export interface Camera {
   cameraId: CameraId;
   modelId: CameraModelId;
@@ -108,18 +105,30 @@ export interface Reconstruction {
   rigData?: RigData;
 }
 
-export interface SplatFileSource {
+export interface SplatFileSourceBase {
   id: string;
   path: string;
-  /** Downloaded splat bytes. Absent for lazy remote sources until fetched. */
-  file?: File;
-  /** Remote URL for lazy on-demand fetch. Present for remote sources. */
-  url?: string;
   /** Byte size from discovery (used for ordering / UX), when known. */
   size?: number;
   /** Splat count (PLY vertex count) from discovery; absent/null = unknown. */
   splatCount?: number | null;
 }
+
+export interface LocalSplatFileSource extends SplatFileSourceBase {
+  /** Downloaded or local splat bytes. */
+  file: File;
+  /** Optional origin URL if also mirrored remotely. */
+  url?: string;
+}
+
+export interface RemoteSplatFileSource extends SplatFileSourceBase {
+  /** Remote URL for lazy on-demand fetch. */
+  url: string;
+  /** Downloaded splat bytes, once fetched. Absent for lazy remote sources. */
+  file?: File;
+}
+
+export type SplatFileSource = LocalSplatFileSource | RemoteSplatFileSource;
 
 // File structure for loaded data
 export interface LoadedFiles {
@@ -141,7 +150,7 @@ export interface LoadedFiles {
 }
 
 // Re-export for backwards compatibility (moved to store/types.ts)
-export { COLOR_MODES, type ColorMode } from '../store/types';
+export type { ColorMode } from '../store/types';
 
 /**
  * Camera intrinsics extracted from COLMAP camera parameters.
@@ -169,6 +178,3 @@ export interface CameraIntrinsics {
   beta: number;   // EUCM parameter
   kDiv: number;   // Division model distortion coefficient
 }
-
-// Re-export for backwards compatibility (moved to utils/cameraIntrinsics.ts)
-export { getCameraIntrinsics } from '../utils/cameraIntrinsics';

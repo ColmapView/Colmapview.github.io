@@ -1,5 +1,5 @@
 import {
-  type BufferSlice, COMMON, CORE_BYTES, createDynamicPipeline, createFrameBindGroupCache,
+  type BufferSlice, COMMON, CORE_BYTES, createComputeKernel,
   DENSIFY_EVERY, dispatchGaussians, FRAME_BYTES, FRAME_COUNT_OFFSET,
   type KernelContext, type Population, SH_BYTES, STATS_BYTES,
 } from './kernels';
@@ -85,31 +85,21 @@ export async function createProjection(ctx: KernelContext): Promise<{
     13: ctx.bands, 14: bandMoments, 15: coastTable,
   };
   async function kernel(entryPoint: string, ...bindings: (keyof typeof buffers)[]): Promise<Dispatch> {
-    const hasFrame = bindings[0] === 0;
-    const specs = bindings.map(binding => ({
-      binding,
-      buffer: buffers[binding],
-      type: (binding === 0 ? 'uniform' : 'storage') as GPUBufferBindingType,
-      dynamic: binding === 0,
-      size: binding === 0 ? FRAME_BYTES : undefined,
-    }));
-    const pipeline = hasFrame
-      ? await createDynamicPipeline(device, entryPoint, module, entryPoint, specs)
-      : await device.createComputePipelineAsync({
-        label: entryPoint, layout: 'auto', compute: { module, entryPoint },
-      });
-    const cache = hasFrame ? createFrameBindGroupCache(device, pipeline, specs, entryPoint) : undefined;
-    const staticGroup = !hasFrame ? device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: bindings.map(binding => ({ binding, resource: { buffer: buffers[binding] } })),
-    }) : undefined;
+    const bind = await createComputeKernel(
+      device,
+      module,
+      entryPoint,
+      bindings.map(binding => ({
+        binding,
+        buffer: buffers[binding],
+        type: (binding === 0 ? 'uniform' : 'storage') as GPUBufferBindingType,
+        dynamic: binding === 0,
+        size: binding === 0 ? FRAME_BYTES : undefined,
+      })),
+      frame,
+    );
     return (pass, count, frameSlice) => {
-      pass.setPipeline(pipeline);
-      if (cache) {
-        pass.setBindGroup(0, cache.get(frameSlice?.buffer ?? frame), [frameSlice?.offset ?? 0]);
-      } else {
-        pass.setBindGroup(0, staticGroup!);
-      }
+      bind(pass, frameSlice);
       if (count === undefined) pass.dispatchWorkgroups(1);
       else dispatchGaussians(pass, count);
     };

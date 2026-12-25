@@ -1,3 +1,4 @@
+import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { compareVfsStats, throwIfAborted } from './mountUtils';
 import { createOpfsOverlayMount, type OpfsOverlayMountOptions } from './opfsOverlayMount';
 import {
@@ -20,9 +21,16 @@ import type {
 } from './types';
 
 export interface CreateSceneVfsOptions {
-  overlay: WritableVfsOverlay;
+  overlay: WritableVfsOverlay | null;
+  overlayFactory?: (signal?: AbortSignal) => Promise<WritableVfsOverlay>;
   provenance: SourceProvenance;
   initialMounts?: readonly { mountPoint?: VfsPath; mount: VfsMount }[];
+}
+
+export interface OpenReadOnlySceneVfsOptions {
+  provenance: SourceProvenance;
+  initialMounts?: readonly { mountPoint?: VfsPath; mount: VfsMount }[];
+  overlayOptions?: OpfsOverlayMountOptions;
 }
 
 export interface OpenSceneVfsOptions {
@@ -70,6 +78,28 @@ export async function openSceneVfs(options: OpenSceneVfsOptions): Promise<SceneV
   }
 }
 
+/**
+ * Synchronously create a read-only SceneVfs with no materialized OPFS overlay.
+ * The OPFS overlay is created lazily on the first call to `ensureWritableOverlay()`
+ * or `writeOverlay()`.
+ */
+export function openReadOnlySceneVfs(options: OpenReadOnlySceneVfsOptions): SceneVfs {
+  return createSceneVfs({
+    overlay: null,
+    overlayFactory: (signal) =>
+      createOpfsOverlayMount({
+        ...options.overlayOptions,
+        ...(signal
+          ? { signal }
+          : options.overlayOptions?.signal
+            ? { signal: options.overlayOptions.signal }
+            : {}),
+      }),
+    provenance: options.provenance,
+    initialMounts: options.initialMounts,
+  });
+}
+
 function sanitizePrefixBase(baseName: string): string {
   const sanitized = baseName
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
@@ -89,9 +119,67 @@ function topLevelSegment(path: VfsPath): string | null {
  * Resolution order is always: overlay -> most recently mounted layer -> older layers.
  */
 export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
-  const { overlay, provenance, initialMounts } = options;
+  const { overlayFactory, provenance, initialMounts } = options;
+  let currentOverlay: WritableVfsOverlay | null = options.overlay;
+  let overlayPromise: Promise<WritableVfsOverlay> | null = null;
+  let overlayAbortController: AbortController | null = null;
+  let lateOverlayDisposeError: unknown = null;
+  let hasLateOverlayDisposeError = false;
+  let disposed = false;
   const layers: MountedLayer[] = [];
   let disposePromise: Promise<void> | null = null;
+
+  function ensureWritableOverlay(signal?: AbortSignal): Promise<WritableVfsOverlay> {
+    if (disposed) {
+      return Promise.reject(new Error('SceneVfs has been disposed'));
+    }
+    try {
+      throwIfAborted(signal);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    if (currentOverlay !== null) {
+      return Promise.resolve(currentOverlay);
+    }
+    if (!overlayFactory) {
+      return Promise.reject(new Error('SceneVfs is read-only and has no writable overlay factory'));
+    }
+    if (overlayPromise === null) {
+      const controller = new AbortController();
+      overlayAbortController = controller;
+      const inFlight = (async (): Promise<WritableVfsOverlay> => {
+        let created: WritableVfsOverlay;
+        try {
+          created = await overlayFactory(controller.signal);
+        } catch (err) {
+          if (overlayAbortController === controller) {
+            overlayPromise = null;
+            overlayAbortController = null;
+          }
+          if (disposed) {
+            throw new Error('SceneVfs was disposed while initializing writable overlay');
+          }
+          throw err;
+        }
+        if (disposed) {
+          try {
+            await created.dispose();
+          } catch (disposeErr) {
+            lateOverlayDisposeError = disposeErr;
+            hasLateOverlayDisposeError = true;
+          }
+          throw new Error('SceneVfs was disposed while initializing writable overlay');
+        }
+        currentOverlay = created;
+        overlayAbortController = null;
+        return created;
+      })();
+      // Prevent unhandled rejections if every caller aborts before the shared factory settles.
+      inFlight.catch(() => {});
+      overlayPromise = inFlight;
+    }
+    return signal ? awaitWithAbort(overlayPromise, signal) : overlayPromise;
+  }
 
   function mountLayer(mount: VfsMount, mountPoint: VfsPath = VFS_ROOT): void {
     const normalizedMountPoint = assertVfsPath(mountPoint);
@@ -110,14 +198,16 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
   async function findInLayers<T>(
     path: VfsPath,
     signal: AbortSignal | undefined,
-    queryOverlay: (canonicalPath: VfsPath) => Promise<T | null>,
+    queryOverlay: (overlay: WritableVfsOverlay, canonicalPath: VfsPath) => Promise<T | null>,
     queryLayer: (layer: MountedLayer, relativePath: VfsPath) => Promise<T | null>,
   ): Promise<T | null> {
     const canonicalPath = assertVfsPath(path);
     throwIfAborted(signal);
 
-    const overlayResult = await queryOverlay(canonicalPath);
-    if (overlayResult !== null) return overlayResult;
+    if (currentOverlay !== null) {
+      const overlayResult = await queryOverlay(currentOverlay, canonicalPath);
+      if (overlayResult !== null) return overlayResult;
+    }
 
     const snapshot = layers.slice();
     for (let i = snapshot.length - 1; i >= 0; i--) {
@@ -134,12 +224,16 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
   }
 
   return {
-    overlay,
+    get overlay(): WritableVfsOverlay | null {
+      return currentOverlay;
+    },
     provenance,
 
     get mounts(): readonly MountedLayer[] {
       return Object.freeze(layers.slice());
     },
+
+    ensureWritableOverlay,
 
     mountLayer,
 
@@ -182,10 +276,12 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
       throwIfAborted(signal);
 
       const entries = new Map<VfsPath, VfsStat>();
-      const overlayEntries = await overlay.list(canonicalPrefix, signal);
-      for (const entry of overlayEntries) {
-        if (!entries.has(entry.path)) {
-          entries.set(entry.path, entry);
+      if (currentOverlay !== null) {
+        const overlayEntries = await currentOverlay.list(canonicalPrefix, signal);
+        for (const entry of overlayEntries) {
+          if (!entries.has(entry.path)) {
+            entries.set(entry.path, entry);
+          }
         }
       }
 
@@ -221,7 +317,7 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
       return findInLayers(
         path,
         signal,
-        canonicalPath => overlay.stat(canonicalPath, signal),
+        (overlay, canonicalPath) => overlay.stat(canonicalPath, signal),
         async (layer, relativePath) => {
           const entry = await layer.mount.stat(relativePath, signal);
           if (entry === null) return null;
@@ -236,7 +332,7 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
       return findInLayers(
         path,
         options?.signal,
-        canonicalPath => overlay.readFile(canonicalPath, options),
+        (overlay, canonicalPath) => overlay.readFile(canonicalPath, options),
         (layer, relativePath) => layer.mount.readFile(relativePath, options),
       );
     },
@@ -250,7 +346,7 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
       return findInLayers(
         path,
         options?.signal,
-        canonicalPath => overlay.readRange(canonicalPath, offset, length, options),
+        (overlay, canonicalPath) => overlay.readRange(canonicalPath, offset, length, options),
         (layer, relativePath) => layer.mount.readRange(relativePath, offset, length, options),
       );
     },
@@ -259,7 +355,7 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
       return findInLayers(
         path,
         options?.signal,
-        canonicalPath => overlay.openSeekableFile(canonicalPath, options),
+        (overlay, canonicalPath) => overlay.openSeekableFile(canonicalPath, options),
         (layer, relativePath) => layer.mount.openSeekableFile(relativePath, options),
       );
     },
@@ -270,11 +366,14 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
       signal?: AbortSignal,
     ): Promise<VfsStat> {
       throwIfAborted(signal);
-      return overlay.write(assertVfsPath(path), data, signal);
+      const target = await ensureWritableOverlay(signal);
+      return target.write(assertVfsPath(path), data, signal);
     },
 
     dispose(): Promise<void> {
       if (disposePromise === null) {
+        disposed = true;
+        overlayAbortController?.abort();
         disposePromise = (async () => {
           const toDispose = layers.splice(0, layers.length);
           const errors: unknown[] = [];
@@ -285,10 +384,17 @@ export function createSceneVfs(options: CreateSceneVfsOptions): SceneVfs {
               errors.push(err);
             }
           }
-          try {
-            await overlay.dispose();
-          } catch (err) {
-            errors.push(err);
+          if (currentOverlay !== null) {
+            try {
+              await currentOverlay.dispose();
+            } catch (err) {
+              errors.push(err);
+            }
+          } else if (overlayPromise !== null) {
+            await overlayPromise.catch(() => {});
+            if (hasLateOverlayDisposeError) {
+              errors.push(lateOverlayDisposeError);
+            }
           }
           if (errors.length === 1) throw errors[0];
           if (errors.length > 1) {

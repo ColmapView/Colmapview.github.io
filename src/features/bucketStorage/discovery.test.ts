@@ -2,8 +2,8 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bucketConnection } from './connection';
 import { discoverBucketFolderLayout, discoverBucketManifest } from './discovery';
-import { withDiscoveredColmapPaths } from '../../hooks/urlLoaderManifestFetch';
-import { createDefaultManifest } from '../../hooks/urlLoaderPolicy';
+import { withDiscoveredColmapPaths } from '../../dataset/loading/urlLoaderManifestFetch';
+import { createDefaultManifest } from '../../dataset/loading/urlLoaderPolicy';
 
 const root = 'https://s3.example/bucket/';
 beforeEach(() => vi.stubGlobal('Blob', NodeBlob));
@@ -66,7 +66,7 @@ describe('bucket dataset discovery', () => {
   });
   it('uses conventional object paths when public reads are allowed but listing is denied', async () => {
     bucketConnection.connect({ baseUrl: root, region: 'auto' });
-    const fallback = { version: 1, baseUrl: root + 'scene/', files: { cameras: 'sparse/0/cameras.bin', images: 'sparse/0/images.bin', points3D: 'sparse/0/points3D.bin' } };
+    const fallback = { version: 1 as const, baseUrl: root + 'scene/', files: { cameras: 'sparse/0/cameras.bin', images: 'sparse/0/images.bin', points3D: 'sparse/0/points3D.bin' } };
     expect(await withDiscoveredColmapPaths(fallback, { fetchImpl: async () => new Response(null, { status: 403 }) })).toEqual(fallback);
   });
   it('does not misclassify a camera-only COLMAP model without points3D as a photo-only folder', async () => {

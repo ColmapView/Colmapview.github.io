@@ -21,10 +21,11 @@ import { computeDetectFingerprint } from '../settings';
 import type { SfmPairMatchRecord } from '../types';
 import type { KeystoneDatasetInput } from './types';
 
-/** Structural subset of `WasmReconstructionWrapper` used for fallback hydration. */
+/** Structural subset of `WasmReconstructionWrapper` / `ReconstructionSnapshot` used for fallback hydration. */
 export interface KeystoneWasmReconstructionLike {
   buildPoints3DMap?(): Map<Point3DId, Point3D>;
   getImagePoints2DArray?(imageId: ImageId): Point2D[];
+  observations?(imageIds: ImageId[], signal?: AbortSignal): Promise<Map<ImageId, Point2D[]>>;
 }
 
 export interface HydrateKeystoneDatasetParams {
@@ -245,19 +246,43 @@ export async function hydrateKeystoneDataset(
     }
   }
 
-  // Source 3: On-demand extraction from WASM reconstruction wrapper.
+  // Source 3: On-demand extraction from WASM reconstruction wrapper or worker-backed snapshot.
   if (wasmReconstruction) {
-    if (!hasPopulatedImages(images) && typeof wasmReconstruction.getImagePoints2DArray === 'function') {
-      const hydrated = new Map<ImageId, Image>();
-      let anyPopulated = false;
-      for (const [imageId, img] of images) {
-        const pts2d = img.points2D.length > 0
-          ? img.points2D
-          : wasmReconstruction.getImagePoints2DArray(imageId);
-        if (pts2d.length > 0) anyPopulated = true;
-        hydrated.set(imageId, pts2d.length > 0 ? { ...img, points2D: pts2d } : img);
+    if (!hasPopulatedImages(images)) {
+      if (typeof wasmReconstruction.observations === 'function') {
+        const missingIds: ImageId[] = [];
+        for (const [imageId, img] of images) {
+          if (img.points2D.length === 0) missingIds.push(imageId);
+        }
+        if (missingIds.length > 0) {
+          const obsByImage = await wasmReconstruction.observations(missingIds, signal).catch((error) => {
+            if (signal?.aborted) throw error;
+            return null;
+          });
+          throwIfAborted(signal);
+          if (obsByImage && obsByImage.size > 0) {
+            const hydrated = new Map<ImageId, Image>();
+            let anyPopulated = false;
+            for (const [imageId, img] of images) {
+              const pts2d = img.points2D.length > 0 ? img.points2D : (obsByImage.get(imageId) ?? []);
+              if (pts2d.length > 0) anyPopulated = true;
+              hydrated.set(imageId, pts2d.length > 0 ? { ...img, points2D: pts2d } : img);
+            }
+            if (anyPopulated) images = hydrated;
+          }
+        }
+      } else if (typeof wasmReconstruction.getImagePoints2DArray === 'function') {
+        const hydrated = new Map<ImageId, Image>();
+        let anyPopulated = false;
+        for (const [imageId, img] of images) {
+          const pts2d = img.points2D.length > 0
+            ? img.points2D
+            : wasmReconstruction.getImagePoints2DArray(imageId);
+          if (pts2d.length > 0) anyPopulated = true;
+          hydrated.set(imageId, pts2d.length > 0 ? { ...img, points2D: pts2d } : img);
+        }
+        if (anyPopulated) images = hydrated;
       }
-      if (anyPopulated) images = hydrated;
     }
     if ((!points3D || points3D.size === 0) && typeof wasmReconstruction.buildPoints3DMap === 'function') {
       const built = wasmReconstruction.buildPoints3DMap();

@@ -723,7 +723,7 @@ describe('WebGPU splat PSNR session', () => {
     expect(harness.deps.computePsnrFromTextures).toHaveBeenCalledTimes(1);
   });
 
-  it('invokes the default createImageBitmap with the global receiver', async () => {
+  it('invokes decodeRasterBitmap / createImageBitmap with expected options by default', async () => {
     // Optional, so the cleanup can delete the stub when no global existed; intersecting with
     // typeof globalThis made it required.
     const mutableGlobal: { createImageBitmap?: typeof createImageBitmap } = globalThis;
@@ -734,11 +734,9 @@ describe('WebGPU splat PSNR session', () => {
     delete deps.createBitmap;
     const imageFile = buildFile('image.jpg');
     const createImageBitmapMock = vi.fn(function (
-      this: typeof globalThis,
       _source: ImageBitmapSource,
       _options?: ImageBitmapOptions
     ) {
-      expect(this).toBe(globalThis);
       return Promise.resolve(harness.bitmap);
     });
     mutableGlobal.createImageBitmap = createImageBitmapMock as unknown as typeof createImageBitmap;

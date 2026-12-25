@@ -2,11 +2,11 @@ import { CameraModelId } from '../types/colmap';
 import {
   CAMERA_MODEL_DESCRIPTORS,
   getCameraModelColmapName as getRegistryCameraModelColmapName,
-  isSphericalCameraModel as isSphericalCameraModelFromRegistry,
 } from './cameraModelRegistry';
 
 export type ConversionCompatibility = 'exact' | 'approximate' | 'incompatible';
 export { CAMERA_MODEL_COLMAP_NAMES } from './cameraModelNames';
+export { isSphericalCameraModel } from './cameraModelRegistry';
 
 export const PARAM_NAMES: Record<CameraModelId, string[]> = Object.fromEntries(
   Object.values(CAMERA_MODEL_DESCRIPTORS).map((d) => [d.id, [...d.paramNames]])
@@ -17,11 +17,6 @@ export const PERSPECTIVE_CAMERA_MODELS: readonly CameraModelId[] =
 
 export const FISHEYE_CAMERA_MODELS: readonly CameraModelId[] =
   Object.values(CAMERA_MODEL_DESCRIPTORS).filter((d) => d.family === 'fisheye').map((d) => d.id);
-
-// Delegates to the registry (single source of truth); behavior is identical.
-export function isSphericalCameraModel(modelId: CameraModelId): boolean {
-  return isSphericalCameraModelFromRegistry(modelId);
-}
 
 const CAMERA_MODEL_ID_VALUES: ReadonlySet<number> = new Set(Object.values(CameraModelId));
 

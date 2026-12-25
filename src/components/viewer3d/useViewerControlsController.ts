@@ -47,8 +47,6 @@ export interface ViewerControlsController {
   alignPanel: AlignPanelProps;
   pointCloudPanel: PointCloudPanelProps;
   reconstructPanel: ViewerControlPanelState;
-  sfmPanel: ViewerControlPanelState;
-  trainingPanel: ViewerControlPanelState;
   cameraDisplayPanel: CameraDisplayPanelProps;
   matchesPanel: MatchesPanelProps;
   selectionHighlightPanel: SelectionHighlightPanelProps;
@@ -71,8 +69,10 @@ export function useViewerControlsController(): ViewerControlsController {
   // the dependency list: a member expression there trips
   // react-hooks/preserve-manual-memoization, and `modals` itself is a fresh
   // object each render, which would defeat the memo it exists to keep.
-  const { setShowFloorModal } = modals;
+  const { setShowFloorModal, setShowDeletionModal, setShowConversionModal } = modals;
   const openFloorModal = useCallback(() => setShowFloorModal(true), [setShowFloorModal]);
+  const openDeletionModal = useCallback(() => setShowDeletionModal(true), [setShowDeletionModal]);
+  const openConversionModal = useCallback(() => setShowConversionModal(true), [setShowConversionModal]);
   const { ui, nodes, actions, metrics, splats, reconstruction } = useViewerControlsStoreFacade();
   const {
     touchMode,
@@ -393,8 +393,6 @@ export function useViewerControlsController(): ViewerControlsController {
       onCycleColorMode: cycleColorMode,
     },
     reconstructPanel: panelState,
-    sfmPanel: panelState,
-    trainingPanel: panelState,
     cameraDisplayPanel: {
       ...panelState,
       showCameras: camerasNode.visible,
@@ -482,8 +480,8 @@ export function useViewerControlsController(): ViewerControlsController {
     sharePanel: panelState,
     exportPanel: {
       ...panelState,
-      onOpenDeletionModal: () => modals.setShowDeletionModal(true),
-      onOpenConversionModal: () => modals.setShowConversionModal(true),
+      onOpenDeletionModal: openDeletionModal,
+      onOpenConversionModal: openConversionModal,
     },
     settingsPanel: panelState,
     galleryToggleButton: panelState,

@@ -2,12 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { File as NativeFile } from 'node:buffer';
 import { readSceneFile } from './sceneFiles';
 import {
-  detectCloudProvider,
-  isPreSignedUrl,
   normalizeCloudStorageUrl,
   normalizeGitHostingUrl,
   isManifestUrl,
-  getCorsInstructions,
   fetchRemoteSplatFile,
   getFilenameFromUrl,
 } from './urlUtils';
@@ -36,135 +33,6 @@ describe('large response Blob storage', () => {
       onProgress(loaded) { if (loaded) throw new Error('progress failed'); },
     })).rejects.toThrow('progress failed');
     expect(cancel).toHaveBeenCalledOnce();
-  });
-});
-
-describe('detectCloudProvider', () => {
-  describe('S3 URLs', () => {
-    it('detects s3:// scheme', () => {
-      expect(detectCloudProvider('s3://my-bucket/path/to/file')).toBe('s3');
-    });
-
-    it('detects bucket.s3.amazonaws.com format', () => {
-      expect(detectCloudProvider('https://my-bucket.s3.amazonaws.com/path')).toBe('s3');
-    });
-
-    it('detects regional S3 URLs', () => {
-      expect(detectCloudProvider('https://my-bucket.s3.us-west-2.amazonaws.com/path')).toBe('s3');
-    });
-
-    it('detects s3.amazonaws.com path-style URLs', () => {
-      expect(detectCloudProvider('https://s3.amazonaws.com/my-bucket/path')).toBe('s3');
-    });
-  });
-
-  describe('GCS URLs', () => {
-    it('detects gs:// scheme', () => {
-      expect(detectCloudProvider('gs://my-bucket/path/to/file')).toBe('gcs');
-    });
-
-    it('detects storage.googleapis.com', () => {
-      expect(detectCloudProvider('https://storage.googleapis.com/my-bucket/path')).toBe('gcs');
-    });
-
-    it('detects storage.cloud.google.com', () => {
-      expect(detectCloudProvider('https://storage.cloud.google.com/my-bucket/path')).toBe('gcs');
-    });
-  });
-
-  describe('R2 URLs', () => {
-    it('detects r2.cloudflarestorage.com', () => {
-      expect(detectCloudProvider('https://account-id.r2.cloudflarestorage.com/bucket/path')).toBe('r2');
-    });
-
-    it('detects r2.dev URLs', () => {
-      expect(detectCloudProvider('https://pub-abc123.r2.dev/path')).toBe('r2');
-    });
-  });
-
-  describe('Dropbox URLs', () => {
-    it('detects www.dropbox.com', () => {
-      expect(detectCloudProvider('https://www.dropbox.com/s/abc123/file.txt?dl=0')).toBe('dropbox');
-    });
-
-    it('detects dropbox.com without www', () => {
-      expect(detectCloudProvider('https://dropbox.com/s/abc123/file.txt?dl=0')).toBe('dropbox');
-    });
-
-    it('detects dl.dropboxusercontent.com', () => {
-      expect(detectCloudProvider('https://dl.dropboxusercontent.com/s/abc123/file.txt')).toBe('dropbox');
-    });
-
-    it('detects new scl format URLs', () => {
-      expect(detectCloudProvider('https://www.dropbox.com/scl/fi/abc123/file.txt?rlkey=xyz&dl=0')).toBe('dropbox');
-    });
-  });
-
-  describe('non-cloud URLs', () => {
-    it('returns null for regular HTTPS URLs', () => {
-      expect(detectCloudProvider('https://example.com/path')).toBeNull();
-    });
-
-    it('returns null for HuggingFace URLs', () => {
-      expect(detectCloudProvider('https://huggingface.co/datasets/user/repo')).toBeNull();
-    });
-
-    it('returns null for GitHub URLs', () => {
-      expect(detectCloudProvider('https://github.com/user/repo')).toBeNull();
-    });
-
-    it('returns null for invalid URLs', () => {
-      expect(detectCloudProvider('not-a-url')).toBeNull();
-    });
-  });
-});
-
-describe('isPreSignedUrl', () => {
-  describe('S3 pre-signed URLs', () => {
-    it('detects X-Amz-Signature parameter', () => {
-      const url = 'https://bucket.s3.amazonaws.com/file?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123';
-      expect(isPreSignedUrl(url)).toBe(true);
-    });
-
-    it('detects legacy Signature parameter', () => {
-      const url = 'https://bucket.s3.amazonaws.com/file?Signature=abc123&Expires=12345';
-      expect(isPreSignedUrl(url)).toBe(true);
-    });
-  });
-
-  describe('GCS pre-signed URLs', () => {
-    it('detects X-Goog-Signature parameter', () => {
-      const url = 'https://storage.googleapis.com/bucket/file?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=abc123';
-      expect(isPreSignedUrl(url)).toBe(true);
-    });
-  });
-
-  describe('generic signed URLs', () => {
-    it('detects token parameter', () => {
-      expect(isPreSignedUrl('https://example.com/file?token=abc123')).toBe(true);
-    });
-
-    it('detects sig parameter', () => {
-      expect(isPreSignedUrl('https://example.com/file?sig=abc123')).toBe(true);
-    });
-
-    it('detects signature parameter (lowercase)', () => {
-      expect(isPreSignedUrl('https://example.com/file?signature=abc123')).toBe(true);
-    });
-  });
-
-  describe('non-signed URLs', () => {
-    it('returns false for regular URLs', () => {
-      expect(isPreSignedUrl('https://bucket.s3.amazonaws.com/file')).toBe(false);
-    });
-
-    it('returns false for URLs with unrelated query params', () => {
-      expect(isPreSignedUrl('https://example.com/file?page=1&sort=name')).toBe(false);
-    });
-
-    it('returns false for invalid URLs', () => {
-      expect(isPreSignedUrl('not-a-url')).toBe(false);
-    });
   });
 });
 
@@ -340,32 +208,6 @@ describe('isManifestUrl', () => {
 
   it('returns false for invalid URLs', () => {
     expect(isManifestUrl('not-a-url')).toBe(false);
-  });
-});
-
-describe('getCorsInstructions', () => {
-  it('returns S3 instructions for s3 provider', () => {
-    const instructions = getCorsInstructions('s3');
-    expect(instructions).toContain('AWS S3');
-    expect(instructions).toContain('AllowedOrigins');
-  });
-
-  it('returns GCS instructions for gcs provider', () => {
-    const instructions = getCorsInstructions('gcs');
-    expect(instructions).toContain('Google Cloud Storage');
-    expect(instructions).toContain('gsutil cors set');
-  });
-
-  it('returns R2 instructions for r2 provider', () => {
-    const instructions = getCorsInstructions('r2');
-    expect(instructions).toContain('Cloudflare R2');
-    expect(instructions).toContain('CORS Policy');
-  });
-
-  it('returns Dropbox instructions for dropbox provider', () => {
-    const instructions = getCorsInstructions('dropbox');
-    expect(instructions).toContain('Dropbox');
-    expect(instructions).toContain('Anyone with the link');
   });
 });
 

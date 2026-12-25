@@ -6,12 +6,12 @@ import {
   formatSplatSsimValue,
   hasSplatPsnrValue,
   hasSplatSsimValue,
-} from '../viewer3d/splatPsnrMetric';
+} from '../../splat/metrics/psnrFormat';
 import {
   listStyles,
   galleryStyles,
 } from '../../theme';
-import type { SplatMetricColorScale } from '../viewer3d/splatPsnrMetric';
+import type { SplatMetricColorScale } from '../../splat/metrics/psnrFormat';
 import { ImageGalleryDeletedOverlay } from './ImageGalleryDeletedOverlay';
 import { ImageGalleryItemHoverCard } from './ImageGalleryItemHoverCard';
 import { getGalleryImageBorderColor } from './imageGalleryBorderColorViewModel';
@@ -23,7 +23,7 @@ import {
   getListItemFrameStyle,
 } from './imageGalleryStyleViewModel';
 import { useImageGalleryItemInteractions } from './useImageGalleryItemInteractions';
-import { useImageGalleryItemStoreFacade } from './useImageGalleryItemStoreFacade';
+import { useMultiCamera } from '../../store/selectors/reconstructionSelectors';
 import type {
   GalleryBorderColorMode,
   GalleryThumbnailDisplayMode,
@@ -76,7 +76,7 @@ export const GalleryItem = memo(function GalleryItem({
   touchMode = false,
   hideOverlay = false,
 }: GalleryItemProps) {
-  const { multiCamera } = useImageGalleryItemStoreFacade();
+  const multiCamera = useMultiCamera();
   const canLoadThumbnail = !isScrolling && !skipImages && !isSettling && !isResizing;
   const isGeneratedMaskedImage = thumbnailDisplayMode === 'maskedImage' || thumbnailDisplayMode === 'inverseMaskedImage';
   const imageSrc = useThumbnail(img.file, img.name, canLoadThumbnail && thumbnailDisplayMode !== 'mask' && !isGeneratedMaskedImage,
@@ -208,7 +208,7 @@ export const ListItem = memo(function ListItem({
   wouldGoBack,
   touchMode = false,
 }: GalleryItemProps) {
-  const { multiCamera } = useImageGalleryItemStoreFacade();
+  const multiCamera = useMultiCamera();
   const canLoadThumbnail = !isScrolling && !skipImages && !isSettling && !isResizing;
   const isGeneratedMaskedImage = thumbnailDisplayMode === 'maskedImage' || thumbnailDisplayMode === 'inverseMaskedImage';
   const imageSrc = useThumbnail(img.file, img.name, canLoadThumbnail && thumbnailDisplayMode !== 'mask' && !isGeneratedMaskedImage,

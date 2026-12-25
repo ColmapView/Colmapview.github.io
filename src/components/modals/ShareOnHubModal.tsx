@@ -8,7 +8,7 @@ import { sameHubSource } from '../../features/colmapviewHub/hubShareLinks';
 import { HUB_DESCRIPTION_LIMIT, HUB_TITLE_LIMIT, hubText, type HubMetadata } from '../../features/colmapviewHub/payload';
 import { makeHubThumbnail } from '../../features/colmapviewHub/thumbnail';
 import { encodeCameraState } from '../../utils/urlCameraStateCodec';
-import { UploadDialog, UploadLayout } from '../upload/UploadParts';
+import { UploadDialog, UploadLayout } from '../upload/UploadDialog';
 import { HubBotCheck } from '../upload/HubBotCheck';
 import { CopyableField } from '../ui/CopyableField';
 import { usePublicationPreview } from './usePublicationPreview';

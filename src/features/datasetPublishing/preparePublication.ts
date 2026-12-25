@@ -5,7 +5,6 @@ import type { CameraViewState } from '../../store/types';
 import type { ShareConfig } from '../../utils/shareDataCodec';
 import type { DatasetState } from '../../dataset/types';
 import { DatasetManager } from '../../dataset/DatasetManager';
-import { hasVfsMediaEntry } from '../../dataset/vfsMediaAdapter';
 import { prepareVideoFrameExport } from '../../dataset/video/videoFrameFile';
 import { prepareReconstructionFiles } from '../../parsers/prepareReconstructionFiles';
 import { discardExportFiles } from '../../parsers/exportStorage';
@@ -13,8 +12,7 @@ import { retainSceneFile } from '../../utils/sceneFiles';
 import { composeSim3d, createIdentityEuler, createSim3dFromEuler, sim3dToEuler } from '../../utils/sim3dTransforms';
 import { parsePublishedViewerState, sanitizeShareConfig } from '../../utils/publishedViewerState';
 import { getZipImageGeneration } from '../../utils/zipImageFiles';
-import { findZipEntry, getActiveZipImageIndex } from '../../utils/zipArchiveState';
-import { buildImageUrl, buildMaskUrlCandidates, getMaskPathVariants } from '../../utils/imageFileLookupPolicy';
+import { buildMaskUrlCandidates } from '../../utils/imageFileLookupPolicy';
 import { HfError } from '../huggingface/http';
 import { parseHfAssetUrl, pinHfAssetUrl, publicationPath } from './publicationPaths';
 import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, type PreparedPublication, type PublishAsset, type PublicationImageFormat } from './types';
@@ -49,7 +47,7 @@ interface PrepareDeps {
   remoteSize?: (url: string, signal: AbortSignal) => Promise<number | null>;
 }
 
-interface CapturedSplat extends SplatFileSource { release?: () => Promise<void> }
+type CapturedSplat = SplatFileSource & { release?: () => Promise<void> };
 
 /** Switching tiles leaves the reconstruction current, but can unload the exact File we captured. */
 function publicationSplats({ dataset, splats, activeSplatId }: PublicationInput): CapturedSplat[] {
@@ -140,131 +138,146 @@ async function prepareAssets(input: PublicationInput, signal: AbortSignal, deps:
     const limit = Math.min(deps.maxAssetBytes ?? Infinity, kind === 'splat' ? Infinity : MAX_BUFFERED_PUBLICATION_FILE_BYTES);
     return stagedPublicationAsset(path, kind, targetSignal => downloadRemoteFile(pinned, path, targetSignal, limit));
   };
-  const isRemote = captured.sourceType === 'url' || captured.sourceType === 'manifest';
   let videoFrameCount = 0;
   const media = async (name: string, mask: boolean): Promise<PublishAsset | null> => {
     // Masks go where buildMaskUrlCandidates looks: masks/<name without a leading images/>.png.
     const outputName = publicationPath(outputNames?.get(name) ?? name);
+    const kind = mask ? 'mask' : 'image';
     const path = mask ? `masks/${outputName.replace(/^images\//i, '')}.png` : `images/${outputName}`;
-    // VFS-backed scenes (WebSfM, image-only archives, remote photo folders, auto-merged masks)
-    // must resolve through DatasetManager / vfsMediaAdapter rather than legacy imageFiles/zipIndex/URL maps.
-    if (captured.sceneVfs && captured.mediaLayer && hasVfsMediaEntry(captured, name)) {
-      const hasVfsMask = Boolean(
-        [...captured.mediaLayer.entries.values()].some(
-          entry =>
-            (entry.effectiveName === name || entry.registeredName === name || entry.path === name) &&
-            entry.mask,
-        ),
-      );
-      if (!mask || hasVfsMask) {
-        let failed = false;
-        const readVfs = async (targetSignal: AbortSignal) => {
-          failed = false;
-          targetSignal.throwIfAborted();
-          const options = { signal: targetSignal, onError: () => { failed = true; } };
-          const value = await (mask ? manager.getMask(name, options) : manager.getOriginalImage(name, options));
-          targetSignal.throwIfAborted();
-          if (!value || failed) {
-            throw new HfError(`Could not retrieve selected file ${path}.`);
-          }
-          checkAssetSize(value.size, path, mask ? 'mask' : 'image');
-          return value;
-        };
-        if (isRemote || captured.sourceType === 'zip') {
-          const entry = [...captured.mediaLayer.entries.values()].find(
-            item => item.effectiveName === name || item.registeredName === name || item.path === name,
-          );
-          const statPath = mask ? entry?.mask?.kind === 'file' ? entry.mask.path : undefined : (entry?.effectivePath ?? entry?.path);
-          const stat = statPath ? await captured.sceneVfs.stat(statPath, signal).catch(() => null) : null;
-          if (stat && stat.size > 0) checkAssetSize(stat.size, path, mask ? 'mask' : 'image');
-          return { path, kind: mask ? 'mask' : 'image', size: stat && stat.size > 0 ? stat.size : null, open: readVfs };
-        }
-        const value = await (mask
-          ? manager.getMask(name, { signal, onError: () => { failed = true; } })
-          : manager.getOriginalImage(name, { signal, onError: () => { failed = true; } }));
-        if (failed) throw new HfError(`Could not retrieve selected file ${path}.`);
-        if (!value && !mask) throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
-        if (value) {
-          checkAssetSize(value.size, path, mask ? 'mask' : 'image');
-          return fixed(path, value, mask ? 'mask' : 'image');
-        }
-        if (mask) return null;
-      }
+    const resolved = manager.resolveMediaAsset(name, kind);
+    if (!resolved) {
+      if (mask) return null;
+      throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
     }
-    if (isRemote && mask) {
-      if (!captured.maskUrlBase) return null;
-      if (deps.readRemoteMask) {
-        const found = await deps.readRemoteMask(captured.maskUrlBase, name, signal);
-        check();
-        if (!found) return null;
-        if ('blob' in found) return stagedPublicationAsset(path, 'mask', found.blob);
-        const asset = await remote(found.url, path, 'mask');
-        asset.size = found.size;
-        return asset;
-      }
-      const base = captured.maskUrlBase.replace(/\/?$/, '/');
-      const available = await listRemoteMasks(base);
-      // Accept each name the viewer tries, in its order.
-      for (const candidate of buildMaskUrlCandidates(base, name)) {
-        const size = available.get(candidate.url.slice(base.length).split('/').map(decodeURIComponent).join('/'));
-        if (size === undefined) continue;
-        const asset = await remote(candidate.url, path, 'mask');
-        asset.size = size;
-        return asset;
-      }
-      return null;
-    }
-    if (!mask && captured.loadedFiles?.videoFrames?.has(name)) {
-      videoFrameCount++;
-      return { path, kind: 'image', size: null, open: async targetSignal => {
-        targetSignal.throwIfAborted(); deps.assertCurrent();
-        const value = await manager.getOriginalImage(name, { signal: targetSignal, priority: 'selected', maxBytes: MAX_BUFFERED_PUBLICATION_FILE_BYTES });
-        targetSignal.throwIfAborted(); deps.assertCurrent();
-        if (!value) throw new HfError(`Could not retrieve selected video frame ${name}.`);
-        const output = input.imageFormat === 'jpeg' ? value : await prepareVideoFrameExport(value, outputName, targetSignal);
-        checkAssetSize(output.size, path, 'image');
-        return output;
-      } };
-    }
-    if (isRemote) {
-      const url = captured.imageNameToUrl?.[name] || (captured.imageUrlBase ? buildImageUrl(captured.imageUrlBase, name).url : null);
-      if (!url) throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
-      const asset = await remote(url, path, 'image');
-      // A listed size lets the Drive ZIP limit refuse an oversized dataset before any image downloads.
-      asset.size = await deps.remoteSize?.(url, signal) ?? null;
-      return asset;
-    }
-    let failed = false;
-    const read = async (targetSignal: AbortSignal) => {
-      failed = false;
+
+    const readChecked = async (
+      targetSignal: AbortSignal,
+      options?: { checkZipGen?: boolean },
+    ): Promise<File> => {
+      let failed = false;
       targetSignal.throwIfAborted();
-      if (captured.sourceType === 'zip' && getZipImageGeneration() !== zipGeneration) throw new HfError('The source archive changed. Publish again.');
-      const options = { signal: targetSignal, onError: () => { failed = true; } };
-      const value = await (mask ? manager.getMask(name, options) : manager.getOriginalImage(name, options));
+      if (options?.checkZipGen && getZipImageGeneration() !== zipGeneration) {
+        throw new HfError('The source archive changed. Publish again.');
+      }
+      const value = await resolved.read({ signal: targetSignal, onError: () => { failed = true; } });
       targetSignal.throwIfAborted();
-      if (!value || failed) throw new HfError(`Could not retrieve selected file ${path}.`);
-      checkAssetSize(value.size, path, mask ? 'mask' : 'image');
+      if (!value || failed) {
+        throw new HfError(`Could not retrieve selected file ${path}.`);
+      }
+      checkAssetSize(value.size, path, kind);
       return value;
     };
-    if (captured.sourceType === 'zip') {
-      const index = getActiveZipImageIndex();
-      if (!index || getZipImageGeneration() !== zipGeneration) throw new HfError('The source archive changed. Publish again.');
-      const entry = (mask ? getMaskPathVariants(name) : [name]).map(variant => findZipEntry(variant, index)).find(Boolean);
-      if (!entry) {
-        if (mask) return null;
-        throw new HfError(`Original image ${name} is missing from the archive.`, undefined, true);
+
+    switch (resolved.backend) {
+      case 'vfs': {
+        if (resolved.isRemoteOrArchive) {
+          const stat = await resolved.stat(signal);
+          if (stat && stat.size > 0) checkAssetSize(stat.size, path, kind);
+          return {
+            path,
+            kind,
+            size: stat && stat.size > 0 ? stat.size : null,
+            open: (targetSignal) => readChecked(targetSignal),
+          };
+        }
+        let failed = false;
+        const value = await resolved.read({ signal, onError: () => { failed = true; } });
+        if (failed) throw new HfError(`Could not retrieve selected file ${path}.`);
+        if (!value && !mask) {
+          throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
+        }
+        if (value) {
+          checkAssetSize(value.size, path, kind);
+          return fixed(path, value, kind);
+        }
+        return null;
       }
-      checkAssetSize(entry.size, path, mask ? 'mask' : 'image');
-      // Archive entries are extracted when uploaded, not while preparing.
-      return { path, kind: mask ? 'mask' : 'image', size: entry.size, open: read };
+      case 'video': {
+        videoFrameCount++;
+        return {
+          path,
+          kind: 'image',
+          size: null,
+          open: async (targetSignal) => {
+            targetSignal.throwIfAborted();
+            deps.assertCurrent();
+            const value = await resolved.read({
+              signal: targetSignal,
+              priority: 'selected',
+              maxBytes: MAX_BUFFERED_PUBLICATION_FILE_BYTES,
+            });
+            targetSignal.throwIfAborted();
+            deps.assertCurrent();
+            if (!value) throw new HfError(`Could not retrieve selected video frame ${name}.`);
+            const output = input.imageFormat === 'jpeg'
+              ? value
+              : await prepareVideoFrameExport(value, outputName, targetSignal);
+            checkAssetSize(output.size, path, 'image');
+            return output;
+          },
+        };
+      }
+      case 'remote': {
+        if (mask) {
+          if (!resolved.maskUrlBase) return null;
+          if (deps.readRemoteMask) {
+            const found = await deps.readRemoteMask(resolved.maskUrlBase, name, signal);
+            check();
+            if (!found) return null;
+            if ('blob' in found) return stagedPublicationAsset(path, 'mask', found.blob);
+            const asset = await remote(found.url, path, 'mask');
+            asset.size = found.size;
+            return asset;
+          }
+          const base = resolved.maskUrlBase.replace(/\/?$/, '/');
+          const available = await listRemoteMasks(base);
+          // Accept each name the viewer tries, in its order.
+          for (const candidate of buildMaskUrlCandidates(base, name)) {
+            const size = available.get(candidate.url.slice(base.length).split('/').map(decodeURIComponent).join('/'));
+            if (size === undefined) continue;
+            const asset = await remote(candidate.url, path, 'mask');
+            asset.size = size;
+            return asset;
+          }
+          return null;
+        }
+        if (!resolved.url) {
+          throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
+        }
+        const asset = await remote(resolved.url, path, 'image');
+        // A listed size lets the Drive ZIP limit refuse an oversized dataset before any image downloads.
+        asset.size = await deps.remoteSize?.(resolved.url, signal) ?? null;
+        return asset;
+      }
+      case 'zip': {
+        if (!resolved.hasActiveIndex || getZipImageGeneration() !== zipGeneration) {
+          throw new HfError('The source archive changed. Publish again.');
+        }
+        if (!resolved.entry) {
+          if (mask) return null;
+          throw new HfError(`Original image ${name} is missing from the archive.`, undefined, true);
+        }
+        checkAssetSize(resolved.entry.size, path, kind);
+        // Archive entries are extracted when uploaded, not while preparing.
+        return {
+          path,
+          kind,
+          size: resolved.entry.size,
+          open: (targetSignal) => readChecked(targetSignal, { checkZipGen: true }),
+        };
+      }
+      case 'local': {
+        let failed = false;
+        const value = await resolved.read({ signal, onError: () => { failed = true; } });
+        if (failed) throw new HfError(`Could not retrieve selected file ${path}.`);
+        // The captured files never gain the original, so a retry would fail the same way.
+        if (!value && !mask) {
+          throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
+        }
+        if (!value) return null;
+        return fixed(path, value, kind);
+      }
     }
-    const value = mask ? await manager.getMask(name, { signal, onError: () => { failed = true; } })
-      : await manager.getOriginalImage(name, { signal, onError: () => { failed = true; } });
-    if (failed) throw new HfError(`Could not retrieve selected file ${path}.`);
-    // The captured files never gain the original, so a retry would fail the same way.
-    if (!value && !mask) throw new HfError(`Original image ${name} is unavailable. Load its original file before publishing.`, undefined, true);
-    if (!value) return null;
-    return fixed(path, value, mask ? 'mask' : 'image');
   };
 
   const imageNameToPath: Record<string, string> = Object.create(null);

@@ -13,7 +13,7 @@ import {
   writeCamerasBinary,
   writeImagesBinary,
   writePoints3DBinary,
-} from '../../src/parsers/writers';
+} from '../../src/parsers/colmapBinaryWriters';
 import type { Reconstruction } from '../../src/types/colmap';
 import { WasmReconstructionWrapper } from '../../src/wasm/reconstruction';
 import {

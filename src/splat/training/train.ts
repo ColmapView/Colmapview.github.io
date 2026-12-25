@@ -110,7 +110,7 @@ export async function trainGaussians(
     const display = preview && await optionalDisplay(device, () => {
       preview.pack(finalCount, steps);
       return preview;
-    });
+    }, preview);
     session.throwIfAborted();
     report({ stage: 'Preparing PLY', completed: steps, total: steps, splats: finalCount, loss });
     session.throwIfAborted();
@@ -126,21 +126,30 @@ export async function trainGaussians(
 
 // A failed viewer allocation or pack must not invalidate the raw model.
 // Check allocations before publishing a frame that borrows their buffers.
-async function optionalDisplay(device: GPUDevice, prepare: () => TrainingPreview | Promise<TrainingPreview>) {
+async function optionalDisplay(
+  device: GPUDevice,
+  prepare: () => TrainingPreview | Promise<TrainingPreview>,
+  fallback?: TrainingPreview,
+) {
   device.pushErrorScope('out-of-memory');
   device.pushErrorScope('validation');
   device.pushErrorScope('internal');
   let display: TrainingPreview | undefined;
+  let failed = false;
   try {
     display = await prepare();
   } catch (error) {
-    if (!(error instanceof GPUPipelineError)) throw error;
+    failed = true;
+    if (!(error instanceof GPUPipelineError)) {
+      fallback?.dispose();
+      throw error;
+    }
   } finally {
     const [internal, invalid, exhausted] = await Promise.all([
       device.popErrorScope(), device.popErrorScope(), device.popErrorScope(),
     ]);
-    if (internal || invalid || exhausted) {
-      display?.dispose();
+    if (failed || internal || invalid || exhausted) {
+      (display ?? fallback)?.dispose();
       display = undefined;
     }
   }

@@ -34,7 +34,7 @@ interface CachedPrewarmPhoto {
   readonly rgba: Uint8Array<ArrayBuffer>;
 }
 
-const MAX_VIEWS = 512;
+export const MAX_TRAINING_VIEWS = 512;
 const MAX_CONCURRENCY = 4;
 
 let generation = 0;
@@ -50,10 +50,10 @@ function terminateActiveWorkers(): void {
 }
 
 function selectPrewarmPhotos(photos: readonly PrewarmPhotoEntry[]): PrewarmPhotoEntry[] {
-  if (photos.length <= MAX_VIEWS) return photos.slice();
-  const selected = new Array<PrewarmPhotoEntry>(MAX_VIEWS);
-  for (let row = 0; row < MAX_VIEWS; row++) {
-    selected[row] = photos[previewOrdinal(row, photos.length, MAX_VIEWS)];
+  if (photos.length <= MAX_TRAINING_VIEWS) return photos.slice();
+  const selected = new Array<PrewarmPhotoEntry>(MAX_TRAINING_VIEWS);
+  for (let row = 0; row < MAX_TRAINING_VIEWS; row++) {
+    selected[row] = photos[previewOrdinal(row, photos.length, MAX_TRAINING_VIEWS)];
   }
   return selected;
 }
@@ -64,21 +64,43 @@ function resolveConcurrency(photoCount: number): number {
   return Math.max(1, Math.min(MAX_CONCURRENCY, hw, photoCount));
 }
 
+export function sendTrainingPhotoRequest<TRequest, TResponse, TResult>(
+  worker: Worker,
+  request: TRequest,
+  signal: AbortSignal,
+  handlers: {
+    onMessage: (data: TResponse, resolve: (value: TResult) => void, reject: (error: Error) => void) => void;
+    onMessageError: (resolve: (value: TResult) => void, reject: (error: Error) => void) => void;
+    onError: (event: ErrorEvent, reject: (error: Error) => void) => void;
+  },
+): Promise<TResult> {
+  const { promise, resolve, reject } = Promise.withResolvers<TResult>();
+  worker.onmessage = ({ data }: MessageEvent<TResponse>) => handlers.onMessage(data, resolve, reject);
+  worker.onmessageerror = () => handlers.onMessageError(resolve, reject);
+  worker.onerror = (event) => handlers.onError(event, reject);
+  worker.postMessage(request);
+  return awaitWithAbort(promise, signal);
+}
+
 function decodePrewarmPhoto(
   worker: Worker,
   request: PrewarmPhotoRequest,
   signal: AbortSignal,
 ): Promise<PrewarmPhotoResponse | null> {
-  const { promise, resolve, reject } = Promise.withResolvers<PrewarmPhotoResponse | null>();
-  worker.onmessage = ({ data }: MessageEvent<WorkerPhotoResponse>) => {
-    if ('error' in data) resolve(null);
-    else if ('mode' in data && data.mode === 'prewarm') resolve(data);
-    else resolve(null);
-  };
-  worker.onmessageerror = () => resolve(null);
-  worker.onerror = () => reject(new Error('Prewarm photo decoder worker error.'));
-  worker.postMessage(request);
-  return awaitWithAbort(promise, signal);
+  return sendTrainingPhotoRequest<PrewarmPhotoRequest, WorkerPhotoResponse, PrewarmPhotoResponse | null>(
+    worker,
+    request,
+    signal,
+    {
+      onMessage: (data, resolve) => {
+        if ('error' in data) resolve(null);
+        else if ('mode' in data && data.mode === 'prewarm') resolve(data);
+        else resolve(null);
+      },
+      onMessageError: (resolve) => resolve(null),
+      onError: (_event, reject) => reject(new Error('Prewarm photo decoder worker error.')),
+    },
+  );
 }
 
 async function readPrewarmFile(

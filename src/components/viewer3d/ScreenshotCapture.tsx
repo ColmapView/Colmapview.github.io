@@ -1,4 +1,4 @@
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, useMemo, type RefObject } from 'react';
 import { useThree } from '@react-three/fiber';
 import type GifEncoder from 'gif.js';
 import { appLogger } from '../../utils/logger';
@@ -22,6 +22,190 @@ import {
 } from './screenshotWebCodecsStart';
 import { finishScreenshotWebCodecsRecording } from './screenshotWebCodecsFinish';
 import { useScreenshotCaptureStoreFacade } from './useScreenshotCaptureStoreFacade';
+
+interface GifRecordingState {
+  encoder: GifEncoder | null;
+  startTime: number;
+  lastFrameTime: number;
+  resolve: ((blob: Blob | null) => void) | null;
+  durationMs: number;
+  downsampleFactor: number;
+  speedFactor: number;
+  frameCount: number;
+}
+
+interface WebmRecordingState {
+  recorder: MediaRecorder | null;
+  canvas: HTMLCanvasElement | null;
+  startTime: number;
+  durationMs: number;
+  chunks: Blob[];
+  resolve: ((blob: Blob | null) => void) | null;
+  active: boolean;
+  speedFactor: number;
+  frameCounter: number;
+  lastFrameTime: number;
+}
+
+interface WebCodecsRecordingState {
+  encoder: VideoEncoder | null;
+  muxer: WebCodecsMuxer | null;
+  canvas: HTMLCanvasElement | null;
+  startTime: number;
+  durationMs: number;
+  speedFactor: number;
+  frameCount: number;
+  lastFrameTime: number;
+  active: boolean;
+  resolve: ((blob: Blob | null) => void) | null;
+}
+
+interface RecordingSession {
+  gif: GifRecordingState;
+  webm: WebmRecordingState;
+  webCodecs: WebCodecsRecordingState;
+  lastProgressNotificationTime: number;
+}
+
+function createRecordingSession(): RecordingSession {
+  return {
+    gif: {
+      encoder: null,
+      startTime: 0,
+      lastFrameTime: 0,
+      resolve: null,
+      durationMs: 2000,
+      downsampleFactor: 2,
+      speedFactor: 1,
+      frameCount: 0,
+    },
+    webm: {
+      recorder: null,
+      canvas: null,
+      startTime: 0,
+      durationMs: 2000,
+      chunks: [],
+      resolve: null,
+      active: false,
+      speedFactor: 1,
+      frameCounter: 0,
+      lastFrameTime: 0,
+    },
+    webCodecs: {
+      encoder: null,
+      muxer: null,
+      canvas: null,
+      startTime: 0,
+      durationMs: 2000,
+      speedFactor: 1,
+      frameCount: 0,
+      lastFrameTime: 0,
+      active: false,
+      resolve: null,
+    },
+    lastProgressNotificationTime: 0,
+  };
+}
+
+function fieldRef<T extends object, K extends keyof T>(target: T, key: K): RefObject<T[K]> {
+  return {
+    get current() {
+      return target[key];
+    },
+    set current(value: T[K]) {
+      target[key] = value;
+    },
+  };
+}
+
+function createSessionRefs(session: RecordingSession) {
+  return {
+    gifRef: fieldRef(session.gif, 'encoder'),
+    gifStartTimeRef: fieldRef(session.gif, 'startTime'),
+    gifLastFrameTimeRef: fieldRef(session.gif, 'lastFrameTime'),
+    gifResolveRef: fieldRef(session.gif, 'resolve'),
+    gifDurationMsRef: fieldRef(session.gif, 'durationMs'),
+    gifDownsampleFactorRef: fieldRef(session.gif, 'downsampleFactor'),
+    gifSpeedFactorRef: fieldRef(session.gif, 'speedFactor'),
+    gifFrameCountRef: fieldRef(session.gif, 'frameCount'),
+    webmRecorderRef: fieldRef(session.webm, 'recorder'),
+    webmCanvasRef: fieldRef(session.webm, 'canvas'),
+    webmStartTimeRef: fieldRef(session.webm, 'startTime'),
+    webmDurationMsRef: fieldRef(session.webm, 'durationMs'),
+    webmChunksRef: fieldRef(session.webm, 'chunks'),
+    webmResolveRef: fieldRef(session.webm, 'resolve'),
+    isRecordingWebmRef: fieldRef(session.webm, 'active'),
+    webmSpeedFactorRef: fieldRef(session.webm, 'speedFactor'),
+    webmFrameCounterRef: fieldRef(session.webm, 'frameCounter'),
+    webmLastFrameTimeRef: fieldRef(session.webm, 'lastFrameTime'),
+    videoEncoderRef: fieldRef(session.webCodecs, 'encoder'),
+    muxerRef: fieldRef(session.webCodecs, 'muxer'),
+    webCodecsCanvasRef: fieldRef(session.webCodecs, 'canvas'),
+    webCodecsStartTimeRef: fieldRef(session.webCodecs, 'startTime'),
+    webCodecsDurationMsRef: fieldRef(session.webCodecs, 'durationMs'),
+    webCodecsSpeedFactorRef: fieldRef(session.webCodecs, 'speedFactor'),
+    webCodecsFrameCountRef: fieldRef(session.webCodecs, 'frameCount'),
+    webCodecsLastFrameTimeRef: fieldRef(session.webCodecs, 'lastFrameTime'),
+    isRecordingWebCodecsRef: fieldRef(session.webCodecs, 'active'),
+    webCodecsResolveRef: fieldRef(session.webCodecs, 'resolve'),
+    lastProgressNotificationTimeRef: fieldRef(session, 'lastProgressNotificationTime'),
+  };
+}
+
+function abortRecordingSession(session: RecordingSession): boolean {
+  let stoppedAny = false;
+
+  const gif = session.gif.encoder;
+  if (gif) {
+    session.gif.encoder = null;
+    stoppedAny = true;
+    try {
+      gif.abort();
+    } catch {
+      // Ignore teardown errors during unmount.
+    }
+    session.gif.resolve?.(null);
+    session.gif.resolve = null;
+  }
+
+  const webmRecorder = session.webm.recorder;
+  if (webmRecorder) {
+    session.webm.recorder = null;
+    session.webm.active = false;
+    session.webm.canvas = null;
+    stoppedAny = true;
+    if (webmRecorder.state !== 'inactive') {
+      try {
+        webmRecorder.stop();
+      } catch {
+        // Ignore teardown errors during unmount.
+      }
+    }
+    webmRecorder.stream?.getTracks().forEach((track) => track.stop());
+    session.webm.resolve?.(null);
+    session.webm.resolve = null;
+  }
+
+  const encoder = session.webCodecs.encoder;
+  if (encoder) {
+    session.webCodecs.encoder = null;
+    session.webCodecs.muxer = null;
+    session.webCodecs.canvas = null;
+    session.webCodecs.active = false;
+    stoppedAny = true;
+    if (encoder.state !== 'closed') {
+      try {
+        encoder.close();
+      } catch {
+        // Ignore teardown errors during unmount.
+      }
+    }
+    session.webCodecs.resolve?.(null);
+    session.webCodecs.resolve = null;
+  }
+
+  return stoppedAny;
+}
 
 export function ScreenshotCapture() {
   const { gl, scene, camera, size } = useThree();
@@ -70,44 +254,13 @@ export function ScreenshotCapture() {
     addLogoToCanvas,
   });
 
-  // GIF recording state
-  const gifRef = useRef<GifEncoder | null>(null);
-  const gifStartTime = useRef<number>(0);
-  const gifLastFrameTime = useRef<number>(0);
-  const gifResolve = useRef<((blob: Blob | null) => void) | null>(null);
-  const gifDurationMs = useRef<number>(2000);
-  const gifDownsampleFactor = useRef<number>(2);
-  const gifSpeedFactor = useRef<number>(1);
-  const gifFrameCount = useRef<number>(0);
+  // Single mutable session holding GIF, WebM, WebCodecs, and notification state.
+  const sessionRef = useRef<RecordingSession | null>(null);
+  if (!sessionRef.current) {
+    sessionRef.current = createRecordingSession();
+  }
+  const refs = useMemo(() => createSessionRefs(sessionRef.current!), []);
 
-  // WebM recording state (MediaRecorder fallback)
-  const webmRecorderRef = useRef<MediaRecorder | null>(null);
-  const webmCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const webmStartTime = useRef<number>(0);
-  const webmDurationMs = useRef<number>(2000);
-  const webmChunks = useRef<Blob[]>([]);
-  const webmResolve = useRef<((blob: Blob | null) => void) | null>(null);
-  const isRecordingWebm = useRef<boolean>(false);
-  const webmSpeedFactor = useRef<number>(1);
-  const webmFrameCounter = useRef<number>(0);
-  const webmLastFrameTime = useRef<number>(0);
-
-  // WebCodecs recording state (preferred for MP4 with speed control)
-  const videoEncoderRef = useRef<VideoEncoder | null>(null);
-  const muxerRef = useRef<WebCodecsMuxer | null>(null);
-  const webCodecsCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const webCodecsStartTime = useRef<number>(0);
-  const webCodecsDurationMs = useRef<number>(2000);
-  const webCodecsSpeedFactor = useRef<number>(1);
-  const webCodecsFrameCount = useRef<number>(0);
-  const webCodecsLastFrameTime = useRef<number>(0);
-  const isRecordingWebCodecs = useRef<boolean>(false);
-  const webCodecsResolve = useRef<((blob: Blob | null) => void) | null>(null);
-
-  // Progress notification tracking
-  const lastProgressNotificationTime = useRef<number>(0);
-
-  // Start GIF recording
   const startGifRecording = useCallback(async (): Promise<Blob | null> => {
     const { default: GIF } = await import('gif.js');
 
@@ -120,23 +273,14 @@ export function ScreenshotCapture() {
       recordingQuality,
       hardwareConcurrency: navigator.hardwareConcurrency,
       workerScript: publicAsset('gif.worker.js'),
-      gifRef,
-      gifStartTimeRef: gifStartTime,
-      gifLastFrameTimeRef: gifLastFrameTime,
-      gifResolveRef: gifResolve,
-      gifDurationMsRef: gifDurationMs,
-      gifDownsampleFactorRef: gifDownsampleFactor,
-      gifSpeedFactorRef: gifSpeedFactor,
-      gifFrameCountRef: gifFrameCount,
-      lastProgressNotificationTimeRef: lastProgressNotificationTime,
+      ...refs,
       setGifBlobUrl,
       setGifRenderProgress,
       setIsRecordingGif,
       createGifRecorder: (options) => new GIF(options),
     });
-  }, [gl, setIsRecordingGif, setGifBlobUrl, setGifRenderProgress, gifDuration, gifDownsample, gifSpeed, recordingQuality]);
+  }, [gl, setIsRecordingGif, setGifBlobUrl, setGifRenderProgress, gifDuration, gifDownsample, gifSpeed, recordingQuality, refs]);
 
-  // Start WebCodecs-based video recording (preferred for MP4 with proper speed control)
   const startWebCodecsRecording = useCallback(async (): Promise<Blob | null> => {
     const {
       BufferTarget,
@@ -153,17 +297,7 @@ export function ScreenshotCapture() {
       durationMs: gifDuration * 1000,
       speedFactor: gifSpeed,
       recordingQuality,
-      videoEncoderRef,
-      muxerRef,
-      webCodecsCanvasRef,
-      webCodecsStartTimeRef: webCodecsStartTime,
-      webCodecsDurationMsRef: webCodecsDurationMs,
-      webCodecsSpeedFactorRef: webCodecsSpeedFactor,
-      webCodecsFrameCountRef: webCodecsFrameCount,
-      webCodecsLastFrameTimeRef: webCodecsLastFrameTime,
-      isRecordingWebCodecsRef: isRecordingWebCodecs,
-      webCodecsResolveRef: webCodecsResolve,
-      lastProgressNotificationTimeRef: lastProgressNotificationTime,
+      ...refs,
       setIsRecordingGif,
       createMuxer: () => {
         const target = new BufferTarget();
@@ -172,9 +306,6 @@ export function ScreenshotCapture() {
           target,
         });
         const videoSource = new EncodedVideoPacketSource('avc');
-        // Scale the muxer timescale by speed so sped-up frames stay on distinct
-        // ticks (see getVideoTrackOptions). A fixed 30fps timescale dropped frames
-        // at 2x/3x/4x.
         output.addVideoTrack(videoSource, getVideoTrackOptions(gifSpeed));
         let pendingVideoWrites = Promise.resolve();
         let videoWriteError: unknown = null;
@@ -201,23 +332,16 @@ export function ScreenshotCapture() {
         };
       },
     });
-  }, [gl, gifDuration, gifDownsample, gifSpeed, recordingQuality, setIsRecordingGif]);
+  }, [gl, gifDuration, gifDownsample, gifSpeed, recordingQuality, setIsRecordingGif, refs]);
 
-  // Finish WebCodecs recording
   const finishWebCodecsRecording = useCallback(async () => {
     await finishScreenshotWebCodecsRecording({
-      videoEncoderRef,
-      muxerRef,
-      webCodecsCanvasRef,
-      isRecordingWebCodecsRef: isRecordingWebCodecs,
-      webCodecsFrameCountRef: webCodecsFrameCount,
-      webCodecsResolveRef: webCodecsResolve,
+      ...refs,
       setGifBlobUrl,
       setIsRecordingGif,
     });
-  }, [setGifBlobUrl, setIsRecordingGif]);
+  }, [refs, setGifBlobUrl, setIsRecordingGif]);
 
-  // Start video recording using MediaRecorder (fallback for WebM or unsupported browsers)
   const startMediaRecorderRecording = useCallback((format: 'webm' | 'mp4'): Promise<Blob | null> => {
     return startScreenshotMediaRecorderRecording({
       format,
@@ -227,36 +351,22 @@ export function ScreenshotCapture() {
       durationMs: gifDuration * 1000,
       speedFactor: gifSpeed,
       recordingQuality,
-      webmRecorderRef,
-      webmCanvasRef,
-      webmStartTimeRef: webmStartTime,
-      webmDurationMsRef: webmDurationMs,
-      webmChunksRef: webmChunks,
-      webmResolveRef: webmResolve,
-      isRecordingWebmRef: isRecordingWebm,
-      webmSpeedFactorRef: webmSpeedFactor,
-      webmFrameCounterRef: webmFrameCounter,
-      webmLastFrameTimeRef: webmLastFrameTime,
-      lastProgressNotificationTimeRef: lastProgressNotificationTime,
+      ...refs,
       setGifBlobUrl,
       setIsRecordingGif,
     });
-  }, [gl, setIsRecordingGif, setGifBlobUrl, gifDuration, gifDownsample, gifSpeed, recordingQuality]);
+  }, [gl, setIsRecordingGif, setGifBlobUrl, gifDuration, gifDownsample, gifSpeed, recordingQuality, refs]);
 
-  // Start video recording - uses WebCodecs for MP4 when available, MediaRecorder as fallback
   const startVideoRecording = useCallback((format: 'webm' | 'mp4'): Promise<Blob | null> => {
-    // Use WebCodecs for MP4 if supported (enables proper speed control via timestamps)
     const webCodecsSupported = isWebCodecsRuntimeSupported();
     if (getRecordingBackend(format, webCodecsSupported) === 'webcodecs') {
       appLogger.info('Using WebCodecs for MP4 recording');
       return startWebCodecsRecording();
     }
-    // Fall back to MediaRecorder for WebM or when WebCodecs not available
     appLogger.info(`Using MediaRecorder for ${format} recording (WebCodecs supported: ${webCodecsSupported})`);
     return startMediaRecorderRecording(format);
   }, [startWebCodecsRecording, startMediaRecorderRecording]);
 
-  // Combined recording function that chooses format
   const startRecording = useCallback((): Promise<Blob | null> => {
     if (recordingFormat === 'webm' || recordingFormat === 'mp4') {
       return startVideoRecording(recordingFormat);
@@ -264,7 +374,6 @@ export function ScreenshotCapture() {
     return startGifRecording();
   }, [recordingFormat, startGifRecording, startVideoRecording]);
 
-  // Helper to show progress notification
   const showProgressNotification = useCallback((elapsed: number, total: number) => {
     addNotification(
       'info',
@@ -274,13 +383,13 @@ export function ScreenshotCapture() {
   }, [addNotification]);
 
   const stopRecordingEarly = useScreenshotRecordingStop({
-    gifRef,
-    gifFrameCount,
-    webCodecsFrameCount,
-    webmRecorderRef,
-    isRecordingWebCodecs,
-    isRecordingWebm,
-    lastProgressNotificationTimeRef: lastProgressNotificationTime,
+    gifRef: refs.gifRef,
+    gifFrameCount: refs.gifFrameCountRef,
+    webCodecsFrameCount: refs.webCodecsFrameCountRef,
+    webmRecorderRef: refs.webmRecorderRef,
+    isRecordingWebCodecs: refs.isRecordingWebCodecsRef,
+    isRecordingWebm: refs.isRecordingWebmRef,
+    lastProgressNotificationTimeRef: refs.lastProgressNotificationTimeRef,
     finishWebCodecsRecording,
     setGifRenderProgress,
     setIsRecordingGif,
@@ -292,42 +401,18 @@ export function ScreenshotCapture() {
     camera,
     addLogoToCanvas,
     screenshotHideLogo,
-    gifRef,
-    gifStartTimeRef: gifStartTime,
-    gifLastFrameTimeRef: gifLastFrameTime,
-    gifDurationMsRef: gifDurationMs,
-    gifDownsampleFactorRef: gifDownsampleFactor,
-    gifSpeedFactorRef: gifSpeedFactor,
-    gifFrameCountRef: gifFrameCount,
-    videoEncoderRef,
-    webCodecsCanvasRef,
-    webCodecsStartTimeRef: webCodecsStartTime,
-    webCodecsDurationMsRef: webCodecsDurationMs,
-    webCodecsSpeedFactorRef: webCodecsSpeedFactor,
-    webCodecsFrameCountRef: webCodecsFrameCount,
-    webCodecsLastFrameTimeRef: webCodecsLastFrameTime,
-    isRecordingWebCodecsRef: isRecordingWebCodecs,
-    webmRecorderRef,
-    webmCanvasRef,
-    webmStartTimeRef: webmStartTime,
-    webmDurationMsRef: webmDurationMs,
-    isRecordingWebmRef: isRecordingWebm,
-    webmSpeedFactorRef: webmSpeedFactor,
-    webmLastFrameTimeRef: webmLastFrameTime,
-    lastProgressNotificationTimeRef: lastProgressNotificationTime,
+    ...refs,
     showProgressNotification,
     finishWebCodecsRecording,
     setGifRenderProgress,
     setIsRecordingGif,
   });
 
-  // Register the recording callback (uses combined function that checks format)
   useEffect(() => {
     setRecordGif(startRecording);
     return () => setRecordGif(null);
   }, [startRecording, setRecordGif]);
 
-  // Register the stop recording callback
   useEffect(() => {
     setStopRecording(stopRecordingEarly);
     return () => setStopRecording(null);
@@ -335,59 +420,9 @@ export function ScreenshotCapture() {
 
   // Abort/stop/close any active recorder on unmount so workers/tracks/encoders don't leak.
   useEffect(() => {
+    const session = sessionRef.current!;
     return () => {
-      let stoppedAny = false;
-
-      const gif = gifRef.current;
-      if (gif) {
-        gifRef.current = null;
-        stoppedAny = true;
-        try {
-          gif.abort();
-        } catch {
-          // Ignore teardown errors during unmount.
-        }
-        gifResolve.current?.(null);
-        gifResolve.current = null;
-      }
-
-      const webmRecorder = webmRecorderRef.current;
-      if (webmRecorder) {
-        webmRecorderRef.current = null;
-        isRecordingWebm.current = false;
-        webmCanvasRef.current = null;
-        stoppedAny = true;
-        if (webmRecorder.state !== 'inactive') {
-          try {
-            webmRecorder.stop();
-          } catch {
-            // Ignore teardown errors during unmount.
-          }
-        }
-        webmRecorder.stream?.getTracks().forEach((track) => track.stop());
-        webmResolve.current?.(null);
-        webmResolve.current = null;
-      }
-
-      const encoder = videoEncoderRef.current;
-      if (encoder) {
-        videoEncoderRef.current = null;
-        muxerRef.current = null;
-        webCodecsCanvasRef.current = null;
-        isRecordingWebCodecs.current = false;
-        stoppedAny = true;
-        if (encoder.state !== 'closed') {
-          try {
-            encoder.close();
-          } catch {
-            // Ignore teardown errors during unmount.
-          }
-        }
-        webCodecsResolve.current?.(null);
-        webCodecsResolve.current = null;
-      }
-
-      if (stoppedAny) {
+      if (abortRecordingSession(session)) {
         setGifRenderProgress(null);
         setIsRecordingGif(false);
       }

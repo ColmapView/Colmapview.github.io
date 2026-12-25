@@ -11,7 +11,7 @@ import {
   getSplatPsnrColor,
   getSplatSsimColor,
   type SplatMetricColorScale,
-} from './splatPsnrMetric';
+} from '../../splat/metrics/psnrFormat';
 
 export type FrustumColorMode = 'single' | 'byCamera' | 'byRigFrame' | 'splatPsnr' | 'splatSsim';
 export type FrustumPsnrMetricSource = ReadonlyMap<ImageId, { psnr: number; ssim?: number }>;

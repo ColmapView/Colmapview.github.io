@@ -1,14 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BinaryWriter } from '../../parsers/BinaryWriter';
-
-/** Whole-buffer ownership guard matching src/sfm/workerPool.ts transfer checks. */
-function isTransferableWholeBuffer(view: ArrayBufferView): boolean {
-  return (
-    view.buffer instanceof ArrayBuffer &&
-    view.byteOffset === 0 &&
-    view.byteLength === view.buffer.byteLength
-  );
-}
+import { isTransferableWholeBuffer } from '../../utils/transferables';
 
 describe('transferOwnershipContracts: whole-buffer transfer guard', () => {
   it('accepts full owning ArrayBuffer views and rejects sliced/subarray views', () => {

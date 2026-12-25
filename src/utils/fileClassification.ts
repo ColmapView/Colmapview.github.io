@@ -10,7 +10,7 @@ import {
   type SplatCandidate,
 } from './splatFilePolicy';
 import { resolveColmapPaths } from './colmapPathResolver';
-import { isImageFile } from './imageFileLookupPolicy';
+import { isCoreColmapFilename, isImageFile, isYamlConfigPath } from './imageFileLookupPolicy';
 
 export interface ColmapFileSelection {
   camerasFile?: File;
@@ -25,8 +25,7 @@ export interface ColmapFileSelection {
  */
 export function findConfigFile(files: Map<string, File>): File | null {
   for (const [, file] of files) {
-    const name = file.name.toLowerCase();
-    if (name.endsWith('.yaml') || name.endsWith('.yml')) {
+    if (isYamlConfigPath(file.name)) {
       return file;
     }
   }
@@ -73,12 +72,7 @@ function findColmapFilesInternal(
  */
 export function hasColmapFiles(files: Map<string, File>): boolean {
   for (const [, file] of files) {
-    const name = file.name.toLowerCase();
-    if (
-      name === 'cameras.bin' || name === 'cameras.txt' ||
-      name === 'images.bin' || name === 'images.txt' ||
-      name === 'points3d.bin' || name === 'points3d.txt'
-    ) {
+    if (isCoreColmapFilename(file.name)) {
       return true;
     }
   }

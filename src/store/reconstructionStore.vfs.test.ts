@@ -23,11 +23,10 @@ function makeMockSceneVfs(overrides: Partial<SceneVfs> = {}): { vfs: SceneVfs; d
     kind: 'dropped',
     sourceName: 'test-scene',
   };
-  const vfs: SceneVfs = {
-    overlay: {
+  const overlay = {
       id: 'overlay',
-      kind: 'overlay',
-      readonly: false,
+      kind: 'overlay' as const,
+      readonly: false as const,
       enumerable: true,
       opfsDirectoryName: null,
       list: async () => [],
@@ -35,13 +34,16 @@ function makeMockSceneVfs(overrides: Partial<SceneVfs> = {}): { vfs: SceneVfs; d
       readFile: async () => null,
       readRange: async () => null,
       openSeekableFile: async () => null,
-      write: async (path) => ({ path, size: 0, kind: 'file' }),
+      write: async (path: VfsPath) => ({ path, size: 0, kind: 'file' as const }),
       remove: async () => {},
       removePrefix: async () => {},
       dispose: async () => {},
-    },
+  };
+  const vfs: SceneVfs = {
+    overlay,
     provenance,
     mounts: [],
+    ensureWritableOverlay: vi.fn(async () => overlay),
     mountLayer: () => {},
     unmountLayer: async () => {},
     allocateUniquePrefix: (baseName) => p(baseName),
@@ -168,10 +170,9 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     expect(getActiveZipImageIndex()).not.toBeNull();
     expect(next.reconstruction).toBeNull();
     expect(next.wasmReconstruction).toBeNull();
-    expect(next.sparseLayer).toBeNull();
+    expect(next.reconstructionOrigin).toBeNull();
     expect(next.sfmSessionLayer).toBeNull();
     expect(next.sceneVfs).toBe(newVfs.vfs);
-    expect(next.provenance).toBe(newVfs.vfs.provenance);
     expect(next.mediaLayer).toBe(mediaLayer);
     expect(next.sourceType).toBe('zip');
     expect(next.sourceName).toBe('photos.zip');
@@ -181,7 +182,6 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     expect(next.sourceManifest).toBeNull();
     expect(next.loadedFiles?.hasMasks).toBe(true);
     expect(next.loadedFiles?.splatFile).toBe(splatFile);
-    expect(next.derived3DLayer?.splatFile).toBe(splatFile);
     expect(useDeletionStore.getState().pendingDeletions.size).toBe(0);
     expect(useTransformStore.getState().transform).toEqual(createIdentityEuler());
   });
@@ -236,7 +236,7 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     expect(newWasmDispose).not.toHaveBeenCalled();
     expect(next.wasmReconstruction).toBe(newWasm);
     expect(next.reconstruction).toBe(newRec);
-    expect(next.sparseLayer).toEqual({ reconstruction: newRec, source: newWasm, origin: 'websfm' });
+    expect(next.reconstructionOrigin).toBe('websfm');
     expect(next.sfmSessionLayer).toBe(session);
     expect(next.sourceType).toBe('local');
     expect(next.loadedFiles?.splatFile).toBeUndefined();
@@ -244,8 +244,6 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     expect(next.loadedFiles?.nativeMedia).toBeUndefined();
     expect(next.loadedFiles?.videoFrames).toBeUndefined();
     expect(next.loadedFiles?.hasMasks).toBe(true);
-    expect(next.derived3DLayer?.splatFile).toBeUndefined();
-    expect(next.derived3DLayer?.staleDueToSfmRerun).toBe(true);
     expect(useTransformStore.getState().transform).toEqual(createIdentityEuler());
     expect(useTransformStore.getState().splatTransform).toEqual(createIdentityEuler());
     expect(usePointCloudStore.getState().colorMode).toBe('rgb');
@@ -296,11 +294,9 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     const next = useReconstructionStore.getState();
     expect(reusedWasmDispose).not.toHaveBeenCalled();
     expect(next.wasmReconstruction).toBe(reusedWasm);
-    expect(next.sparseLayer).toEqual({ reconstruction: extendedRec, source: reusedWasm, origin: 'websfm' });
+    expect(next.reconstructionOrigin).toBe('websfm');
     expect(next.loadedFiles?.splatFile).toBe(splat);
     expect(next.loadedFiles?.splatFiles).toEqual([splat]);
-    expect(next.derived3DLayer?.splatFile).toBe(splat);
-    expect(next.derived3DLayer?.staleDueToSfmRerun).toBeUndefined();
     expect(next.reconstructionEditRevision).toBeGreaterThan(0);
     expect(useTransformStore.getState().transform).toEqual(sceneTransform);
     expect(useTransformStore.getState().splatTransform).toEqual(splatTransform);
@@ -369,13 +365,13 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     expect(isTrainedSplatFile(trained)).toBe(false);
     expect(store.installTrainedSplat(rec, trained, 100)).toBe(true);
     expect(isTrainedSplatFile(trained)).toBe(true);
-    expect(useReconstructionStore.getState().derived3DLayer?.splatFile).toBe(trained);
+    expect(useReconstructionStore.getState().loadedFiles?.splatFile).toBe(trained);
     expect(hasUnsavedReloadState()).toBe(true);
     await expect(confirmReload()).resolves.toBe(false);
     expect(confirmSpy).toHaveBeenLastCalledWith(expect.stringContaining('trained splats'));
   });
 
-  it('clear() disposes sceneVfs and resets all 6 new layer fields', () => {
+  it('clear() disposes sceneVfs, bumps vfsEpoch and sceneGeneration, and resets layer fields', () => {
     const mockVfs = makeMockSceneVfs();
     const store = useReconstructionStore.getState();
     store.setSceneVfs(mockVfs.vfs);
@@ -385,51 +381,45 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     store.setSfmSessionLayer(makeSessionLayer());
     store.setLoadedFiles(buildLoadedFiles({ splatFile: new File(['s'], 's.ply') }));
     store.setReconstruction(buildReconstruction());
+    const genBefore = useReconstructionStore.getState().sceneGeneration;
+    const epochBefore = useReconstructionStore.getState().vfsEpoch;
 
     store.clear();
 
     const next = useReconstructionStore.getState();
     expect(mockVfs.dispose).toHaveBeenCalledOnce();
     expect(next.sceneVfs).toBeNull();
-    expect(next.provenance).toBeNull();
     expect(next.mediaLayer).toBeNull();
     expect(next.sfmSessionLayer).toBeNull();
-    expect(next.sparseLayer).toBeNull();
-    expect(next.derived3DLayer).toBeNull();
+    expect(next.reconstructionOrigin).toBeNull();
+    expect(next.sceneGeneration).toBe(genBefore + 1);
+    expect(next.vfsEpoch).toBe(epochBefore + 1);
   });
 
-  it('keeps sparseLayer synced with setReconstruction and setWasmReconstruction', () => {
+  it('keeps reconstructionOrigin synced with setReconstruction', () => {
     const store = useReconstructionStore.getState();
     const rec1 = buildReconstruction();
     const wasm1 = makeMockWasm();
     store.setWasmReconstruction(wasm1);
     store.setReconstruction(rec1);
-    expect(useReconstructionStore.getState().sparseLayer).toEqual({
-      reconstruction: rec1,
-      source: wasm1,
-      origin: 'imported',
-    });
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBe('imported');
 
     const wasm2 = makeMockWasm();
     store.setWasmReconstruction(wasm2);
-    expect(useReconstructionStore.getState().sparseLayer).toEqual({
-      reconstruction: rec1,
-      source: wasm2,
-      origin: 'imported',
-    });
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBe('imported');
 
     useReconstructionStore.setState({
-      sparseLayer: { reconstruction: rec1, source: wasm2, origin: 'websfm' },
+      reconstructionOrigin: 'websfm',
     });
     store.setReconstruction(rec1, { edited: true });
-    expect(useReconstructionStore.getState().sparseLayer?.origin).toBe('websfm');
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBe('websfm');
 
     const rec2 = buildReconstruction();
     store.setReconstruction(rec2);
-    expect(useReconstructionStore.getState().sparseLayer?.origin).toBe('imported');
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBe('imported');
   });
 
-  it('installUnposedMediaScene clears droppedFiles, sourceViewerState, and stale derived3DLayer.staleDueToSfmRerun', () => {
+  it('installUnposedMediaScene clears droppedFiles and sourceViewerState', () => {
     const store = useReconstructionStore.getState();
     const priorDropped = new Map<string, File>([['old.jpg', new File(['x'], 'old.jpg')]]);
     const priorViewerState: PublishedViewerState = {
@@ -440,12 +430,6 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     };
     store.setDroppedFiles(priorDropped);
     store.setSourceViewerState(priorViewerState);
-    useReconstructionStore.setState({
-      derived3DLayer: {
-        splatFile: undefined,
-        staleDueToSfmRerun: true,
-      },
-    });
 
     const newVfs = makeMockSceneVfs({ provenance: { kind: 'dropped', sourceName: 'fresh-photos' } });
     const mediaLayer = makeMediaLayer([
@@ -462,10 +446,10 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     const next = useReconstructionStore.getState();
     expect(next.droppedFiles).toBeNull();
     expect(next.sourceViewerState).toBeNull();
-    expect(next.derived3DLayer).toBeNull();
+    expect(next.reconstructionOrigin).toBeNull();
   });
 
-  it('commitSfmScene (fresh) clears splatFile, splatFiles, and splatFileSources on derived3DLayer while keeping staleDueToSfmRerun', () => {
+  it('commitSfmScene (fresh) clears splatFile, splatFiles, and splatFileSources on loadedFiles', () => {
     const oldSplat = new File(['old'], 'old.ply');
     const oldSplatSources: SplatFileSource[] = [
       { id: 'old.ply', path: 'old.ply', file: oldSplat, size: oldSplat.size },
@@ -479,11 +463,6 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
       splatFiles: [oldSplat],
       splatFileSources: oldSplatSources,
     }));
-    expect(useReconstructionStore.getState().derived3DLayer).toMatchObject({
-      splatFile: oldSplat,
-      splatFiles: [oldSplat],
-      splatFileSources: oldSplatSources,
-    });
 
     const newWasm = makeMockWasm();
     const newRec = buildReconstruction({ images: [buildImage({ imageId: 1, name: 'a.jpg' })] });
@@ -496,11 +475,96 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     });
 
     const next = useReconstructionStore.getState();
-    expect(next.derived3DLayer).toEqual({
-      splatFile: undefined,
-      splatFiles: undefined,
-      splatFileSources: undefined,
-      staleDueToSfmRerun: true,
+    expect(next.loadedFiles?.splatFile).toBeUndefined();
+    expect(next.loadedFiles?.splatFiles).toBeUndefined();
+    expect(next.loadedFiles?.splatFileSources).toBeUndefined();
+  });
+
+  it('commitReconstructionScene publishes the full scene in a single store notification and bumps sceneGeneration', () => {
+    const oldVfs = makeMockSceneVfs({ provenance: { kind: 'local-dir', sourceName: 'old' } });
+    useReconstructionStore.getState().setSceneVfs(oldVfs.vfs);
+    const oldGen = useReconstructionStore.getState().sceneGeneration;
+    const oldEpoch = useReconstructionStore.getState().vfsEpoch;
+
+    const notifications: number[] = [];
+    const unsubscribe = useReconstructionStore.subscribe(() => {
+      notifications.push(useReconstructionStore.getState().sceneGeneration);
     });
+
+    const rec = buildReconstruction();
+    const wasm = makeMockWasm();
+    const files = buildLoadedFiles();
+    const dropped = new Map([['cameras.bin', new File(['c'], 'cameras.bin')]]);
+    const mediaLayer = makeMediaLayer([
+      { path: p('images/a.jpg'), registeredName: 'a.jpg', orientation: 1, sourceKind: 'photo', registrationStatus: 'registered' },
+    ]);
+
+    try {
+      useReconstructionStore.getState().commitReconstructionScene({
+        reconstruction: rec,
+        wasmReconstruction: wasm,
+        reconstructionOrigin: 'imported',
+        loadedFiles: files,
+        droppedFiles: dropped,
+        sceneVfs: null,
+        mediaLayer,
+        sfmSessionLayer: null,
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    expect(notifications).toEqual([oldGen + 1]);
+    const next = useReconstructionStore.getState();
+    expect(oldVfs.dispose).toHaveBeenCalledOnce();
+    expect(next.reconstruction).toBe(rec);
+    expect(next.wasmReconstruction).toBe(wasm);
+    expect(next.reconstructionOrigin).toBe('imported');
+    expect(next.loadedFiles).toBe(files);
+    expect(next.droppedFiles).toBe(dropped);
+    expect(next.sceneVfs).toBeNull();
+    expect(next.vfsEpoch).toBe(oldEpoch + 1);
+    expect(next.mediaLayer).toBe(mediaLayer);
+    expect(next.sfmSessionLayer).toBeNull();
+  });
+
+  it('attachVfsAndMedia preserves sceneGeneration, only bumps vfsEpoch on non-null replacement, and updates hasMasks atomically', () => {
+    const store = useReconstructionStore.getState();
+    store.setLoadedFiles(buildLoadedFiles({ hasMasks: false }));
+    const initialGen = useReconstructionStore.getState().sceneGeneration;
+    const initialEpoch = useReconstructionStore.getState().vfsEpoch;
+
+    let count = 0;
+    const unsubscribe = useReconstructionStore.subscribe(() => { count += 1; });
+    try {
+      const vfs1 = makeMockSceneVfs();
+      const layer1 = makeMediaLayer([], true);
+      // null -> vfs1: on-demand attachment must NOT bump vfsEpoch or sceneGeneration.
+      store.attachVfsAndMedia(vfs1.vfs, layer1, { hasMasks: true });
+      expect(count).toBe(1);
+      expect(useReconstructionStore.getState().sceneGeneration).toBe(initialGen);
+      expect(useReconstructionStore.getState().vfsEpoch).toBe(initialEpoch);
+      expect(useReconstructionStore.getState().loadedFiles?.hasMasks).toBe(true);
+
+      // vfs1 -> vfs2: non-null replacement MUST bump vfsEpoch (still NOT sceneGeneration).
+      const vfs2 = makeMockSceneVfs();
+      store.attachVfsAndMedia(vfs2.vfs, layer1);
+      expect(count).toBe(2);
+      expect(vfs1.dispose).toHaveBeenCalledOnce();
+      expect(useReconstructionStore.getState().sceneGeneration).toBe(initialGen);
+      expect(useReconstructionStore.getState().vfsEpoch).toBe(initialEpoch + 1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('pointCloudStore.applyPersistedPatch keeps showSplats in sync with colorMode', () => {
+    usePointCloudStore.getState().applyPersistedPatch({ colorMode: 'splats', pointSize: 1 });
+    expect(usePointCloudStore.getState().colorMode).toBe('splats');
+    expect(usePointCloudStore.getState().showSplats).toBe(true);
+
+    usePointCloudStore.getState().applyPersistedPatch({ colorMode: 'rgb' });
+    expect(usePointCloudStore.getState().colorMode).toBe('rgb');
+    expect(usePointCloudStore.getState().showSplats).toBe(false);
   });
 });

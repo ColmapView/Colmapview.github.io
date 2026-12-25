@@ -25,12 +25,6 @@ export {
   type WebGpuGaussianCloudBounds,
 } from './gaussianCloudPacking';
 export {
-  createLocalGsplatRendererAdapter,
-  type LocalGsplatRendererAdapter,
-  type LocalGsplatRendererAdapterDeps,
-  type LocalGsplatRendererFrame,
-} from './localGsplatRendererAdapter';
-export {
   accumulatePsnrTextureReductions,
   computePsnrFromRgbaTexturesWebGpu,
   computePsnrFromTextureReduction,
@@ -45,9 +39,6 @@ export {
   type WebGpuPsnrGroundTruthTexture,
   type WebGpuPsnrGroundTruthTextureOptions,
 } from './psnrGroundTruthTexture';
-export {
-  isLocalGsplatRendererBootstrapEnabled,
-} from './localGsplatRendererAvailability';
 export {
   createGpuDeviceBufferUploader,
   uploadPackedWebGpuGaussianSceneResources,

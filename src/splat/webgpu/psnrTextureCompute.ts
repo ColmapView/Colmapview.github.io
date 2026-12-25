@@ -3,6 +3,15 @@ import {
   trackWebGpuSplatDebugCounter,
 } from './webGpuSplatDebugCounters';
 import {
+  GPU_BUFFER_USAGE_COPY_DST as WEBGPU_BUFFER_USAGE_COPY_DST,
+  GPU_BUFFER_USAGE_COPY_SRC as WEBGPU_BUFFER_USAGE_COPY_SRC,
+  GPU_BUFFER_USAGE_MAP_READ as WEBGPU_BUFFER_USAGE_MAP_READ,
+  GPU_BUFFER_USAGE_STORAGE as WEBGPU_BUFFER_USAGE_STORAGE,
+  GPU_BUFFER_USAGE_UNIFORM as WEBGPU_BUFFER_USAGE_UNIFORM,
+  GPU_MAP_MODE_READ as WEBGPU_MAP_MODE_READ,
+  requirePositiveInteger as requirePositiveInt,
+} from './webGpuConstants';
+import {
   getWebGpuSplatTelemetryElapsedMs,
   nowWebGpuSplatTelemetryMs,
   recordWebGpuSplatTelemetryEvent,
@@ -64,12 +73,6 @@ interface WebGpuPsnrTexturePipelines {
 const COMPARE_TILE_SIZE = 16;
 const WEBGPU_PSNR_TEXTURE_WORKGROUP_SIZE = COMPARE_TILE_SIZE * COMPARE_TILE_SIZE;
 const COMPARE_PARAMS_UINT32_COUNT = 16;
-const WEBGPU_BUFFER_USAGE_MAP_READ = 0x0001;
-const WEBGPU_BUFFER_USAGE_COPY_SRC = 0x0004;
-const WEBGPU_BUFFER_USAGE_COPY_DST = 0x0008;
-const WEBGPU_BUFFER_USAGE_UNIFORM = 0x0040;
-const WEBGPU_BUFFER_USAGE_STORAGE = 0x0080;
-const WEBGPU_MAP_MODE_READ = 0x0001;
 const UINT32_PAIR_BASE = 0x1_0000_0000;
 const SSIM_SHIFTED_SCALE = 500_000;
 const METRIC_REDUCTION_READBACK_UINT32_COUNT = 8;
@@ -919,10 +922,7 @@ function requireNonNegativeSafeInteger(value: number, name: string): number {
 }
 
 function requirePositiveInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`Invalid WebGPU PSNR texture ${name}: expected a positive integer`);
-  }
-  return value;
+  return requirePositiveInt(value, name, 'WebGPU PSNR texture');
 }
 
 function validateTextureRegion(

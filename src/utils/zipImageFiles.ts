@@ -7,10 +7,10 @@ import { getMaxCacheDimensions, compressAndResizeToJpeg } from './imageFileCompr
 import { createImageFileRequestState } from './imageFileRequestState';
 import type { DatasetAccessOptions } from '../dataset/types';
 import type { ArchiveEntry } from '../archive/types';
-import { createUrlFileCache } from '../dataset/urlFileCache';
+import { createUrlFileCache, URL_FILE_CACHE_BUDGET_BYTES } from '../dataset/urlFileCache';
 
 // Images and masks share the existing byte-budget LRU policy; raw originals are never retained here.
-const archiveFiles = createUrlFileCache();
+const archiveFiles = createUrlFileCache(URL_FILE_CACHE_BUDGET_BYTES, { name: 'zipImages' });
 const zipImageState = createImageFileRequestState(archiveFiles.scope('display'));
 const zipMaskState = createImageFileRequestState(archiveFiles.scope('mask'));
 const zipRawState = createImageFileRequestState();

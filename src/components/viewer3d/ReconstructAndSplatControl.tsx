@@ -3,7 +3,10 @@ import { ReloadIcon, SfmReconstructIcon, SplatTrainingIcon } from '../../icons';
 import { DEFAULT_SFM_SETTINGS, canExtendSfmSession } from '../../sfm/settings';
 import { DEFAULT_TRAINING_SETTINGS } from '../../splat/training/settings';
 import type { trainGaussians } from '../../splat/training/train';
-import { useReconstructionStore } from '../../store';
+import {
+  getLiveReconstructionState,
+  subscribeReconstructionState,
+} from '../../store/selectors/reconstructionSelectors';
 import { ControlButton } from './ControlComponents';
 import { ReconstructAndSplatPanel, type ReconstructTab } from './panels/ReconstructAndSplatPanel';
 import { registerSfmTrigger } from './sfmTrigger';
@@ -34,8 +37,8 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingAnchorRef = useRef<{
     sceneGeneration: number;
-    vfs: ReturnType<typeof useReconstructionStore.getState>['sceneVfs'];
-    rec: ReturnType<typeof useReconstructionStore.getState>['reconstruction'];
+    vfs: ReturnType<typeof getLiveReconstructionState>['sceneVfs'];
+    rec: ReturnType<typeof getLiveReconstructionState>['reconstruction'];
   } | null>(null);
   const setActivePanelRef = useRef(setActivePanel);
   useEffect(() => {
@@ -105,7 +108,7 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
 
   useEffect(() => {
     const unsubscribeTrigger = subscribeOpenAndStartTraining(() => {
-      const state = useReconstructionStore.getState();
+      const state = getLiveReconstructionState();
       pendingAnchorRef.current = {
         sceneGeneration: state.sceneGeneration,
         vfs: state.sceneVfs,
@@ -115,7 +118,7 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
       setPendingAutoStart(true);
       setActivePanelRef.current('reconstruct');
     });
-    const unsubscribeStore = useReconstructionStore.subscribe((state) => {
+    const unsubscribeStore = subscribeReconstructionState((state) => {
       const anchor = pendingAnchorRef.current;
       if (!anchor) return;
       if (state.sceneGeneration !== anchor.sceneGeneration || (anchor.vfs !== null && state.sceneVfs !== anchor.vfs)) {

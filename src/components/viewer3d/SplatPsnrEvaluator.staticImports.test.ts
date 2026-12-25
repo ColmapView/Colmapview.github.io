@@ -11,7 +11,8 @@ const forbiddenStaticImports = [
 ];
 const evaluatorFacingRuntimeFiles = [
   'SplatPsnrEvaluator.tsx',
-  'splatPsnrRuntime.ts',
+  '../../splat/metrics/SplatPsnrEvaluatorController.ts',
+  '../../splat/metrics/splatPsnrRuntime.ts',
   '../../splat/metrics/splatPsnrTask.ts',
   '../../splat/metrics/psnrTypes.ts',
 ];

@@ -1,10 +1,45 @@
 import { encodeUrlPath } from './urlUtils';
 
-const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'];
+export const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'] as const;
 export const RAW_VIDEO_EXTENSION_RE = /\.(mp4|m4v|mov|webm)$/i;
+export const YAML_CONFIG_FILE_RE = /\.ya?ml$/i;
 export const ADD_MEDIA_ACCEPT = 'image/*,video/mp4,video/quicktime,video/webm,.tif,.tiff,.mov,.m4v';
 
-const IMAGE_EXTENSION_RE = /\.(?:jpg|jpeg|png|gif|bmp|webp|tiff|tif)$/i;
+export const IMAGE_EXTENSION_RE = /\.(?:jpg|jpeg|png|gif|bmp|webp|tiff|tif)$/i;
+
+export const COLMAP_CORE_FILENAMES: ReadonlySet<string> = new Set([
+  'cameras.bin',
+  'cameras.txt',
+  'images.bin',
+  'images.txt',
+  'points3d.bin',
+  'points3d.txt',
+]);
+
+export const COLMAP_FILENAMES: ReadonlySet<string> = new Set([
+  ...COLMAP_CORE_FILENAMES,
+  'rigs.bin',
+  'rigs.txt',
+  'frames.bin',
+  'frames.txt',
+]);
+
+export function isYamlConfigPath(path: string): boolean {
+  return YAML_CONFIG_FILE_RE.test(path);
+}
+
+export function isColmapFilename(name: string): boolean {
+  return COLMAP_FILENAMES.has(name.toLowerCase());
+}
+
+export function isCoreColmapFilename(name: string): boolean {
+  return COLMAP_CORE_FILENAMES.has(name.toLowerCase());
+}
+
+export function isCoreColmapPath(path: string): boolean {
+  const filename = path.split('/').pop() ?? path;
+  return isCoreColmapFilename(filename);
+}
 
 export function isRawVideoPath(path: string): boolean {
   return RAW_VIDEO_EXTENSION_RE.test(path);
@@ -17,6 +52,28 @@ export function stripVideoExtension(filename: string): string {
 
 export function stripImageExtension(path: string): string {
   return path.replace(IMAGE_EXTENSION_RE, '');
+}
+
+/** Canonical physical mask directory names shared across media cataloging and native lookup. */
+export const CANONICAL_MASK_DIRS = [
+  'masks',
+  'mask',
+  'fg_masks',
+  'foreground_masks',
+  'obj_masks',
+  'com_masks',
+] as const;
+
+export function getMaskFilenameVariants(
+  value: string,
+  stripExtension: (path: string) => string = stripImageExtension,
+): string[] {
+  const stem = stripExtension(value);
+  return [
+    `${value}.png`,
+    value,
+    ...(stem !== value ? [`${stem}.png`, `${stem}_mask.png`] : []),
+  ];
 }
 
 const AUXILIARY_IMAGE_SEGMENTS = new Set([

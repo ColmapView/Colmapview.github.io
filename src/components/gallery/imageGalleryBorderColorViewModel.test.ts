@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getCameraColor } from '../../theme';
-import { SPLAT_PSNR_GREEN, SPLAT_PSNR_UNAVAILABLE_COLOR } from '../viewer3d/splatPsnrMetric';
+import { SPLAT_PSNR_GREEN, SPLAT_PSNR_UNAVAILABLE_COLOR } from '../../splat/metrics/psnrFormat';
 import type { ImageData } from './imageGalleryDataViewModel';
 import {
   GALLERY_BORDER_COLOR_OPTIONS,

@@ -7,7 +7,7 @@ import {
   SPLAT_PSNR_RED,
   SPLAT_PSNR_UNAVAILABLE_COLOR,
   SPLAT_PSNR_YELLOW,
-} from '../components/viewer3d/splatPsnrMetric';
+} from '../splat/metrics/psnrFormat';
 
 /**
  * Contract: the TS colour tables that MIRROR a CSS token must equal that token.
@@ -98,7 +98,7 @@ describe('TS <-> CSS colour mirrors', () => {
     // The four quality stops are deliberately NOT ds tokens: this is a data
     // encoding, and derived from --error/--warning/--success the ramp loses the
     // separation that is its entire purpose (tried and rejected 2026-08-20, see
-    // splatPsnrMetric.ts). Assert they stay OFF the semantic ramp, so a future
+    // psnrFormat.ts). Assert they stay OFF the semantic ramp, so a future
     // consolidation pass cannot quietly re-mute them.
     const semantic = ['--error', '--warning', '--success'].map(token);
     for (const stop of [SPLAT_PSNR_RED, SPLAT_PSNR_ORANGE, SPLAT_PSNR_YELLOW, SPLAT_PSNR_GREEN]) {
@@ -107,7 +107,7 @@ describe('TS <-> CSS colour mirrors', () => {
   });
 
   it('pins the vivid quality-ramp stops by value', () => {
-    // These four are a DATA ENCODING, not chrome (splatPsnrMetric.ts). The
+    // These four are a DATA ENCODING, not chrome (psnrFormat.ts). The
     // off-the-semantic-ramp guard above cannot stop a re-mute that picks new
     // near-muted hexes — that exact consolidation shipped and was reverted
     // (user decision 2026-08-24: vivid). Moving these is a product decision;

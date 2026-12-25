@@ -50,7 +50,7 @@ Let $N$ be Gaussian capacity (`capacity`), $P_{\max} = \max_k (W_k H_k)$ be the 
 #### 3DGS Trainer Peak VRAM
 $$\begin{aligned}
 V_{\text{train}}(N, P_{\max}, T_{\max}) &= \underbrace{N \cdot (64_{\text{params}} + 96_{\text{bands}} + 48_{\text{projected}} + 64_{\text{grad}} + 64_{\text{moments}} + 96_{\text{bandMom}} + 40_{\text{history}})}_{472\,N\text{ B (finalized packed History; }480\,N\text{ B pre-pack)}} \\
-&\quad + \underbrace{99 \cdot 56_{\text{coast}}}_{5{,}544\text{ B}} + \underbrace{3{,}096_{\text{growth}} + 96_{\text{frame}} + 28_{\text{stats}}}_{3{,}220\text{ B}} \\
+&\quad + \underbrace{99 \cdot 56_{\text{coast}}}_{5{,}544\text{ B}} + \underbrace{3{,}096_{\text{growth}} + 144_{\text{frame}} + 28_{\text{stats}}}_{3{,}268\text{ B}} \\
 &\quad + \underbrace{4 P_{\max} + 12 P_{\max} + 36 P_{\max}}_{52\,P_{\max}\text{ B (target + image + SSIM maps)}} + \underbrace{B_{\text{photo}}}_{\text{resident/scratch photo pages}} \\
 &\quad + \underbrace{M_{\text{pairs}} \cdot 16_{\text{pairs+scratch}} + 64\,T_{\max} \cdot 32_{\text{Ray}}}_{\text{tile binning + backward rays}} + V_{\text{preview}}(N)
 \end{aligned}$$
@@ -86,7 +86,7 @@ $$\text{tileSize} = \operatorname{clamp}_{[8, 36]}\!\left(\left\lfloor \frac{0.8
 | **Thumbnail LRU budget (finalized target)** | **`64 MiB`** (~75 KiB/thumb at 256px JPEG q=0.75) | `src/hooks/useThumbnail.ts` | Bounded LRU revoking oldest blob URLs on pressure |
 | `DEFAULT_SNAPSHOT_INTERVAL_MS` (finalized) | `250 ms` | SfM live snapshots | Track 2/6 finalized responsiveness target |
 | `REPORT_INTERVAL_MS` (finalized) | `50 ms` | `src/splat/training/train.ts` | Progress telemetry throttle |
-| `PREVIEW_INTERVAL_MS` (finalized) | `1000 / 30` ms (30 Hz) | `src/splat/training/train.ts` | Live training preview frame cadence |
+| `PREVIEW_INTERVAL_MS` (finalized) | `100 ms` (10 Hz) | `src/splat/training/train.ts` | Live training preview frame cadence |
 | `INTERACTIVE_BATCH_MS` (finalized) | `24 ms` | `src/splat/training/batchTiming.ts` | GPU batch target while previewing (`120 ms` headless, `200 ms` untimed wall) |
 | `FULL_SH_UPGRADE_IDLE_MS` (finalized) | `250 ms` | `WebGpuSplatCanvasLayer.tsx` | Idle delay before promoting SH0 preview to full SH |
 | `idleTimeout` (finalized) | `100 ms` | `src/hooks/useThumbnail.ts` | Thumbnail `requestIdleCallback` timeout |
@@ -247,7 +247,7 @@ All multi-byte integer and floating-point fields across all wire formats and WGS
 
 | Offset | Size (B) | Type | Field | Contract |
 |---:|---:|---|---|---|
-| `0` | `4` | `u32` LE | `magic` | **`0x53464d42`** (LE bytes `'B','M','F','S'` — canonical writer uses `view.setUint32(0, 0x53464d42, true)`). **Legacy/Target compatibility**: reader accepts both canonical `'SFMB'` bytes (`[0x53,0x46,0x4d,0x42]`) and legacy little-endian `0x53464d42` (`'BMFS'` bytes) |
+| `0` | `4` | `[u8; 4]` | `magic` | **Canonical `'SFMB'`** (`[0x53, 0x46, 0x4d, 0x42]`). Reader also accepts legacy little-endian `0x53464d42` (`'BMFS'` bytes) |
 | `4` | `4` | `u32` LE | `version` | `1` |
 | `8` | `4` | `u32` LE | `count` | Number of framed `SFMM` records |
 | `12..` | variable | `[u32 len, u8[len]]*` | `records` | Length-prefixed `SFMM` records |
@@ -275,7 +275,7 @@ All sizes verified against `src/splat/training/{kernels.ts,projection.wgsl,raste
 |---|---|---:|---:|---|
 | **`Camera`** (`stereo.wgsl`) | uniform | 16 | **80** | `right@0:vec4f`, `down@16:vec4f`, `forward@32:vec4f`, `lens@48:vec4f`, `size@64:vec2f`, `layer@72:i32`, `_pad@76:4B` |
 | **`Rig`** (`stereo.wgsl`) | uniform | 16 | **272** | `anchor@0:Camera(80)`, `partner@80:Camera(80)`, `witness@160:Camera(80)`, `sphere@240:vec4f`, `grid@256:vec2u`, `start@264:u32`, `maxDepth@268:f32` |
-| **`Frame`** (`kernels.ts`) | uniform | 16 | **96** | `row0@0:vec4f`, `row1@16:vec4f`, `row2@32:vec4f`, `intrinsics@48:vec4f`, `width@64:u32`, `height@68:u32`, `capacity@72:u32`, `step@76:u32`, `steps@80:u32`, `phase@84:u32`, `extent@88:f32`, `count@92:u32` |
+| **`Frame`** (`kernels.ts`) | uniform | 16 | **144** | `row0@0:vec4f`, `row1@16:vec4f`, `row2@32:vec4f`, `intrinsics@48:vec4f`, `width@64:u32`, `height@68:u32`, `capacity@72:u32`, `step@76:u32`, `steps@80:u32`, `phase@84:u32`, `extent@88:f32`, `count@92:u32`, `densifyFrom@96:u32`, `densifyTo@100:u32`, `resetEvery@104:u32`, `structureEvery@108:u32`, `blendPruneFrom@112:u32`, `sh1Start@116:u32`, `sh2Start@120:u32`, `maxShDegree@124:u32`, `lrScale@128:f32`, `densifyGradThresh@132:f32`, `ssimWeight@136:f32`, `_pad0@140:f32` (`FRAME_BYTES = 36 * 4 = 144`) |
 | **`Gaussian`** (`kernels.ts`) | storage | 16 | **64** | `position@0:vec4f`, `scale@16:vec4f`, `rotation@32:vec4f`, `color@48:vec4f` (`CORE_FLOATS = 16`, `CORE_BYTES = 64`) |
 | **`ViewerGaussian`** (`preview.wgsl`) | storage | 16 | **64** | `position@0:vec4f`, `scale@16:vec4f`, `rotation@32:vec4f`, `sh0@48:vec4f` |
 | **`Bands`** (`kernels.ts`) | storage | 16 | **96** | `array<vec4f, 6>@0` (24 SH1+SH2 floats, zero padding) |

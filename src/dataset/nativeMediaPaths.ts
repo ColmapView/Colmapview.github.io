@@ -1,5 +1,13 @@
 import { getBasename, getParentDir, nativeSceneRoot, nativePhotoVariantMatchesModel } from '../utils/colmapPathResolver';
-import { isAuxiliaryImagePath, isImageFile, isDatasetMaskImagePath, normalizeImagePath, getPathSuffixes } from '../utils/imageFileLookupPolicy';
+import {
+  CANONICAL_MASK_DIRS,
+  getMaskFilenameVariants,
+  getPathSuffixes,
+  isAuxiliaryImagePath,
+  isDatasetMaskImagePath,
+  isImageFile,
+  normalizeImagePath,
+} from '../utils/imageFileLookupPolicy';
 
 export interface NativePathMatch { status: 'resolved' | 'missing' | 'ambiguous'; path?: string; candidates?: string[] }
 export interface NativeMaskMatch extends NativePathMatch { role?: 'validity' | 'unknown' }
@@ -231,15 +239,13 @@ export class NativeMediaPathIndex {
       || imagePath !== undefined && common(getParentDir(this.identity(path)), getParentDir(source))
         > common(getParentDir(this.identity(path)), this.modelDir);
     const relative = source.endsWith(name) ? name : getBasename(source);
-    const forms = (value: string) => {
-      const stem = value.replace(nativeImageExtension, '');
-      return unique([value + '.png', value, ...(stem !== value ? [stem + '.png', stem + '_mask.png'] : [])]);
-    };
+    const forms = (value: string) =>
+      unique(getMaskFilenameVariants(value, path => path.replace(nativeImageExtension, '')));
     const preferred: string[] = [];
     const replaced = source.replace(/(^|\/)images(?=\/)/i, '$1masks');
     if (replaced !== source) preferred.push(...forms(replaced));
     const parent = getParentDir(root);
-    for (const folder of ['masks', 'mask', 'fg_masks', 'obj_masks', 'com_masks']) {
+    for (const folder of CANONICAL_MASK_DIRS) {
       preferred.push(...forms((parent ? parent + '/' : '') + folder + '/' + relative));
       preferred.push(...forms((this.sceneRoot ? this.sceneRoot + '/' : '') + folder + '/' + name));
     }

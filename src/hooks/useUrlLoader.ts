@@ -19,19 +19,19 @@ import {
   getManifestLoadedLogMessage,
   getUrlNormalizationLogMessage,
   normalizeLoadUrl,
-} from './urlLoaderPolicy';
+} from '../dataset/loading/urlLoaderPolicy';
 import { type RemoteSplatCandidate } from '../splat/loadingPolicy';
-import { claimUrlLoad, URL_LOAD_GUARD_MESSAGE } from './urlLoaderLoadGuard';
-import { fetchUrlManifest, withDiscoveredColmapPaths } from './urlLoaderManifestFetch';
-import { handleUrlLoadFailure } from './urlLoaderErrorHandling';
-import { loadZipUrlSource } from './urlLoaderZipSource';
-import { loadManifestSource } from './urlLoaderManifestSource';
-import { isSplatUrl, loadSplatUrlSource } from './urlLoaderSplatSource';
+import { claimUrlLoad, URL_LOAD_GUARD_MESSAGE } from '../dataset/loading/urlLoaderLoadGuard';
+import { fetchUrlManifest, withDiscoveredColmapPaths } from '../dataset/loading/urlLoaderManifestFetch';
+import { handleUrlLoadFailure } from '../dataset/loading/urlLoaderErrorHandling';
+import { loadZipUrlSource } from '../dataset/loading/urlLoaderZipSource';
+import { loadManifestSource } from '../dataset/loading/urlLoaderManifestSource';
+import { isSplatUrl, loadSplatUrlSource } from '../dataset/loading/urlLoaderSplatSource';
 import { applySavedViewerState, decodeSharedViewerOverrides, resolveRestoredSplatSourceId,
   type SharedViewerOverrides } from './useUrlState';
 import type { PublishedViewerState } from '../utils/publishedViewerState';
-import { startOptionalDatasetViewerSettings, type OptionalViewerSettingsRequest } from './urlLoaderViewerState';
-import { dismissDatasetTimeoutWarnings, optionalSettingsTimeoutWarning, splatListTimeoutWarning } from './datasetTimeoutWarnings';
+import { startOptionalDatasetViewerSettings, type OptionalViewerSettingsRequest } from '../dataset/loading/urlLoaderViewerState';
+import { dismissDatasetTimeoutWarnings, optionalSettingsTimeoutWarning, splatListTimeoutWarning } from '../store/datasetTimeoutWarnings';
 import { findDatasetViewerSettingsEntry } from '../utils/datasetViewerSettings';
 import { parseGoogleDriveFileUrl } from '../utils/googleDriveUrl';
 import { resolveGoogleDriveArchive } from '../features/googleDrive/api';
@@ -40,12 +40,12 @@ import { huggingFaceDatasetInfoUrl } from '../utils/huggingFaceUrl';
 import { checkHuggingFaceDatasetAccess } from '../features/huggingface/datasetAccess';
 import { anySignal } from '../utils/abortSignals';
 import { offerUrlLoadRetry } from '../appStartupRetry';
-import { loadCameraUrlSource } from './urlLoaderCameraSource';
-import { getPointFilterWarning } from './fileDropzonePointFilterWarning';
-import { getDiscoveredPhotoOnlyFolder } from './urlLoaderColmapDiscovery';
-import { openUnposedMediaFromVfs } from '../dataset/sceneMediaActions';
+import { loadCameraUrlSource } from '../dataset/loading/urlLoaderCameraSource';
+import { getPointFilterWarning } from '../dataset/loading/fileDropzonePointFilterWarning';
+import { getDiscoveredPhotoOnlyFolder } from '../dataset/loading/urlLoaderColmapDiscovery';
+import { openUnposedSceneWithMounts } from '../dataset/sceneMediaActions';
 import { urlMediaScheduler } from '../dataset/urlMediaScheduler';
-import { createOpfsOverlayMount, createRemoteHttpMount, createSceneVfs } from '../vfs';
+import { createRemoteHttpMount } from '../vfs';
 
 export interface UseUrlLoaderDeps {
   logger?: Pick<AppLogger, 'error' | 'info'>;
@@ -352,7 +352,6 @@ export function useUrlLoadActions({ logger = appLogger, applyUrlOverrides = fals
       } catch {
         sourceName = null;
       }
-      const overlay = await createOpfsOverlayMount({ signal: load.signal });
       const remoteMount = createRemoteHttpMount({
         baseUrl: photoOnly.baseUrl,
         filePaths: photoOnly.filePaths,
@@ -365,33 +364,25 @@ export function useUrlLoadActions({ logger = appLogger, applyUrlOverrides = fals
           init,
         ),
       });
-      const vfs = createSceneVfs({
-        overlay,
+      await openUnposedSceneWithMounts({
         provenance: {
           kind: photoOnly.kind,
           sourceUrl: normalizedUrl,
           sourceName,
         },
         initialMounts: [{ mount: remoteMount }],
+        sourceType: 'url',
+        sourceUrl: normalizedUrl,
+        sourceName,
+        signal: load.signal,
+        onBeforeInstall: () => {
+          load.assertCurrent();
+          clearAllCaches();
+          load.sceneReplaced = true;
+        },
       });
-      try {
-        await openUnposedMediaFromVfs(vfs, {
-          sourceType: 'url',
-          sourceUrl: normalizedUrl,
-          sourceName,
-          signal: load.signal,
-          onBeforeInstall: () => {
-            load.assertCurrent();
-            clearAllCaches();
-            load.sceneReplaced = true;
-          },
-        });
-        load.assertCurrent();
-        return true;
-      } catch (error) {
-        await vfs.dispose().catch(() => {});
-        throw error;
-      }
+      load.assertCurrent();
+      return true;
     }
 
     const loaded = await loadManifestSource(manifest, { type: 'url', sourceUrl: normalizedUrl }, {

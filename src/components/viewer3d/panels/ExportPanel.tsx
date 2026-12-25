@@ -4,115 +4,31 @@
  */
 
 import { memo, useState, useMemo, useCallback } from 'react';
-import { useFileDropzone } from '../../../hooks/useFileDropzone';
-import { controlPanelStyles } from '../../../theme';
-import { ExportIcon } from '../../../icons';
-import { ControlButton, type PanelType } from '../ControlComponents';
-import { exportReconstructionText, exportReconstructionBinary, exportPointsPLY, downloadReconstructionZip, downloadImagesZip, downloadMasksZip } from '../../../parsers';
 import { useDataset } from '../../../dataset';
-import type { ImportedImageBinding } from '../../../dataset/importers/types';
-import { createSim3dFromEuler, isIdentityEuler, transformReconstruction } from '../../../utils/sim3dTransforms';
-import { preserveSceneDownloads } from '../../../utils/sceneFiles';
-import { requestConfirmation } from '../../../utils/confirmation';
-import { appLogger } from '../../../utils/logger';
+import { useFileDropzone } from '../../../hooks/useFileDropzone';
+import { ExportIcon } from '../../../icons';
+import { getActiveMediaEntries } from '../../../store/sceneLayers';
+import { controlPanelStyles } from '../../../theme';
 import { downloadBlob } from '../../../utils/download';
+import { preserveSceneDownloads } from '../../../utils/sceneFiles';
+import { isIdentityEuler } from '../../../utils/sim3dTransforms';
+import { canSaveZipToFile } from '../../../utils/zipFileDestination';
+import { ControlButton, type PanelType } from '../ControlComponents';
 import {
-  getCameraModelSummary,
-  type ExportFormat,
-} from './exportPanelViewModel';
-import { runReconstructionExport } from './exportPanelReconstructionExport';
-import { runImageZipExport, runMaskZipExport } from './exportPanelMediaExport';
+  executeImagesZipExport,
+  executeMasksZipExport,
+  executeReconstructionExport,
+} from './exportPanelController';
 import {
   ExportMediaSection,
   ExportReconstructionSection,
   ExportReloadSection,
 } from './ExportPanelSections';
-import { useExportPanelStoreFacade } from './useExportPanelStoreFacade';
+import { getCameraModelSummary, type ExportFormat } from './exportPanelViewModel';
 import { useCancellableExport } from './useCancellableExport';
-import { canSaveZipToFile } from '../../../utils/zipFileDestination';
-import { useReconstructionStore } from '../../../store';
-import { getActiveMediaEntries, type MediaEntry, type MediaLayer } from '../../../store/sceneLayers';
-import { assertVfsPath } from '../../../vfs/paths';
-import type { SceneVfs, VfsPath } from '../../../vfs/types';
+import { useExportPanelStoreFacade } from './useExportPanelStoreFacade';
 
 const styles = controlPanelStyles;
-const DEFAULT_SFM_EXPORT_PREFIX = assertVfsPath('sfm/sparse');
-const MEDIA_EXPORT_PREFIX = assertVfsPath('media');
-const MASKS_EXPORT_PREFIX = assertVfsPath('masks');
-
-function buildMediaBindingLookup(mediaLayer: MediaLayer | null): Map<string, MediaEntry> {
-  const index = new Map<string, MediaEntry>();
-  if (!mediaLayer) return index;
-  const active = getActiveMediaEntries(mediaLayer);
-  for (const entry of active) {
-    if (entry.effectiveName !== undefined && !index.has(entry.effectiveName)) {
-      index.set(entry.effectiveName, entry);
-    }
-  }
-  for (const entry of active) {
-    if (!index.has(entry.registeredName)) {
-      index.set(entry.registeredName, entry);
-    }
-  }
-  for (const entry of active) {
-    if (!index.has(entry.path)) {
-      index.set(entry.path, entry);
-    }
-  }
-  return index;
-}
-
-function toImportedBinding(entry: MediaEntry): ImportedImageBinding | undefined {
-  if (!entry.mask) return undefined;
-  const sourceImagePath = entry.effectivePath ?? entry.path;
-  if (entry.mask.kind === 'alpha') {
-    return {
-      sourceImagePath,
-      width: entry.width ?? 0,
-      height: entry.height ?? 0,
-      frameIndex: 0,
-      mask: { kind: 'alpha', role: 'foreground' },
-    };
-  }
-  return {
-    sourceImagePath,
-    width: entry.width ?? 0,
-    height: entry.height ?? 0,
-    frameIndex: 0,
-    mask: {
-      kind: 'file',
-      path: entry.mask.path ?? '',
-      role: entry.mask.role,
-      invert: entry.mask.invert,
-      ...(entry.mask.normalization !== undefined ? { normalization: entry.mask.normalization } : {}),
-    },
-  };
-}
-
-function getSceneOverlay(): SceneVfs['overlay'] | undefined {
-  return useReconstructionStore.getState().sceneVfs?.overlay;
-}
-
-function retainOverlayPaths(paths: readonly VfsPath[]): void {
-  const overlay = getSceneOverlay();
-  if (!overlay?.retainForDownload) return;
-  for (const path of paths) {
-    overlay.retainForDownload(path);
-  }
-}
-
-async function retainActiveOverlayPrefix(prefix: VfsPath, signal: AbortSignal): Promise<void> {
-  const overlay = getSceneOverlay();
-  if (!overlay?.retainForDownload) return;
-  try {
-    const entries = await overlay.list(prefix, signal);
-    if (entries.length > 0 && !signal.aborted) {
-      overlay.retainForDownload(prefix);
-    }
-  } catch {
-    // Best-effort download retention must not block exports.
-  }
-}
 
 export interface ExportPanelProps {
   activePanel: PanelType;
@@ -135,22 +51,14 @@ export const ExportPanel = memo(function ExportPanel({
       mediaLayer,
       sfmSessionLayer,
       getLiveReconstruction,
+      getSceneOverlay,
+      getReconstructionOrigin,
+      getMediaLayer,
+      getSfmActiveOutputPrefix,
     },
-    transform: {
-      getTransform,
-      getSplatTransform,
-    },
-    deletion: {
-      pendingDeletions,
-      getPendingDeletionCount,
-      applyDeletionsToData,
-    },
-    actions: {
-      addNotification,
-      confirmCloseScene,
-      confirmReload,
-      resetSession,
-    },
+    transform: { getTransform, getSplatTransform },
+    deletion: { pendingDeletions, getPendingDeletionCount, applyDeletionsToData },
+    actions: { addNotification, confirmCloseScene, confirmReload, resetSession },
   } = useExportPanelStoreFacade();
   const dataset = useDataset();
   const { reloadFiles } = useFileDropzone();
@@ -174,86 +82,54 @@ export const ExportPanel = memo(function ExportPanel({
     return Array.from(reconstruction.cameras.entries());
   }, [reconstruction]);
 
-  const cameraModelSummary = useMemo(() => {
-    return getCameraModelSummary(cameras);
-  }, [cameras]);
+  const cameraModelSummary = useMemo(() => getCameraModelSummary(cameras), [cameras]);
 
-  const runExportFormat = useCallback(async (saveToFile: boolean) => {
-    if (!reconstruction) return;
-
-    const liveStore = useReconstructionStore.getState();
-    if (liveStore.sparseLayer?.origin === 'websfm') {
-      const outputPrefix = sfmSessionLayer?.activeOutputPrefix
-        ?? liveStore.sfmSessionLayer?.activeOutputPrefix
-        ?? DEFAULT_SFM_EXPORT_PREFIX;
-      retainOverlayPaths([outputPrefix]);
-    }
-    const legacyBindings = (loadedFiles?.cameraImport ?? loadedFiles?.nativeMedia)?.bindings;
-    let cachedMediaLayer = mediaLayer ?? liveStore.mediaLayer;
-    let cachedBindingLookup = buildMediaBindingLookup(cachedMediaLayer);
-    await runModel((signal, setProgress) => runReconstructionExport({
+  const runExportFormat = useCallback(
+    async (saveToFile: boolean) => {
+      if (!reconstruction) return;
+      await runModel((signal, setProgress) =>
+        executeReconstructionExport({
+          exportFormat,
+          saveToFile,
+          loadedFiles,
+          mediaLayer,
+          sfmSessionLayer,
+          dataset,
+          signal,
+          onProgress: (percent) => setProgress(percent),
+          context: {
+            getSceneOverlay,
+            getReconstructionOrigin,
+            getMediaLayer,
+            getSfmActiveOutputPrefix,
+            getLiveReconstruction,
+            getTransform,
+            getPendingDeletionCount,
+            applyDeletionsToData,
+            addNotification,
+          },
+        }),
+      );
+    },
+    [
+      reconstruction,
+      runModel,
       exportFormat,
-      saveToFile,
-      loadedImageFiles: loadedFiles?.imageFiles,
-      media: {
-        getOriginalImage: (name, options) => dataset.getOriginalImage(name, options),
-        getMask: (name, options) => dataset.getMask(name, options),
-        getBinding: name => {
-          const legacy = legacyBindings?.get(name);
-          if (legacy) return legacy;
-          const currentMediaLayer = useReconstructionStore.getState().mediaLayer ?? mediaLayer;
-          if (currentMediaLayer !== cachedMediaLayer) {
-            cachedMediaLayer = currentMediaLayer;
-            cachedBindingLookup = buildMediaBindingLookup(currentMediaLayer);
-          }
-          const entry = cachedBindingLookup.get(name);
-          return entry ? toImportedBinding(entry) : undefined;
-        },
-      },
-      signal,
-      onProgress: percent => setProgress(percent),
-    }, {
-      getPendingDeletionCount,
-      confirmPendingDeletions: (count) => requestConfirmation({
-        title: 'Apply pending deletions?',
-        message: `You have ${count} image(s) marked for deletion but not applied.\n\nApply the deletions now, then export?`,
-        confirmLabel: 'Apply and export',
-        tone: 'danger',
-      }),
-      applyDeletionsToData,
-      getTransform,
-      isIdentityTransform: isIdentityEuler,
-      confirmBakeTransform: () => requestConfirmation({
-        title: 'Bake transform into export?',
-        message: 'You have an unapplied transform active in the viewer.\n\nBake the transform into the exported poses and 3D points?',
-        confirmLabel: 'Bake and export',
-      }),
+      loadedFiles,
+      mediaLayer,
+      sfmSessionLayer,
+      dataset,
+      getSceneOverlay,
+      getReconstructionOrigin,
+      getMediaLayer,
+      getSfmActiveOutputPrefix,
       getLiveReconstruction,
-      transformReconstruction: (transform, liveRecon, liveWasm) =>
-        transformReconstruction(createSim3dFromEuler(transform), liveRecon, liveWasm),
-      writers: {
-        exportBinary: exportReconstructionBinary,
-        exportText: exportReconstructionText,
-        exportPly: exportPointsPLY,
-        downloadZip: downloadReconstructionZip,
-      },
+      getTransform,
+      getPendingDeletionCount,
+      applyDeletionsToData,
       addNotification,
-      logError: appLogger.error,
-    }));
-  }, [
-    reconstruction,
-    loadedFiles,
-    mediaLayer,
-    sfmSessionLayer,
-    exportFormat,
-    getPendingDeletionCount,
-    applyDeletionsToData,
-    getTransform,
-    getLiveReconstruction,
-    addNotification,
-    runModel,
-    dataset,
-  ]);
+    ],
+  );
   const handleExportFormat = useCallback(() => runExportFormat(false), [runExportFormat]);
   const handleSaveToFile = useCallback(() => runExportFormat(true), [runExportFormat]);
 
@@ -281,37 +157,32 @@ export const ExportPanel = memo(function ExportPanel({
     return names;
   }, [reconstruction, activeMediaEntries]);
 
-  // Export images as JPEG ZIP
   const handleExportImages = useCallback(async () => {
-    await runImages(async (signal, setProgress) => {
-      await retainActiveOverlayPrefix(MEDIA_EXPORT_PREFIX, signal);
-      await runImageZipExport({
+    await runImages((signal, setProgress) =>
+      executeImagesZipExport({
         imageNames,
         jpegQualityPercent: jpegQuality,
+        dataset,
+        overlay: getSceneOverlay(),
         signal,
-      }, {
-        fetchImage: (name, sig) => dataset.getOriginalImage(name, { signal: sig }),
-        downloadImagesZip,
         setProgress,
         addNotification,
-        logError: appLogger.error,
-      });
-    });
-  }, [imageNames, dataset, jpegQuality, addNotification, runImages]);
+      }),
+    );
+  }, [imageNames, dataset, jpegQuality, addNotification, runImages, getSceneOverlay]);
 
-  // Export masks as PNG ZIP
   const handleExportMasks = useCallback(async () => {
-    await runMasks(async (signal, setProgress) => {
-      await retainActiveOverlayPrefix(MASKS_EXPORT_PREFIX, signal);
-      await runMaskZipExport({ imageNames, signal }, {
-        fetchMask: (name, sig) => dataset.getMask(name, { signal: sig }),
-        downloadMasksZip,
+    await runMasks((signal, setProgress) =>
+      executeMasksZipExport({
+        imageNames,
+        dataset,
+        overlay: getSceneOverlay(),
+        signal,
         setProgress,
         addNotification,
-        logError: appLogger.error,
-      });
-    });
-  }, [imageNames, dataset, addNotification, runMasks]);
+      }),
+    );
+  }, [imageNames, dataset, addNotification, runMasks, getSceneOverlay]);
 
   const handleDownloadSplat = useCallback(() => {
     const splatFile = loadedFiles?.splatFile;
@@ -323,20 +194,19 @@ export const ExportPanel = memo(function ExportPanel({
       addNotification(
         'warning',
         'Downloaded original splat file; transforms are not baked into splat exports.',
-        6000
+        6000,
       );
     }
   }, [addNotification, getSplatTransform, getTransform, loadedFiles]);
 
-  // Reload data from original files
   const handleReload = useCallback(async () => {
     if (!droppedFiles) return;
-    if (!await confirmReload()) return;
+    if (!(await confirmReload())) return;
     reloadFiles(droppedFiles);
   }, [droppedFiles, confirmReload, reloadFiles]);
 
   const handleCloseScene = useCallback(async () => {
-    if (!await confirmCloseScene()) return;
+    if (!(await confirmCloseScene())) return;
     resetSession();
   }, [confirmCloseScene, resetSession]);
 

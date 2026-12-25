@@ -6,7 +6,12 @@ import {
   vladEncode,
 } from 'websfm-core/features/retrieval';
 import { descriptorsAsFloat, SIFT_U8_SCALE } from 'websfm-core/features/siftDescriptors';
-import type { RetrievalTaskRequest, SfmWorkerRequest, SfmWorkerResponse } from './sfm.worker';
+import { ensureOwnTransferable } from '../utils/transferables';
+import type {
+  MatchVerifyWorkerRequest,
+  MatchVerifyWorkerResponse,
+  RetrievalTaskRequest,
+} from './matchVerifyProtocol';
 import { buildProsacOrder, computeInlierSpread, toErrorMessage } from './workerUtils';
 
 const VLAD_MAX_DESCRIPTORS = 4_000;
@@ -110,27 +115,12 @@ function ensureMatchingWasm(): Promise<unknown> {
   return matchingInitPromise;
 }
 
-function ownBuffer<T extends ArrayBufferView>(view: T, transferSet: Set<ArrayBuffer>): T {
-  if (
-    view.buffer instanceof ArrayBuffer &&
-    view.byteOffset === 0 &&
-    view.byteLength === view.buffer.byteLength
-  ) {
-    transferSet.add(view.buffer);
-    return view;
-  }
-  const copy = (view.buffer as ArrayBuffer).slice(view.byteOffset, view.byteOffset + view.byteLength);
-  transferSet.add(copy);
-  const Ctor = view.constructor as new (buf: ArrayBuffer) => T;
-  return new Ctor(copy);
-}
-
 const workerScope = self as unknown as {
-  onmessage: ((event: MessageEvent<SfmWorkerRequest>) => void) | null;
-  postMessage(message: SfmWorkerResponse, transfer?: Transferable[]): void;
+  onmessage: ((event: MessageEvent<MatchVerifyWorkerRequest>) => void) | null;
+  postMessage(message: MatchVerifyWorkerResponse, transfer?: Transferable[]): void;
 };
 
-workerScope.onmessage = (event: MessageEvent<SfmWorkerRequest>) => {
+workerScope.onmessage = (event: MessageEvent<MatchVerifyWorkerRequest>) => {
   void handleMessage(event.data);
 };
 
@@ -143,7 +133,7 @@ async function handleRetrieval(task: RetrievalTaskRequest, transferSet: Set<Arra
       seed: task.seed,
     });
     return {
-      codebook: ownBuffer(trained.codebook, transferSet),
+      codebook: ensureOwnTransferable(trained.codebook, transferSet),
       words: trained.words,
       iterations: trained.iterations,
     };
@@ -158,20 +148,20 @@ async function handleRetrieval(task: RetrievalTaskRequest, transferSet: Set<Arra
             task.codebook,
             task.words,
           );
-    return { vector: ownBuffer(vector, transferSet) };
+    return { vector: ensureOwnTransferable(vector, transferSet) };
   }
   if (task.op === 'topKSimilar') {
     const out = topKSimilar(task.vectors, task.len, task.k, task.from, task.to);
     return {
-      index: ownBuffer(out.index, transferSet),
-      score: ownBuffer(out.score, transferSet),
+      index: ensureOwnTransferable(out.index, transferSet),
+      score: ensureOwnTransferable(out.score, transferSet),
       k: out.k,
     };
   }
   throw new Error(`Unsupported retrieval op in matchVerify worker: ${String((task as { op?: unknown }).op)}`);
 }
 
-async function handleMessage(msg: SfmWorkerRequest): Promise<void> {
+async function handleMessage(msg: MatchVerifyWorkerRequest): Promise<void> {
   if (!msg) return;
   try {
     if (msg.type === 'matchWasm') {
@@ -216,7 +206,7 @@ async function handleMessage(msg: SfmWorkerRequest): Promise<void> {
       }
       const spread = computeInlierSpread(msg.ptsA, msg.ptsB, verified.inlierMask);
       const transferSet = new Set<ArrayBuffer>();
-      const inlierMask = ownBuffer(verified.inlierMask, transferSet);
+      const inlierMask = ensureOwnTransferable(verified.inlierMask, transferSet);
       workerScope.postMessage(
         {
           id: msg.id,
@@ -242,7 +232,7 @@ async function handleMessage(msg: SfmWorkerRequest): Promise<void> {
       return;
     }
 
-    throw new Error(`Unsupported op in matchVerify worker: ${msg.type}`);
+    throw new Error(`Unsupported op in matchVerify worker: ${String((msg as { type: unknown }).type)}`);
   } catch (error) {
     workerScope.postMessage({ id: msg.id, ok: false, error: toErrorMessage(error) });
   }

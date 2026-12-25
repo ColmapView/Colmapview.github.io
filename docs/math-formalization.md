@@ -198,7 +198,7 @@ Keystone is an iterative multi-view pose and structure refinement pass operating
   - Linear in outliers: $\rho(r) \sim 2\|r\|$ as $\|r\| \to \infty$ (bounded influence $\rho'(\|r\|) = \frac{2\|r\|}{\sqrt{1+\|r\|^2}} < 2$).
   - Strictly convex in $\|r\|$ and monotonically increasing in $\|r\|^2$.
 - **Round-0 unposed registration**: Before the main refinement rounds, unposed cameras with sufficient 2D–3D matches to the triangulated cloud are registered via PnP + RANSAC into the gauge-fixed frame.
-- **Rollback safety**: Each round snapshots camera poses and 3D points before BA; a round is committed **only** if objective/inlier/median-error acceptance criteria improve without introducing NaN/Inf or collapsing track coverage — otherwise state rolls back atomically to the pre-round snapshot.
+- **Rollback safety (`commitOrRollback`)**: Each run snapshots initial camera poses, intrinsics, and 3D points before refinement; the refined result is committed **only** when validity guards pass (nonzero triangulated points, finite pose/point coordinates, and no newly diverged camera intrinsics) — otherwise `commitOrRollback` restores the initial snapshot atomically (`status: 'rollback'`, matching `formal/ColmapWebview/Keystone.lean` `commitOrRollback_safe`).
 
 ---
 

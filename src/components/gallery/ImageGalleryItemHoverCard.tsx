@@ -8,7 +8,7 @@ import {
   formatSplatSsimMetric,
   hasSplatPsnrValue,
   hasSplatSsimValue,
-} from '../viewer3d/splatPsnrMetric';
+} from '../../splat/metrics/psnrFormat';
 import { getImageGalleryHoverCardStyle } from './imageGalleryStyleViewModel';
 import type { ImageData } from './useImageGalleryViewModel';
 

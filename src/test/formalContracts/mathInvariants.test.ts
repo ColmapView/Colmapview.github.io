@@ -2,7 +2,18 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { applyExifOrientationTransform, orientedDimensions } from '../../vfs/exifBake';
 import { CameraModelId, type CameraIntrinsics } from '../../types/colmap';
-import { distortNormalized, undistortNormalized } from '../../utils/cameraUndistortion';
+import {
+  distortNormalized,
+  evalBrownConradyForwardAndJacobian,
+  undistortBrownConradyScalar,
+  undistortNormalized,
+} from '../../utils/cameraUndistortion';
+import {
+  cameraCenterFromPacked3x4,
+  cameraCenterFromRt,
+  quatToRotationRowMajor,
+  rotationToQuat,
+} from '../../utils/poseMath';
 import {
   composeSim3d,
   inverseSim3d,
@@ -180,10 +191,36 @@ describe('mathInvariants: Sim(3) projection and cheirality invariance', () => {
     expect(roundTrip.translation.length()).toBeLessThan(1e-12);
     expect(Math.abs(roundTrip.rotation.w)).toBeCloseTo(1, 12);
   });
+
+  it('round-trips live poseMath rotationToQuat / quatToRotationRowMajor / cameraCenterFromRt', () => {
+    const qInput = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.4, -0.8, 1.1, 'XYZ')).normalize();
+    const R = new Float64Array(9);
+    expect(quatToRotationRowMajor([qInput.w, qInput.x, qInput.y, qInput.z], R)).toBe(true);
+    const qOut = rotationToQuat([
+      [R[0], R[1], R[2]],
+      [R[3], R[4], R[5]],
+      [R[6], R[7], R[8]],
+    ]);
+    expect(qOut[0]).toBeGreaterThanOrEqual(0);
+    expect(Math.hypot(...qOut)).toBeCloseTo(1, 12);
+    const R2 = new Float64Array(9);
+    expect(quatToRotationRowMajor(qOut, R2)).toBe(true);
+    for (let i = 0; i < 9; i++) expect(R2[i]).toBeCloseTo(R[i], 12);
+
+    const t = [1.5, -2.5, 4.0];
+    const c1 = cameraCenterFromRt(R, t);
+    const packed = new Float64Array([
+      R[0], R[1], R[2], t[0],
+      R[3], R[4], R[5], t[1],
+      R[6], R[7], R[8], t[2],
+    ]);
+    const c2 = cameraCenterFromPacked3x4(packed);
+    for (let i = 0; i < 3; i++) expect(c1[i]).toBeCloseTo(c2[i], 12);
+  });
 });
 
 describe('mathInvariants: camera distortion inverse and Jacobian', () => {
-  it('round-trips OPENCV and FULL_OPENCV models and agrees with finite-difference Jacobian', () => {
+  it('round-trips OPENCV and FULL_OPENCV models and agrees with live scalar Jacobian', () => {
     const models: { id: CameraModelId; intrinsics: CameraIntrinsics }[] = [
       {
         id: CameraModelId.OPENCV,
@@ -226,6 +263,26 @@ describe('mathInvariants: camera distortion inverse and Jacobian', () => {
         expect(j11 * j22 - j12 * j21).toBeGreaterThan(0);
         expect(j11).toBeGreaterThan(0);
         expect(j22).toBeGreaterThan(0);
+
+        // Verify live zero-alloc scalar helpers match exactly
+        const out = { x: 0, y: 0, j11: 0, j12: 0, j22: 0, det: 0, valid: false };
+        expect(evalBrownConradyForwardAndJacobian(
+          x, y,
+          intrinsics.k1, intrinsics.k2, intrinsics.p1, intrinsics.p2,
+          intrinsics.k3, intrinsics.k4, intrinsics.k5, intrinsics.k6,
+          out,
+        )).toBe(true);
+        expect(out.j11).toBeCloseTo(j11, 5);
+        expect(out.j12).toBeCloseTo(j12, 5);
+        expect(out.j22).toBeCloseTo(j22, 5);
+        expect(undistortBrownConradyScalar(
+          out.x, out.y,
+          intrinsics.k1, intrinsics.k2, intrinsics.p1, intrinsics.p2,
+          intrinsics.k3, intrinsics.k4, intrinsics.k5, intrinsics.k6,
+          out,
+        )).toBe(true);
+        expect(out.x).toBeCloseTo(x, 8);
+        expect(out.y).toBeCloseTo(y, 8);
       }
     }
   });

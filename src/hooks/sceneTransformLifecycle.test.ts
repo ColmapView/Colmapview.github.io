@@ -2,7 +2,7 @@ import { emptyParseResult, stubbedParsing } from '../test/workflowStubs';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirmReload, useDeletionStore, useReconstructionStore, useSplatBackendStore, useTransformStore, useUIStore } from '../store';
-import type { FileDropzoneWorkflowDeps, processFileDropzoneFiles } from './fileDropzoneWorkflow';
+import type { FileDropzoneWorkflowDeps, processFileDropzoneFiles } from '../dataset/loading/fileDropzoneWorkflow';
 import { useFileDropzone } from './useFileDropzone';
 import { executeTransformGizmoContextMenuAction } from '../components/viewer3d/transformGizmoContextMenuExecutor';
 import { applySavedViewerState } from './useUrlState';
@@ -15,12 +15,12 @@ const { processFileDropzoneFilesMock } = vi.hoisted(() => ({
   processFileDropzoneFilesMock: vi.fn<typeof processFileDropzoneFiles>(),
 }));
 
-vi.mock('./fileDropzoneWorkflow', () => ({
+vi.mock('../dataset/loading/fileDropzoneWorkflow', () => ({
   processFileDropzoneFiles: processFileDropzoneFilesMock,
 }));
 
 // Loaded while the file is collected, where no timeout applies (a cold ~1 s transform).
-const actualWorkflow = await vi.importActual<typeof import('./fileDropzoneWorkflow')>('./fileDropzoneWorkflow');
+const actualWorkflow = await vi.importActual<typeof import('../dataset/loading/fileDropzoneWorkflow')>('../dataset/loading/fileDropzoneWorkflow');
 
 const alignment = { ...createIdentityEuler(), rotationY: 0.5, translationX: 2 };
 const saved: PublishedViewerState = { version: 1, viewerVersion: 'test', viewState: null, config: { transform: alignment } };

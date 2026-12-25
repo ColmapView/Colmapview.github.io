@@ -1,7 +1,7 @@
 import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { discoverManifestSplatCatalog, fetchManifestColmapFiles } from '../../hooks/urlLoaderManifestFetch';
-import { getManifestLoadSourceInfo } from '../../hooks/urlLoaderPolicy';
+import { discoverManifestSplatCatalog, fetchManifestColmapFiles } from '../../dataset/loading/urlLoaderManifestFetch';
+import { getManifestLoadSourceInfo } from '../../dataset/loading/urlLoaderPolicy';
 import { buildImageUrl } from '../../utils/imageFileLookupPolicy';
 import { PUBLICATION_LICENSES, publicationLicenseInfo, publicationManifest, publicationMetadata, publicationReceipt, stripControlCharacters, validatePublicationDetails } from './publicationMetadata';
 import { datasetFileUrl } from './publicationPaths';

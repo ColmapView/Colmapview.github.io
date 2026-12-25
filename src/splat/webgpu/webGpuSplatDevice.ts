@@ -289,7 +289,7 @@ function destroyGpuDevice(device: GPUDevice): void {
   (device as GPUDevice & { destroy?: () => void }).destroy?.();
 }
 
-function getBrowserPlatform(): string | undefined {
+export function getBrowserPlatform(): string | undefined {
   const navigatorWithUserAgentData = navigator as Navigator & {
     userAgentData?: { platform?: string };
   };

@@ -21,7 +21,6 @@ import {
 } from '../../utils/sim3dTransforms.js';
 import { useReconstructionStore } from '../reconstructionStore.js';
 import { useTransformStore } from '../stores/transformStore.js';
-import { usePointPickingStore } from '../stores/pointPickingStore.js';
 import { useFloorPlaneStore } from '../stores/floorPlaneStore.js';
 import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
 import { useNotificationStore } from '../stores/notificationStore';
@@ -191,21 +190,3 @@ export function applyTransformToData(): boolean | Promise<boolean> {
   return true;
 }
 
-/**
- * Reset the transform with proper cleanup of related state.
- * Clears both the transform and any point picking state.
- */
-export function resetTransformWithCleanup(): void {
-  // Reset transform to identity
-  useTransformStore.getState().resetTransform();
-
-  // Clear point picking state (used for origin/scale/align operations)
-  usePointPickingStore.getState().reset();
-}
-
-/**
- * Get the current transform for external use.
- */
-export function getCurrentTransform(): ReturnType<typeof useTransformStore.getState>['transform'] {
-  return useTransformStore.getState().transform;
-}

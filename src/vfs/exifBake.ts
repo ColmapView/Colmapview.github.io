@@ -1,5 +1,8 @@
 import { createCanvas2D, encodeCanvasToBlob, releaseCanvas2D } from '../utils/canvas2d';
+import { orientedDimensions } from '../utils/imageDimensions';
 import { decodeRasterBitmap } from '../utils/rasterDecode';
+
+export { orientedDimensions };
 import { throwIfAborted } from './opfsIo';
 import { assertVfsPath } from './paths';
 import type { VfsPath, WritableVfsOverlay } from './types';
@@ -42,21 +45,6 @@ export interface BakedPhotoResult {
 }
 
 const DEFAULT_JPEG_QUALITY = 0.95;
-
-/**
- * Returns the pixel dimensions after applying an EXIF orientation tag.
- * Orientations 5..8 include a 90° or 270° rotation and therefore swap width and height.
- */
-export function orientedDimensions(
-  width: number,
-  height: number,
-  orientation: number,
-): { width: number; height: number } {
-  if (orientation >= 5 && orientation <= 8) {
-    return { width: height, height: width };
-  }
-  return { width, height };
-}
 
 /**
  * Applies the exact 2D affine transform for EXIF orientation tags 1..8 so that

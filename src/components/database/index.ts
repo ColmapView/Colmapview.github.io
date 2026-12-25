@@ -1,1 +1,0 @@
-export { DataPanel } from './DataPanel';

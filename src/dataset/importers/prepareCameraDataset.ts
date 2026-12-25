@@ -22,10 +22,18 @@ import { requestCameraDatasetSelection,type SelectCameraDataset,type CameraDatas
 import { importError,object,CAMERA_POINT_CLOUD_PATH,MAX_CAMERA_METADATA_BYTES,MAX_CAMERA_METADATA_CANDIDATES,
   type CameraDatasetSource,type CameraDatasetImportContext,type PreparedCameraDataset,type NormalizedCameraDataset,
   type ImportedImageBinding } from './types';
+import {
+  attachCameraImport,
+  isStagedDatasetPayload,
+  readCameraImport,
+  type StagedDatasetPayload,
+  type StagedDatasetTarget,
+} from '../stagedDatasetPayload';
 
-const contexts=new WeakMap<Map<string,File>,CameraDatasetImportContext>();
-export const getPreparedCameraContext = (files: Map<string,File>) => contexts.get(files);
-export const rememberPreparedCameraContext = (files: Map<string,File>,context: CameraDatasetImportContext) => contexts.set(files,context);
+export const getPreparedCameraContext = (target: StagedDatasetTarget) => readCameraImport(target);
+export const rememberPreparedCameraContext = (target: StagedDatasetTarget, context: CameraDatasetImportContext) => {
+  attachCameraImport(target, context);
+};
 
 export interface PrepareCameraDatasetOptions {
   metadataPath?: string;
@@ -345,16 +353,21 @@ export async function prepareCameraDataset(source: CameraDatasetSource,options: 
       context.pointCloud = { sourcePath: source.kind === 'url' ? imageResourceUrl(source.baseUrl, metadataPath) : metadataPath };
     }
   }
-  contexts.set(modelFiles,context);
+  attachCameraImport(modelFiles, context);
   return { files:modelFiles,context };
 }
 
-export async function prepareLocalCameraDataset(files: Map<string,File>,options: PrepareCameraDatasetOptions={}): Promise<PreparedCameraDataset|null> {
-  if (contexts.has(files)) return { files,context:contexts.get(files)! };
+export async function prepareLocalCameraDataset(
+  target: StagedDatasetPayload | Map<string, File>,
+  options: PrepareCameraDatasetOptions = {},
+): Promise<PreparedCameraDataset | null> {
+  const files = isStagedDatasetPayload(target) ? target.files : target;
+  const existing = readCameraImport(target);
+  if (existing) return { files, context: existing };
   if (!options.metadataPath) {
-    const native=findColmapCameraImageFiles(files);
+    const native = findColmapCameraImageFiles(files);
     if (native.camerasFile && native.imagesFile) return null;
   }
-  const source: CameraDatasetSource={ kind:'local',files:normalizeSourceIndex(files) };
-  return prepareCameraDataset(source,{...options,metadataPath:options.metadataPath ? normalizeSourcePath(options.metadataPath) : undefined});
+  const source: CameraDatasetSource = { kind: 'local', files: normalizeSourceIndex(files) };
+  return prepareCameraDataset(source, { ...options, metadataPath: options.metadataPath ? normalizeSourcePath(options.metadataPath) : undefined });
 }

@@ -104,9 +104,10 @@ export interface MountedLayer {
 }
 
 export interface SceneVfs {
-  readonly overlay: WritableVfsOverlay;
+  readonly overlay: WritableVfsOverlay | null;
   readonly provenance: SourceProvenance;
   readonly mounts: readonly MountedLayer[];
+  ensureWritableOverlay(signal?: AbortSignal): Promise<WritableVfsOverlay>;
   mountLayer(mount: VfsMount, mountPoint?: VfsPath): void;
   unmountLayer(mountId: string): Promise<void>;
   allocateUniquePrefix(baseName: string, existingPaths?: Iterable<string>): VfsPath;

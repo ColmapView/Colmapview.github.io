@@ -13,10 +13,10 @@ import {
   syncMaterialLineWidth,
   syncMaterialOpacity,
 } from './threeMaterialMutations';
-import { useCameraMatchesStoreFacade } from './useCameraMatchesStoreFacade';
+import { useCameraMatchesSource } from '../../store/selectors/reconstructionSelectors';
 
 export function CameraMatches() {
-  const { reconstruction, pagedSnapshot } = useCameraMatchesStoreFacade();
+  const { reconstruction, pagedSnapshot } = useCameraMatchesSource();
 
   const cameras = useCamerasNode();
   const selection = useSelectionNode();

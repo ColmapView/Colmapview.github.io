@@ -438,6 +438,28 @@ theorem rig_offsets :
        ("grid", 256), ("start", 264), ("maxDepth", 268)] := by
   decide
 
+-- `Frame` (`src/splat/training/kernels.ts`, `FRAME_BYTES = 36 * 4 = 144`)
+def frameLayout : StructLayout := computeLayout [
+  vec4fF "row0", vec4fF "row1", vec4fF "row2", vec4fF "intrinsics",
+  u32F "width", u32F "height", u32F "capacity", u32F "step",
+  u32F "steps", u32F "phase", f32F "extent", u32F "count",
+  u32F "densifyFrom", u32F "densifyTo", u32F "resetEvery", u32F "structureEvery",
+  u32F "blendPruneFrom", u32F "sh1Start", u32F "sh2Start", u32F "maxShDegree",
+  f32F "lrScale", f32F "densifyGradThresh", f32F "ssimWeight", f32F "_pad0"
+]
+
+theorem frame_size_144 : frameLayout.structSize = 144 := by decide
+theorem frame_align_16 : frameLayout.structAlign = 16 := by decide
+theorem frame_offsets :
+    frameLayout.offsets =
+      [("row0", 0), ("row1", 16), ("row2", 32), ("intrinsics", 48),
+       ("width", 64), ("height", 68), ("capacity", 72), ("step", 76),
+       ("steps", 80), ("phase", 84), ("extent", 88), ("count", 92),
+       ("densifyFrom", 96), ("densifyTo", 100), ("resetEvery", 104), ("structureEvery", 108),
+       ("blendPruneFrom", 112), ("sh1Start", 116), ("sh2Start", 120), ("maxShDegree", 124),
+       ("lrScale", 128), ("densifyGradThresh", 132), ("ssimWeight", 136), ("_pad0", 140)] := by
+  decide
+
 -- `Gaussian` (`src/splat/training/kernels.ts`, `CORE_FLOATS = 16`)
 -- Live codebase: `Gaussian` is 64B (4×vec4f) and `Projected` is 48B (3×vec4f).
 def gaussianLayout : StructLayout := computeLayout [
@@ -475,17 +497,7 @@ theorem moments_offsets :
       [("position", 0), ("scale", 16), ("rotation", 32), ("color", 48)] := by
   decide
 
--- `History` current layout (`src/splat/training/projection.wgsl`, 48B, align 16)
-def historyCurrentLayout : StructLayout := computeLayout [
-  f32F "absGradient", u32F "views", f32F "blend", u32F "updates",
-  u32F "total", u32F "high", u32F "low", u32F "pad",
-  vec3fF "eta", f32F "reserved"
-]
-
-theorem historyCurrent_size_48 : historyCurrentLayout.structSize = 48 := by decide
-theorem historyCurrent_align_16 : historyCurrentLayout.structAlign = 16 := by decide
-
--- `History` packed layout (40B, align 4: `etaX, etaY, etaZ` replacing `pad/eta/reserved`)
+-- `History` live packed layout (`src/splat/training/projection.wgsl`, `HISTORY_BYTES = 40`, align 4)
 def historyLayout : StructLayout := computeLayout [
   f32F "absGradient", u32F "views", f32F "blend", u32F "updates",
   u32F "total", u32F "high", u32F "low",
@@ -500,10 +512,8 @@ theorem history_offsets :
        ("total", 16), ("high", 20), ("low", 24),
        ("etaX", 28), ("etaY", 32), ("etaZ", 36)] := by
   decide
-theorem history_saves_8_bytes : historyLayout.structSize + 8 = historyCurrentLayout.structSize := by
-  decide
 
--- `AdamRates` & `Coast` (`src/splat/training/projection.wgsl`)
+-- `AdamRates` & `Coast` (`src/splat/training/projection.wgsl`, `COAST_ENTRY_BYTES = 56`, align 8)
 def adamRatesLayout : StructLayout := computeLayout [
   f32F "position", f32F "scale", f32F "rotation", f32F "opacity",
   f32F "color", f32F "rest", f32F "epsilon", vec2fF "bounds"
@@ -523,7 +533,7 @@ theorem coast_offsets :
     coastLayout.offsets =
       [("decayM", 0), ("decayV", 4), ("floorFactor", 8), ("pad", 12), ("rates", 16)] := by
   decide
-theorem coast_fits_64B_host_stride : coastLayout.structSize ≤ 64 := by decide
+theorem coast_exact_host_stride : coastLayout.structSize = 56 := by decide
 
 -- `PackedGradient` (`src/splat/training/projection.wgsl`)
 def packedGradientLayout : StructLayout := computeLayout [

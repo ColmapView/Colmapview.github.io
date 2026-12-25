@@ -14,11 +14,11 @@ import { appLogger } from '../utils/logger';
 import { shouldStartSparkSplatRuntimePreload } from '../utils/splatBackendPolicy';
 import { getSplatRendererRequirement } from '../utils/splatFilePolicy';
 import { getShareActiveSplatSourceId } from '../utils/splatFileSourcePolicy';
-import { collectDroppedFiles, collectFileDropPayload, isFileDrop } from './fileDropzoneDropPayload';
-import { loadBrowsedDirectory, loadDropPayload, loadLocalZipFile, type SmartMediaRoutingDeps } from './fileDropzoneLocalSources';
-import { processFileDropzoneFiles, type FileDropzoneWorkflowOptions } from './fileDropzoneWorkflow';
+import { collectDroppedFiles, collectFileDropPayload, isFileDrop } from '../dataset/loading/fileDropzoneDropPayload';
+import { loadBrowsedDirectory, loadDropPayload, loadLocalZipFile, type SmartMediaRoutingDeps } from '../dataset/loading/fileDropzoneLocalSources';
+import { processFileDropzoneFiles, type FileDropzoneWorkflowOptions } from '../dataset/loading/fileDropzoneWorkflow';
 import { applySavedViewerState } from './useUrlState';
-import { dismissDatasetTimeoutWarnings } from './datasetTimeoutWarnings';
+import { dismissDatasetTimeoutWarnings } from '../store/datasetTimeoutWarnings';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
 import {
   appendDroppedFilesToCurrentScene,
@@ -119,6 +119,7 @@ export function useFileDropzone() {
         setMediaLayer: (layer) => useReconstructionStore.getState().setMediaLayer(layer),
         setSceneVfs: (vfs) => useReconstructionStore.getState().setSceneVfs(vfs),
         clearSfmSession: () => useReconstructionStore.getState().setSfmSessionLayer(null),
+        commitReconstructionScene: (params) => useReconstructionStore.getState().commitReconstructionScene(params),
         installUnposedMediaScene: (params) => useReconstructionStore.getState().installUnposedMediaScene(params),
         // Read at drop time, not at hook render: the WebGPU renderer flips
         // availability to 'ready' asynchronously, so the freshest answer is the

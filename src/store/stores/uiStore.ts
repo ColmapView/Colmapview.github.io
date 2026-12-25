@@ -237,6 +237,18 @@ export interface UIState {
 
   // Performance monitoring
   setFps: (fps: number) => void;
+  applyPersistedPatch: (patch: Partial<Pick<UIState,
+    | 'showPoints2D' | 'showPoints3D' | 'showMatches' | 'matchesDisplayMode'
+    | 'matchesOpacity' | 'matchesColor' | 'matchesLineWidth'
+    | 'showMaskOverlay' | 'maskOpacity'
+    | 'showAxes' | 'showGrid' | 'axesCoordinateSystem' | 'axesScale' | 'gridScale'
+    | 'axisLabelMode' | 'backgroundColor' | 'showGizmo'
+    | 'idleHideTimeout' | 'autoHideElements'
+    | 'galleryCollapsed' | 'galleryViewMode' | 'galleryColumns'
+    | 'galleryCameraFilter' | 'gallerySortField' | 'gallerySortDirection'
+    | 'galleryBorderColorMode' | 'galleryThumbnailDisplayMode'
+    | 'contextMenuActions'
+  >>) => void;
 
 }
 
@@ -386,6 +398,7 @@ export const useUIStore = create<UIState>()(
 
       // Performance monitoring
       setFps: (fps) => set({ fps }),
+      applyPersistedPatch: (patch) => set(patch),
 
     }),
     {

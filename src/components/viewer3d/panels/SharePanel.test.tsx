@@ -22,7 +22,7 @@ const urlActions = vi.hoisted(() => ({
 }));
 vi.mock('./useSharePanelStoreFacade', () => ({ useSharePanelStoreFacade: () => facade }));
 vi.mock('../../../hooks/useUrlState', () => urlActions);
-vi.mock('../useControlButtonStoreFacade', () => ({ useControlButtonStoreFacade: () => ({ touchMode: false, contextMenuOpen: false }) }));
+vi.mock('../../../store/selectors/uiSelectors', () => ({ useControlButtonState: () => ({ touchMode: false, contextMenuOpen: false }) }));
 vi.mock('../../../features/googleDrive/config', async importOriginal => ({
   ...await importOriginal<typeof import('../../../features/googleDrive/config')>(), isGoogleDriveEnabled: vi.fn(() => true),
 }));

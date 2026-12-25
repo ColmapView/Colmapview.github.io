@@ -58,8 +58,8 @@ vi.mock('../../splat/gaussianCloudLoader', () => ({
   loadGaussianCloudFromFile: loadGaussianCloudFromFileMock,
 }));
 
-vi.mock('./splatPsnrRuntime', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./splatPsnrRuntime')>();
+vi.mock('../../splat/metrics/splatPsnrRuntime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../splat/metrics/splatPsnrRuntime')>();
   return {
     ...actual,
     ensureSplatPsnrWebGpuDevice: ensureSplatPsnrWebGpuDeviceMock,
@@ -137,6 +137,7 @@ function createFacade(overrides: Partial<SplatPsnrEvaluatorStoreFacade['data']> 
       sourceType: 'local',
       imageUrlBase: '',
       maskUrlBase: '',
+      imageNameToUrl: null,
       loadedFiles,
     },
     splatFile,

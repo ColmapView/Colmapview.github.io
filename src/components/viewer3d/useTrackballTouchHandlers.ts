@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useUIStore } from '../../store';
+import { triggerResetView } from '../../store/selectors/uiSelectors';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import {
   handleTrackballTouchCancel,
@@ -29,7 +29,7 @@ export function useTrackballTouchHandlers(options: TrackballTouchHandlersOptions
     if (!touchMode) return;
 
     const resetView = () => {
-      useUIStore.getState().resetView();
+      triggerResetView();
     };
     const onTouchStart = (event: TouchEvent) => {
       handleTrackballTouchStart({ event, resetView, ...handlerOptionsRef.current });

@@ -1,7 +1,9 @@
+import { IMAGE_EXTENSIONS } from '../../utils/imageFileLookupPolicy';
 import { encodeUrlPath } from '../../utils/urlUtils';
 import { importError } from './types';
 
-export const CAMERA_IMAGE_EXTENSIONS = ['.png','.jpg','.jpeg','.webp','.bmp','.tif','.tiff'];
+// Camera-dataset importers intentionally exclude .gif.
+export const CAMERA_IMAGE_EXTENSIONS: readonly string[] = IMAGE_EXTENSIONS.filter(ext => ext !== '.gif');
 export const parentPath = (path: string) => path.includes('/') ? path.slice(0,path.lastIndexOf('/')) : '';
 export const leafPath = (path: string) => path.slice(path.lastIndexOf('/')+1);
 export const isCameraMetadataPath = (path: string) => /(?:^|\/)(?:transforms(?:_[^/]*)?\.json|reconstruction(?:_example)?\.json|sfm_data\.json|cameras\.json|poses_bounds\.npy|cameras(?:_sphere|_normalized)?\.npz|bundle\.out)$/i.test(path);

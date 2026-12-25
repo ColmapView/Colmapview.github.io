@@ -5,7 +5,7 @@ import {
   getRequestedSplatPsnrImageIds,
   getSplatPsnrImageSelection,
   getSplatPsnrExclusionNotice,
-} from './splatPsnrImageIds';
+} from '../../splat/metrics/splatPsnrImageIds';
 
 function buildMixedReconstruction(pinholeCount: number, sphericalCount: number) {
   const cameras = [];

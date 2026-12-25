@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { addAfterEffect, useFrame } from '@react-three/fiber';
 import type * as THREE from 'three';
-import { useExportStore } from '../../../store';
+import { isRecordingGifNow } from '../../../store/selectors/cameraSelectors';
 import { requestSceneRender } from '../../../utils/sceneRenderInvalidation';
 import { createPointMotion } from './pointMotion';
 
@@ -27,7 +27,7 @@ export function usePointMotionDraw(geometry: THREE.BufferGeometry | null, enable
   // Trackball updates at -2. Recorders render inside the frame, before Fiber.
   useFrame(({ camera, frameloop }) => {
     if (!geometry || !motion || !enabled) return;
-    if (useExportStore.getState().isRecordingGif) {
+    if (isRecordingGifNow()) {
       motion.reset();
       return;
     }

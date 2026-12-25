@@ -9,7 +9,7 @@ import { subscribeSceneRenderInvalidation } from '../../utils/sceneRenderInvalid
 import { ImagePlaneFrustumPlanes } from './CameraFrustumPlaneLayer';
 import type { FrustumPlane } from './FrustumPlane';
 import { ImagePlaneFallbacks } from './ImagePlaneFallbacks';
-import { SPLAT_PSNR_GREEN, SPLAT_PSNR_RED, SPLAT_PSNR_UNAVAILABLE_COLOR } from './splatPsnrMetric';
+import { SPLAT_PSNR_GREEN, SPLAT_PSNR_RED, SPLAT_PSNR_UNAVAILABLE_COLOR } from '../../splat/metrics/psnrFormat';
 import { buildImagePlaneCandidates } from './imagePlaneWorkingSet';
 import { useImagePlaneWorkingSet } from './useImagePlaneWorkingSet';
 

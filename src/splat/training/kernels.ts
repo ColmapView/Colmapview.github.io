@@ -122,15 +122,17 @@ export function createFrameBindGroupCache(
   const layout = pipeline.getBindGroupLayout(0);
   const byFrame = new WeakMap<GPUBuffer, GPUBindGroup>();
   const byPair = new WeakMap<GPUBuffer, WeakMap<GPUBuffer, GPUBindGroup>>();
-  const frameIndex = bindings.findIndex(b => b.binding === 0);
-  const photoIndex = bindings.findIndex(b => b.dynamic && b.binding !== 0);
+  const frameIndex = bindings.findIndex(b => b.type === 'uniform' && b.dynamic);
+  const photoIndex = bindings.findIndex(b => b.dynamic && b.type !== 'uniform');
+  const frameBinding = frameIndex >= 0 ? bindings[frameIndex] : undefined;
+  const photoBinding = photoIndex >= 0 ? bindings[photoIndex] : undefined;
 
   function build(frameBuffer: GPUBuffer, photoBuffer?: GPUBuffer): GPUBindGroup {
     return device.createBindGroup({
       label, layout,
       entries: bindings.map(b => {
-        const buffer = b.binding === 0 ? frameBuffer
-          : (photoBuffer && b === bindings[photoIndex]) ? photoBuffer : b.buffer;
+        const buffer = b === frameBinding ? frameBuffer
+          : (photoBuffer && b === photoBinding) ? photoBuffer : b.buffer;
         const resource: GPUBufferBinding = b.size !== undefined ? { buffer, offset: 0, size: b.size } : { buffer };
         return { binding: b.binding, resource };
       }),
@@ -160,6 +162,36 @@ export function createFrameBindGroupCache(
       }
       return group;
     },
+  };
+}
+
+export async function createComputeKernel(
+  device: GPUDevice,
+  module: GPUShaderModule,
+  entryPoint: string,
+  bindings: readonly DynamicBindingSpec[],
+  defaultFrame: GPUBuffer,
+  constants?: Record<string, number>,
+  label = entryPoint,
+): Promise<(pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => void> {
+  const hasDynamicUniform = bindings.some(b => b.type === 'uniform' && b.dynamic);
+  const pipeline = hasDynamicUniform
+    ? await createDynamicPipeline(device, label, module, entryPoint, bindings, constants)
+    : await device.createComputePipelineAsync({
+      label, layout: 'auto', compute: { module, entryPoint, ...(constants ? { constants } : {}) },
+    });
+  const cache = hasDynamicUniform ? createFrameBindGroupCache(device, pipeline, bindings, label) : undefined;
+  const staticGroup = !hasDynamicUniform ? device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: bindings.map(b => ({ binding: b.binding, resource: { buffer: b.buffer } })),
+  }) : undefined;
+  return (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => {
+    pass.setPipeline(pipeline);
+    if (cache) {
+      pass.setBindGroup(0, cache.get(frameSlice?.buffer ?? defaultFrame), [frameSlice?.offset ?? 0]);
+    } else {
+      pass.setBindGroup(0, staticGroup!);
+    }
   };
 }
 

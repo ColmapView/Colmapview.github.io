@@ -7,7 +7,7 @@
  * a newer lock owned by another job.
  */
 
-export type GpuJobKind = 'sfm' | 'training';
+export type GpuJobKind = 'sfm' | 'training' | 'keystone';
 
 export interface GpuJobToken {
   readonly kind: GpuJobKind;

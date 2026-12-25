@@ -1,6 +1,7 @@
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import type { Reconstruction } from '../../types/colmap';
+import { cameraCenterFromPacked3x4 } from '../../utils/poseMath';
 import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
 
 const MAX_SEEDS = 160_000;
@@ -56,11 +57,7 @@ export async function trainingSeeds(
 
 /** Optical center -R^T t from COLMAP's three packed world-to-camera rows. */
 export function cameraCenter(m: Float32Array): [number, number, number] {
-  return [
-    -(m[0] * m[3] + m[4] * m[7] + m[8] * m[11]),
-    -(m[1] * m[3] + m[5] * m[7] + m[9] * m[11]),
-    -(m[2] * m[3] + m[6] * m[7] + m[10] * m[11]),
-  ];
+  return cameraCenterFromPacked3x4(m);
 }
 
 type CameraPose = { camera: Float32Array; center?: [number, number, number] };

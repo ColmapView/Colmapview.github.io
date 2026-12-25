@@ -1,36 +1,28 @@
+import { createAbortError as createSharedAbortError } from '../utils/abortSignals';
+import { addTransferableIfOwned, isTransferableWholeBuffer } from '../utils/transferables';
 import type {
   DetectWorkerCodebookSampleSpec,
   DetectWorkerMaskSpec,
   DetectWorkerRequest,
   DetectWorkerResponse,
 } from './detect.worker';
-import type { GpuMatchWorkerRequest, GpuMatchWorkerResponse } from './matchGpu.worker';
 import type {
+  MatchVerifyWorkerRequest,
+  MatchVerifyWorkerResponse,
   RetrievalTaskRequest,
+} from './matchVerifyProtocol';
+import type {
   SerializedReconstructResult,
-  SfmWorkerRequest,
-  SfmWorkerResponse,
-} from './sfm.worker';
+  SfmReconstructWorkerRequest,
+  SfmReconstructWorkerResponse,
+} from './sfmReconstructProtocol';
 import {
-  DEFAULT_GPU_CACHE_BUDGET_BYTES,
-  DEFAULT_RATIO_THRESHOLD,
-  DEFAULT_SIFT_DIM,
-  GPU_DEFAULT_AVG_ENTRY_BYTES,
-  GPU_MAX_MATCH_ATTEMPTS,
-  GPU_MIN_CACHE_BUDGET_BYTES,
-  GPU_PIPELINE_DEPTH,
-  addTransferableIfOwned,
-  approxGpuEntryBytes,
-  computeGpuTileSize,
   createMatchSession,
-  emptyPairResult,
-  unwrapLoadedDescriptors,
   type MatchSession,
   type MatchSessionPairOptions,
   type OpenMatchSessionOptions,
 } from './matchSession';
 import type { SfmFeatureRecord } from './types';
-import { toErrorMessage } from './workerUtils';
 
 export type { MatchSession, MatchSessionPairOptions, OpenMatchSessionOptions };
 
@@ -225,7 +217,7 @@ function detectHasWebGpu(): boolean {
 }
 
 function createAbortError(message = 'SfM operation was aborted.'): DOMException {
-  return new DOMException(message, 'AbortError');
+  return createSharedAbortError(message);
 }
 
 function defaultCreateDetectWorker(): WorkerLike {
@@ -535,15 +527,9 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
         cacheDirect: task.cacheDirect ?? null,
         prewarmTraining: task.prewarmTraining ?? null,
       };
-      const transfer: Transferable[] = [];
-      if (
-        task.maskLut &&
-        task.maskLut.byteOffset === 0 &&
-        task.maskLut.byteLength === task.maskLut.buffer.byteLength
-      ) {
-        transfer.push(task.maskLut.buffer);
-      }
-      const response = await worker.request<DetectWorkerResponse>(id, request, transfer);
+      const transferSet = new Set<ArrayBuffer>();
+      addTransferableIfOwned(task.maskLut, true, transferSet);
+      const response = await worker.request<DetectWorkerResponse>(id, request, [...transferSet]);
       if (!response.ok) {
         throw new Error(response.error);
       }
@@ -593,439 +579,47 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
     matchOptions: MatchPairsOptions = {},
   ): Promise<MatchPairsSummary> => {
     ensureAlive();
-    const total = pairs.length;
-    if (total === 0) {
+    if (pairs.length === 0) {
       return { results: [], backend: hasWebGpu ? 'webgpu' : 'wasm' };
     }
 
-    const dim = matchOptions.dim ?? DEFAULT_SIFT_DIM;
-    const ratioThreshold = matchOptions.ratioThreshold ?? DEFAULT_RATIO_THRESHOLD;
-    const crossCheck = matchOptions.crossCheck ?? true;
-    const requestedBudgetBytes = matchOptions.cacheBudgetBytes ?? DEFAULT_GPU_CACHE_BUDGET_BYTES;
-    const cacheBudgetBytes = Math.max(GPU_MIN_CACHE_BUDGET_BYTES, requestedBudgetBytes);
-
-    // Cache-block pair ordering by image tile so working sets stay resident in the GPU LRU.
-    const nodeIndex = new Map<string, number>();
-    for (const pair of pairs) {
-      if (!nodeIndex.has(pair.idA)) nodeIndex.set(pair.idA, nodeIndex.size);
-      if (!nodeIndex.has(pair.idB)) nodeIndex.set(pair.idB, nodeIndex.size);
-    }
-    const order = Array.from({ length: total }, (_, idx) => idx);
-    const sortOrderByTileSize = (tileSize: number) => {
-      order.sort((a, b) => {
-        const pa = pairs[a];
-        const pb = pairs[b];
-        const ta = Math.floor(Math.min(nodeIndex.get(pa.idA)!, nodeIndex.get(pa.idB)!) / tileSize);
-        const tb = Math.floor(Math.min(nodeIndex.get(pb.idA)!, nodeIndex.get(pb.idB)!) / tileSize);
-        if (ta !== tb) return ta - tb;
-        const ua = Math.floor(Math.max(nodeIndex.get(pa.idA)!, nodeIndex.get(pa.idB)!) / tileSize);
-        const ub = Math.floor(Math.max(nodeIndex.get(pb.idA)!, nodeIndex.get(pb.idB)!) / tileSize);
-        if (ua !== ub) return ua - ub;
-        return a - b;
-      });
-    };
-    let currentTileSize = computeGpuTileSize(cacheBudgetBytes, GPU_DEFAULT_AVG_ENTRY_BYTES);
-    sortOrderByTileSize(currentTileSize);
-
-    const results: RawPairMatchResult[] = matchOptions.onPairDone ? [] : new Array(total);
-    const completedFlags = new Uint8Array(total);
-    let completed = 0;
-    let gpuSucceededCount = 0;
-    let fallbackReason: string | undefined;
-
-    if (hasWebGpu) {
-      let gpuWorker: ManagedWorker | null = null;
-      const runId = `gpu-match-${gpuRunCounter++}`;
-      const gpuResident = new Map<string, number>();
-      const pinnedIds = new Map<string, number>();
-      let residentBytes = 0;
-      let effectiveBudgetBytes = cacheBudgetBytes;
-      const pinId = (id: string) => {
-        pinnedIds.set(id, (pinnedIds.get(id) ?? 0) + 1);
-      };
-      const unpinId = (id: string) => {
-        const next = (pinnedIds.get(id) ?? 0) - 1;
-        if (next <= 0) pinnedIds.delete(id);
-        else pinnedIds.set(id, next);
-      };
-      const touchResident = (id: string) => {
-        const bytes = gpuResident.get(id);
-        if (bytes === undefined) return;
-        gpuResident.delete(id);
-        gpuResident.set(id, bytes);
-      };
-      const markResident = (id: string, approxBytes: number) => {
-        if (gpuResident.has(id)) {
-          residentBytes -= gpuResident.get(id)!;
-          gpuResident.delete(id);
-        }
-        gpuResident.set(id, approxBytes);
-        residentBytes += approxBytes;
-        if (residentBytes > effectiveBudgetBytes && gpuResident.size > 2) {
-          for (const oldestKey of gpuResident.keys()) {
-            if (residentBytes <= effectiveBudgetBytes || gpuResident.size <= 2) break;
-            if (pinnedIds.has(oldestKey) || oldestKey === id) continue;
-            residentBytes -= gpuResident.get(oldestKey)!;
-            gpuResident.delete(oldestKey);
-          }
-        }
-      };
-
-      const inFlight = new Set<Promise<void>>();
-      let gpuError: unknown = null;
-      let loadError: unknown = null;
-
-      try {
-        ensureAlive();
-        gpuWorker = new ManagedWorker(createGpuWorker());
-        activeGpuWorker = gpuWorker;
-
-        const beginId = allocId();
-        const beginReq: GpuMatchWorkerRequest = {
-          id: beginId,
-          type: 'begin',
-          runId,
-          cacheBudgetBytes,
-        };
-        const beginResp = await gpuWorker.request<GpuMatchWorkerResponse>(beginId, beginReq);
-        if (!beginResp.ok || beginResp.type !== 'begin' || !beginResp.result.ok) {
-          fallbackReason =
-            beginResp.ok && beginResp.type === 'begin' && !beginResp.result.ok
-              ? beginResp.result.reason
-              : beginResp.ok
-                ? 'Unexpected WebGPU begin response.'
-                : beginResp.error;
-        } else {
-          const rawBudget = (beginResp.result as { budgetBytes?: number }).budgetBytes;
-          if (typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0) {
-            effectiveBudgetBytes = Math.min(
-              cacheBudgetBytes,
-              Math.max(GPU_MIN_CACHE_BUDGET_BYTES, rawBudget),
-            );
-          }
-          const nextTileSize = computeGpuTileSize(effectiveBudgetBytes, GPU_DEFAULT_AVG_ENTRY_BYTES);
-          if (nextTileSize !== currentTileSize) {
-            currentTileSize = nextTileSize;
-            sortOrderByTileSize(nextTileSize);
-          }
-
-          const workerRef = gpuWorker;
-          const callGpu = (
-            idA: string,
-            idB: string,
-            descA: Uint8Array | Float32Array | null,
-            ownedA: boolean,
-            descB: Uint8Array | Float32Array | null,
-            ownedB: boolean,
-          ): Promise<GpuMatchWorkerResponse> => {
-            const id = allocId();
-            const req: GpuMatchWorkerRequest = {
-              id,
-              type: 'match',
-              runId,
-              idA,
-              idB,
-              descA,
-              descB,
-              dim,
-              ratioThreshold,
-              crossCheck,
-            };
-            const transferSet = new Set<ArrayBuffer>();
-            addTransferableIfOwned(descA, ownedA, transferSet);
-            addTransferableIfOwned(descB, ownedB, transferSet);
-            return workerRef.request<GpuMatchWorkerResponse>(
-              id,
-              req,
-              transferSet.size > 0 ? [...transferSet] : undefined,
-            );
-          };
-
-          const finishGpuPair = (pos: number, origIdx: number, item: RawPairMatchResult) => {
-            if (completedFlags[pos]) return;
-            completedFlags[pos] = 1;
-            completed++;
-            gpuSucceededCount++;
-            if (matchOptions.onPairDone) {
-              matchOptions.onPairDone(item, completed, total);
-            } else {
-              results[origIdx] = item;
-            }
-          };
-
-          for (let pos = 0; pos < total; pos++) {
-            if (gpuError || loadError) break;
-            ensureAlive();
-
-            while (inFlight.size >= GPU_PIPELINE_DEPTH && !gpuError) {
-              await Promise.race(inFlight);
-            }
-            if (gpuError || loadError) break;
-            ensureAlive();
-
-            if (matchOptions.beforeDispatch) {
-              await matchOptions.beforeDispatch();
-              if (gpuError || loadError) break;
-              ensureAlive();
-            }
-
-            const origIdx = order[pos];
-            const pair = pairs[origIdx];
-            const sameSide = pair.idB === pair.idA;
-
-            // Pin both IDs before any await so concurrent markResident() calls never evict them.
-            pinId(pair.idA);
-            if (!sameSide) pinId(pair.idB);
-
-            let handedToTask = false;
-            try {
-              const needA = !gpuResident.has(pair.idA);
-              const needB = !sameSide && !gpuResident.has(pair.idB);
-              if (!needA) touchResident(pair.idA);
-              if (!sameSide && !needB) touchResident(pair.idB);
-
-              // Pre-load descriptors missing from our host LRU mirror in parallel.
-              // Do NOT swallow non-abort loadDescriptors I/O errors (symmetric with WASM fallback).
-              let preloadA: LoadedDescriptors | null = null;
-              let preloadB: LoadedDescriptors | null = null;
-              try {
-                const [rawA, rawB] = await Promise.all([
-                  needA ? loadDescriptors(pair.idA) : Promise.resolve(null),
-                  needB ? loadDescriptors(pair.idB) : Promise.resolve(null),
-                ]);
-                preloadA = unwrapLoadedDescriptors(rawA);
-                preloadB = sameSide ? preloadA : unwrapLoadedDescriptors(rawB);
-              } catch (err) {
-                loadError = err;
-                break;
-              }
-              ensureAlive();
-
-              const missingA = needA && !preloadA;
-              const missingB = sameSide ? missingA : needB && !preloadB;
-              if (missingA || missingB) {
-                finishGpuPair(pos, origIdx, emptyPairResult(pair.idA, pair.idB));
-                continue;
-              }
-              if (preloadA) markResident(pair.idA, approxGpuEntryBytes(preloadA.desc, dim));
-              if (!sameSide && preloadB) markResident(pair.idB, approxGpuEntryBytes(preloadB.desc, dim));
-
-              handedToTask = true;
-              const taskPromise = (async () => {
-                try {
-                  let descA: Uint8Array | Float32Array | null = preloadA?.desc ?? null;
-                  let ownedA = preloadA?.owned ?? false;
-                  let descB: Uint8Array | Float32Array | null = preloadB?.desc ?? null;
-                  let ownedB = preloadB?.owned ?? false;
-                  let resp: GpuMatchWorkerResponse | null = null;
-
-                  for (let attempt = 0; attempt < GPU_MAX_MATCH_ATTEMPTS; attempt++) {
-                    resp = await callGpu(pair.idA, pair.idB, descA, ownedA, descB, ownedB);
-                    if (!resp.ok || resp.type !== 'match') {
-                      throw new Error(resp.ok ? 'Unexpected WebGPU match response.' : resp.error);
-                    }
-                    if (!resp.needs || resp.needs.length === 0) {
-                      break;
-                    }
-                    if (attempt === GPU_MAX_MATCH_ATTEMPTS - 1) {
-                      throw new Error(`WebGPU descriptor cache miss persisted for ${resp.needs.join(', ')}.`);
-                    }
-
-                    const needSet = new Set(resp.needs);
-                    const highPressure = residentBytes > effectiveBudgetBytes * 0.75 || attempt >= 1;
-                    const fetchA = highPressure || needSet.has(pair.idA);
-                    const fetchB = !sameSide && (highPressure || needSet.has(pair.idB));
-                    if (!fetchA) touchResident(pair.idA);
-                    if (!sameSide && !fetchB) touchResident(pair.idB);
-
-                    let retryA: LoadedDescriptors | null = null;
-                    let retryB: LoadedDescriptors | null = null;
-                    try {
-                      const [rawA, rawB] = await Promise.all([
-                        fetchA ? loadDescriptors(pair.idA) : Promise.resolve(null),
-                        fetchB ? loadDescriptors(pair.idB) : Promise.resolve(null),
-                      ]);
-                      retryA = unwrapLoadedDescriptors(rawA);
-                      retryB = sameSide ? retryA : unwrapLoadedDescriptors(rawB);
-                    } catch (err) {
-                      loadError = err;
-                      throw err;
-                    }
-                    ensureAlive();
-
-                    const retryMissingA = fetchA && !retryA;
-                    const retryMissingB = sameSide ? retryMissingA : fetchB && !retryB;
-                    if (retryMissingA || retryMissingB) {
-                      finishGpuPair(pos, origIdx, emptyPairResult(pair.idA, pair.idB));
-                      return;
-                    }
-                    descA = retryA?.desc ?? null;
-                    ownedA = retryA?.owned ?? false;
-                    descB = retryB?.desc ?? null;
-                    ownedB = retryB?.owned ?? false;
-                    if (descA) markResident(pair.idA, approxGpuEntryBytes(descA, dim));
-                    if (!sameSide && descB) markResident(pair.idB, approxGpuEntryBytes(descB, dim));
-                  }
-
-                  if (!resp || !resp.ok || resp.type !== 'match') {
-                    throw new Error('Unexpected WebGPU match state.');
-                  }
-
-                  finishGpuPair(pos, origIdx, {
-                    idA: pair.idA,
-                    idB: pair.idB,
-                    pairs: resp.pairs ?? new Uint32Array(0),
-                    distances: resp.distances ?? new Float32Array(0),
-                    count: resp.count ?? 0,
-                  });
-                } finally {
-                  unpinId(pair.idA);
-                  if (!sameSide) unpinId(pair.idB);
-                }
-              })();
-
-              const tracked = taskPromise.catch((err) => {
-                if (!gpuError) gpuError = err;
-              }).finally(() => {
-                inFlight.delete(tracked);
-              });
-              inFlight.add(tracked);
-            } finally {
-              if (!handedToTask) {
-                unpinId(pair.idA);
-                if (!sameSide) unpinId(pair.idB);
-              }
-            }
-          }
-
-          if (inFlight.size > 0) {
-            await Promise.all(inFlight);
-          }
-
-          if (loadError) {
-            throw loadError;
-          }
-          if (gpuError) {
-            throw gpuError;
-          }
-
-          try {
-            const endId = allocId();
-            const endReq: GpuMatchWorkerRequest = { id: endId, type: 'end', runId };
-            await gpuWorker.request<GpuMatchWorkerResponse>(endId, endReq);
-          } catch {
-            // Worker is terminated unconditionally in finally.
-          }
-        }
-      } catch (error) {
-        if (terminated || signal?.aborted || loadError) {
-          throw error;
-        }
-        fallbackReason = toErrorMessage(error);
-      } finally {
-        if (gpuWorker) {
-          if (activeGpuWorker === gpuWorker) {
-            activeGpuWorker = null;
-          }
-          gpuWorker.terminate();
-        }
+    let originalResults: RawPairMatchResult[] | null = null;
+    let sessionOptions: OpenMatchSessionOptions = matchOptions;
+    if (!matchOptions.onPairDone) {
+      const indexQueues = new Map<string, number[]>();
+      for (let i = 0; i < pairs.length; i++) {
+        const key = `${pairs[i].idA}\0${pairs[i].idB}`;
+        const queue = indexQueues.get(key);
+        if (queue) queue.push(i);
+        else indexQueues.set(key, [i]);
       }
+      originalResults = new Array<RawPairMatchResult>(pairs.length);
+      sessionOptions = {
+        ...matchOptions,
+        onPairDone: (res) => {
+          const queue = indexQueues.get(`${res.idA}\0${res.idB}`);
+          const idx = queue?.shift();
+          if (idx !== undefined) {
+            originalResults![idx] = res;
+          }
+        },
+      };
     }
 
-    const remainingPositions: number[] = [];
-    for (let pos = 0; pos < total; pos++) {
-      if (!completedFlags[pos]) {
-        remainingPositions.push(pos);
-      }
+    const session = openMatchSession(loadDescriptors, sessionOptions);
+    try {
+      session.enqueuePairs(pairs);
+      const summary = await session.finish();
+      return originalResults ? { ...summary, results: originalResults } : summary;
+    } finally {
+      await session.close();
     }
-
-    if (remainingPositions.length > 0) {
-      let cursor = 0;
-      const workerCount = Math.min(concurrency, remainingPositions.length);
-      const runners: Promise<void>[] = [];
-
-      for (let w = 0; w < workerCount; w++) {
-        runners.push(
-          (async () => {
-            while (true) {
-              ensureAlive();
-              const rIdx = cursor++;
-              if (rIdx >= remainingPositions.length) return;
-              if (matchOptions.beforeDispatch) {
-                await matchOptions.beforeDispatch();
-                ensureAlive();
-              }
-              const pos = remainingPositions[rIdx];
-              const idx = order[pos];
-              const pair = pairs[idx];
-              const sameSide = pair.idB === pair.idA;
-              const [rawA, rawB] = await Promise.all([
-                loadDescriptors(pair.idA),
-                sameSide ? Promise.resolve(null) : loadDescriptors(pair.idB),
-              ]);
-              const loadedA = unwrapLoadedDescriptors(rawA);
-              const loadedB = sameSide ? loadedA : unwrapLoadedDescriptors(rawB);
-              ensureAlive();
-              let item: RawPairMatchResult;
-              if (!loadedA || !loadedB || loadedA.desc.length === 0 || loadedB.desc.length === 0) {
-                item = emptyPairResult(pair.idA, pair.idB);
-              } else {
-                item = await withCpuWorker(async (worker) => {
-                  const id = allocId();
-                  const req: SfmWorkerRequest = {
-                    id,
-                    type: 'matchWasm',
-                    descA: loadedA.desc,
-                    descB: loadedB.desc,
-                    dim,
-                    ratioThreshold,
-                    crossCheck,
-                  };
-                  const transferSet = new Set<ArrayBuffer>();
-                  addTransferableIfOwned(loadedA.desc, loadedA.owned, transferSet);
-                  addTransferableIfOwned(loadedB.desc, loadedB.owned, transferSet);
-                  const resp = await worker.request<SfmWorkerResponse>(
-                    id,
-                    req,
-                    transferSet.size > 0 ? [...transferSet] : undefined,
-                  );
-                  if (!('ok' in resp) || !resp.ok || resp.type !== 'matchWasm') {
-                    throw new Error('ok' in resp && !resp.ok ? resp.error : 'Unexpected WASM match response.');
-                  }
-                  return {
-                    idA: pair.idA,
-                    idB: pair.idB,
-                    pairs: resp.pairs,
-                    distances: resp.distances,
-                    count: resp.count,
-                  };
-                });
-              }
-              completedFlags[pos] = 1;
-              completed++;
-              if (matchOptions.onPairDone) {
-                matchOptions.onPairDone(item, completed, total);
-              } else {
-                results[idx] = item;
-              }
-            }
-          })(),
-        );
-      }
-
-      await Promise.all(runners);
-    }
-
-    const backend: 'webgpu' | 'wasm' | 'mixed' =
-      gpuSucceededCount === total ? 'webgpu' : gpuSucceededCount > 0 ? 'mixed' : 'wasm';
-
-    return { results, backend, fallbackReason };
   };
 
   const runVerifyPair = async (task: VerifyPairInput): Promise<VerifyPairOutput | null> => {
     return withCpuWorker(async (worker) => {
       const id = allocId();
-      const req: SfmWorkerRequest = {
+      const req: MatchVerifyWorkerRequest = {
         id,
         type: 'verify',
         ptsA: task.ptsA,
@@ -1037,24 +631,12 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
         order: task.order ?? null,
         distances: task.distances ?? null,
       };
-      const transfer: Transferable[] = [];
-      if (task.ptsA.byteOffset === 0 && task.ptsA.byteLength === task.ptsA.buffer.byteLength) {
-        transfer.push(task.ptsA.buffer);
-      }
-      if (task.ptsB.byteOffset === 0 && task.ptsB.byteLength === task.ptsB.buffer.byteLength) {
-        transfer.push(task.ptsB.buffer);
-      }
-      if (task.order && task.order.byteOffset === 0 && task.order.byteLength === task.order.buffer.byteLength) {
-        transfer.push(task.order.buffer);
-      }
-      if (
-        task.distances &&
-        task.distances.byteOffset === 0 &&
-        task.distances.byteLength === task.distances.buffer.byteLength
-      ) {
-        transfer.push(task.distances.buffer);
-      }
-      const resp = await worker.request<SfmWorkerResponse>(id, req, transfer);
+      const transferSet = new Set<ArrayBuffer>();
+      addTransferableIfOwned(task.ptsA, true, transferSet);
+      addTransferableIfOwned(task.ptsB, true, transferSet);
+      addTransferableIfOwned(task.order, true, transferSet);
+      addTransferableIfOwned(task.distances, true, transferSet);
+      const resp = await worker.request<MatchVerifyWorkerResponse>(id, req, [...transferSet]);
       if (!('ok' in resp) || !resp.ok || resp.type !== 'verify') {
         throw new Error('ok' in resp && !resp.ok ? resp.error : 'Unexpected verify response.');
       }
@@ -1065,36 +647,20 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
   const runRetrieval = async <T extends Record<string, unknown>>(task: RetrievalTaskRequest): Promise<T> => {
     return withCpuWorker(async (worker) => {
       const id = allocId();
-      const req: SfmWorkerRequest = {
+      const req: MatchVerifyWorkerRequest = {
         id,
         type: 'retrieval',
         task,
       };
-      const transfer: Transferable[] = [];
-      if (
-        task.op === 'trainCodebook' &&
-        task.samples.buffer instanceof ArrayBuffer &&
-        task.samples.byteOffset === 0 &&
-        task.samples.byteLength === task.samples.buffer.byteLength
-      ) {
-        transfer.push(task.samples.buffer);
-      } else if (
-        task.op === 'vladEncode' &&
-        task.desc.buffer instanceof ArrayBuffer &&
-        task.desc.byteOffset === 0 &&
-        task.desc.byteLength === task.desc.buffer.byteLength
-      ) {
-        transfer.push(task.desc.buffer);
-      } else if (
-        task.op === 'topKSimilar' &&
-        task.transferVectors === true &&
-        task.vectors.buffer instanceof ArrayBuffer &&
-        task.vectors.byteOffset === 0 &&
-        task.vectors.byteLength === task.vectors.buffer.byteLength
-      ) {
-        transfer.push(task.vectors.buffer);
+      const transferSet = new Set<ArrayBuffer>();
+      if (task.op === 'trainCodebook') {
+        addTransferableIfOwned(task.samples, true, transferSet);
+      } else if (task.op === 'vladEncode') {
+        addTransferableIfOwned(task.desc, true, transferSet);
+      } else if (task.op === 'topKSimilar' && task.transferVectors === true) {
+        addTransferableIfOwned(task.vectors, true, transferSet);
       }
-      const resp = await worker.request<SfmWorkerResponse>(id, req, transfer);
+      const resp = await worker.request<MatchVerifyWorkerResponse>(id, req, [...transferSet]);
       if (!('ok' in resp) || !resp.ok || resp.type !== 'retrieval') {
         throw new Error('ok' in resp && !resp.ok ? resp.error : 'Unexpected retrieval response.');
       }
@@ -1111,13 +677,8 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
     activeReconstructWorker = recWorker;
     const transferSet = new Set<ArrayBuffer>();
     const addOwned = (view: unknown) => {
-      if (
-        ArrayBuffer.isView(view) &&
-        view.buffer instanceof ArrayBuffer &&
-        view.byteOffset === 0 &&
-        view.byteLength === view.buffer.byteLength
-      ) {
-        transferSet.add(view.buffer);
+      if (ArrayBuffer.isView(view) && isTransferableWholeBuffer(view)) {
+        transferSet.add(view.buffer as ArrayBuffer);
       }
     };
     const images = (input as { images?: Array<{ kp?: Record<string, unknown>; descU8?: unknown }> }).images;
@@ -1141,15 +702,15 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
 
     try {
       const id = allocId();
-      const req: SfmWorkerRequest = {
+      const req: SfmReconstructWorkerRequest = {
         id,
         type: 'reconstruct',
         input,
         liveSnapshots: hooks.liveSnapshots ?? true,
         snapshotIntervalMs: hooks.snapshotIntervalMs,
       };
-      const resp = await recWorker.request<SfmWorkerResponse>(id, req, [...transferSet], (event) => {
-        const evt = event as SfmWorkerResponse;
+      const resp = await recWorker.request<SfmReconstructWorkerResponse>(id, req, [...transferSet], (event) => {
+        const evt = event as SfmReconstructWorkerResponse;
         if (!('type' in evt)) return;
         if (evt.type === 'progress') {
           hooks.onProgress?.(evt.done, evt.total, evt.label);

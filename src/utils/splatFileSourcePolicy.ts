@@ -51,7 +51,7 @@ export function applyActiveSplatFile(
       return { ...source, file };
     }
     if (source.file && source.file === previousActiveFile && source.url) {
-      return { ...source, file: undefined };
+      return { ...source, url: source.url, file: undefined };
     }
     return source;
   });
@@ -115,9 +115,9 @@ export function clearActiveSplatFile(loadedFiles: LoadedFiles): LoadedFiles {
   if (!previousActiveFile) {
     return loadedFiles;
   }
-  const sources = (loadedFiles.splatFileSources ?? []).map((source) =>
+  const sources = (loadedFiles.splatFileSources ?? []).map((source): SplatFileSource =>
     source.file && source.file === previousActiveFile && source.url
-      ? { ...source, file: undefined }
+      ? { ...source, url: source.url, file: undefined }
       : source
   );
   const splatFiles = sources

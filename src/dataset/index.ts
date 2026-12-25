@@ -13,10 +13,9 @@
  *   const file = await dataset.getImage(imageName);
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useReconstructionStore } from '../store/reconstructionStore';
 import { getActiveMediaEntries } from '../store/sceneLayers';
-import type { SceneVfs } from '../vfs/types';
 import { DatasetManager } from './DatasetManager';
 import { DatasetDiagnostics } from './DatasetDiagnostics';
 import type { DatasetState } from './types';
@@ -46,9 +45,8 @@ export type {
 // ===========================================================================
 
 let instance: DatasetManager | null = null;
-let diagnosticsInstance: DatasetDiagnostics | null = null;
 
-function readCurrentDatasetState(): DatasetState {
+export function readCurrentDatasetState(): DatasetState {
   const state = useReconstructionStore.getState();
   return {
     sceneGeneration: state.sceneGeneration,
@@ -75,26 +73,6 @@ export function getDatasetManager(): DatasetManager {
   return instance;
 }
 
-export function getDatasetDiagnostics(): DatasetDiagnostics {
-  if (!diagnosticsInstance) {
-    diagnosticsInstance = new DatasetDiagnostics(() => {
-      const state = useReconstructionStore.getState();
-      return {
-        sourceType: state.sourceType,
-        imageUrlBase: state.imageUrlBase,
-        maskUrlBase: state.maskUrlBase,
-        imageNameToUrl: state.imageNameToUrl,
-        loadedFiles: state.loadedFiles,
-        sceneVfs: state.sceneVfs,
-        mediaLayer: state.mediaLayer,
-        reconstruction: state.reconstruction,
-        wasmReconstruction: state.wasmReconstruction,
-      };
-    });
-  }
-  return diagnosticsInstance;
-}
-
 // ===========================================================================
 // React Hook
 // ===========================================================================
@@ -116,22 +94,11 @@ export function useDataset(): DatasetManager {
   const cameraImport = useReconstructionStore((s) => s.loadedFiles?.cameraImport ?? null);
   const nativeMedia = useReconstructionStore((s) => s.loadedFiles?.nativeMedia ?? null);
   const videoFrames = useReconstructionStore((s) => s.loadedFiles?.videoFrames ?? null);
-  const sceneVfs = useReconstructionStore((s) => s.sceneVfs);
+  const vfsEpoch = useReconstructionStore((s) => s.vfsEpoch);
   // Subscribe to primitive availability flags so consumers re-render on mediaLayer updates
   // without changing the DatasetManager identity.
   useReconstructionStore((s) => (s.mediaLayer ? getActiveMediaEntries(s.mediaLayer).length > 0 : false));
   useReconstructionStore((s) => Boolean(s.mediaLayer?.hasMasks));
-
-  const [vfsState, setVfsState] = useState<{ vfs: SceneVfs | null; epoch: number }>({
-    vfs: sceneVfs,
-    epoch: 0,
-  });
-  let vfsEpoch = vfsState.epoch;
-  if (vfsState.vfs !== sceneVfs) {
-    const nextEpoch = vfsState.vfs !== null ? vfsState.epoch + 1 : vfsState.epoch;
-    vfsEpoch = nextEpoch;
-    setVfsState({ vfs: sceneVfs, epoch: nextEpoch });
-  }
 
   return useMemo(() => {
     const live = useReconstructionStore.getState();
@@ -192,13 +159,4 @@ export function useDatasetDiagnostics(): DatasetDiagnostics {
     })),
     [sourceType, imageUrlBase, maskUrlBase, imageNameToUrl, loadedFiles, sceneVfs, mediaLayer, reconstruction, wasmReconstruction]
   );
-}
-
-/**
- * Reset the singleton instance (useful for testing).
- * @internal
- */
-export function resetDatasetManager(): void {
-  instance = null;
-  diagnosticsInstance = null;
 }

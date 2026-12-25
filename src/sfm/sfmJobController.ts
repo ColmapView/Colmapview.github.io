@@ -1,0 +1,685 @@
+import type { DatasetManager } from '../dataset';
+import { requestCameraDatasetSelection, type CameraDatasetCandidate } from '../dataset/importers/selection';
+import type { KeystoneOptions } from './keystone';
+import {
+  mapKeystoneCamera,
+  mapKeystonePoints,
+  mapKeystoneProgress,
+} from './keystone/commitAdapter';
+import { clearSfmPreview, convertLiveSnapshotToPreview, setSfmPreview, type SfmCameraDims } from './previewChannel';
+import { DEFAULT_SFM_SETTINGS, computeDetectFingerprint } from './settings';
+import type {
+  SfmBakedCopyInfo,
+  SfmCommitResult,
+  SfmLensModel,
+  SfmPreparedPhotoRef,
+  SfmProgress,
+  SfmSecondaryModelPayload,
+  SfmSettings,
+} from './types';
+import type { LoadedFiles } from '../types/colmap';
+import type { Reconstruction } from '../types/colmap';
+import type { MediaLayer, SfmSessionLayer } from '../store/sceneLayers';
+import { getActiveMediaEntries } from '../store/sceneLayers';
+import type { SceneVfs, VfsPath } from '../vfs/types';
+import {
+  acquireGpuJob,
+  getActiveGpuJob,
+  releaseGpuJob,
+  type GpuJobToken,
+} from '../utils/gpuJobLock';
+
+export type SfmJob =
+  | { readonly status: 'running'; readonly mode: 'fresh' | 'extend'; readonly progress: SfmProgress }
+  | { readonly status: 'failed'; readonly message: string };
+
+export interface SavedSecondaryModelState {
+  readonly payloads: readonly SfmSecondaryModelPayload[];
+  readonly preparedPhotos: readonly SfmPreparedPhotoRef[];
+  readonly rawKeypointsByUuid: ReadonlyMap<string, Float32Array>;
+  readonly lensModel: SfmLensModel;
+  readonly primaryCommit: SfmCommitResult;
+  readonly sessionLayer: SfmSessionLayer;
+}
+
+export interface SfmJobCommitRequest {
+  readonly commit: SfmCommitResult;
+  readonly sessionLayer: SfmSessionLayer;
+  readonly bakedCopies?: readonly SfmBakedCopyInfo[];
+  readonly isExtend: boolean;
+  readonly registeredInputPaths?: ReadonlySet<VfsPath>;
+  readonly signal: AbortSignal;
+}
+
+export interface SfmJobStateSnapshot {
+  readonly reconstruction: Reconstruction | null;
+  readonly wasmReconstruction: unknown;
+  readonly loadedFiles: LoadedFiles | null;
+  readonly mediaLayer: MediaLayer | null;
+  readonly sfmSessionLayer: SfmSessionLayer | null;
+  readonly sceneVfs: SceneVfs | null;
+}
+
+export interface SfmJobControllerHost {
+  getState: () => SfmJobStateSnapshot;
+  isSceneReplacementPending: () => boolean;
+  ensureSceneVfs: (signal: AbortSignal) => Promise<SceneVfs | null>;
+  commitParsedColmap: (request: SfmJobCommitRequest) => Promise<boolean>;
+  addNotification: (type: 'info' | 'warning', message: string, duration?: number) => string;
+  removeNotification: (id: string) => void;
+  setJob: (job: SfmJob | null) => void;
+}
+
+export interface SfmRunOptions {
+  readonly chainTraining?: boolean;
+  readonly maxTrainingImageSize?: number;
+}
+
+export class SfmJobController {
+  private active: AbortController | null = null;
+  private gpuToken: GpuJobToken | null = null;
+  private noticeId: string | undefined = undefined;
+  private secondary: SavedSecondaryModelState | null = null;
+  private readonly host: SfmJobControllerHost;
+
+  constructor(host: SfmJobControllerHost) {
+    this.host = host;
+  }
+
+  clearNotice(): void {
+    if (!this.noticeId) return;
+    this.host.removeNotification(this.noticeId);
+    this.noticeId = undefined;
+  }
+
+  cancel(): void {
+    this.active?.abort();
+    this.active = null;
+    this.clearNotice();
+    this.host.setJob(null);
+  }
+
+  resetForSceneChange(): void {
+    this.secondary = null;
+    if (this.active) {
+      this.cancel();
+      return;
+    }
+    this.clearNotice();
+    this.host.setJob(null);
+  }
+
+  cancelActiveIfRunning(): void {
+    if (this.active) {
+      this.cancel();
+    }
+  }
+
+  dispose(): void {
+    this.active?.abort();
+    this.active = null;
+    if (this.gpuToken) {
+      releaseGpuJob(this.gpuToken);
+      this.gpuToken = null;
+    }
+    this.clearNotice();
+  }
+
+  async run(params: {
+    available: boolean;
+    loading: boolean;
+    activePhotoCount: number;
+    dataset: DatasetManager;
+    settings: SfmSettings;
+    mode: 'fresh' | 'extend';
+    options?: SfmRunOptions;
+  }): Promise<boolean> {
+    const { available, loading, activePhotoCount, dataset, settings, mode, options } = params;
+    if (!available || loading || this.active || this.host.isSceneReplacementPending()) return false;
+    const currentMediaLayer = this.host.getState().mediaLayer;
+    if (!currentMediaLayer) return false;
+
+    const gpuToken = acquireGpuJob('sfm');
+    if (!gpuToken) {
+      const blocker = getActiveGpuJob();
+      const message = blocker === 'training'
+        ? '3DGS training is currently using the GPU. Wait for it to finish or cancel it before running SfM.'
+        : 'Another GPU job is already running. Wait for it to finish or cancel it before running SfM.';
+      this.host.addNotification('warning', message, 6000);
+      this.host.setJob({ status: 'failed', message });
+      return false;
+    }
+
+    const currentSession = this.host.getState().sfmSessionLayer;
+    const effectiveMode: 'fresh' | 'extend' = mode === 'extend' && currentSession ? 'extend' : 'fresh';
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.active = controller;
+    this.gpuToken = gpuToken;
+    this.clearNotice();
+
+    this.host.setJob({
+      status: 'running',
+      mode: effectiveMode,
+      progress: {
+        stage: 'normalizing',
+        label: 'Preparing SfM…',
+        completed: 0,
+        total: activePhotoCount,
+      },
+    });
+
+    let succeeded = false;
+    let finished = false;
+    let prewarmStarted = false;
+    const prewarmState: { mod: typeof import('../splat/training/photoPrewarm') | null } = { mod: null };
+    try {
+      const { runSfmReconstruction, extendSfmReconstruction } = await import('./reconstruct');
+      if (signal.aborted) return false;
+
+      const vfs = await this.host.ensureSceneVfs(signal);
+      if (!vfs || signal.aborted) return false;
+      const overlay = await vfs.ensureWritableOverlay(signal);
+      if (signal.aborted) return false;
+
+      const latestState = this.host.getState();
+      const latestMediaLayer = latestState.mediaLayer;
+      if (!latestMediaLayer) return false;
+      const inputPaths = new Set(getActiveMediaEntries(latestMediaLayer).map((entry) => entry.path));
+      const latestSession = latestState.sfmSessionLayer;
+      const shouldExtend = effectiveMode === 'extend' && latestSession !== null;
+
+      let prewarmMod: typeof import('../splat/training/photoPrewarm') | null = null;
+      if (options?.chainTraining) {
+        try {
+          prewarmMod = await import('../splat/training/photoPrewarm');
+          if (!signal.aborted) {
+            prewarmState.mod = prewarmMod;
+            prewarmMod.initTrainingPhotoPrewarmSession(latestMediaLayer);
+          }
+        } catch {
+          // Best-effort pre-warm; training prepares photos normally on fallback.
+        }
+      }
+
+      const opts = {
+        mediaLayer: latestMediaLayer,
+        dataset,
+        overlay,
+        settings,
+        opfsDirectoryName: overlay.opfsDirectoryName,
+        signal,
+        ...(prewarmMod
+          ? {
+              prewarmTraining: {
+                maxImageSize: options?.maxTrainingImageSize,
+                hasBudget: (bytes: number) =>
+                  prewarmMod!.getTrainingPhotoPrewarmRemainingBytes(latestMediaLayer) >= bytes,
+                onDecoded: (
+                  registeredName: string,
+                  entry: {
+                    width: number;
+                    height: number;
+                    sourceWidth: number;
+                    sourceHeight: number;
+                    rgba: Uint8Array<ArrayBuffer>;
+                  },
+                ) => {
+                  prewarmMod!.putPrewarmedPhoto(latestMediaLayer, registeredName, entry);
+                },
+              },
+            }
+          : {}),
+        onProgress: (progress: SfmProgress) => {
+          if (!signal.aborted) {
+            this.host.setJob({ status: 'running', mode: effectiveMode, progress });
+            if (options?.chainTraining && !prewarmStarted && progress.stage === 'reconstructing') {
+              prewarmStarted = true;
+              const startWith = (mod: typeof import('../splat/training/photoPrewarm')) => {
+                prewarmState.mod = mod;
+                if (signal.aborted || (finished && !succeeded)) {
+                  mod.clearTrainingPhotoPrewarm();
+                  return;
+                }
+                const current = this.host.getState();
+                const activeLayer = current.mediaLayer;
+                if (!activeLayer) return;
+                mod.startTrainingPhotoPrewarm({
+                  sceneKey: activeLayer,
+                  photos: getActiveMediaEntries(activeLayer),
+                  dataset,
+                  overlay: current.sceneVfs?.overlay ?? null,
+                  maxImageSize: options?.maxTrainingImageSize,
+                  preserveExisting: true,
+                  signal,
+                });
+              };
+              if (prewarmMod) {
+                startWith(prewarmMod);
+              } else {
+                void import('../splat/training/photoPrewarm')
+                  .then(startWith)
+                  .catch(() => {
+                    // Best-effort pre-warm; training prepares photos normally on fallback.
+                  });
+              }
+            }
+          }
+        },
+      };
+
+      const result = shouldExtend && latestSession
+        ? await extendSfmReconstruction({ ...opts, baseSession: latestSession })
+        : await runSfmReconstruction(opts);
+
+      if (signal.aborted) return false;
+
+      const prevState = this.host.getState();
+      const hadSplatBefore = Boolean(prevState.loadedFiles?.splatFile);
+
+      const committed = await this.host.commitParsedColmap({
+        commit: result.commit,
+        sessionLayer: {
+          ...result.sessionLayer,
+          activeComponentIndex: 1,
+          activeOutputPrefix: 'sfm/sparse' as VfsPath,
+        },
+        bakedCopies: result.bakedCopies,
+        isExtend: shouldExtend,
+        registeredInputPaths: inputPaths,
+        signal,
+      });
+      if (!committed || signal.aborted) return false;
+
+      this.secondary = result.secondaryModelPayloads.length > 0
+        ? {
+            payloads: result.secondaryModelPayloads,
+            preparedPhotos: result.preparedPhotos,
+            rawKeypointsByUuid: result.rawKeypointsByUuid,
+            lensModel: settings.lensModel,
+            primaryCommit: result.commit,
+            sessionLayer: result.sessionLayer,
+          }
+        : null;
+
+      this.host.setJob(null);
+
+      const latestPhotoCount = getActiveMediaEntries(this.host.getState().mediaLayer).length;
+      this.noticeId = this.host.addNotification(
+        'info',
+        `SfM complete · ${result.commit.cameraCount}/${latestPhotoCount} cameras · ${result.commit.pointCount.toLocaleString()} points`,
+      );
+      if (result.secondaryModels.length > 0) {
+        this.host.addNotification(
+          'info',
+          `${result.secondaryModels.length} additional disconnected component(s) found. Switch components in the SfM panel.`,
+        );
+      }
+      if (!shouldExtend && hadSplatBefore) {
+        this.host.addNotification(
+          'warning',
+          'Previous splat was cleared because re-running SfM changed the scene coordinate frame.',
+        );
+      }
+      succeeded = true;
+    } catch (error) {
+      if (!signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.clearNotice();
+        this.host.addNotification('warning', `SfM failed: ${message}`, 7000);
+        this.host.setJob({
+          status: 'failed',
+          message,
+        });
+      }
+    } finally {
+      finished = true;
+      // Clear any pre-warmed RGBA frames even if Stage 2–4 failed before 'reconstructing'.
+      if (!succeeded && prewarmState.mod) {
+        prewarmState.mod.clearTrainingPhotoPrewarm();
+      }
+      if (this.active === controller) {
+        this.active = null;
+      }
+      if (this.gpuToken === gpuToken) {
+        this.gpuToken = null;
+      }
+      releaseGpuJob(gpuToken);
+    }
+    return succeeded;
+  }
+
+  async runKeystone(params: {
+    hasSparseModel: boolean;
+    loading: boolean;
+    options?: KeystoneOptions;
+  }): Promise<boolean> {
+    const { hasSparseModel, loading, options } = params;
+    if (!hasSparseModel || loading || this.active || this.host.isSceneReplacementPending()) return false;
+    const state = this.host.getState();
+    const currentRec = state.reconstruction;
+    const currentMediaLayer = state.mediaLayer;
+    if (!currentRec || !currentMediaLayer) return false;
+
+    const gpuToken = acquireGpuJob('sfm');
+    if (!gpuToken) {
+      const blocker = getActiveGpuJob();
+      const message = blocker === 'training'
+        ? '3DGS training is currently using the GPU. Wait for it to finish or cancel it before running Keystone refinement.'
+        : 'Another GPU job is already running. Wait for it to finish or cancel it before running Keystone refinement.';
+      this.host.addNotification('warning', message, 6000);
+      this.host.setJob({ status: 'failed', message });
+      return false;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.active = controller;
+    this.gpuToken = gpuToken;
+    this.clearNotice();
+
+    this.host.setJob({
+      status: 'running',
+      mode: 'fresh',
+      progress: {
+        stage: 'detecting',
+        label: 'Keystone: preparing refinement…',
+        completed: 0,
+        total: 100,
+      },
+    });
+
+    let succeeded = false;
+    try {
+      const { hydrateKeystoneDataset, runKeystoneRefinement } = await import('./keystone');
+      const { buildColmapFromWebSfm } = await import('./commit');
+      if (signal.aborted) return false;
+
+      const vfs = await this.host.ensureSceneVfs(signal);
+      if (!vfs || signal.aborted) return false;
+      const overlay = await vfs.ensureWritableOverlay(signal);
+      if (signal.aborted) return false;
+
+      const entries = getActiveMediaEntries(currentMediaLayer);
+      const dimsByUuid = new Map<string, SfmCameraDims>();
+      const inputImages = [];
+      for (const entry of entries) {
+        if (signal.aborted) return false;
+        const uuid = currentMediaLayer && state.sfmSessionLayer?.pathToUuid.get(entry.path)
+          ? state.sfmSessionLayer.pathToUuid.get(entry.path)!
+          : entry.registeredName;
+        if (entry.width && entry.height) {
+          dimsByUuid.set(uuid, { width: entry.width, height: entry.height });
+        }
+        inputImages.push({
+          uuid,
+          name: entry.registeredName,
+          width: entry.width ?? 0,
+          height: entry.height ?? 0,
+        });
+      }
+      if (signal.aborted) return false;
+
+      const wasmCandidate = state.wasmReconstruction as {
+        buildPoints3DMap?: () => Map<bigint, import('../types/colmap').Point3D>;
+        getImagePoints2DArray?: (imageId: number) => import('../types/colmap').Point2D[];
+      } | null;
+      const hydratedDataset = await hydrateKeystoneDataset({
+        reconstruction: currentRec,
+        wasmReconstruction:
+          wasmCandidate &&
+          (typeof wasmCandidate.buildPoints3DMap === 'function' ||
+            typeof wasmCandidate.getImagePoints2DArray === 'function')
+            ? wasmCandidate
+            : null,
+        loadedFiles: state.loadedFiles,
+        overlay,
+        sfmSessionLayer: state.sfmSessionLayer,
+        signal,
+      });
+      if (signal.aborted) return false;
+
+      const keystoneResult = await runKeystoneRefinement({
+        dataset: hydratedDataset,
+        sceneId: overlay.opfsDirectoryName ?? 'keystone',
+        images: inputImages,
+        options,
+        signal,
+        onProgress: (p) => {
+          if (!signal.aborted) {
+            this.host.setJob({ status: 'running', mode: 'fresh', progress: mapKeystoneProgress(p) });
+          }
+        },
+        onLiveSnapshot: (snap) => {
+          if (!signal.aborted) {
+            setSfmPreview(convertLiveSnapshotToPreview(snap, signal, dimsByUuid));
+          }
+        },
+      });
+      if (signal.aborted || keystoneResult.status === 'aborted') return false;
+
+      if (keystoneResult.status === 'rollback') {
+        this.host.setJob(null);
+        const reason = keystoneResult.report.rollbackReason;
+        this.noticeId = this.host.addNotification(
+          'info',
+          reason
+            ? `Keystone refinement rolled back (${reason}).`
+            : 'Keystone refinement rolled back (no improvement over initial poses).',
+        );
+        return false;
+      }
+
+      const solvedCameras = keystoneResult.cameras.map((cam) => mapKeystoneCamera(cam, dimsByUuid));
+      const solvedPoints = mapKeystonePoints(keystoneResult.points, solvedCameras);
+      const currentSession = this.host.getState().sfmSessionLayer;
+      const lensModel = currentSession?.settings.lensModel ?? DEFAULT_SFM_SETTINGS.lensModel;
+      const outputPrefix = (currentSession?.activeOutputPrefix ?? 'sfm/sparse') as VfsPath;
+      const photos: SfmPreparedPhotoRef[] = entries.map((entry) => ({
+        uuid: currentSession?.pathToUuid.get(entry.path) ?? entry.registeredName,
+        path: entry.path,
+        registeredName: entry.registeredName,
+      }));
+
+      const commit = await buildColmapFromWebSfm({
+        solvedCameras,
+        solvedPoints,
+        photos,
+        viewsAlreadyDistorted: true,
+        lensModel,
+        overlay,
+        outputPrefix,
+        signal,
+      });
+      if (signal.aborted) return false;
+
+      const nextSession: SfmSessionLayer = currentSession
+        ? {
+            ...currentSession,
+            activeOutputPrefix: outputPrefix,
+            extendable: false,
+            nonExtendableReason: 'Model refined with Keystone; re-run SfM from scratch to extend.',
+          }
+        : {
+            opfsDirectoryName: overlay.opfsDirectoryName ?? '',
+            detectSettingsFingerprint: computeDetectFingerprint(DEFAULT_SFM_SETTINGS),
+            settings: DEFAULT_SFM_SETTINGS,
+            uuidToPath: new Map(photos.map((p) => [p.uuid, p.path])),
+            pathToUuid: new Map(photos.map((p) => [p.path, p.uuid])),
+            baseSnapshot: null,
+            secondaryModels: [],
+            activeComponentIndex: 1,
+            activeOutputPrefix: outputPrefix,
+            extendable: false,
+            nonExtendableReason: 'Model refined with Keystone; re-run SfM from scratch to extend.',
+          };
+
+      const committed = await this.host.commitParsedColmap({
+        commit,
+        sessionLayer: nextSession,
+        isExtend: false,
+        registeredInputPaths: new Set(entries.map((e) => e.path)),
+        signal,
+      });
+      if (!committed || signal.aborted) return false;
+
+      this.host.setJob(null);
+      const { report } = keystoneResult;
+      this.noticeId = this.host.addNotification(
+        'info',
+        `Keystone refined ${report.finalRegistered} cameras · ${report.finalPoints.toLocaleString()} points (${report.meanReprojErrorPx.toFixed(2)}px mean reproj)`,
+      );
+      succeeded = true;
+    } catch (error) {
+      if (!signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.clearNotice();
+        this.host.addNotification('warning', `Keystone failed: ${message}`, 7000);
+        this.host.setJob({
+          status: 'failed',
+          message,
+        });
+      }
+    } finally {
+      clearSfmPreview();
+      if (this.active === controller) {
+        this.active = null;
+      }
+      if (this.gpuToken === gpuToken) {
+        this.gpuToken = null;
+      }
+      releaseGpuJob(gpuToken);
+    }
+    return succeeded;
+  }
+
+  async switchSecondaryModel(loading: boolean): Promise<void> {
+    const saved = this.secondary;
+    if (!saved || saved.payloads.length === 0) return;
+    if (loading || this.active || this.host.isSceneReplacementPending()) return;
+
+    const candidates: CameraDatasetCandidate[] = [
+      {
+        path: 'sfm/component-1',
+        sceneRoot: 'sfm/component-1',
+        label: `Component 1 (primary) · ${saved.primaryCommit.cameraCount} cameras · ${saved.primaryCommit.pointCount.toLocaleString()} points`,
+        component: 1,
+      },
+      ...saved.payloads.map((payload, idx): CameraDatasetCandidate => ({
+        path: `sfm/component-${idx + 2}`,
+        sceneRoot: `sfm/component-${idx + 2}`,
+        label: `Component ${idx + 2} · ${payload.summary.cameraCount} cameras · ${payload.summary.pointCount.toLocaleString()} points`,
+        component: idx + 2,
+      })),
+    ];
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.active = controller;
+    let gpuToken: GpuJobToken | null = null;
+
+    try {
+      const selected = await requestCameraDatasetSelection(candidates, signal);
+      if (!selected || signal.aborted) return;
+
+      gpuToken = acquireGpuJob('sfm');
+      if (!gpuToken) {
+        const blocker = getActiveGpuJob();
+        const message = blocker === 'training'
+          ? '3DGS training is currently using the GPU. Wait for it to finish or cancel it before switching SfM components.'
+          : 'Another GPU job is already running. Wait for it to finish or cancel it before switching SfM components.';
+        this.host.addNotification('warning', message, 6000);
+        return;
+      }
+      this.gpuToken = gpuToken;
+
+      const componentNumber = selected.component ?? 1;
+      let commit: SfmCommitResult;
+      let nextSession: SfmSessionLayer;
+
+      if (componentNumber === 1) {
+        commit = saved.primaryCommit;
+        nextSession = {
+          ...saved.sessionLayer,
+          activeComponentIndex: 1,
+          activeOutputPrefix: 'sfm/sparse' as VfsPath,
+        };
+      } else {
+        const payload = saved.payloads[componentNumber - 2];
+        if (!payload) return;
+
+        const vfs = await this.host.ensureSceneVfs(signal);
+        if (!vfs || signal.aborted) return;
+        const overlay = await vfs.ensureWritableOverlay(signal);
+        if (signal.aborted) return;
+
+        const outputPrefix = `sfm/component-${componentNumber}` as VfsPath;
+        const { commitSecondarySfmModel } = await import('./reconstruct');
+        if (signal.aborted) return;
+
+        commit = await commitSecondarySfmModel({
+          solvedCameras: payload.solvedCameras,
+          solvedPoints: payload.solvedPoints,
+          photos: saved.preparedPhotos,
+          rawKeypointsByUuid: saved.rawKeypointsByUuid,
+          lensModel: saved.lensModel,
+          overlay,
+          outputPrefix,
+          signal,
+        });
+        if (signal.aborted) return;
+
+        nextSession = {
+          ...saved.sessionLayer,
+          activeComponentIndex: componentNumber,
+          activeOutputPrefix: outputPrefix,
+          extendable: false,
+          nonExtendableReason: 'Switched to a secondary disconnected component; re-run SfM from scratch to extend.',
+        };
+      }
+
+      const prevState = this.host.getState();
+      const hadSplatBefore = Boolean(prevState.loadedFiles?.splatFile);
+
+      const committed = await this.host.commitParsedColmap({
+        commit,
+        sessionLayer: nextSession,
+        isExtend: false,
+        signal,
+      });
+      if (!committed || signal.aborted) return;
+
+      this.clearNotice();
+      const latestPhotoCount = getActiveMediaEntries(this.host.getState().mediaLayer).length;
+      this.noticeId = this.host.addNotification(
+        'info',
+        `Switched to Component ${componentNumber} · ${commit.cameraCount}/${latestPhotoCount} cameras · ${commit.pointCount.toLocaleString()} points`,
+      );
+      if (hadSplatBefore) {
+        this.host.addNotification(
+          'warning',
+          'Previous splat was cleared because switching components changed the scene coordinate frame.',
+        );
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        this.clearNotice();
+        this.host.setJob({
+          status: 'failed',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } finally {
+      if (this.active === controller) {
+        this.active = null;
+      }
+      if (gpuToken) {
+        if (this.gpuToken === gpuToken) {
+          this.gpuToken = null;
+        }
+        releaseGpuJob(gpuToken);
+      }
+    }
+  }
+}

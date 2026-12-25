@@ -8,9 +8,10 @@ import { interruptVideoPlayback, queueVideoFrame } from './videoFrameQueue';
 import type { ResolvedVideoImageBinding, VideoFrameMedia, VideoImageBinding } from './types';
 import { createVideoFrameResolver } from './videoFrameSelection';
 
-const manifests = new WeakMap<ReadonlyMap<string, File>, ColmapManifest>();
-export const rememberManifestVideoImages = (files: ReadonlyMap<string, File>, manifest: ColmapManifest) => {
-  if (manifest.videoImages) manifests.set(files, manifest);
+import { attachVideoManifest, readVideoManifest, type StagedDatasetTarget } from '../stagedDatasetPayload';
+
+export const rememberManifestVideoImages = (target: StagedDatasetTarget, manifest: ColmapManifest) => {
+  attachVideoManifest(target, manifest);
 };
 
 export const VIDEO_FRAME_CACHE_BYTES = 64 * 1024 * 1024;
@@ -19,7 +20,7 @@ export type DecodeVideoFrame = (name: string, binding: ResolvedVideoImageBinding
 export function createVideoFrameMedia(bindings: ReadonlyMap<string, VideoImageBinding>, exclusive: boolean,
   decode: DecodeVideoFrame = async (name, binding, signal) => (await import('./decodeVideoFrame')).decodeVideoFrame(name, binding, signal),
   budgetBytes = VIDEO_FRAME_CACHE_BYTES): VideoFrameMedia {
-  const cache = createUrlFileCache(budgetBytes).scope('videoFrames');
+  const cache = createUrlFileCache(budgetBytes, { name: 'videoFrames' }).scope('videoFrames');
   const state = createImageFileRequestState(cache);
   const lifetime = new AbortController();
   const resolveFrame = createVideoFrameResolver(lifetime.signal);
@@ -55,9 +56,9 @@ export function createVideoFrameMedia(bindings: ReadonlyMap<string, VideoImageBi
 }
 
 /** Exact registered names and native calibration own the mapping; no filename/time guessing. */
-export function prepareManifestVideoImages(files: ReadonlyMap<string, File>, cameras: ReadonlyMap<number, Camera>,
+export function prepareManifestVideoImages(target: StagedDatasetTarget, cameras: ReadonlyMap<number, Camera>,
   images: ReadonlyMap<number, Image>): VideoFrameMedia | undefined {
-  const manifest = manifests.get(files);
+  const manifest = readVideoManifest(target);
   if (!manifest?.videoImages) return undefined;
   const bindings = new Map<string, VideoImageBinding>();
   const registered = new Map([...images.values()].map(image => [image.name, image]));

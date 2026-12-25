@@ -213,11 +213,7 @@ describe('ExportPanel', () => {
     useReconstructionStore.setState({
       sceneVfs,
       mediaLayer,
-      sparseLayer: {
-        reconstruction: buildReconstruction(),
-        source: null,
-        origin: 'websfm',
-      },
+      reconstructionOrigin: 'websfm',
       sfmSessionLayer: {
         opfsDirectoryName: null,
         detectSettingsFingerprint: 'fp',

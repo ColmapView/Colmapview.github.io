@@ -58,12 +58,6 @@ export {
   hasActiveZipArchive,
   setActiveZipArchive,
 } from './zipArchiveState';
-export {
-  ARCHIVE_SIZE_LIMIT,
-  validateZipFile,
-  validateZipUrl,
-  type ZipValidationResult,
-} from './zipValidation';
 export { type ZipProgress } from './zipDownload';
 
 // ============================================================================

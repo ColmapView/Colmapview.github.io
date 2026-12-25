@@ -3,19 +3,19 @@ import { getGoogleDriveClientId, loadGoogleOAuthSdk, type GoogleOAuthSdk } from 
 import { drivePublicationErrorMessage, isDrivePublishing } from '../../features/googleDrive/publishDataset';
 import { DRIVE_FILE_NAME_MAX } from '../../features/googleDrive/archivePolicy';
 import { useGoogleDrivePublishStoreFacade } from './useGoogleDrivePublishStoreFacade';
-import { UploadAccessField, UploadDialog, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, UploadViewPreview, PreviousUpload } from '../upload/UploadParts';
-import { useDatasetScopedValue, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
+import { PendingDeletionsNotice, UploadAccessField, UploadDialog, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, UploadViewPreview, PreviousUpload } from '../upload/UploadParts';
+import { useApplyPendingDeletions, useDatasetScopedValue, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
 import { usePublicationPreview } from './usePublicationPreview';
 import { GoogleDriveIcon } from '../../icons';
 import { getButtonClass, inputStyles } from '../../theme';
 import type { PublicationImageFormat } from '../../features/datasetPublishing/types';
 import { useHubLink } from '../upload/useHubLink';
 import { hubDisclosure } from '../../features/colmapviewHub/disclosure';
+import { formatMiB } from '../../utils/formatBytes';
 
 const fieldClass = `${inputStyles.base} ${inputStyles.sizes.sm} w-full min-w-0`;
 const secondary = getButtonClass('secondary', 'sm');
 const primary = getButtonClass('primary', 'sm');
-const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MiB`;
 
 export function GoogleDrivePublishModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const facade = useGoogleDrivePublishStoreFacade();
@@ -29,7 +29,7 @@ export function GoogleDrivePublishModal({ isOpen, onClose }: { isOpen: boolean; 
   const [sdkAttempt, setSdkAttempt] = useState(0);
   const [sdkError, setSdkError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
+  const { applying, applyDeletions } = useApplyPendingDeletions(facade.applyDeletionsToData, setFormError);
   const busy = isDrivePublishing(publish.phase);
   const selecting = publish.phase === 'idle';
   const preview = usePublicationPreview(facade.sourceKey, isOpen && selecting && Boolean(clientId), facade.getScreenshotBlob);
@@ -51,11 +51,6 @@ export function GoogleDrivePublishModal({ isOpen, onClose }: { isOpen: boolean; 
     catch (error) { setFormError(drivePublicationErrorMessage(error)); }
   };
   const signOut = () => { publication.cancel(); googleDriveAuth.disconnect(); };
-  const applyDeletions = async () => {
-    setApplying(true);
-    try { if (!await facade.applyDeletionsToData()) setFormError('Deletions could not be applied. Review the current reconstruction.'); }
-    finally { setApplying(false); }
-  };
 
   return <UploadDialog isOpen={isOpen} onClose={onClose} closeLabel="Close Drive publication"
     title={<><GoogleDriveIcon className="w-3.5 h-3.5 inline mr-1" />Publish to Google Drive</>}
@@ -83,7 +78,7 @@ export function GoogleDrivePublishModal({ isOpen, onClose }: { isOpen: boolean; 
           {busy && <UploadProgress label="Drive publication progress" message={publish.message}
             progressLabel={publish.bytesTotal > 0 ? 'Drive upload progress' : 'Files packaged'}
             max={publish.bytesTotal > 0 ? publish.bytesTotal : publish.filesTotal} value={publish.bytesTotal > 0 ? publish.bytesDone : publish.filesDone}
-            detail={publish.bytesTotal > 0 ? `${bytes(publish.bytesDone)} / ${bytes(publish.bytesTotal)}` : undefined}
+            detail={publish.bytesTotal > 0 ? `${formatMiB(publish.bytesDone)} / ${formatMiB(publish.bytesTotal)}` : undefined}
             cancelDisabled={publish.phase === 'cancelling'} onCancel={() => publication.cancel()} />}
           {!busy && ['failed', 'cancelled'].includes(publish.phase) && <section className="publication-section" aria-label="Drive upload recovery">
             <p role="status">{publish.message}</p>
@@ -101,10 +96,7 @@ export function GoogleDrivePublishModal({ isOpen, onClose }: { isOpen: boolean; 
         </div>
       </UploadLayout>
       {selecting && <section className="publication-submit" aria-label="Drive dataset contents">
-        {facade.pendingDeletions > 0 && <div className="publication-actions">
-          <p>Apply {facade.pendingDeletions} pending image deletions before publishing.</p>
-          <button type="button" className={secondary} disabled={applying} onClick={() => { void applyDeletions(); }}>Apply deletions and continue</button>
-        </div>}
+        <PendingDeletionsNotice count={facade.pendingDeletions} applying={applying} onApply={applyDeletions} />
         <UploadSubmitRow id={id} note={!connected && 'Sign in to publish.'} disclosure={disclosure}
           disabled={!connected || !facade.reconstruction || facade.pendingDeletions > 0 || applying || hub.busy}
           onSubmit={() => { void publishNow(); }}>{shared ? 'Publish shared dataset' : 'Save private dataset'}</UploadSubmitRow>

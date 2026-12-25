@@ -1,5 +1,5 @@
 import {
-  type BufferSlice, COMMON, createDynamicPipeline, createFrameBindGroupCache,
+  type BufferSlice, COMMON, createComputeKernel,
   dispatchGaussians, FRAME_BYTES, type KernelContext, type Population,
 } from './kernels';
 import binning from './bins.wgsl?raw';
@@ -53,31 +53,20 @@ export async function createBins(ctx: KernelContext): Promise<{
   const types: GPUBufferBindingType[] = [
     'uniform', 'read-only-storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage',
   ];
-  async function kernel(entryPoint: string, ...bindings: number[]) {
-    const hasFrame = bindings[0] === 0;
-    const specs = bindings.map(binding => ({
-      binding, buffer: buffers[binding], type: types[binding],
-      dynamic: binding === 0, size: binding === 0 ? FRAME_BYTES : undefined,
-    }));
-    const pipeline = hasFrame
-      ? await createDynamicPipeline(device, entryPoint, module, entryPoint, specs)
-      : await device.createComputePipelineAsync({
-        label: entryPoint, layout: 'auto', compute: { module, entryPoint },
-      });
-    const cache = hasFrame ? createFrameBindGroupCache(device, pipeline, specs, entryPoint) : undefined;
-    const staticGroup = !hasFrame ? device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: bindings.map(binding => ({ binding, resource: { buffer: buffers[binding] } })),
-    }) : undefined;
-    return (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => {
-      pass.setPipeline(pipeline);
-      if (cache) {
-        pass.setBindGroup(0, cache.get(frameSlice?.buffer ?? frame), [frameSlice?.offset ?? 0]);
-      } else {
-        pass.setBindGroup(0, staticGroup!);
-      }
-    };
-  }
+  const kernel = (entryPoint: string, ...bindings: number[]) =>
+    createComputeKernel(
+      device,
+      module,
+      entryPoint,
+      bindings.map(binding => ({
+        binding,
+        buffer: buffers[binding],
+        type: types[binding],
+        dynamic: types[binding] === 'uniform',
+        size: types[binding] === 'uniform' ? FRAME_BYTES : undefined,
+      })),
+      frame,
+    );
   const [clearFrame, visit, allocate, sort, merge] = await Promise.all([
     kernel('clearFrame', 0, 2, 5),
     kernel('visitTiles', 0, 1, 2, 3, 8),

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-24
+
+### Changed
+
+- Remove dead UI subtrees, unused CSS utility classes, orphaned local gsplat adapter, duplicate SfM match loop (`workerPool.runMatchPairs` → `openMatchSession`), and legacy store/barrel shims, and lazy-load dev-only `Scene3DE2EProbe`.
+- Split `reconstructionStore`, `reconstruct.ts`, `keystone/bundleAdjust.ts`, `psnrSplatSession.ts`, and `reconstructionAuthority.ts` behind cleaner boundaries; add atomic `commitReconstructionScene` / `attachVfsAndMedia` / `markMediaEntriesDeleted`, pooled `UrlFileCache` budgets, `DatasetManager.resolveMediaAsset`, `StagedDatasetPayload`, and lazy-overlay read-only `SceneVfs` (`overlay: null` + coalesced `ensureWritableOverlay`) for zero-OPFS local posed scenes.
+- Extract imperative controllers (`sfmJobController`, `trainingJobController`, `visibleSplatSessionController`, `SplatPsnrEvaluatorController`, `exportPanelController`), consolidate trivial store facades into `src/store/selectors/` with tightened store-boundary checks, relocate non-hook loaders to `src/dataset/loading/`, unify Brown-Conrady/pose/transferable/preview-channel/worker-protocol helpers, and align `KernelFusion.lean`, `GpuJobKind`, and live `formalContracts` tests.
+
+### Fixed
+
+- Preserve `'0.01'` and `'100'` persisted `cameraScaleFactor` values across reloads in `persistedStoreMigrations.ts`.
+- Clear buffered 3DGS training prewarm frames if SfM fails or aborts during Stages 2–4 before reconstruction, and composite transparent PNG prewarm frames onto opaque black.
+- Support `FULL_OPENCV` (`k3..k6`) and orientation-preserving Jacobian guards in Keystone camera models, TIFF ground-truth decoding in WebGPU PSNR sessions, borrower refcounting on resident trained GPU scenes, and O(1) indexed media lookups in dataset publication prep.
+
 ## [0.27.2] - 2026-12-24
 
 ### Changed
@@ -1313,7 +1327,8 @@ Prepared and superseded by 0.23.4 before deployment.
 - TypeScript for type safety
 - Deno native test runner for testing
 
-[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.2...HEAD
+[Unreleased]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.3...HEAD
+[0.27.3]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/ColmapView/colmapview.github.io/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/ColmapView/colmapview.github.io/compare/v0.26.1...v0.27.0

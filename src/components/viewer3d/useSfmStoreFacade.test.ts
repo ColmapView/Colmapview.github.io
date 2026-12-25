@@ -42,11 +42,11 @@ vi.mock('../../sfm/commit', () => ({
   buildColmapFromWebSfm: mocks.buildColmapFromWebSfm,
 }));
 
-vi.mock('../../hooks/fileDropzoneColmapParser', () => ({
+vi.mock('../../dataset/loading/fileDropzoneColmapParser', () => ({
   parseColmapFiles: mocks.parseColmapFiles,
 }));
 
-vi.mock('../../hooks/fileDropzoneReconstruction', () => ({
+vi.mock('../../dataset/loading/fileDropzoneReconstruction', () => ({
   buildColmapReconstruction: mocks.buildColmapReconstruction,
 }));
 
@@ -100,6 +100,7 @@ function makeMockVfs(): SceneVfs {
     provenance: { kind: 'dropped', sourceName: 'test' },
     overlay,
     layers: [],
+    ensureWritableOverlay: vi.fn(async () => overlay),
     mountLayer: vi.fn(),
     unmountLayer: vi.fn(),
     list: vi.fn(async () => []),
@@ -203,7 +204,7 @@ describe('useSfmStoreFacade', () => {
           makeMediaEntry('c.jpg', { registrationStatus: 'unregistered' }),
           makeMediaEntry('d.jpg', { registrationStatus: 'unposed', deleted: true }),
         ]),
-        sparseLayer: { reconstruction: buildReconstruction(), source: null, origin: 'imported' },
+        reconstructionOrigin: 'imported',
       });
     });
     expect(result.current.available).toBe(true);
@@ -259,7 +260,7 @@ describe('useSfmStoreFacade', () => {
     expect(mocks.extendSfmReconstruction).not.toHaveBeenCalled();
     expect(seenProgress).toHaveLength(1);
     expect(result.current.job).toBeNull();
-    expect(useReconstructionStore.getState().sparseLayer?.origin).toBe('websfm');
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBe('websfm');
     expect(useReconstructionStore.getState().sfmSessionLayer).toEqual({
       ...sessionLayer,
       activeComponentIndex: 1,
@@ -347,7 +348,7 @@ describe('useSfmStoreFacade', () => {
 
     expect(capturedSignal.aborted).toBe(true);
     expect(result.current.job).toBeNull();
-    expect(useReconstructionStore.getState().sparseLayer).toBeNull();
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBeNull();
   });
 
   it('disposes wasmWrapper when aborted during COLMAP parsing', async () => {
@@ -391,7 +392,7 @@ describe('useSfmStoreFacade', () => {
     });
 
     expect(dispose).toHaveBeenCalledTimes(1);
-    expect(useReconstructionStore.getState().sparseLayer).toBeNull();
+    expect(useReconstructionStore.getState().reconstructionOrigin).toBeNull();
   });
 
   it('sets failed job state when reconstruction throws', async () => {

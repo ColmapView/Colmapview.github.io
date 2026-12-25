@@ -68,10 +68,23 @@ export class BinaryWriter {
   }
 
   /**
-   * Convenience method to write a number as uint64
+   * Write unsigned 64-bit integer from low and high 32-bit unsigned halves (little-endian).
+   * Avoids BigInt allocation on hot export loops (`images.bin`, `points3D.bin`).
+   */
+  writeUint64Pair(lo: number, hi: number): void {
+    this.ensureCapacity(8);
+    this.currentView.setUint32(this.offset, lo, true);
+    this.currentView.setUint32(this.offset + 4, hi, true);
+    this.offset += 8;
+  }
+
+  /**
+   * Convenience method to write a non-negative integer as uint64 (little-endian).
    */
   writeUint64FromNumber(value: number): void {
-    this.writeUint64(BigInt(value));
+    const lo = value >>> 0;
+    const hi = Math.floor(value / 0x100000000) >>> 0;
+    this.writeUint64Pair(lo, hi);
   }
 
   /**

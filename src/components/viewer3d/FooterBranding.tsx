@@ -4,10 +4,10 @@ import {
   getFooterBrandingPositionClassName,
   getFooterLogoImageStyle,
 } from './footerBrandingViewModel';
-import { useFooterBrandingStoreFacade } from './useFooterBrandingStoreFacade';
+import { useFooterBrandingState } from '../../store/selectors/uiSelectors';
 
 export function FooterBranding() {
-  const { autoHideButtons, embedMode, touchMode } = useFooterBrandingStoreFacade();
+  const { autoHideButtons, embedMode, touchMode } = useFooterBrandingState();
   const idleClass = autoHideButtons ? ' idle-hideable' : '';
   const positionClass = ` ${getFooterBrandingPositionClassName({
     clearStatusBar: !embedMode && !touchMode,

@@ -224,22 +224,22 @@ export function applyShareConfig(input: ShareConfig): void {
 
   // Point cloud store
   if (config.pointCloud) {
-    usePointCloudStore.setState(config.pointCloud);
+    usePointCloudStore.getState().applyPersistedPatch(config.pointCloud);
   }
 
   // UI store
   if (config.ui) {
-    useUIStore.setState(config.ui);
+    useUIStore.getState().applyPersistedPatch(config.ui);
   }
 
   // Camera store
   if (config.camera) {
-    useCameraStore.setState(config.camera);
+    useCameraStore.getState().applyPersistedPatch(config.camera);
   }
 
   // Rig store
   if (config.rig) {
-    useRigStore.setState(config.rig);
+    useRigStore.getState().applyPersistedPatch(config.rig);
   }
 
   // Transform store

@@ -12,7 +12,7 @@ import {
   retriangulate,
   triangulateImages,
 } from './tracks';
-import type { LiveSnapshotPayload } from '../sfm.worker';
+import type { LiveSnapshotPayload } from '../sfmReconstructProtocol';
 import {
   CAMERA_PARAM_STRIDE,
   DEPTH_EPSILON,
@@ -116,6 +116,30 @@ function extractCameraDistortion(
       return null;
     }
     return { k1, k2, p1, p2 };
+  }
+  if (kind === KEYSTONE_CAMERA_MODEL.FULL_OPENCV) {
+    const k1 = params[o + 4];
+    const k2 = params[o + 5];
+    const p1 = params[o + 6];
+    const p2 = params[o + 7];
+    const k3 = params[o + 8];
+    const k4 = params[o + 9];
+    const k5 = params[o + 10];
+    const k6 = params[o + 11];
+    if (
+      (k1 === 0 && k2 === 0 && p1 === 0 && p2 === 0 && k3 === 0 && k4 === 0 && k5 === 0 && k6 === 0) ||
+      !Number.isFinite(k1) ||
+      !Number.isFinite(k2) ||
+      !Number.isFinite(p1) ||
+      !Number.isFinite(p2) ||
+      !Number.isFinite(k3) ||
+      !Number.isFinite(k4) ||
+      !Number.isFinite(k5) ||
+      !Number.isFinite(k6)
+    ) {
+      return null;
+    }
+    return { k1, k2, p1, p2, k3, k4, k5, k6 };
   }
   return null;
 }

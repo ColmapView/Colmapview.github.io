@@ -1,6 +1,6 @@
 import type { TrainingView } from './inputs';
 import {
-  type BufferSlice, COMMON, createDynamicPipeline, dispatchGaussians,
+  type BufferSlice, COMMON, createComputeKernel, dispatchGaussians,
   FRAME_BYTES, type KernelContext, type Population,
 } from './kernels';
 import mip from './mip.wgsl?raw';
@@ -37,31 +37,17 @@ export async function createMipFilter({ device, frame, params, createBuffer }: K
   ];
   // Keep dynamic offset strictly on binding 2 (ascending binding order: only 2 is dynamic).
   const module = device.createShaderModule({ label, code: `${COMMON}\n${mip}` });
-  const pipeline = await createDynamicPipeline(device, label, module, 'smoothGaussians', bindings, {
-    sigmaScale: Math.sqrt(0.2),
-  });
-  const layout = pipeline.getBindGroupLayout(0);
-  const groups = new WeakMap<GPUBuffer, GPUBindGroup>();
-  const getGroup = (frameBuffer: GPUBuffer) => {
-    let group = groups.get(frameBuffer);
-    if (!group) {
-      group = device.createBindGroup({
-        label, layout,
-        entries: [
-          { binding: 0, resource: { buffer: cameras } },
-          { binding: 1, resource: { buffer: params } },
-          { binding: 2, resource: { buffer: frameBuffer, offset: 0, size: FRAME_BYTES } },
-        ],
-      });
-      groups.set(frameBuffer, group);
-    }
-    return group;
-  };
+  const bind = await createComputeKernel(
+    device,
+    module,
+    'smoothGaussians',
+    bindings,
+    frame,
+    { sigmaScale: Math.sqrt(0.2) },
+    label,
+  );
   const dispatchInPass = (pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice) => {
-    const f = frameSlice?.buffer ?? frame;
-    const offset = frameSlice?.offset ?? 0;
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, getGroup(f), [offset]);
+    bind(pass, frameSlice);
     dispatchGaussians(pass, count);
   };
   const run = ((encoder: GPUCommandEncoder, count: Population) => {

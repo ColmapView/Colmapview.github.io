@@ -21,6 +21,7 @@ import {
   ensureViewingRays,
   freeParamIndices,
   hasBogusCameraParams,
+  packColmapParams,
   projectCamPoint,
   projectCamPointWithJacobian,
   undistortNormalized,
@@ -28,7 +29,6 @@ import {
 import {
   buildCorrespondenceGraph,
   selectGlobalGauge,
-  selectVerifiedInliersWithPlanarFallback,
 } from '../correspondenceGraph';
 import {
   DEFAULT_KEYSTONE_OPTIONS,
@@ -368,17 +368,21 @@ function poseRotationErrorDeg(R1: Float64Array, o1: number, R2: Float64Array, o2
 describe('Keystone cameraModels', () => {
   it('matches finite-difference Jacobians for all supported models', () => {
     const models = [
-      { kind: KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE, params: [750, 500, 400, 0, 0, 0, 0, 0] },
-      { kind: KEYSTONE_CAMERA_MODEL.PINHOLE, params: [750, 780, 500, 400, 0, 0, 0, 0] },
-      { kind: KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL, params: [750, 500, 400, -0.12, 0, 0, 0, 0] },
-      { kind: KEYSTONE_CAMERA_MODEL.RADIAL, params: [750, 500, 400, -0.12, 0.03, 0, 0, 0] },
-      { kind: KEYSTONE_CAMERA_MODEL.OPENCV, params: [750, 780, 500, 400, -0.12, 0.03, 0.002, -0.001] },
+      { kind: KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE, params: [750, 500, 400, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+      { kind: KEYSTONE_CAMERA_MODEL.PINHOLE, params: [750, 780, 500, 400, 0, 0, 0, 0, 0, 0, 0, 0] },
+      { kind: KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL, params: [750, 500, 400, -0.12, 0, 0, 0, 0, 0, 0, 0, 0] },
+      { kind: KEYSTONE_CAMERA_MODEL.RADIAL, params: [750, 500, 400, -0.12, 0.03, 0, 0, 0, 0, 0, 0, 0] },
+      { kind: KEYSTONE_CAMERA_MODEL.OPENCV, params: [750, 780, 500, 400, -0.12, 0.03, 0.002, -0.001, 0, 0, 0, 0] },
+      {
+        kind: KEYSTONE_CAMERA_MODEL.FULL_OPENCV,
+        params: [750, 780, 500, 400, -0.22, 0.07, -0.001, 0.0015, -0.01, 0.02, 0.005, 0.001],
+      },
     ];
     const uv0 = new Float64Array(2);
     const uvP = new Float64Array(2);
     const uvM = new Float64Array(2);
     const dPt = new Float64Array(6);
-    const dPar = new Float64Array(16);
+    const dPar = new Float64Array(2 * CAMERA_PARAM_STRIDE);
     const eps = 1e-6;
 
     for (const m of models) {
@@ -413,13 +417,13 @@ describe('Keystone cameraModels', () => {
         const fdU = (uvP[0] - uvM[0]) / (2 * h);
         const fdV = (uvP[1] - uvM[1]) / (2 * h);
         expect(dPar[col]).toBeCloseTo(fdU, 4);
-        expect(dPar[8 + col]).toBeCloseTo(fdV, 4);
+        expect(dPar[CAMERA_PARAM_STRIDE + col]).toBeCloseTo(fdV, 4);
       }
     }
   });
 
   it('undistorts distorted OPENCV normalized points accurately', () => {
-    const p = Float64Array.from([800, 800, 500, 400, -0.15, 0.04, 0.003, -0.002]);
+    const p = Float64Array.from([800, 800, 500, 400, -0.15, 0.04, 0.003, -0.002, 0, 0, 0, 0]);
     const xu = 0.28;
     const yu = -0.19;
     const uv = new Float64Array(2);
@@ -427,9 +431,47 @@ describe('Keystone cameraModels', () => {
     const xd = (uv[0] - 500) / 800;
     const yd = (uv[1] - 400) / 800;
     const out = new Float64Array(2);
-    undistortNormalized(p, 0, KEYSTONE_CAMERA_MODEL.OPENCV, xd, yd, out, 0);
+    expect(undistortNormalized(p, 0, KEYSTONE_CAMERA_MODEL.OPENCV, xd, yd, out, 0)).toBe(true);
     expect(out[0]).toBeCloseTo(xu, 8);
     expect(out[1]).toBeCloseTo(yu, 8);
+  });
+
+  it('packs, projects, and undistorts FULL_OPENCV (k3..k6) accurately', () => {
+    const p = new Float64Array(CAMERA_PARAM_STRIDE);
+    const kind = packColmapParams(
+      CameraModelId.FULL_OPENCV,
+      [900, 880, 640, 360, -0.22, 0.07, -0.001, 0.0015, -0.01, 0.02, 0.005, 0.001],
+      1280,
+      720,
+      p,
+      0,
+    );
+    expect(kind).toBe(KEYSTONE_CAMERA_MODEL.FULL_OPENCV);
+    expect(p[8]).toBeCloseTo(-0.01, 12);
+    expect(p[9]).toBeCloseTo(0.02, 12);
+    expect(p[10]).toBeCloseTo(0.005, 12);
+    expect(p[11]).toBeCloseTo(0.001, 12);
+
+    const xu = 0.3;
+    const yu = -0.22;
+    const uv = new Float64Array(2);
+    expect(projectCamPoint(p, 0, kind, xu, yu, 1.0, uv, 0)).toBe(true);
+    const xd = (uv[0] - 640) / 900;
+    const yd = (uv[1] - 360) / 880;
+    const out = new Float64Array(2);
+    expect(undistortNormalized(p, 0, kind, xd, yd, out, 0)).toBe(true);
+    expect(out[0]).toBeCloseTo(xu, 8);
+    expect(out[1]).toBeCloseTo(yu, 8);
+  });
+
+  it('rejects foldover-Jacobian barrel distortion roots in undistortNormalized', () => {
+    // Strong negative k1 folds radial map past r = 1/sqrt(3*|k1|) ~ 0.408.
+    const p = Float64Array.from([800, 800, 500, 400, -2.0, 0, 0, 0, 0, 0, 0, 0]);
+    const out = new Float64Array(2);
+    const ok = undistortNormalized(p, 0, KEYSTONE_CAMERA_MODEL.OPENCV, 0.6, 0.0, out, 0);
+    expect(ok).toBe(false);
+    expect(out[0]).toBe(0.6);
+    expect(out[1]).toBe(0.0);
   });
 
   it('detects bogus camera params', () => {
@@ -560,12 +602,6 @@ describe('Keystone correspondenceGraph', () => {
     expect(graph.component[0]).toBe(graph.component[1]);
     expect(graph.component[2]).toBe(graph.component[3]);
     expect(graph.component[0]).not.toBe(graph.component[2]);
-
-    const epi = new Uint32Array(20 * 2);
-    const hom = new Uint32Array(19 * 2);
-    const chosen = selectVerifiedInliersWithPlanarFallback(epi, 20, hom, 19, 15, 0.9);
-    expect(chosen?.planarFallback).toBe(true);
-    expect(chosen?.inliers.length).toBe(38);
   });
 });
 

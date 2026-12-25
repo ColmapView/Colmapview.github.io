@@ -13,12 +13,7 @@ import { getStorageAccessRequest, storageAccessFailure } from '../features/stora
 /** Reports download progress as bytes arrive. totalBytes is 0 when unknown. */
 export type DownloadProgressCallback = (loadedBytes: number, totalBytes: number) => void;
 
-export {
-  detectCloudProvider,
-  getCorsInstructions,
-  isPreSignedUrl,
-  normalizeCloudStorageUrl,
-} from './urlCloudStorage';
+export { normalizeCloudStorageUrl } from './urlCloudStorage';
 
 /**
  * Classify error type from fetch error.

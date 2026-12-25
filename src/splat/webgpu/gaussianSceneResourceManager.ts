@@ -1,4 +1,5 @@
 import type { GaussianCloud } from '../gaussianCloud';
+import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import type { PackedWebGpuGaussianCloud, WebGpuGaussianCloudBounds } from './gaussianCloudPacking';
 import {
   createGpuDeviceBufferUploader,
@@ -219,7 +220,7 @@ export class GaussianSceneResourceManager {
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      const entry = await raceWithAbort(flight.promise, options.signal);
+      const entry = await awaitWithAbort(flight.promise, options.signal);
       if (!settled) {
         settled = true;
         flight.waiters = Math.max(0, flight.waiters - 1);
@@ -329,25 +330,4 @@ function requireSceneId(sceneId: string): string {
     throw new Error('Gaussian scene resource requires a non-empty sceneId');
   }
   return trimmed;
-}
-
-function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      }
-    );
-  });
 }

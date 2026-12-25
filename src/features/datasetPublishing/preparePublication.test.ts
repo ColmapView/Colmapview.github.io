@@ -14,7 +14,7 @@ import { publicationPath } from './publicationPaths';
 import { createPublicationController } from './publishDataset';
 import type { HubClient } from '../huggingface/hubClient';
 import { parseDatasetViewerSettings } from '../../utils/datasetViewerSettings';
-import { getManifestLoadSourceInfo } from '../../hooks/urlLoaderPolicy';
+import { getManifestLoadSourceInfo } from '../../dataset/loading/urlLoaderPolicy';
 import { buildImageUrl, buildMaskUrlCandidates } from '../../utils/imageFileLookupPolicy';
 import { appLogger } from '../../utils/logger';
 import { createVideoFrameMedia } from '../../dataset/video/videoFrameMedia';
@@ -213,7 +213,7 @@ describe('publication snapshot preparation', () => {
     ['an image is missing from the archive', 'Original image nested/photo.png is missing from the archive.',
       (source: PublicationInput) => { source.dataset.sourceType = 'zip'; setActiveZipArchive(buildArchiveReader(), new Map()); }],
     ['a splat has no file or URL', 'Original splat tile.ply is unavailable. Load its original file before publishing.',
-      (source: PublicationInput) => { source.dataset.loadedFiles!.splatFileSources = [{ id: 'tile', path: 'tile.ply' }]; }],
+      (source: PublicationInput) => { source.dataset.loadedFiles!.splatFileSources = [{ id: 'tile', path: 'tile.ply' } as unknown as NonNullable<PublicationInput['dataset']['loadedFiles']>['splatFileSources'] extends Array<infer T> | undefined ? T : never]; }],
     ['the dataset has 100,000 files', 'This dataset has too many files for browser publication.', (source: PublicationInput) => splats(source, numbered(100_000))],
     ['a file is also a folder', 'An output file conflicts with a directory.', (source: PublicationInput) => splats(source, ['scene', 'scene/tile.ply'])],
     ['a folder has 10,000 files', 'A dataset folder has too many files for publication.', (source: PublicationInput) => splats(source, numbered(10_000))],

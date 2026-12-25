@@ -1,8 +1,6 @@
-import { useId, type ReactNode } from 'react';
-import { ModalDialogShell } from '../ui/ModalDialogShell';
-import { CloseIcon } from '../../icons';
+import { type ReactNode } from 'react';
 import { CopyableField } from '../ui/CopyableField';
-import { getButtonClass, inputStyles, modalStyles, panelStyles, Z_INDEX } from '../../theme';
+import { getButtonClass, inputStyles } from '../../theme';
 import { PUBLICATION_JPEG_QUALITY, type PublicationFormat, type PublicationImageFormat } from '../../features/datasetPublishing/types';
 import './upload.css';
 import { HubLinkResult } from './HubLink';
@@ -10,29 +8,22 @@ import type { HubLink } from './useHubLink';
 import { ShareOnHubButton } from './ShareOnHubButton';
 import { useFocusOnMount } from './uploadHooks';
 
+export { UploadDialog, UploadLayout } from './UploadDialog';
+
 const secondary = getButtonClass('secondary', 'sm');
 
-export function UploadDialog({ isOpen, onClose, title, closeLabel, headerActions, children }: {
-  isOpen: boolean; onClose: () => void; title: ReactNode; closeLabel: string;
-  headerActions?: ReactNode; children: ReactNode;
+export function PendingDeletionsNotice({ count, applying, onApply }: {
+  count: number;
+  applying: boolean;
+  onApply: () => void | Promise<void>;
 }) {
-  const id = useId();
-  return <ModalDialogShell isOpen={isOpen} onClose={onClose} ariaLabelledBy={id}
-    overlayClassName={`${panelStyles.overlay} p-4`} overlayStyle={{ zIndex: Z_INDEX.modalOverlay }}
-    panelClassName={`${panelStyles.dialog} w-full publication-dialog overflow-hidden`} panelStyle={{ maxHeight: '90dvh' }} closeOnBackdrop={false}>
-    <header className={`${modalStyles.popupHeader} publication-header flex-shrink-0`}>
-      <h2 id={id} className={`${modalStyles.toolHeaderTitle} publication-title`}>{title}</h2>
-      {headerActions && <div className="publication-header-actions">{headerActions}</div>}
-      <button type="button" className={`${modalStyles.toolHeaderClose} publication-header-close`} onClick={onClose} aria-label={closeLabel}>
-        <CloseIcon className="w-3.5 h-3.5" />
-      </button>
-    </header>
-    <div className={`${panelStyles.scrollBody} publication-body text-sm text-ds-primary`}>{children}</div>
-  </ModalDialogShell>;
-}
-
-export function UploadLayout({ completed = false, children }: { completed?: boolean; children: ReactNode }) {
-  return <div className={`publication-layout${completed ? ' publication-layout-result' : ''}`}>{children}</div>;
+  if (count <= 0) return null;
+  return <div className="publication-actions">
+    <p>Apply {count} pending image deletions before publishing.</p>
+    <button type="button" className={secondary} disabled={applying} onClick={() => { void onApply(); }}>
+      Apply deletions and continue
+    </button>
+  </div>;
 }
 
 /** Transfer providers show the current view without uploading a separate cover image. */

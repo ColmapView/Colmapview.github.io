@@ -1,3 +1,4 @@
+import { createPreviewChannel } from '../../utils/previewChannel';
 import type { GpuGaussianSceneRef } from '../webgpu/gaussianSceneResourceManager';
 
 export type TrainingPreviewFrame = {
@@ -6,9 +7,8 @@ export type TrainingPreviewFrame = {
   signal: AbortSignal;
 };
 
-let current: TrainingPreviewFrame | null = null;
+const channel = createPreviewChannel<TrainingPreviewFrame>();
 let busy = false;
-const listeners = new Set<() => void>();
 
 export function setTrainingPreviewBusy(next: boolean): void {
   busy = next;
@@ -19,26 +19,13 @@ export function isTrainingPreviewBusy(): boolean {
 }
 
 export function subscribeTrainingPreview(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-
-function broadcast(frame: TrainingPreviewFrame | null): void {
-  current = frame;
-  for (const notify of listeners) notify();
-}
-
-function retire(this: AbortSignal): void {
-  if (current?.signal === this) broadcast(null);
+  return channel.subscribe(listener);
 }
 
 export function setTrainingPreview(frame: TrainingPreviewFrame): void {
-  if (current?.signal !== frame.signal) {
-    frame.signal.addEventListener('abort', retire, { once: true });
-  }
-  broadcast(frame);
+  channel.set(frame);
 }
 
 export function getTrainingPreview(): TrainingPreviewFrame | null {
-  return current;
+  return channel.get();
 }

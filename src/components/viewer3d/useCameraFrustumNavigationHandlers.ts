@@ -5,7 +5,7 @@ import type { CameraViewState } from '../../store/types';
 import type { NavigationNodeActions, SelectionNodeActions } from '../../nodes';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { isSphericalCameraModel } from '../../utils/cameraModelRegistry';
-import { useGuideStore } from '../../store/stores/guideStore';
+import { showGuideTip } from '../../store/selectors/uiSelectors';
 import { prioritizeFrustumTexture } from '../../hooks/useFrustumTexture';
 import { clearBodyCursor } from '../../utils/bodyCursor';
 import { CAMERA_FRUSTUM_CURSOR_OWNER } from './cameraFrustumConstants';
@@ -69,7 +69,7 @@ function showUndistortionTipForCamera(camera: Camera): void {
   // independent of the pinhole 'undistortion' tip (a dataset may have only
   // spherical cameras, and the two describe different features).
   if (isSphericalCameraModel(camera.modelId)) {
-    useGuideStore.getState().showTip(
+    showGuideTip(
       'sphericalOverlay',
       'Press U to step inside the panorama'
     );
@@ -82,7 +82,7 @@ function showUndistortionTipForCamera(camera: Camera): void {
                         intrinsics.p1 !== 0 || intrinsics.p2 !== 0;
   if (!hasDistortion) return;
 
-  useGuideStore.getState().showTip(
+  showGuideTip(
     'undistortion',
     'Press U to toggle lens undistortion'
   );

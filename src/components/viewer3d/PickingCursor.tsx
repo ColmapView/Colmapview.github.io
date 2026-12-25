@@ -8,7 +8,7 @@ import {
   PICKING_CURSOR_MARKER_CLASS,
   PICKING_CURSOR_TOOLTIP_CLASS,
 } from './pickingCursorViewModel';
-import { usePickingCursorStoreFacade } from './usePickingCursorStoreFacade';
+import { usePickingCursorState } from '../../store/selectors/reconstructionSelectors';
 
 /**
  * Cursor-following tooltip that shows picking status during point selection.
@@ -18,7 +18,7 @@ export function PickingCursor() {
   const {
     pickingMode,
     selectedPointsLength,
-  } = usePickingCursorStoreFacade();
+  } = usePickingCursorState();
 
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
 

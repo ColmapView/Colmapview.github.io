@@ -1,5 +1,5 @@
 import { holdUrlLoadBeforeSceneCommit } from '../../../test/urlLoadHolds';
-import { processFileDropzoneFiles } from '../../../hooks/fileDropzoneWorkflow';
+import { processFileDropzoneFiles } from '../../../dataset/loading/fileDropzoneWorkflow';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
@@ -513,8 +513,7 @@ describe('SplatLayer', () => {
     expect(facade.actions.setUrlLoading).not.toHaveBeenCalledWith(false);
   });
 
-  it('preloads Spark and records a terminal failure when auto WebGPU has already failed', async () => {
-    preloadSparkModuleMock.mockRejectedValue(new Error('spark unavailable'));
+  it('does not initiate a duplicate Spark download when auto WebGPU has already failed', async () => {
     const facade = createFacade({
       splatBackendAvailability: {
         webGpu: 'failed',
@@ -529,95 +528,32 @@ describe('SplatLayer', () => {
       },
     });
     useSplatLayerStoreFacadeMock.mockReturnValue(facade);
-    const warn = vi.spyOn(appLogger, 'warn').mockImplementation(() => undefined);
 
-    try {
-      render(<SplatLayer />);
+    render(<SplatLayer />);
 
-      expect(preloadSparkModuleMock).toHaveBeenCalledTimes(1);
-      // Terminal failure, not "still not loaded": the availability flag alone
-      // cannot end the pending window.
-      await waitFor(() => {
-        expect(facade.actions.setSparkPreloadFailed).toHaveBeenCalled();
-      });
-      expect(facade.actions.setSparkBackendAvailable).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('spark unavailable'));
-    } finally {
-      warn.mockRestore();
-    }
+    // Download ownership lives in Scene3D's SplatRuntimePreloader.
+    expect(preloadSparkModuleMock).not.toHaveBeenCalled();
+    expect(facade.actions.setSparkPreloadFailed).not.toHaveBeenCalled();
+    expect(facade.actions.setSparkBackendAvailable).not.toHaveBeenCalled();
   });
 
   it('clears untagged URL handoff loading when forced Spark preload fails', async () => {
-    preloadSparkModuleMock.mockRejectedValue(new Error('spark unavailable'));
     const splatFile = new File(['splat'], 'scene.ply');
     const facade = createFacade({
       splatFile,
       requestedBackend: 'spark',
       splatBackendAvailability: {
-        webGpu: 'unsupported',
-        spark: false,
-      },
-      splatBackendResolution: {
-        status: 'unavailable',
-        requested: 'spark',
-        backend: null,
-        gpuPsnr: false,
-        reason: 'Spark renderer is unavailable',
-      },
-    });
-    vi.mocked(facade.actions.getUrlProgress).mockReturnValue({
-      percent: 92,
-      message: 'Preparing splat renderer...',
-      currentFile: 'scene.ply',
-    });
-    useSplatLayerStoreFacadeMock.mockReturnValue(facade);
-    const warn = vi.spyOn(appLogger, 'warn').mockImplementation(() => undefined);
-
-    try {
-      render(<SplatLayer />);
-
-      await waitFor(() => {
-        expect(facade.actions.setSparkPreloadFailed).toHaveBeenCalled();
-      });
-      expect(facade.actions.setUrlLoading).toHaveBeenCalledWith(false);
-      expect(facade.actions.addNotification).toHaveBeenCalledWith(
-        'warning',
-        'Failed to load splat: scene.ply'
-      );
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('spark unavailable'));
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('does not re-attempt the Spark download after a terminal preload failure', async () => {
-    preloadSparkModuleMock.mockRejectedValue(new Error('spark unavailable'));
-    const splatFile = new File(['splat'], 'scene.ply');
-    const facade = createFacade({
-      splatFile,
-      requestedBackend: 'spark',
-      splatBackendAvailability: {
-        webGpu: 'unsupported',
-        spark: false,
-      },
-      splatBackendResolution: {
-        status: 'unavailable',
-        requested: 'spark',
-        backend: null,
-        gpuPsnr: false,
-        reason: 'Spark renderer is unavailable',
-      },
-    });
-    // The real store now genuinely changes state on failure — that is the point
-    // of the fix — so the availability OBJECT IDENTITY changes and the preload
-    // effect's dep changes with it. A static facade hides the re-run; model the
-    // store instead, or this test cannot see the second 5 MB download.
-    vi.mocked(facade.actions.setSparkPreloadFailed).mockImplementation(() => {
-      facade.data.splatBackendAvailability = {
         webGpu: 'unsupported',
         spark: false,
         sparkPreloadFailed: true,
-      };
+      },
+      splatBackendResolution: {
+        status: 'unavailable',
+        requested: 'spark',
+        backend: null,
+        gpuPsnr: false,
+        reason: 'Spark renderer is unavailable',
+      },
     });
     vi.mocked(facade.actions.getUrlProgress).mockReturnValue({
       percent: 92,
@@ -625,29 +561,64 @@ describe('SplatLayer', () => {
       currentFile: 'scene.ply',
     });
     useSplatLayerStoreFacadeMock.mockReturnValue(facade);
-    const warn = vi.spyOn(appLogger, 'warn').mockImplementation(() => undefined);
 
-    try {
-      const { rerender } = render(<SplatLayer />);
+    render(<SplatLayer />);
 
-      await waitFor(() => {
-        expect(facade.actions.setSparkPreloadFailed).toHaveBeenCalled();
-      });
+    await waitFor(() => {
+      expect(facade.actions.setUrlLoading).toHaveBeenCalledWith(false);
+    });
+    expect(facade.actions.addNotification).toHaveBeenCalledWith(
+      'warning',
+      'Failed to load splat: scene.ply'
+    );
+    expect(preloadSparkModuleMock).not.toHaveBeenCalled();
+  });
 
-      // The re-render the store update would have caused.
-      rerender(<SplatLayer />);
-      await act(async () => {
-        await Promise.resolve();
-      });
+  it('reports a terminal Spark preload failure only once across rerenders', async () => {
+    const splatFile = new File(['splat'], 'scene.ply');
+    const facade = createFacade({
+      splatFile,
+      requestedBackend: 'spark',
+      splatBackendAvailability: {
+        webGpu: 'unsupported',
+        spark: false,
+        sparkPreloadFailed: true,
+      },
+      splatBackendResolution: {
+        status: 'unavailable',
+        requested: 'spark',
+        backend: null,
+        gpuPsnr: false,
+        reason: 'Spark renderer is unavailable',
+      },
+    });
+    vi.mocked(facade.actions.getUrlProgress).mockReturnValue({
+      percent: 92,
+      message: 'Preparing splat renderer...',
+      currentFile: 'scene.ply',
+    });
+    useSplatLayerStoreFacadeMock.mockReturnValue(facade);
 
-      expect(preloadSparkModuleMock).toHaveBeenCalledTimes(1);
-      const failureWarnings = vi.mocked(facade.actions.addNotification).mock.calls.filter(
-        ([type, message]) => type === 'warning' && message === `Failed to load splat: ${splatFile.name}`
+    const { rerender } = render(<SplatLayer />);
+
+    await waitFor(() => {
+      expect(facade.actions.addNotification).toHaveBeenCalledWith(
+        'warning',
+        `Failed to load splat: ${splatFile.name}`
       );
-      expect(failureWarnings).toHaveLength(1);
-    } finally {
-      warn.mockRestore();
-    }
+    });
+
+    // The re-render a store update causes must not duplicate the warning.
+    rerender(<SplatLayer />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(preloadSparkModuleMock).not.toHaveBeenCalled();
+    const failureWarnings = vi.mocked(facade.actions.addNotification).mock.calls.filter(
+      ([type, message]) => type === 'warning' && message === `Failed to load splat: ${splatFile.name}`
+    );
+    expect(failureWarnings).toHaveLength(1);
   });
 
   it('reports the splat already committed by a pending dataset load', async () => {
@@ -743,7 +714,7 @@ describe('SplatLayer', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const view = render(<SplatLayer />);
-      await waitFor(() => expect(facade.actions.setSparkBackendAvailable).toHaveBeenCalledWith(true));
+      await waitFor(() => expect(preloadSparkModuleMock).toHaveBeenCalledTimes(1));
       expect(getSplatMeshSourceOptionsMock).not.toHaveBeenCalled();
       view.rerender(<SplatLayer pages={{ file: original, connect }} />);
       await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));

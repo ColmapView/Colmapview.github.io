@@ -11,7 +11,7 @@
 
 import { filterReconstructionByImageIds } from '../../utils/filterReconstruction';
 import { useReconstructionStore } from '../reconstructionStore.js';
-import { markMediaDeleted, pruneDeletedFromSfmSession, resolveMediaEntryForGalleryId } from '../sceneLayers.js';
+import { resolveMediaEntryForGalleryId, type MediaEntry } from '../sceneLayers.js';
 import { useUIStore } from '../stores/uiStore.js';
 import { useCameraStore } from '../stores/cameraStore.js';
 import { useDeletionStore } from '../stores/deletionStore.js';
@@ -29,25 +29,26 @@ import type { VfsPath } from '../../vfs/types';
  *
  * @returns true if deletions were applied, false if no reconstruction or no pending deletions
  */
+function collectMediaEvictionTargets(entry: MediaEntry): string[] {
+  const targets: string[] = [entry.path, entry.registeredName];
+  if (entry.effectiveName) targets.push(entry.effectiveName);
+  if (entry.effectivePath) targets.push(entry.effectivePath);
+  if (entry.mask?.path) targets.push(entry.mask.path);
+  return targets;
+}
+
 /**
  * Remove an unposed or unregistered media entry directly from the active MediaLayer
  * and prune it from any active SfmSessionLayer.
  */
 export function removeMediaEntryByPath(path: VfsPath): boolean {
   const reconstructionStore = useReconstructionStore.getState();
-  const { mediaLayer, sfmSessionLayer } = reconstructionStore;
+  const { mediaLayer } = reconstructionStore;
   if (!mediaLayer) return false;
   const entry = mediaLayer.entries.get(path);
   if (!entry || entry.deleted) return false;
 
-  const deletedPaths = new Set<VfsPath>([path]);
-  const nextMediaLayer = markMediaDeleted(mediaLayer, deletedPaths);
-  const nextSession = pruneDeletedFromSfmSession(sfmSessionLayer, deletedPaths);
-
-  useReconstructionStore.setState({
-    mediaLayer: nextMediaLayer,
-    sfmSessionLayer: nextSession,
-  });
+  reconstructionStore.markMediaEntriesDeleted([path]);
 
   const uiStore = useUIStore.getState();
   const cameraStore = useCameraStore.getState();
@@ -57,14 +58,7 @@ export function removeMediaEntryByPath(path: VfsPath): boolean {
   if (targetNames.length > 0) {
     removeZipMaskCacheEntries(targetNames);
   }
-  const evictTargets: string[] = [path, ...targetNames];
-  if (entry.effectivePath) {
-    evictTargets.push(entry.effectivePath);
-  }
-  if (entry.mask?.path) {
-    evictTargets.push(entry.mask.path);
-  }
-  evictVfsMediaEntries(evictTargets);
+  evictVfsMediaEntries(collectMediaEvictionTargets(entry));
 
   if (uiStore.imageDetailId !== null) {
     const active = resolveMediaEntryForGalleryId(
@@ -91,7 +85,7 @@ export function removeMediaEntryByPath(path: VfsPath): boolean {
 
 export function applyDeletionsToData(): boolean | Promise<boolean> {
   const reconstructionStore = useReconstructionStore.getState();
-  const { reconstruction, wasmReconstruction, mediaLayer, sfmSessionLayer } = reconstructionStore;
+  const { reconstruction, wasmReconstruction, mediaLayer } = reconstructionStore;
   if (!reconstruction) return false;
 
   const deletionStore = useDeletionStore.getState();
@@ -117,20 +111,15 @@ export function applyDeletionsToData(): boolean | Promise<boolean> {
     if (syntheticPaths.size > 0 && mediaLayer) {
       const evictTargets: string[] = [];
       for (const path of syntheticPaths) {
-        evictTargets.push(path);
         const entry = mediaLayer.entries.get(path);
-        if (!entry) continue;
-        evictTargets.push(entry.registeredName);
-        if (entry.effectiveName) evictTargets.push(entry.effectiveName);
-        if (entry.effectivePath) evictTargets.push(entry.effectivePath);
-        if (entry.mask?.path) evictTargets.push(entry.mask.path);
+        if (entry) {
+          evictTargets.push(...collectMediaEvictionTargets(entry));
+        } else {
+          evictTargets.push(path);
+        }
       }
       evictVfsMediaEntries(evictTargets);
-      const latest = useReconstructionStore.getState();
-      useReconstructionStore.setState({
-        mediaLayer: latest.mediaLayer ? markMediaDeleted(latest.mediaLayer, syntheticPaths) : null,
-        sfmSessionLayer: pruneDeletedFromSfmSession(latest.sfmSessionLayer ?? sfmSessionLayer, syntheticPaths),
-      });
+      useReconstructionStore.getState().markMediaEntriesDeleted(syntheticPaths);
     }
     if (syntheticIds.length > 0) {
       deletionStore.unmarkBulkDeletion(syntheticIds);
@@ -207,9 +196,7 @@ function finishDeletions(reconstruction: Reconstruction, newReconstruction: Reco
         || deletedSet.has(entry.registeredName)
         || (entry.effectiveName !== undefined && deletedSet.has(entry.effectiveName))
       ) {
-        evictTargets.push(path);
-        if (entry.effectivePath) evictTargets.push(entry.effectivePath);
-        if (entry.mask?.path) evictTargets.push(entry.mask.path);
+        evictTargets.push(...collectMediaEvictionTargets(entry));
       }
     }
   }
@@ -251,25 +238,4 @@ function finishDeletions(reconstruction: Reconstruction, newReconstruction: Reco
 export function resetDeletionsWithCleanup(): void {
   // Clear pending deletions
   useDeletionStore.getState().clearPendingDeletions();
-}
-
-/**
- * Check if there are any pending deletions.
- */
-export function hasPendingDeletions(): boolean {
-  return useDeletionStore.getState().pendingDeletions.size > 0;
-}
-
-/**
- * Get the count of pending deletions.
- */
-export function getPendingDeletionCount(): number {
-  return useDeletionStore.getState().pendingDeletions.size;
-}
-
-/**
- * Get the set of pending deletion IDs.
- */
-export function getPendingDeletions(): Set<number> {
-  return useDeletionStore.getState().pendingDeletions;
 }

@@ -1,141 +1,30 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import {
-  cancelSplatPsnrTask,
+  serializeSplatTransformKey,
+  SplatPsnrEvaluatorController,
+  type SplatPsnrEvaluatorSnapshot,
+} from '../../splat/metrics/SplatPsnrEvaluatorController';
+import { subscribeSplatPsnrWebGpuDeviceLoss } from '../../splat/metrics/splatPsnrRuntime';
+import {
   getSplatPsnrDataIdentity,
-  getSplatPsnrDataIdentityMismatchReason,
   hasSameSplatPsnrDataIdentity,
-  runSplatPsnrTask,
-  type SplatPsnrDataIdentity,
-  type SplatPsnrRenderSession,
   type SplatPsnrTaskActions,
-  type SplatPsnrTaskControl,
-  type SplatPsnrTaskSnapshot,
 } from '../../splat/metrics/splatPsnrTask';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { Reconstruction } from '../../types/colmap';
-import type { Sim3dEuler } from '../../types/sim3d';
-import type { DatasetManager } from '../../dataset';
-import type { SplatPsnrComputeRequest } from '../../store';
-import type { LoadedGaussianCloud } from '../../splat/gaussianCloud';
-import type { GpuGaussianSceneRef } from '../../splat/webgpu/gaussianSceneResourceManager';
 import { shouldPageSplat } from '../../splat/pagedSplat';
 import { getTrainedScene } from '../../splat/training/resident';
-import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
-import { useLatestRef } from '../../hooks/useLatestRef';
-import { appLogger } from '../../utils/logger';
-import {
-  ensureSplatPsnrWebGpuDevice,
-  subscribeSplatPsnrWebGpuDeviceLoss,
-} from './splatPsnrRuntime';
-import {
-  useSplatPsnrEvaluatorStoreFacade,
-  type SplatPsnrDatasetIdentity,
-} from './SplatPsnrEvaluatorStoreFacade';
-import { getWebGpuSplatRequiredLimitsForCloud } from '../../splat/webgpu/webGpuSplatLimits';
-import {
-  createWebGpuSh0FallbackCloud,
-  getWebGpuCloudFallbackErrorMessage,
-  shouldRetryWebGpuCloudWithSh0,
-} from '../../splat/webgpu/webGpuCloudFallback';
 import {
   createVisibleWebGpuSplatSceneId,
   getVisibleWebGpuSplatSharedRuntime,
 } from '../../splat/webgpu/visibleSplatRuntimeRegistry';
+import { appLogger } from '../../utils/logger';
 import {
-  getSplatPsnrExclusionNotice,
-  getSplatPsnrImageSelection,
-} from './splatPsnrImageIds';
-
-interface SplatPsnrEvaluatorSnapshot {
-  reconstruction: Reconstruction | null;
-  dataset: DatasetManager;
-  datasetIdentity: SplatPsnrDatasetIdentity;
-  splatFile?: File;
-  splatPsnrFrameReady: boolean;
-  splatPsnrComputeRequest: SplatPsnrComputeRequest | null;
-  transform: Sim3dEuler;
-  splatTransform: Sim3dEuler;
-  actions: SplatPsnrTaskActions;
-  addNotification: (type: 'info' | 'warning', message: string, duration?: number) => string;
-  releaseRenderSession: (renderSession: SplatPsnrRenderSession) => void;
-}
-
-interface SplatPsnrRenderSessionCache {
-  dataIdentity: SplatPsnrDataIdentity;
-  trainedScene: GpuGaussianSceneRef | undefined;
-  renderSession: SplatPsnrRenderSession;
-}
+  useSplatPsnrEvaluatorStoreFacade,
+  type SplatPsnrDatasetIdentity,
+} from './SplatPsnrEvaluatorStoreFacade';
 
 const BACKGROUND_PSNR_START_DELAY_MS = 1500;
 const WEBGPU_METRIC_ADAPTER_RETRY_DELAY_MS = 5000;
-const PSNR_IDLE_POOL_TRIM_DELAY_MS = 10_000;
-
-function serializeSplatTransformKey(transform: Sim3dEuler): string {
-  return `${transform.scale},${transform.rotationX},${transform.rotationY},${transform.rotationZ},${transform.translationX},${transform.translationY},${transform.translationZ}`;
-}
-
-function getWebGpuDeviceLostMessage(info: GPUDeviceLostInfo): string {
-  const detail = info.message || info.reason;
-  return detail
-    ? `WebGPU PSNR device was lost: ${detail}`
-    : 'WebGPU PSNR device was lost';
-}
-
-async function createSplatPsnrRenderSession(task: SplatPsnrTaskControl): Promise<SplatPsnrRenderSessionCache> {
-  const { dataIdentity, mediaController: { signal } } = task;
-  const { splatFile } = dataIdentity;
-  // The renderer and file decoder both import gs-toolbox; keep them off the eager viewer path.
-  const { createWebGpuSplatPsnrSession } = await import('../../splat/webgpu/psnrSplatSession');
-  signal.throwIfAborted();
-  // The viewer may have fallen back to the file while the renderer loaded.
-  const trainedScene = getTrainedScene(splatFile);
-  if (trainedScene) {
-    const renderSession = await createWebGpuSplatPsnrSession({ splatFile, borrowedScene: trainedScene });
-    return { dataIdentity, trainedScene, renderSession };
-  }
-
-  async function createForCloud(loadedCloud: LoadedGaussianCloud) {
-    const sharedRuntime = getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile));
-    if (sharedRuntime) {
-      return createWebGpuSplatPsnrSession({
-        device: sharedRuntime.device,
-        splatFile,
-        loadedCloud,
-        sharedScene: {
-          sceneId: sharedRuntime.sceneId,
-          resourceManager: sharedRuntime.sceneResourceManager,
-        },
-      });
-    }
-
-    const device = await ensureSplatPsnrWebGpuDevice(getWebGpuSplatRequiredLimitsForCloud(loadedCloud.cloud));
-    signal.throwIfAborted();
-    return createWebGpuSplatPsnrSession({ device, splatFile, loadedCloud });
-  }
-
-  const { loadGaussianCloudFromFile } = await import('../../splat/gaussianCloudLoader');
-  signal.throwIfAborted();
-  const loadedCloud = await loadGaussianCloudFromFile(splatFile);
-  signal.throwIfAborted();
-  let renderSession: SplatPsnrRenderSession;
-  try {
-    renderSession = await createForCloud(loadedCloud);
-  } catch (error) {
-    if (!shouldRetryWebGpuCloudWithSh0(error, loadedCloud.cloud)) {
-      throw error;
-    }
-
-    const reason = getWebGpuCloudFallbackErrorMessage(error);
-    const fallbackLoadedCloud = {
-      ...loadedCloud,
-      cloud: createWebGpuSh0FallbackCloud(loadedCloud.cloud),
-    };
-    appLogger.warn(
-      `[PSNR] Retrying ${splatFile.name} with SH0-only data after full-SH WebGPU initialization failed: ${reason}`
-    );
-    renderSession = await createForCloud(fallbackLoadedCloud);
-  }
-  return { dataIdentity, trainedScene, renderSession };
-}
 
 export function SplatPsnrEvaluator() {
   const {
@@ -164,11 +53,8 @@ export function SplatPsnrEvaluator() {
       addNotification,
     },
   } = useSplatPsnrEvaluatorStoreFacade();
-  const lastHandledRequestRef = useRef(0);
-  const activeTaskRef = useRef<SplatPsnrTaskControl | null>(null);
-  const cachedRenderSessionRef = useRef<SplatPsnrRenderSessionCache | null>(null);
-  const idlePoolTrimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const autoPsnrDataIdentityRef = useRef<SplatPsnrDataIdentity | null>(null);
+
+  const [controller] = useState(() => new SplatPsnrEvaluatorController());
   const splatTransformKey = useMemo(() => serializeSplatTransformKey(splatTransform), [splatTransform]);
   // Check the original file even across a backend handoff: an old device may
   // still be ready, but neither its last page nor a full-file decode is valid.
@@ -194,59 +80,7 @@ export function SplatPsnrEvaluator() {
     setSplatPsnrPending,
   ]);
 
-  const clearIdlePoolTrimTimer = useCallback(() => {
-    if (idlePoolTrimTimerRef.current !== null) {
-      clearTimeout(idlePoolTrimTimerRef.current);
-      idlePoolTrimTimerRef.current = null;
-    }
-  }, []);
-
-  const releaseCachedRenderSession = useCallback((renderSession?: SplatPsnrRenderSession | null) => {
-    clearIdlePoolTrimTimer();
-    const cached = cachedRenderSessionRef.current;
-    if (cached && (!renderSession || cached.renderSession === renderSession)) {
-      cached.renderSession.dispose();
-      cachedRenderSessionRef.current = null;
-      return;
-    }
-
-    renderSession?.dispose();
-  }, [clearIdlePoolTrimTimer]);
-
-  const scheduleIdlePoolTrim = useCallback(() => {
-    clearIdlePoolTrimTimer();
-    idlePoolTrimTimerRef.current = setTimeout(() => {
-      idlePoolTrimTimerRef.current = null;
-      if (activeTaskRef.current) return;
-      const cached = cachedRenderSessionRef.current;
-      if (!cached) return;
-      const trimPools = (cached.renderSession as SplatPsnrRenderSession & { trimPools?: () => void }).trimPools;
-      if (typeof trimPools === 'function') {
-        trimPools.call(cached.renderSession);
-      } else {
-        releaseCachedRenderSession();
-      }
-    }, PSNR_IDLE_POOL_TRIM_DELAY_MS);
-  }, [clearIdlePoolTrimTimer, releaseCachedRenderSession]);
-
-  const getCachedRenderSession = useCallback(async (task: SplatPsnrTaskControl) => {
-    clearIdlePoolTrimTimer();
-    const { dataIdentity } = task;
-    const file = dataIdentity.splatFile;
-    const cached = cachedRenderSessionRef.current;
-    if (cached && cached.trainedScene === getTrainedScene(file)
-      && hasSameSplatPsnrDataIdentity(cached.dataIdentity, dataIdentity)) {
-      return cached.renderSession;
-    }
-
-    releaseCachedRenderSession();
-    const next = await createSplatPsnrRenderSession(task);
-    // A cancelled task releases its late session without replacing the new task's cache.
-    if (!task.cancelled) cachedRenderSessionRef.current = next;
-    return next.renderSession;
-  }, [clearIdlePoolTrimTimer, releaseCachedRenderSession]);
-
-  const latestSnapshotRef = useLatestRef<SplatPsnrEvaluatorSnapshot | null>({
+  const latestSnapshotRef = useLatestRef<SplatPsnrEvaluatorSnapshot<SplatPsnrDatasetIdentity> | null>({
     reconstruction,
     dataset,
     datasetIdentity,
@@ -257,7 +91,6 @@ export function SplatPsnrEvaluator() {
     splatTransform,
     actions: currentActions,
     addNotification,
-    releaseRenderSession: releaseCachedRenderSession,
   });
 
   const requestId = splatPsnrComputeRequest?.id ?? 0;
@@ -270,20 +103,10 @@ export function SplatPsnrEvaluator() {
 
   useEffect(() => {
     const onDeviceLoss = (info: GPUDeviceLostInfo) => {
-      const reason = getWebGpuDeviceLostMessage(info);
+      const reason = controller.handleDeviceLoss(info, latestSnapshotRef.current);
       if (!trainedScene || info.reason !== 'destroyed') {
         setWebGpuMetricState('failed', reason);
       }
-      const task = activeTaskRef.current;
-      const snapshot = latestSnapshotRef.current;
-      if (task && snapshot) {
-        cancelSplatPsnrTask(task, snapshot.actions, true, snapshot.releaseRenderSession, {
-          addNotification: snapshot.addNotification,
-          reason,
-        });
-        activeTaskRef.current = null;
-      }
-      releaseCachedRenderSession();
     };
 
     if (!trainedScene) return subscribeSplatPsnrWebGpuDeviceLoss(onDeviceLoss);
@@ -296,7 +119,7 @@ export function SplatPsnrEvaluator() {
       }
     });
     return () => { cancelled = true; };
-  }, [latestSnapshotRef, releaseCachedRenderSession, setWebGpuMetricState, splatFile, trainedScene]);
+  }, [controller, latestSnapshotRef, setWebGpuMetricState, splatFile, trainedScene]);
 
   useEffect(() => {
     let cancelled = false;
@@ -369,78 +192,27 @@ export function SplatPsnrEvaluator() {
       cancelled = true;
       setSplatPsnrFrameReady(false);
     };
-  }, [
-    gpuPsnrAvailable,
-    reconstruction,
-    setSplatPsnrFrameReady,
-    splatFile,
-  ]);
+  }, [gpuPsnrAvailable, reconstruction, setSplatPsnrFrameReady, splatFile]);
 
   useEffect(() => {
     return () => {
-      const task = activeTaskRef.current;
-      if (task) {
-        task.cancelled = true;
-        task.mediaController.abort();
-        if (task.renderSession) {
-          releaseCachedRenderSession(task.renderSession);
-          task.renderSession = null;
-        }
-      }
-      releaseCachedRenderSession();
-      activeTaskRef.current = null;
-      lastHandledRequestRef.current = 0;
+      controller.dispose();
     };
-  }, [releaseCachedRenderSession]);
+  }, [controller]);
 
   useEffect(() => {
-    const task = activeTaskRef.current;
-    if (!task) return;
-
-    const snapshot = latestSnapshotRef.current;
-    if (
-      !snapshot?.reconstruction
-      || !snapshot.splatFile
-      || !gpuPsnrAvailable
-    ) {
-      const reason = !snapshot?.reconstruction
-        ? 'reconstruction unloaded'
-        : !snapshot.splatFile
-          ? 'splat file unloaded'
-          : 'GPU metrics became unavailable';
-      cancelSplatPsnrTask(
-        task,
-        snapshot?.actions ?? currentActions,
-        true,
-        snapshot?.releaseRenderSession ?? releaseCachedRenderSession,
-        snapshot ? { addNotification: snapshot.addNotification, reason } : undefined
-      );
-      activeTaskRef.current = null;
-      return;
-    }
-
-    const nextIdentity = getSplatPsnrDataIdentity({
-      reconstruction: snapshot.reconstruction,
-      datasetIdentity: snapshot.datasetIdentity,
-      splatFile: snapshot.splatFile,
-      splatTransformKey: serializeSplatTransformKey(snapshot.splatTransform),
+    controller.reconcileActiveTask({
+      snapshot: latestSnapshotRef.current,
+      gpuPsnrAvailable,
+      trainedScene,
+      fallbackActions: currentActions,
     });
-    const cached = cachedRenderSessionRef.current;
-    const mismatchReason = getSplatPsnrDataIdentityMismatchReason(task.dataIdentity, nextIdentity)
-      ?? (cached && cached.trainedScene !== trainedScene ? 'splat scene changed' : null);
-    if (mismatchReason) {
-      cancelSplatPsnrTask(task, snapshot.actions, true, snapshot.releaseRenderSession, {
-        addNotification: snapshot.addNotification,
-        reason: mismatchReason,
-      });
-      activeTaskRef.current = null;
-    }
   }, [
+    controller,
     currentActions,
     datasetIdentity,
     gpuPsnrAvailable,
     latestSnapshotRef,
-    releaseCachedRenderSession,
     reconstruction,
     splatFile,
     splatTransformKey,
@@ -448,28 +220,19 @@ export function SplatPsnrEvaluator() {
   ]);
 
   useEffect(() => {
-    const cached = cachedRenderSessionRef.current;
-    if (!cached) return;
-
-    if (!reconstruction || !splatFile || !gpuPsnrAvailable || cached.trainedScene !== trainedScene) {
-      releaseCachedRenderSession();
-      return;
-    }
-
-    const nextIdentity = getSplatPsnrDataIdentity({
+    controller.reconcileCachedSession({
       reconstruction,
       datasetIdentity,
       splatFile,
       splatTransformKey,
+      gpuPsnrAvailable,
+      trainedScene,
     });
-    if (getSplatPsnrDataIdentityMismatchReason(cached.dataIdentity, nextIdentity)) {
-      releaseCachedRenderSession();
-    }
   }, [
+    controller,
     datasetIdentity,
     gpuPsnrAvailable,
     reconstruction,
-    releaseCachedRenderSession,
     splatFile,
     splatTransformKey,
     trainedScene,
@@ -492,7 +255,7 @@ export function SplatPsnrEvaluator() {
       splatFile,
       splatTransformKey,
     });
-    if (hasSameSplatPsnrDataIdentity(autoPsnrDataIdentityRef.current, dataIdentity)) {
+    if (hasSameSplatPsnrDataIdentity(controller.getAutoPsnrDataIdentity(), dataIdentity)) {
       return;
     }
 
@@ -503,7 +266,7 @@ export function SplatPsnrEvaluator() {
         || !snapshot.splatFile
         || !snapshot.splatPsnrFrameReady
         || snapshot.splatPsnrComputeRequest
-        || activeTaskRef.current
+        || controller.hasActiveTask()
       ) {
         return;
       }
@@ -518,7 +281,7 @@ export function SplatPsnrEvaluator() {
         return;
       }
 
-      autoPsnrDataIdentityRef.current = latestIdentity;
+      controller.setAutoPsnrDataIdentity(latestIdentity);
       requestSplatPsnrCompute('all');
     }, BACKGROUND_PSNR_START_DELAY_MS);
 
@@ -526,6 +289,7 @@ export function SplatPsnrEvaluator() {
       clearTimeout(timeoutId);
     };
   }, [
+    controller,
     datasetIdentity,
     featureReady,
     latestSnapshotRef,
@@ -537,120 +301,13 @@ export function SplatPsnrEvaluator() {
   ]);
 
   useEffect(() => {
-    const snapshot = latestSnapshotRef.current;
-    const request = snapshot?.splatPsnrComputeRequest;
-    const nextRequestId = request?.id ?? 0;
-
-    if (nextRequestId <= 0) {
-      if (activeTaskRef.current) {
-        cancelSplatPsnrTask(
-          activeTaskRef.current,
-          snapshot?.actions ?? currentActions,
-          true,
-          snapshot?.releaseRenderSession ?? releaseCachedRenderSession,
-          snapshot
-            ? { addNotification: snapshot.addNotification, reason: 'compute request was cleared' }
-            : undefined
-        );
-        activeTaskRef.current = null;
-      }
-      lastHandledRequestRef.current = 0;
-      return;
-    }
-
-    if (paged && snapshot) {
-      if (nextRequestId !== lastHandledRequestRef.current) {
-        lastHandledRequestRef.current = nextRequestId;
-        snapshot.actions.finishSplatPsnrCompute();
-        snapshot.addNotification('info', PAGED_SPLAT_METRIC_REASON);
-      }
-      return;
-    }
-
-    if (
-      !featureReady
-      || !snapshot?.reconstruction
-      || !snapshot.splatFile
-      || !snapshot.splatPsnrFrameReady
-      || !request
-    ) {
-      return;
-    }
-
-    if (nextRequestId === lastHandledRequestRef.current) {
-      return;
-    }
-
-    if (activeTaskRef.current) {
-      cancelSplatPsnrTask(activeTaskRef.current, snapshot.actions, false, snapshot.releaseRenderSession);
-    }
-
-    // Surface unsupported-camera exclusions once per user-triggered compute (this effect
-    // runs at most once per request id). A compute-all over a mixed dataset
-    // emits an info notice and still proceeds over metric-capable images; an
-    // unsupported selection emits a warning and starts no pointless compute.
-    const selection = getSplatPsnrImageSelection(request, snapshot.reconstruction);
-    const exclusionNotice = getSplatPsnrExclusionNotice(selection);
-    if (exclusionNotice) {
-      snapshot.addNotification(exclusionNotice.type, exclusionNotice.message);
-    }
-    if (selection.selectedIsUnsupported) {
-      activeTaskRef.current = null;
-      lastHandledRequestRef.current = nextRequestId;
-      snapshot.actions.finishSplatPsnrCompute();
-      return;
-    }
-
-    const dataIdentity = getSplatPsnrDataIdentity({
-      reconstruction: snapshot.reconstruction,
-      datasetIdentity: snapshot.datasetIdentity,
-      splatFile: snapshot.splatFile,
-      splatTransformKey: serializeSplatTransformKey(snapshot.splatTransform),
+    controller.handleComputeRequest({
+      snapshot: latestSnapshotRef.current,
+      featureReady,
+      paged,
+      fallbackActions: currentActions,
     });
-    const task: SplatPsnrTaskControl = {
-      requestId: nextRequestId,
-      dataIdentity,
-      cancelled: false,
-      mediaController: new AbortController(),
-      renderSession: null,
-      metricImagesIncompatible: false,
-    };
-    const taskSnapshot: SplatPsnrTaskSnapshot = {
-      imageIds: selection.imageIds,
-      reconstruction: snapshot.reconstruction,
-      dataset: snapshot.dataset,
-      splatFile: snapshot.splatFile,
-      request,
-      transform: snapshot.transform,
-      splatTransform: snapshot.splatTransform,
-      actions: snapshot.actions,
-      getRenderSession: () => getCachedRenderSession(task),
-      releaseRenderSession: releaseCachedRenderSession,
-    };
-
-    clearIdlePoolTrimTimer();
-    activeTaskRef.current = task;
-    lastHandledRequestRef.current = nextRequestId;
-
-    void runSplatPsnrTask(task, taskSnapshot, (finishedTask) => {
-      if (activeTaskRef.current !== finishedTask) {
-        return;
-      }
-      activeTaskRef.current = null;
-      taskSnapshot.actions.finishSplatPsnrCompute();
-      scheduleIdlePoolTrim();
-    });
-  }, [
-    clearIdlePoolTrimTimer,
-    currentActions,
-    featureReady,
-    getCachedRenderSession,
-    latestSnapshotRef,
-    paged,
-    releaseCachedRenderSession,
-    requestId,
-    scheduleIdlePoolTrim,
-  ]);
+  }, [controller, currentActions, featureReady, latestSnapshotRef, paged, requestId]);
 
   return null;
 }

@@ -90,9 +90,8 @@ describe('Share on Hub', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalled());
   });
   it('blocks Hub listing when local WebSfM sparse edits exist', async () => {
-    const reconstruction = useReconstructionStore.getState().reconstruction!;
     useReconstructionStore.setState({
-      sparseLayer: { reconstruction, source: null, origin: 'websfm' },
+      reconstructionOrigin: 'websfm',
     });
     render(<ShareOnHubModal isOpen onClose={vi.fn()} />);
     expect(screen.getByText('Upload the current edits before sharing them on Hub.')).toBeVisible();

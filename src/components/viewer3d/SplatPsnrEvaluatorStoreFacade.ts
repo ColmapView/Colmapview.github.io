@@ -56,7 +56,10 @@ export function useSplatPsnrEvaluatorStoreFacade(): SplatPsnrEvaluatorStoreFacad
   const sourceType = useReconstructionStore((s) => s.sourceType);
   const imageUrlBase = useReconstructionStore((s) => s.imageUrlBase);
   const maskUrlBase = useReconstructionStore((s) => s.maskUrlBase);
+  const imageNameToUrl = useReconstructionStore((s) => s.imageNameToUrl);
   const loadedFiles = useReconstructionStore((s) => s.loadedFiles);
+  const sceneVfs = useReconstructionStore((s) => s.sceneVfs);
+  const mediaLayer = useReconstructionStore((s) => s.mediaLayer);
   const splatFile = useReconstructionStore((s) => s.loadedFiles?.splatFile);
   const dataset = useDataset();
   const transform = useTransformStore((s) => s.transform);
@@ -85,7 +88,10 @@ export function useSplatPsnrEvaluatorStoreFacade(): SplatPsnrEvaluatorStoreFacad
         sourceType,
         imageUrlBase,
         maskUrlBase,
+        imageNameToUrl,
         loadedFiles,
+        sceneVfs,
+        mediaLayer,
       },
       splatFile,
       splatPsnrFrameReady,

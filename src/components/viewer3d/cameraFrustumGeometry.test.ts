@@ -24,7 +24,7 @@ import {
   SPLAT_PSNR_GREEN,
   SPLAT_PSNR_RED,
   SPLAT_PSNR_UNAVAILABLE_COLOR,
-} from './splatPsnrMetric';
+} from '../../splat/metrics/psnrFormat';
 
 function buildFrustumGeometryItem({
   modelId = CameraModelId.PINHOLE,
