@@ -6,7 +6,7 @@ import type { Point3D, Reconstruction } from '../../types/colmap';
 import type { ColmapParseResult } from './fileDropzoneColmapParser';
 import { loadOptionalRigData } from './fileDropzoneRigData';
 import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
-import { getModelPointCount } from '../../utils/modelPointCount';
+import { getModelPointCount } from '../../wasm/modelPointCount';
 
 export interface ColmapReconstructionStatsComputers {
   computeImageStats: typeof computeImageStats;

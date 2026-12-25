@@ -1,4 +1,4 @@
-import type { DatasetAccessError, DatasetAccessOptions, MediaPriority } from '../dataset/types';
+import type { DatasetAccessError, DatasetAccessOptions, MediaPriority } from '../types/datasetAccess';
 import { getFileMapStats, type CacheInfo } from './imageFileCachePolicy';
 
 export interface FileRequestContext {

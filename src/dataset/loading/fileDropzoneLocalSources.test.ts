@@ -5,7 +5,7 @@ import { beginReconstructionLoad } from '../../wasm/reconstructionLoadLifecycle'
 import { createArchiveMount, type WritableVfsOverlay } from '../../vfs';
 import { createOpfsOverlayMount } from '../../vfs/opfsOverlayMount';
 import type { FileDropzoneWorkflowOptions } from './fileDropzoneWorkflow';
-import type { ZipLoadResult, ZipProgress } from '../../utils/zipLoader';
+import type { ZipLoadResult, ZipProgress } from './zipLoader';
 import {
   buildArchiveEntry,
   buildArchiveReader,

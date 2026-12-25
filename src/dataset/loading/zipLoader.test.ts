@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { openArchiveReader } from '../archive/archiveService';
-import { buildArchiveEntry, buildArchiveReader, buildFile } from '../test/builders';
-import { hfAuth } from '../features/huggingface/auth';
-import { downloadZip, type ZipProgressCallback } from './zipDownload';
+import { openArchiveReader } from '../../archive/archiveService';
+import { buildArchiveEntry, buildArchiveReader, buildFile } from '../../test/builders';
+import { hfAuth } from '../../features/huggingface/auth';
+import { downloadZip, type ZipProgressCallback } from '../../archive/zipDownload';
 import { isArchiveFile, isArchiveUrl, loadZipFromFile, loadZipFromUrl, findZipEntry } from './zipLoader';
-import { appLogger } from './logger';
-import type { ArchiveReader } from '../archive/types';
-import { archiveError, REMOTE_ARCHIVE_RANGE_THRESHOLD } from '../archive/protocol';
+import { appLogger } from '../../utils/logger';
+import type { ArchiveReader } from '../../archive/types';
+import { archiveError, REMOTE_ARCHIVE_RANGE_THRESHOLD } from '../../archive/protocol';
 
-vi.mock('../archive/archiveService', () => ({ openArchiveReader: vi.fn() }));
+vi.mock('../../archive/archiveService', () => ({ openArchiveReader: vi.fn() }));
 const openArchive = vi.mocked(openArchiveReader) as unknown as Mock<(file: File) => Promise<ArchiveReader>>;
-vi.mock('./zipDownload', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./zipDownload')>(),
+vi.mock('../../archive/zipDownload', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../archive/zipDownload')>(),
   downloadZip: vi.fn(),
 }));
 

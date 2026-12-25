@@ -1,13 +1,13 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { Input } from 'mediabunny';
-import { downloadZip, releaseArchiveDownload } from '../../utils/zipDownload';
+import { downloadZip, releaseArchiveDownload } from '../../archive/zipDownload';
 import { loadCachedCameraVideo } from './cachedCameraVideo';
 import { MAX_CACHED_VIDEO_BYTES } from './types';
 import { prepareCompatibleCameraVideo } from './prepareCompatibleCameraVideo';
 import { retimeCameraVideo } from './retimeCameraVideo';
 import { createCameraVideoCache } from './cameraVideoCache';
 
-vi.mock('../../utils/zipDownload', () => ({ downloadZip: vi.fn(), releaseArchiveDownload: vi.fn(async () => {}) }));
+vi.mock('../../archive/zipDownload', () => ({ downloadZip: vi.fn(), releaseArchiveDownload: vi.fn(async () => {}) }));
 vi.mock('./videoInput', () => ({ readVideoTrack: vi.fn(async () => ({ duration: 2,
   track: { getDecoderConfig: async () => ({ codec: 'avc1.64001f' }) } })) }));
 vi.mock('./prepareCompatibleCameraVideo', () => ({ prepareCompatibleCameraVideo: vi.fn() }));

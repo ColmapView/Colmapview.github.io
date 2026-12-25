@@ -13,7 +13,9 @@ import {
   type PointCloudFilterOptions,
 } from './pointCloudDataPolicy';
 import { buildPointIdOrder } from './pointCloudIdIndex';
-import type { Point3DIdLookup } from './types';
+import type { Point3DIdLookup, PointCloudGeometry } from './types';
+
+export type { PointCloudGeometry };
 
 /** Stable, read-only source arrays. Colors are normalized sRGB, not linear. */
 export interface PointCloudColumns {
@@ -36,14 +38,6 @@ export interface PointCloudRequest {
   filters: PointCloudFilterOptions;
   style: PointCloudStyle;
   limit: number;
-}
-
-export interface PointCloudGeometry {
-  positions: Float32Array;
-  precisePositions?: Float64Array;
-  point3DIds: BigUint64Array | null;
-  order: Uint32Array | null | 'duplicates';
-  sphere: { x: number; y: number; z: number; radius: number };
 }
 
 export interface PointCloudFrame {

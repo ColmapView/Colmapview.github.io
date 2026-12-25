@@ -2,7 +2,9 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { STORAGE_KEYS } from '../migration';
 import { mergePointCloudPersistedState } from '../persistedStoreMigrations';
-import { isSplatColorMode, type ColorMode } from '../types';
+import { isSplatColorMode, type PointCloudState } from '../types';
+
+export type { PointCloudState };
 
 /**
  * Canonical point-display defaults for a plain (non-splat) dataset. The store's
@@ -13,33 +15,6 @@ import { isSplatColorMode, type ColorMode } from '../types';
  */
 export const POINT_CLOUD_DEFAULT_SIZE = 2;
 export const POINT_CLOUD_DEFAULT_OPACITY = 1;
-
-export interface PointCloudState {
-  showPointCloud: boolean;
-  showSplats: boolean;
-  pointSize: number;
-  pointOpacity: number;
-  colorMode: ColorMode;
-  minTrackLength: number;
-  maxReprojectionError: number;
-  thinning: number;
-  selectedPointId: bigint | null;
-
-  setShowPointCloud: (show: boolean) => void;
-  setShowSplats: (show: boolean) => void;
-  togglePointCloud: () => void;
-  toggleSplats: () => void;
-  setPointSize: (size: number) => void;
-  setPointOpacity: (opacity: number) => void;
-  setColorMode: (mode: ColorMode) => void;
-  setMinTrackLength: (length: number) => void;
-  setMaxReprojectionError: (error: number) => void;
-  setThinning: (n: number) => void;
-  setSelectedPointId: (id: bigint | null) => void;
-  applyPersistedPatch: (patch: Partial<Pick<PointCloudState,
-    'showPointCloud' | 'pointSize' | 'pointOpacity' | 'colorMode' | 'minTrackLength' | 'maxReprojectionError' | 'thinning'
-  >>) => void;
-}
 
 export const usePointCloudStore = create<PointCloudState>()(
   persist(

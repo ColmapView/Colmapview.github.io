@@ -5,7 +5,7 @@ import { packagePublicationZip, type ArchiveProgress } from '../datasetPublishin
 import { releasePublicationAssets } from '../datasetPublishing/publicationAssets';
 import type { PreparedPublication, PublicationAssetSummary, PublicationImageFormat } from '../datasetPublishing/types';
 import { summarizePublicationAssets } from '../datasetPublishing/publicationSummary';
-import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
+import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { disposeExport } from '../../parsers/exportStorage';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { HfError } from '../huggingface/http';

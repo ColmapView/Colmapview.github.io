@@ -1,9 +1,9 @@
 import { type ColmapManifest, type UrlLoadError, type UrlLoadErrorType, type UrlLoadProgress } from '../../types/manifest';
 import { validateColmapManifest } from '../../utils/manifestValidation';
 import { classifyFetchError, getFilenameFromUrl, type DownloadProgressCallback } from '../../utils/urlUtils';
-import { readSceneFile, releaseUninstalledSceneFile } from '../../utils/sceneFiles';
+import { readSceneFile, releaseUninstalledSceneFile } from '../../archive/sceneFiles';
 import { anySignal } from '../../utils/abortSignals';
-import { closeZipArchive } from '../../utils/zipArchiveState';
+import { closeZipArchive } from '../../archive/zipArchiveState';
 import { appLogger } from '../../utils/logger';
 import { getManifestColmapFileEntries, joinManifestUrlPath } from './urlLoaderPolicy';
 import { isUrlLoadError } from './urlLoaderErrorHandling';

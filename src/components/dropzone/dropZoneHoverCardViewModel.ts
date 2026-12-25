@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import { Z_INDEX } from '../../theme';
-import { ARCHIVE_EXTENSIONS } from '../../utils/zipLoader';
+import { ARCHIVE_EXTENSIONS } from '../../dataset/loading/zipLoader';
 
 export type DropZoneHoverCardHintIcon = 'mouse-left' | 'mouse-right';
 

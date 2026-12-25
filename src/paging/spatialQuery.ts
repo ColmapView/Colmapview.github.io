@@ -1,4 +1,4 @@
-import type { SpatialBatch } from './spatial';
+import type { SpatialBatch } from './spatialTypes';
 import type { Frustum } from './spatialFrustum';
 import { copyRow, spatialRandom, type SpatialNode, type SpatialTree } from './spatialTree';
 

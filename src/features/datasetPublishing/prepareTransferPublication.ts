@@ -2,9 +2,9 @@ import { preparePublication, type PublicationInput } from './preparePublication'
 import { parseHfAssetUrl, pinHfAssetUrl } from './publicationPaths';
 import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, type PreparedPublication, type PublicationFormat, type PublicationImageFormat } from './types';
 import { packageZipPublication } from './packagePublicationZip';
-import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
+import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 import { buildMaskUrlCandidates, URL_MASK_ABSENCE_THRESHOLD } from '../../utils/imageFileLookupPolicy';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { HfError, boundedFetch } from '../huggingface/http';

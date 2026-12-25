@@ -1,5 +1,5 @@
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 import { createTransferTimeout } from '../huggingface/transferTimeout';
 import { assertGoogleDriveHostAllowed, getGoogleDriveConfiguration } from './config';
 

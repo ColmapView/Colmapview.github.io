@@ -1,7 +1,7 @@
 import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHubClient } from '../huggingface/hubClient';
-import { serializeDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
 import { publicationManifest, publicationMetadata, publicationReceipt } from './publicationMetadata';
 import { packageZipPublication } from './packagePublicationZip';
 import { createPublicationVerifier } from './publicationVerification';

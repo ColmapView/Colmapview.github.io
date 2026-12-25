@@ -13,11 +13,11 @@ import { datasetHasImages, datasetHasMasks } from './DatasetManager';
 import { getVfsMediaCacheStats } from './vfsMediaAdapter';
 import type { Reconstruction } from '../types/colmap';
 import { isReconstructionSnapshot, type ReconstructionSource } from '../wasm/reconstructionService';
-import { getModelPointCount } from '../utils/modelPointCount';
+import { getModelPointCount } from '../wasm/modelPointCount';
 import { getLocalImageStats } from '../utils/imageFileUtils';
 import { getUrlImageCacheStats, getUrlMaskCacheStats, getUrlFileRetentionStats } from '../utils/urlImageFiles';
 import { getZipImageCacheStats, getZipMaskCacheStats } from '../utils/zipImageFiles';
-import { getActiveZipStats } from '../utils/zipLoader';
+import { getActiveZipStats } from './loading/zipLoader';
 
 export interface DatasetDiagnosticsState extends DatasetState {
   reconstruction: Reconstruction | null;

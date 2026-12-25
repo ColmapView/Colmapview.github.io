@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parsePublishedViewerState, readBoundedResponse, sanitizeShareConfig } from './publishedViewerState';
-import { createIdentityEuler } from './sim3dTransforms';
-import { decodeShareData, encodeShareData } from './shareDataCodec';
+import { createIdentityEuler } from '../utils/sim3dTransforms';
+import { decodeShareData, encodeShareData } from '../utils/shareDataCodec';
 
 describe('published viewer state', () => {
   it('preserves a zero minimum track length for XYZ clouds without observations', async () => {

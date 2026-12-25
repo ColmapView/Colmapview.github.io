@@ -1,4 +1,4 @@
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { pointBatches, pointRangeBatches, type PointBatch, type PointRange } from './pointFile';
 
 interface ImageRange extends PointRange {

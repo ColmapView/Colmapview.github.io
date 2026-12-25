@@ -2,7 +2,7 @@ import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupArchiveTemporaryFiles } from '../archive/temporaryStorage';
 import { downloadBlob } from '../utils/download';
-import { readSceneFile, releaseUninstalledSceneFile } from '../utils/sceneFiles';
+import { readSceneFile, releaseUninstalledSceneFile } from '../archive/sceneFiles';
 import {
   adoptExportFiles, discardExportFiles, disposeExport, downloadExport, releaseTemporaryExports, retainExportOriginal, temporaryExportsFor,
 } from '../parsers/exportStorage';

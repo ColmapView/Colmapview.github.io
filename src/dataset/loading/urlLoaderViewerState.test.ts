@@ -2,12 +2,12 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchDatasetViewerSettings, fetchPublishedViewerState,
   OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MS, SKIPPED_SETTINGS_WARNING, startOptionalDatasetViewerSettings } from './urlLoaderViewerState';
-import { serializeDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 import type { ColmapManifest } from '../../types/manifest';
-import type { PublishedViewerState } from '../../utils/publishedViewerState';
+import type { PublishedViewerState } from '../../config/publishedViewerState';
 import { appLogger } from '../../utils/logger';
-import * as datasetViewerSettings from '../../utils/datasetViewerSettings';
+import * as datasetViewerSettings from '../../config/datasetViewerSettings';
 
 const manifest: ColmapManifest = { version: 1, baseUrl: 'https://huggingface.co/datasets/owner/scene/resolve/abc/',
   files: { cameras: 'cameras.bin', images: 'images.bin', points3D: 'points3D.bin' }, viewerStatePath: 'colmapview-state.json' };

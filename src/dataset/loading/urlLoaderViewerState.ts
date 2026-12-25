@@ -1,7 +1,7 @@
 import type { ColmapManifest } from '../../types/manifest';
-import { MAX_VIEWER_STATE_BYTES, parsePublishedViewerState, readBoundedResponse, type PublishedViewerState } from '../../utils/publishedViewerState';
+import { MAX_VIEWER_STATE_BYTES, parsePublishedViewerState, readBoundedResponse, type PublishedViewerState } from '../../config/publishedViewerState';
 import { joinManifestUrlPath } from './urlLoaderPolicy';
-import { DATASET_VIEWER_SETTINGS_FILE, parseDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { DATASET_VIEWER_SETTINGS_FILE, parseDatasetViewerSettings } from '../../config/datasetViewerSettings';
 import { huggingFaceSettingsUrls, normalizeHuggingFaceDatasetUrl } from '../../utils/huggingFaceUrl';
 import { appLogger } from '../../utils/logger';
 import { normalizeSplatSourceId } from '../../utils/splatFileSourcePolicy';

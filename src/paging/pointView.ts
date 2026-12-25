@@ -1,34 +1,20 @@
 import {
-  shouldIncludePointByFilters, shouldUsePointCloudFastPath, type PointCloudFilterOptions,
+  shouldIncludePointByFilters, shouldUsePointCloudFastPath,
 } from '../hooks/pointCloud/pointCloudDataPolicy';
 import { anySignal } from '../utils/abortSignals';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { sRGBToLinear } from '../utils/pointCloudColors';
 import type { BoundingBox } from '../wasm/types';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { pointBatches } from './pointFile';
 import { PointSelection } from './pointSelection';
 import { createPointTransform } from './pointTransform';
 import { sceneBudget } from './policy';
 import { previewOrdinal } from './previewOrdinal';
-import { buildSpatialIndex, type SpatialBatch, type SpatialIndex, type SpatialView } from './spatial';
+import { buildSpatialIndex, type SpatialBatch, type SpatialIndex } from './spatial';
+import type { PointViewRequest, PointViewResult } from './pointViewTypes';
 
-export interface PointViewRequest extends SpatialView, PointCloudFilterOptions {
-  selectedImageId: number | null;
-}
-
-export interface PointViewResult {
-  positions: Float32Array;
-  /** The same rows after committed edits, before float32 rounding for rendering. */
-  precisePositions: Float64Array;
-  /** Linear RGB ready for the geometry attribute (unlike the sRGB source preview). */
-  colors: Float32Array;
-  errors: Float32Array;
-  trackLengths: Uint32Array;
-  point3DIds: BigUint64Array;
-  /** A subsequence of point3DIds, in exactly the same geometry row order. */
-  selectedIds: BigUint64Array;
-}
+export type { PointViewRequest, PointViewResult };
 
 // Little-endian spatial payload. The ordinal must remain exact beyond 2^32 rows;
 // neither the spatial rank nor the (possibly sparse) uint64 ID can replace it.

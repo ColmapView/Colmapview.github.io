@@ -10,7 +10,7 @@ import type {
   RawVideoExtractOptions,
   RawVideoInfo,
 } from '../../dataset/video/rawVideoExtract';
-import type { VideoExtractRequest } from '../../utils/videoExtractRequest';
+import type { VideoExtractRequest } from '../../dataset/video/videoExtractRequest';
 
 const probeRawVideoMock = vi.fn<(file: File, signal?: AbortSignal) => Promise<RawVideoInfo>>();
 const extractRawVideoFramesMock = vi.fn<

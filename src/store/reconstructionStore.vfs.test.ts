@@ -7,12 +7,12 @@ import { useReconstructionStore, isTrainedSplatFile } from './reconstructionStor
 import { useTransformStore } from './stores/transformStore';
 import { useDeletionStore } from './stores/deletionStore';
 import { usePointCloudStore } from './stores/pointCloudStore';
-import { getActiveZipImageIndex, setActiveZipArchive } from '../utils/zipArchiveState';
+import { getActiveZipImageIndex, setActiveZipArchive } from '../archive/zipArchiveState';
 import { buildArchiveReader } from '../test/builders';
 import { confirmReload, hasUnsavedReloadState } from './actions/sessionActions';
 import type { MediaEntry, MediaLayer, SfmSessionLayer } from './sceneLayers';
 import type { SplatFileSource } from '../types/colmap';
-import type { PublishedViewerState } from '../utils/publishedViewerState';
+import type { PublishedViewerState } from '../config/publishedViewerState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 
 const p = (value: string) => value as VfsPath;

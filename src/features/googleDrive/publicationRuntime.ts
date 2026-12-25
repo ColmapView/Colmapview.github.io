@@ -3,9 +3,9 @@ import { assertPublicationInputCurrent, captureCurrentView, capturePublicationIn
 import { googleDriveAuth } from './auth';
 import { createDriveUploadClient } from './upload';
 import { createDrivePublicationController, isDrivePublishing, type PrepareArchive } from './publishDataset';
-import { retainSceneFile } from '../../utils/sceneFiles';
+import { retainSceneFile } from '../../archive/sceneFiles';
 import { prepareDriveArchive } from './prepareArchive';
-import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
+import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import type { PublicationImageFormat } from '../datasetPublishing/types';
 import { hubPublications } from '../colmapviewHub/publication';
 import { bindHubPublication, onPublicationSourceChange } from '../colmapviewHub/bindHubPublication';

@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { sections, getPersistedProperties, getStoreKey } from '../config/registry';
-import { generatePropertySchema } from '../config/registry/generators/schema';
-import type { ShareConfig } from './shareDataCodec';
+import { sections, getPersistedProperties, getStoreKey } from './registry';
+import { generatePropertySchema } from './registry/generators/schema';
+import type { ShareConfig } from '../utils/shareDataCodec';
 
 export const MAX_VIEWER_STATE_BYTES = 256 * 1024;
 export const Sim3dEulerSchema = z.object({

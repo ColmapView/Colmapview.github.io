@@ -1,7 +1,7 @@
 import { imagePoseText, imagesTextHeader } from '../parsers/colmapTextWriters';
 import { COLMAP_INVALID_POINT3D_ID, formatDouble } from '../parsers/colmapWriterUtils';
 import type { Reconstruction } from '../types/colmap';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { observationBatches } from './pointFile';
 import { indexPagedTracks, type PagedTrackIndex } from './pointIntegrity';
 import { FEATURES_PER_WINDOW } from './trackWindows';

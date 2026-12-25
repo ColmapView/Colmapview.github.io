@@ -7,7 +7,7 @@ import {
 } from '../test/builders';
 
 // Mock the zipLoader module so fetchZipMask can populate the cache
-vi.mock('./zipLoader', () => ({
+vi.mock('../dataset/loading/zipLoader', () => ({
   hasActiveZipArchive: vi.fn(),
   findZipEntry: vi.fn(),
   extractZipImage: vi.fn(),
@@ -15,7 +15,7 @@ vi.mock('./zipLoader', () => ({
   clearActiveZipArchive: vi.fn(),
 }));
 
-import { hasActiveZipArchive, findZipEntry, getActiveZipImageIndex, extractZipImage } from './zipLoader';
+import { hasActiveZipArchive, findZipEntry, getActiveZipImageIndex, extractZipImage } from '../dataset/loading/zipLoader';
 import {
   collectImageFiles,
   getImageFile,

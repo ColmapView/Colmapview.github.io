@@ -5,7 +5,7 @@ import {
 import { anySignal } from '../utils/abortSignals';
 import { downloadBlob } from '../utils/download';
 import { appLogger } from '../utils/logger';
-import { preserveSceneDownloads, retainSceneFile } from '../utils/sceneFiles';
+import { preserveSceneDownloads, retainSceneFile } from '../archive/sceneFiles';
 import type { ReconstructionExportFiles } from '../wasm/reconstructionProtocol';
 
 export const MEMORY_EXPORT_LIMIT = 256 * 1024 * 1024;

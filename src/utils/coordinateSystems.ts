@@ -1,4 +1,4 @@
-import type { AxesCoordinateSystem } from '../store/types';
+import type { AxesCoordinateSystem } from '../types/viewerSettings';
 
 export type CoordinateSystemAxis = 'X' | 'Y' | 'Z';
 export type CoordinateSystemAxisKey = 'x' | 'y' | 'z';

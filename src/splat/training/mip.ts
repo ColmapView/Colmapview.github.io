@@ -1,4 +1,4 @@
-import type { TrainingView } from './inputs';
+import type { TrainingView } from './types';
 import {
   type BufferSlice, COMMON, createComputeKernel, dispatchGaussians,
   FRAME_BYTES, type KernelContext, type Population,

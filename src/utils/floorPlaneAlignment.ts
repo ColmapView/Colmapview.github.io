@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import type { FloorTargetAxis } from '../store/stores/floorPlaneStore';
-import type { AxesCoordinateSystem } from '../store/types';
+import type { AxesCoordinateSystem, FloorTargetAxis } from '../types/viewerSettings';
 import type { Image } from '../types/colmap';
 import type { Sim3dEuler } from '../types/sim3d';
 import { getImageWorldPosition } from './colmapTransforms';

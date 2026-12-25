@@ -16,7 +16,7 @@ import type {
   RawVideoInfo,
   VideoSamplingPlan,
 } from '../../dataset/video/rawVideoExtract';
-import type { VideoExtractRequest } from '../../utils/videoExtractRequest';
+import type { VideoExtractRequest } from '../../dataset/video/videoExtractRequest';
 
 export interface VideoExtractModalProps {
   request: VideoExtractRequest;

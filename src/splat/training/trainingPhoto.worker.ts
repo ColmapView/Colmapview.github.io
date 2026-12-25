@@ -1,35 +1,24 @@
-import type { Camera, Image } from '../../types/colmap';
 import { readPhotoMetadata, type ImageDimensions } from '../../utils/imageDimensions';
 import { decodeRasterBitmap, isTiffBlob } from '../../utils/rasterDecode';
-import type { TrainingView } from './inputs';
 import { computeTrainingTargetSize, packCamera, planPhoto, rectifyPhoto, type PhotoPlan } from './trainingCamera';
 import { createTrainingBitmap } from './trainingJpeg';
+import type {
+  PhotoRequest,
+  PhotoResponse,
+  PrewarmPhotoRequest,
+  PrewarmPhotoResponse,
+  WorkerPhotoRequest,
+  WorkerPhotoResponse,
+} from './types';
 
-export interface PhotoRequest extends Pick<Image, 'qvec' | 'tvec'> {
-  mode?: undefined;
-  file: File;
-  camera: Camera;
-  maxPixels: number;
-  maxImageSize: number;
-}
-export interface PrewarmPhotoRequest {
-  mode: 'prewarm';
-  file: File;
-  maxPixels: number;
-  maxImageSize: number;
-}
-export type WorkerPhotoRequest = PhotoRequest | PrewarmPhotoRequest;
-
-export interface PrewarmPhotoResponse {
-  mode: 'prewarm';
-  width: number;
-  height: number;
-  sourceWidth: number;
-  sourceHeight: number;
-  rgba: Uint8Array;
-}
-export type PhotoResponse = TrainingView | { error: string };
-export type WorkerPhotoResponse = PhotoResponse | PrewarmPhotoResponse;
+export type {
+  PhotoRequest,
+  PhotoResponse,
+  PrewarmPhotoRequest,
+  PrewarmPhotoResponse,
+  WorkerPhotoRequest,
+  WorkerPhotoResponse,
+};
 
 const scope = self as unknown as {
   onmessage: (event: MessageEvent<WorkerPhotoRequest>) => void;

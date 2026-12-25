@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseGoogleDriveFileUrl } from '../../utils/googleDriveUrl';
-import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
+import { parseGoogleDriveFileUrl } from './googleDriveUrl';
+import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { stubGoogleDriveHost } from '../../test/googleDriveHosting';
 import { resolveGoogleDriveArchive } from './api';
 import { GOOGLE_DRIVE_SCOPE, googleDriveAuth } from './auth';

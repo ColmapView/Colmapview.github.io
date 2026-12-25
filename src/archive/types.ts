@@ -1,6 +1,6 @@
 /** Public contracts for the shared archive session, independent of its codecs. */
 import type { CacheDimensionBounds } from '../utils/imageFileCachePolicy';
-import type { MediaPriority } from '../dataset/types';
+import type { MediaPriority } from '../types/datasetAccess';
 
 export interface ArchiveExtractOptions {
   signal?: AbortSignal;

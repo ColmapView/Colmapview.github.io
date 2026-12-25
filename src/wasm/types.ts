@@ -2,14 +2,9 @@
  * TypeScript type definitions for colmap-wasm module
  */
 
-export interface BoundingBox {
-  minX: number;
-  minY: number;
-  minZ: number;
-  maxX: number;
-  maxY: number;
-  maxZ: number;
-}
+import type { BoundingBox } from '../types/boundingBox';
+
+export type { BoundingBox };
 
 export interface ReconstructionStats {
   numPoints: number;

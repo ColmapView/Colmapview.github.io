@@ -11,8 +11,12 @@ import type { Sim3d, Sim3dEuler } from '../types/sim3d';
 import type { Image, Point3D, Reconstruction } from '../types/colmap';
 import { appLogger } from './logger';
 import { qvecToQuaternion } from './colmapTransforms';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
 import type { Rig, RigId } from '../types/rig';
+
+interface Points3DWasmSource {
+  hasPoints(): boolean;
+  buildPoints3DMap(): Map<bigint, Point3D>;
+}
 
 export {
   computeDistanceScale,
@@ -256,7 +260,7 @@ export function transformCameraPose(
 export function transformReconstruction(
   sim3d: Sim3d,
   reconstruction: Reconstruction,
-  wasmReconstruction?: WasmReconstructionWrapper | null
+  wasmReconstruction?: Points3DWasmSource | null
 ): Reconstruction {
   assertValidSim3dScale(sim3d.scale, 'transformReconstruction');
 

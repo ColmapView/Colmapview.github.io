@@ -5,7 +5,7 @@ import {
   buildReadableFile,
 } from '../test/builders';
 
-vi.mock('./zipLoader', () => ({
+vi.mock('../dataset/loading/zipLoader', () => ({
   hasActiveZipArchive: vi.fn(),
   findZipEntry: vi.fn(),
   extractZipImage: vi.fn(),
@@ -23,7 +23,7 @@ import {
   findZipEntry,
   getActiveZipImageIndex,
   hasActiveZipArchive,
-} from './zipLoader';
+} from '../dataset/loading/zipLoader';
 import {
   clearZipCache,
   fetchZipImage,

@@ -17,7 +17,7 @@ import { useImageMetricsStore } from '../stores/imageMetricsStore.js';
 import { useExportStore } from '../stores/exportStore.js';
 import { createIdentityEuler, isSameEuler } from '../../utils/sim3dTransforms.js';
 import { requestConfirmation } from '../../utils/confirmation.js';
-import { resolveDatasetViewerSettings } from '../../utils/datasetViewerSettings.js';
+import { resolveDatasetViewerSettings } from '../../config/datasetViewerSettings';
 
 /** The scene and splat alignment that Reload re-applies. */
 type ReloadBaseline = Pick<TransformState, 'transform' | 'splatTransform'>;

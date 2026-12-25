@@ -1,6 +1,6 @@
 import { boundedFetch, HfError } from './http';
 import { datasetFileUrl } from '../datasetPublishing/publicationPaths';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { timeoutSignal } from '../../utils/abortSignals';
 import { createTransferTimeout } from './transferTimeout';

@@ -15,7 +15,7 @@ import { decodeShareData } from '../utils/shareDataCodec';
 import { applySavedViewerState, applyShareConfig, collectShareConfig, decodeSharedViewerOverrides, generateEmbedUrl, generateShareableUrl,
   readSplatQueryParam } from './useUrlState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
-import type { PublishedViewerState } from '../utils/publishedViewerState';
+import type { PublishedViewerState } from '../config/publishedViewerState';
 import { getSplatLoadingProgress } from '../utils/splatLoadingProgressPolicy';
 import { HUB_VIEWER_LAUNCH_ID } from '../utils/hubViewerLaunch';
 

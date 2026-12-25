@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { downloadZip, releaseArchiveDownload } from '../../utils/zipDownload';
+import { downloadZip, releaseArchiveDownload } from '../../archive/zipDownload';
 import { createCameraVideoCache } from './cameraVideoCache';
 import { MAX_CACHED_VIDEO_BYTES, type CameraVideoSource } from './types';
 
-vi.mock('../../utils/zipDownload', () => ({ downloadZip: vi.fn(), releaseArchiveDownload: vi.fn(async () => {}) }));
+vi.mock('../../archive/zipDownload', () => ({ downloadZip: vi.fn(), releaseArchiveDownload: vi.fn(async () => {}) }));
 const lifetime = new AbortController();
 const source = (name: string): CameraVideoSource & { timestamp: number } => ({ url: `https://media.test/${name}.mp4`, bytes: 3,
   width: 64, height: 80, timestamp: 0, signal: lifetime.signal });

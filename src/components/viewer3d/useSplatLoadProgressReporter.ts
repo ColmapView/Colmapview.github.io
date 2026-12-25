@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 import type { GaussianCloudLoadProgress } from '../../splat/gaussianCloudLoader';
+import { shouldPageSplat } from '../../splat/pagedSplat';
 import type { WebGpuGaussianSceneUploadProgress } from '../../splat/webgpu/gaussianSceneResources';
 import type { NotificationState } from '../../store';
 import type { UrlLoadProgress } from '../../types/manifest';
@@ -264,7 +265,7 @@ export function useSplatLoadProgressReporter({
         return;
       }
 
-      addNotification?.('info', ...getSplatLoadedNotice(file));
+      addNotification?.('info', ...getSplatLoadedNotice(file, shouldPageSplat(file)));
     },
     [addNotification, clearLoading, ownsLoading, renderer, setUrlLoading, setUrlProgress, yieldsLoadingState],
   );

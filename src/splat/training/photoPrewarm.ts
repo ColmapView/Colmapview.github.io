@@ -7,7 +7,7 @@ import type { VfsPath, WritableVfsOverlay } from '../../vfs/types';
 import { trainingPhotoBytes } from './photoBudget';
 import { DEFAULT_TRAINING_SETTINGS } from './settings';
 import { computeTrainingTargetSize } from './trainingCamera';
-import type { PrewarmPhotoRequest, PrewarmPhotoResponse, WorkerPhotoResponse } from './trainingPhoto.worker';
+import type { PrewarmPhotoRequest, PrewarmPhotoResponse, WorkerPhotoResponse } from './types';
 
 export interface PrewarmPhotoEntry {
   readonly registeredName: string;

@@ -1,4 +1,4 @@
-import type { UndistortionMode } from '../store/types';
+import type { UndistortionMode } from '../types/viewerSettings';
 import type { CameraModelId } from '../types/colmap';
 import { isFisheyeCameraModel } from './cameraModelPolicy';
 

@@ -13,7 +13,7 @@ import {
   dismissVideoExtractRequest,
   getActiveVideoExtractRequest,
   subscribeVideoExtractRequest,
-} from './utils/videoExtractRequest';
+} from './dataset/video/videoExtractRequest';
 
 const LazyVideoExtractModal = lazy(() =>
   import('./components/modals/VideoExtractModal').then((m) => ({ default: m.VideoExtractModal })),

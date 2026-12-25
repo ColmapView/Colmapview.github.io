@@ -10,8 +10,8 @@ import { useUrlLoader } from './useUrlLoader';
 import { collectShareConfig } from './useUrlState';
 import { createDefaultManifest } from '../dataset/loading/urlLoaderPolicy';
 import { buildTextFile, buildFile, buildFileSystemFileEntry, buildLoadedFiles } from '../test/builders';
-import { serializeDatasetViewerSettings } from '../utils/datasetViewerSettings';
-import type { PublishedViewerState } from '../utils/publishedViewerState';
+import { serializeDatasetViewerSettings } from '../config/datasetViewerSettings';
+import type { PublishedViewerState } from '../config/publishedViewerState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 import { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MESSAGE, optionalSettingsTimeoutWarning, SPLAT_LIST_TIMEOUT_MESSAGE,
   splatListTimeoutWarning } from '../store/datasetTimeoutWarnings';

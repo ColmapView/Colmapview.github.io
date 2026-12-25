@@ -10,12 +10,12 @@ import { useNotificationStore } from './stores/notificationStore';
 import { unavailableObservationIntegrity } from '../parsers/observationIntegrity';
 import { useDeletionStore } from './stores/deletionStore';
 import { isSplatColorMode } from './types';
-import { getActiveZipImageIndex, setActiveZipArchive } from '../utils/zipArchiveState';
+import { getActiveZipImageIndex, setActiveZipArchive } from '../archive/zipArchiveState';
 import { buildPendingFetch, buildArchiveReader, buildReconstruction } from '../test/builders';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
 import type { ReconstructionSource } from '../wasm/reconstructionService';
 import { getSplatDownloadProgress, getSplatLoadingProgress } from '../utils/splatLoadingProgressPolicy';
-import type { PublishedViewerState } from '../utils/publishedViewerState';
+import type { PublishedViewerState } from '../config/publishedViewerState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 import {
   dismissDatasetTimeoutWarnings,

@@ -1,9 +1,9 @@
-import { parseSafeIntegerString } from './numberParsing';
-import { anySignal } from './abortSignals';
+import { parseSafeIntegerString } from '../utils/numberParsing';
+import { anySignal } from '../utils/abortSignals';
 import { HfError } from '../features/huggingface/http';
-import { isIndexedArchive } from '../archive/protocol';
-import { hasArchiveStorage } from '../archive/temporaryStorage';
-import { getFilenameFromUrl } from './urlUtils';
+import { isIndexedArchive } from './protocol';
+import { hasArchiveStorage } from './temporaryStorage';
+import { getFilenameFromUrl } from '../utils/urlUtils';
 
 /** Safety limit for the compatibility WASM decoder and archive publication. */
 export const ARCHIVE_SIZE_LIMIT = 2 * 1024 * 1024 * 1024;

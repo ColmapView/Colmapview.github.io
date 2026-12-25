@@ -1,6 +1,6 @@
 import { anySignal } from '../../utils/abortSignals';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import { downloadZip, releaseArchiveDownload } from '../../utils/zipDownload';
+import { downloadZip, releaseArchiveDownload } from '../../archive/zipDownload';
 import { MAX_CACHED_VIDEO_BYTES, type CameraVideoProgress, type CameraVideoSource } from './types';
 
 export const CAMERA_VIDEO_CACHE_BYTES = 512 * 1024 * 1024;

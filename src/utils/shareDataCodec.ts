@@ -1,5 +1,5 @@
 import type { DeflateOptions } from 'fflate';
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../types/viewerSettings';
 import type { ColmapManifest } from '../types/manifest';
 import type { Sim3dEuler } from '../types/sim3d';
 import { validateColmapManifest } from './manifestValidation';

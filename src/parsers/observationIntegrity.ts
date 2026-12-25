@@ -1,13 +1,7 @@
 import type { Image, Point3D, Reconstruction } from '../types/colmap';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { ObservationIntegrity } from '../types/observationIntegrity';
 
-export interface ObservationIntegrity {
-  status: 'valid' | 'invalid' | 'unavailable';
-  checkedTracks: number;
-  checkedObservations: number;
-  issues: { missingImage: number; invalidIndex: number; conflictingPoint: number; duplicateTrack: number; missingTrack: number; nonfiniteTrackedXY: number };
-  example?: string;
-}
+export type { ObservationIntegrity };
 
 type TrackVisitor = (pointIndex: number, imageId: number, point2DIdx: number) => void;
 export type ObservationVisitor = (index: number, pointId: bigint, x: number, y: number) => void;
@@ -93,7 +87,14 @@ export function checkObservationGraph(images: ReadonlyMap<number, Image>, source
   return result;
 }
 
-type GraphWasmSource = Pick<WasmReconstructionWrapper, 'pointCount' | 'getPoint3DIds' | 'getTrackOffsets' | 'getTrackImageIds' | 'getTrackPoint2DIdxs' | 'visitImageObservations'>;
+interface GraphWasmSource {
+  readonly pointCount: number;
+  getPoint3DIds(): BigUint64Array | null;
+  getTrackOffsets(): Uint32Array | null;
+  getTrackImageIds(): Uint32Array | null;
+  getTrackPoint2DIdxs(): Uint32Array | null;
+  visitImageObservations(imageId: number, visit: ObservationVisitor): void;
+}
 
 export function checkReconstructionObservations(data: Pick<Reconstruction, 'images' | 'points3D'>, wasm?: GraphWasmSource | null): ObservationIntegrity {
   if (wasm) {

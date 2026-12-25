@@ -1,4 +1,4 @@
-import type { PublishedViewerState } from '../../utils/publishedViewerState';
+import type { PublishedViewerState } from '../../config/publishedViewerState';
 
 // COLMAP, splats and ZIPs use native Blob transfers rather than the buffered media path.
 export const MAX_BUFFERED_PUBLICATION_FILE_BYTES = 128 * 1024 * 1024;

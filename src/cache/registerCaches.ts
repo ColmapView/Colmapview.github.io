@@ -29,7 +29,7 @@ import {
   getUrlMaskCacheStats,
 } from '../utils/urlImageFiles';
 import { appLogger } from '../utils/logger';
-import { getActiveZipStats } from '../utils/zipLoader';
+import { getActiveZipStats } from '../dataset/loading/zipLoader';
 import { clearVfsMediaCaches, getVfsMediaCacheStats } from '../dataset/vfsMediaAdapter';
 
 // Zustand stores

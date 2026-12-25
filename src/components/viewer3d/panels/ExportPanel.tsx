@@ -10,7 +10,7 @@ import { ExportIcon } from '../../../icons';
 import { getActiveMediaEntries } from '../../../store/sceneLayers';
 import { controlPanelStyles } from '../../../theme';
 import { downloadBlob } from '../../../utils/download';
-import { preserveSceneDownloads } from '../../../utils/sceneFiles';
+import { preserveSceneDownloads } from '../../../archive/sceneFiles';
 import { isIdentityEuler } from '../../../utils/sim3dTransforms';
 import { canSaveZipToFile } from '../../../utils/zipFileDestination';
 import { ControlButton, type PanelType } from '../ControlComponents';

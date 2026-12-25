@@ -1,4 +1,4 @@
-import { readSceneFile, releaseUninstalledSceneFile } from '../utils/sceneFiles';
+import { readSceneFile, releaseUninstalledSceneFile } from './sceneFiles';
 import type { ArchiveBackend } from './backend';
 import { archiveFileType, type ArchiveByteSource } from './byteSource';
 import { MAX_GEOMETRY_MEMBER_BYTES } from './geometryLimits';

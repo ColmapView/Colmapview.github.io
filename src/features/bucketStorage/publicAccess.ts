@@ -1,7 +1,7 @@
 import { joinManifestUrlPath } from '../../utils/urlUtils';
 import { ColmapManifestSchema } from '../../types/manifest';
 import { timeoutSignal } from '../../utils/abortSignals';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 
 export type BucketAccess = 'public' | 'private' | 'unknown';
 

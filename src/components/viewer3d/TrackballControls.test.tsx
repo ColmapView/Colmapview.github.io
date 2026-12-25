@@ -9,7 +9,7 @@ import {
 import type { CameraViewState } from '../../store/types';
 import { buildCamera, buildImage, buildLoadedFiles, buildReconstruction } from '../../test/builders';
 import { CameraModelId, type LoadedFiles } from '../../types/colmap';
-import type { PublishedViewerState } from '../../utils/publishedViewerState';
+import type { PublishedViewerState } from '../../config/publishedViewerState';
 import { TrackballControls } from './TrackballControls';
 
 const fiber = vi.hoisted(() => ({

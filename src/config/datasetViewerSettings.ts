@@ -1,13 +1,13 @@
 import { dump, load, JSON_SCHEMA } from 'js-yaml';
 import { z } from 'zod';
-import { sections, getPersistedProperties, getStoreKey } from '../config/registry';
-import { generatePropertySchema } from '../config/registry/generators/schema';
-import { camelToSnake, snakeToCamel, toSnakeCase } from '../config/configuration/converter';
+import { sections, getPersistedProperties, getStoreKey } from './registry';
+import { generatePropertySchema } from './registry/generators/schema';
+import { camelToSnake, snakeToCamel, toSnakeCase } from './configuration/converter';
 import {
   MAX_VIEWER_STATE_BYTES, PublishedViewerStateSchema, SHARED_CONFIG_SECTIONS, Sim3dEulerSchema,
   parsePublishedViewerState, type PublishedViewerState,
 } from './publishedViewerState';
-import type { ShareConfig } from './shareDataCodec';
+import type { ShareConfig } from '../utils/shareDataCodec';
 
 export const DATASET_VIEWER_SETTINGS_FILE = 'colmapview.yaml';
 

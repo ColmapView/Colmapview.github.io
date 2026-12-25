@@ -1,4 +1,4 @@
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../types/viewerSettings';
 import type { ColmapManifest } from '../types/manifest';
 import { encodeShareData, type ShareConfig } from './shareDataCodec';
 import { encodeCameraState } from './urlCameraStateCodec';

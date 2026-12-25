@@ -3,7 +3,7 @@ import type { Sim3dEuler } from '../types/sim3d';
 import type { BoundingBox } from './types';
 import type { Plane } from '../utils/ransac';
 import type { HistogramData } from '../utils/histogram';
-import type { PointViewRequest, PointViewResult } from '../paging/pointView';
+import type { PointViewRequest, PointViewResult } from '../paging/pointViewTypes';
 import { MAX_PREVIEW_POINTS, sceneBudget } from '../paging/policy';
 import { assertCompactPointMembership, pointMembershipTransfers, type CompactPointMembership } from './compactPointMembership';
 

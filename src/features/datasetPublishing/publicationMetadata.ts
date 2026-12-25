@@ -7,7 +7,7 @@ import { publicationModelFiles, PUBLICATION_MODEL_DIRECTORY } from './publicatio
 import { publicationAssetSummary } from './publicationSummary';
 import { PUBLICATION_JPEG_QUALITY, type PreparedPublication, type PublicationDetails, type PublicationReceipt, type PublicationVisibility } from './types';
 import type { UploadFile } from '../huggingface/hubClient';
-import { DATASET_VIEWER_SETTINGS_FILE } from '../../utils/datasetViewerSettings';
+import { DATASET_VIEWER_SETTINGS_FILE } from '../../config/datasetViewerSettings';
 import { buildImageUrl } from '../../utils/imageFileLookupPolicy';
 import { replaceControlCharacters } from '../../utils/controlCharacters';
 

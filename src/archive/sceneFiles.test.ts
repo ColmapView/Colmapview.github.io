@@ -2,7 +2,7 @@ import { Blob as NativeBlob, File as NativeFile } from 'node:buffer';
 import { gzipSync } from 'fflate';
 import { shouldPageSplat } from '../splat/pagedSplat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanupArchiveTemporaryFiles, removeArchiveTemporaryFile } from '../archive/temporaryStorage';
+import { cleanupArchiveTemporaryFiles, removeArchiveTemporaryFile } from './temporaryStorage';
 import { fetchManifestColmapFiles, fetchManifestFile } from '../dataset/loading/urlLoaderManifestFetch';
 import { loadSplatUrlSource } from '../dataset/loading/urlLoaderSplatSource';
 import { useReconstructionStore } from '../store/reconstructionStore';

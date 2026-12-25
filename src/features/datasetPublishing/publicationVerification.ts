@@ -3,9 +3,9 @@ import { HfError, delay, errorStatus } from '../huggingface/http';
 import type { PreparedPublication, PublicationReceipt } from './types';
 import { datasetFileUrl } from './publicationPaths';
 import { validateColmapManifest } from '../../utils/manifestValidation';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 import { fetchPublishedViewerState } from '../../dataset/loading/urlLoaderViewerState';
-import { DATASET_VIEWER_SETTINGS_FILE } from '../../utils/datasetViewerSettings';
+import { DATASET_VIEWER_SETTINGS_FILE } from '../../config/datasetViewerSettings';
 import { verifyPublicationZip } from './verifyPublicationZip';
 
 /** Format-specific metadata checks return the loose model files the repository must contain. */

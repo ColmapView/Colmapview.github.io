@@ -301,7 +301,7 @@ input[type="radio"] {
 input[type="checkbox"]:hover,
 input[type="radio"]:hover {
   border-color: var(--accent);
-  background-color: var(--bg-surface);
+  background-color: var(--bg-hover);
 }
 
 input[type="radio"] {

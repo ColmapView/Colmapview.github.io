@@ -1,5 +1,5 @@
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
-import { readSceneFile } from '../../utils/sceneFiles';
+import { readSceneFile } from '../../archive/sceneFiles';
 import { getFilenameFromUrl } from '../../utils/urlUtils';
 import { imageResourceUrl, leafPath } from './sourcePaths';
 import { importError, type CameraDatasetSource } from './types';

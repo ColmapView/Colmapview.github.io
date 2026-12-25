@@ -3,32 +3,32 @@
  * Uses a shared archive worker for indexed extraction and lazy image previews.
  */
 
-import { openArchiveReader, type ArchiveServiceOptions } from '../archive/archiveService';
-import { archiveError, isIndexedArchive, REMOTE_ARCHIVE_RANGE_THRESHOLD, type ArchiveSource } from '../archive/protocol';
-import { createRemoteArchiveRead } from '../archive/remoteArchive';
-import type { ArchiveEntry, ArchiveReader } from '../archive/types';
-import { isRawVideoPath } from './imageFileLookupPolicy';
-import { isSplatFilePath } from './splatFilePolicy';
-import { getFilenameFromUrl } from './urlUtils';
-import { downloadZip, isArchiveDownloadDiskBacked, releaseArchiveDownload, type ZipDownloadOptions, type ZipProgress } from './zipDownload';
-import { findDatasetViewerSettingsEntry, isDatasetViewerSettingsPath } from './datasetViewerSettings';
-import { MAX_VIEWER_STATE_BYTES } from './publishedViewerState';
-import { appLogger } from './logger';
-import { awaitWithAbort } from './awaitWithAbort';
-import { closeZipArchive, registerZipImagePaths } from './zipArchiveState';
-import { fetchDatasetResource } from './fetchDatasetResource';
-import { prepareCameraDataset } from '../dataset/importers/prepareCameraDataset';
-import { isCameraMetadataPath, normalizeSourcePath, normalizeSourceIndex, parentPath } from '../dataset/importers/sourcePaths';
-import { archiveUrlFilename, isPlainTarHeader, tarFilename } from '../archive/archiveTypeRecognition';
-import { chooseMixedCameraScene, isPathInCameraScene, colmapSceneRoot } from '../dataset/importers/sceneDiscovery';
-import { rememberNativeMediaSource } from '../dataset/nativeMedia';
-import { resolveColmapPaths } from './colmapPathResolver';
+import { openArchiveReader, type ArchiveServiceOptions } from '../../archive/archiveService';
+import { archiveError, isIndexedArchive, REMOTE_ARCHIVE_RANGE_THRESHOLD, type ArchiveSource } from '../../archive/protocol';
+import { createRemoteArchiveRead } from '../../archive/remoteArchive';
+import type { ArchiveEntry, ArchiveReader } from '../../archive/types';
+import { isRawVideoPath } from '../../utils/imageFileLookupPolicy';
+import { isSplatFilePath } from '../../utils/splatFilePolicy';
+import { getFilenameFromUrl } from '../../utils/urlUtils';
+import { downloadZip, isArchiveDownloadDiskBacked, releaseArchiveDownload, type ZipDownloadOptions, type ZipProgress } from '../../archive/zipDownload';
+import { findDatasetViewerSettingsEntry, isDatasetViewerSettingsPath } from '../../config/datasetViewerSettings';
+import { MAX_VIEWER_STATE_BYTES } from '../../config/publishedViewerState';
+import { appLogger } from '../../utils/logger';
+import { awaitWithAbort } from '../../utils/awaitWithAbort';
+import { closeZipArchive, registerZipImagePaths } from '../../archive/zipArchiveState';
+import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
+import { prepareCameraDataset } from '../importers/prepareCameraDataset';
+import { isCameraMetadataPath, normalizeSourcePath, normalizeSourceIndex, parentPath } from '../importers/sourcePaths';
+import { archiveUrlFilename, isPlainTarHeader, tarFilename } from '../../archive/archiveTypeRecognition';
+import { chooseMixedCameraScene, isPathInCameraScene, colmapSceneRoot } from '../importers/sceneDiscovery';
+import { rememberNativeMediaSource } from '../nativeMedia';
+import { resolveColmapPaths } from '../../utils/colmapPathResolver';
 import {
   validateZipFile,
   validateZipUrl,
   validateArchiveSize,
   getArchiveReadSizeLimit,
-} from './zipValidation';
+} from '../../archive/zipValidation';
 import {
   buildArchiveEntryPath,
   buildArchiveImageIndex,
@@ -40,13 +40,13 @@ import {
   isArchiveMimeType,
   isArchiveSplatPath,
   sortArchiveSplatCandidatesByPreference,
-} from './zipLoaderPolicy';
+} from '../../utils/zipLoaderPolicy';
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-export { ARCHIVE_EXTENSIONS } from './zipLoaderPolicy';
+export { ARCHIVE_EXTENSIONS } from '../../utils/zipLoaderPolicy';
 // Failed remote indexing must not silently become a multi-gigabyte full download.
 const MAX_AUTOMATIC_ARCHIVE_FALLBACK_BYTES = 512 * 1024 * 1024;
 export {
@@ -57,8 +57,8 @@ export {
   getActiveZipStats,
   hasActiveZipArchive,
   setActiveZipArchive,
-} from './zipArchiveState';
-export { type ZipProgress } from './zipDownload';
+} from '../../archive/zipArchiveState';
+export { type ZipProgress } from '../../archive/zipDownload';
 
 // ============================================================================
 // Types

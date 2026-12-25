@@ -16,10 +16,10 @@ import {
 import { applySavedViewerState, applyShareConfig, collectShareConfig } from '../../hooks/useUrlState';
 import { registerConfirmationHandler } from '../../utils/confirmation';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
-import { serializeDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
 import { getShareActiveSplatSourceId } from '../../utils/splatFileSourcePolicy';
 import { buildTextFile, buildImage, buildPoint3D, buildReconstruction as buildTestReconstruction, buildWasmReconstructionWrapper } from '../../test/builders';
-import type { PublishedViewerState } from '../../utils/publishedViewerState';
+import type { PublishedViewerState } from '../../config/publishedViewerState';
 import { rememberPreparedCameraContext } from '../importers/prepareCameraDataset';
 
 function file(name: string): File {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Z_INDEX } from '../../theme';
-import { ARCHIVE_EXTENSIONS } from '../../utils/zipLoader';
+import { ARCHIVE_EXTENSIONS } from '../../dataset/loading/zipLoader';
 import {
   DROP_ZONE_HOVER_CARD_POSITION_CLASS,
   getArchiveFormatsHint,

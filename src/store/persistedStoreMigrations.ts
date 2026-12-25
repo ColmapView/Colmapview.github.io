@@ -1,4 +1,4 @@
-import type { PointCloudState } from './stores/pointCloudStore';
+import type { PointCloudState } from './types';
 import {
   DEFAULT_GALLERY_COLUMNS,
   GALLERY_BORDER_COLOR_MODE_SETTINGS,

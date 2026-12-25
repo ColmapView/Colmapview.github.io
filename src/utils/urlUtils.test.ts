@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { File as NativeFile } from 'node:buffer';
-import { readSceneFile } from './sceneFiles';
+import { readSceneFile } from '../archive/sceneFiles';
 import {
   normalizeCloudStorageUrl,
   normalizeGitHostingUrl,

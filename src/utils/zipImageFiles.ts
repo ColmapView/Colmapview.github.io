@@ -1,11 +1,11 @@
 import {
   hasActiveZipArchive, findZipEntry, extractZipImage, getActiveZipImageIndex, clearActiveZipArchive,
-} from './zipLoader';
+} from '../dataset/loading/zipLoader';
 import { appLogger } from './logger';
 import { getMaskPathVariants } from './imageFileLookupPolicy';
 import { getMaxCacheDimensions, compressAndResizeToJpeg } from './imageFileCompression';
 import { createImageFileRequestState } from './imageFileRequestState';
-import type { DatasetAccessOptions } from '../dataset/types';
+import type { DatasetAccessOptions } from '../types/datasetAccess';
 import type { ArchiveEntry } from '../archive/types';
 import { createUrlFileCache, URL_FILE_CACHE_BUDGET_BYTES } from '../dataset/urlFileCache';
 
