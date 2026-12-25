@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import { hslToHex } from '../../../utils/colorUtils';
-import { normalizeCssHexColor } from '../../../utils/hexColor';
+import { normalizeCssHexColor } from '../../../theme/hexColor';
 import { parseSafeIntegerString } from '../../../utils/numberParsing';
 
 export const HUE_WHEEL_STEP = 5;

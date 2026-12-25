@@ -126,6 +126,52 @@ function buildCameraCenters(state: KeystoneSceneState): Float64Array {
   return centers;
 }
 
+function hasNonZeroRay(rays: Float64Array, kp: number): boolean {
+  const ro = kp * 3;
+  const rx = rays[ro];
+  const ry = rays[ro + 1];
+  const rz = rays[ro + 2];
+  return rx * rx + ry * ry + rz * rz > 1e-12;
+}
+
+function buildPointImageMap(state: KeystoneSceneState): Map<number, Set<number>> {
+  const map = new Map<number, Set<number>>();
+  const { numKeypoints, pointOf, alive, imageOf } = state;
+  for (let kp = 0; kp < numKeypoints; kp++) {
+    const p = pointOf[kp];
+    if (p < 0 || !alive[p]) continue;
+    let set = map.get(p);
+    if (!set) {
+      set = new Set();
+      map.set(p, set);
+    }
+    set.add(imageOf[kp]);
+  }
+  return map;
+}
+
+function pointHasImage(
+  pointImageMap: Map<number, Set<number>>,
+  ptId: number,
+  img: number,
+): boolean {
+  const set = pointImageMap.get(ptId);
+  return set !== undefined && set.has(img);
+}
+
+function addPointImage(
+  pointImageMap: Map<number, Set<number>>,
+  ptId: number,
+  img: number,
+): void {
+  let set = pointImageMap.get(ptId);
+  if (!set) {
+    set = new Set();
+    pointImageMap.set(ptId, set);
+  }
+  set.add(img);
+}
+
 /**
  * Triangulate a single candidate set of untriangulated keypoints recursively:
  * any outlier subset of size `>= MIN_RECURSIVE_TRACK_LENGTH` (3) is triangulated again.
@@ -136,7 +182,9 @@ function triangulateCandidateSet(
   candidates: Int32Array,
   count: number,
   seed: number,
+  seedKp?: number,
   failedKp?: Uint8Array,
+  pointImageMap?: Map<number, Set<number>>,
 ): number {
   let addedObs = 0;
   let curKp = candidates;
@@ -159,10 +207,36 @@ function triangulateCandidateSet(
       seed + attempt * 97,
     );
     if (!res.ok) {
-      if (failedKp) {
-        for (let i = 0; i < curCount; i++) {
-          failedKp[curKp[i]] = 1;
+      if (failedKp && seedKp !== undefined && attempt === 0) {
+        failedKp[seedKp] = 1;
+      }
+      break;
+    }
+
+    // Enforce unique imageOf per newly created 3D point (keep lowest angular error per image).
+    const bestByImg = new Map<number, { idx: number; err: number }>();
+    for (let i = 0; i < curCount; i++) {
+      if (!inlierMask[i]) continue;
+      const kp = curKp[i];
+      const img = state.imageOf[kp];
+      const prev = bestByImg.get(img);
+      if (!prev) {
+        const err = computeAngularError(state, kp, res.x, res.y, res.z);
+        bestByImg.set(img, { idx: i, err });
+      } else {
+        const err = computeAngularError(state, kp, res.x, res.y, res.z);
+        if (err < prev.err) {
+          inlierMask[prev.idx] = 0;
+          prev.idx = i;
+          prev.err = err;
+        } else {
+          inlierMask[i] = 0;
         }
+      }
+    }
+    if (bestByImg.size < 2) {
+      if (failedKp && seedKp !== undefined && attempt === 0) {
+        failedKp[seedKp] = 1;
       }
       break;
     }
@@ -171,7 +245,9 @@ function triangulateCandidateSet(
     let remCount = 0;
     for (let i = 0; i < curCount; i++) {
       if (inlierMask[i]) {
-        state.pointOf[curKp[i]] = ptId;
+        const kp = curKp[i];
+        state.pointOf[kp] = ptId;
+        if (pointImageMap) addPointImage(pointImageMap, ptId, state.imageOf[kp]);
         addedObs += 1;
       } else {
         remCount += 1;
@@ -209,7 +285,8 @@ export function triangulateImages(
 ): number {
   ensureViewingRays(state);
   const centers = buildCameraCenters(state);
-  const { registered, corrPtr, corrTarget, imageOf, pointOf, imageOffset, numImages } = state;
+  const { registered, corrPtr, corrTarget, imageOf, pointOf, imageOffset, numImages, rays } = state;
+  const pointImageMap = buildPointImageMap(state);
 
   let addedObs = 0;
   let memberScratch = new Int32Array(32);
@@ -227,6 +304,7 @@ export function triangulateImages(
       const cStart = corrPtr[kp];
       const cEnd = corrPtr[kp + 1];
       if (cStart === cEnd) continue;
+      if (!hasNonZeroRay(rays, kp)) continue;
 
       // Step 1: try continuing an existing track if this keypoint is untriangulated.
       if (pointOf[kp] < 0) {
@@ -238,6 +316,7 @@ export function triangulateImages(
           if (!registered[tImg]) continue;
           const ptId = pointOf[tgt];
           if (ptId < 0 || !state.alive[ptId]) continue;
+          if (pointHasImage(pointImageMap, ptId, img)) continue;
           const po = ptId * 3;
           const err = computeAngularError(state, kp, state.xyz[po], state.xyz[po + 1], state.xyz[po + 2]);
           if (err <= bestErr) {
@@ -247,6 +326,7 @@ export function triangulateImages(
         }
         if (bestPt >= 0) {
           pointOf[kp] = bestPt;
+          addPointImage(pointImageMap, bestPt, img);
           addedObs += 1;
         }
       }
@@ -275,13 +355,23 @@ export function triangulateImages(
         const tImg = imageOf[tgt];
         if (!registered[tImg]) continue;
         if (pointOf[tgt] >= 0) continue;
+        if (!hasNonZeroRay(rays, tgt)) continue;
         if (dedupStamp[tgt] === curStamp) continue;
         dedupStamp[tgt] = curStamp;
         memberScratch[count++] = tgt;
       }
 
       if (count >= 2) {
-        addedObs += triangulateCandidateSet(state, centers, memberScratch, count, kp, failedKp);
+        addedObs += triangulateCandidateSet(
+          state,
+          centers,
+          memberScratch,
+          count,
+          kp,
+          kp,
+          failedKp,
+          pointImageMap,
+        );
       }
     }
   }
@@ -301,7 +391,8 @@ export function triangulateImages(
 export function retriangulate(state: KeystoneSceneState): number {
   ensureViewingRays(state);
   const centers = buildCameraCenters(state);
-  const { pairImages, matchPtr, matchKpA, matchKpB, registered, pointOf, alive } = state;
+  const { pairImages, matchPtr, matchKpA, matchKpB, registered, pointOf, alive, imageOf, rays } = state;
+  const pointImageMap = buildPointImageMap(state);
   const numPairs = pairImages.length >>> 1;
   const twoKp = new Int32Array(2);
   let addedObs = 0;
@@ -336,16 +427,22 @@ export function retriangulate(state: KeystoneSceneState): number {
       if (pa >= 0 || pb >= 0) {
         const ptId = pa >= 0 ? pa : pb;
         const kpFree = pa >= 0 ? kpB : kpA;
+        if (!hasNonZeroRay(rays, kpFree)) continue;
+        const freeImg = imageOf[kpFree];
+        if (pointHasImage(pointImageMap, ptId, freeImg)) continue;
         const po = ptId * 3;
         const err = computeAngularError(state, kpFree, state.xyz[po], state.xyz[po + 1], state.xyz[po + 2]);
         if (err <= RE_MAX_ANGLE_ERROR_RAD) {
           pointOf[kpFree] = ptId;
+          addPointImage(pointImageMap, ptId, freeImg);
           addedObs += 1;
         }
       } else {
+        if (imageOf[kpA] === imageOf[kpB]) continue;
+        if (!hasNonZeroRay(rays, kpA) || !hasNonZeroRay(rays, kpB)) continue;
         twoKp[0] = kpA;
         twoKp[1] = kpB;
-        addedObs += triangulateCandidateSet(state, centers, twoKp, 2, m);
+        addedObs += triangulateCandidateSet(state, centers, twoKp, 2, m, undefined, undefined, pointImageMap);
       }
     }
   }
@@ -365,6 +462,7 @@ export function retriangulate(state: KeystoneSceneState): number {
 export function completeTracks(state: KeystoneSceneState): number {
   const { corrPtr, corrTarget, imageOf, registered, pointOf, alive, xyz, numKeypoints } = state;
   const maxSq = state.maxReprojectionErrorPx * state.maxReprojectionErrorPx;
+  const pointImageMap = buildPointImageMap(state);
 
   let frontierKp: number[] = [];
   let frontierPt: number[] = [];
@@ -399,7 +497,9 @@ export function completeTracks(state: KeystoneSceneState): number {
       for (let e = cStart; e < cEnd; e++) {
         const tgt = corrTarget[e];
         if (pointOf[tgt] >= 0) continue;
-        if (!registered[imageOf[tgt]]) continue;
+        const tImg = imageOf[tgt];
+        if (!registered[tImg]) continue;
+        if (pointHasImage(pointImageMap, ptId, tImg)) continue;
 
         const sq = computeSquaredReprojError(state, tgt, wx, wy, wz);
         if (sq > maxSq) continue;
@@ -418,16 +518,31 @@ export function completeTracks(state: KeystoneSceneState): number {
 
     if (touchedKps.length === 0) break;
 
-    const nextKp: number[] = new Array(touchedKps.length);
-    const nextPt: number[] = new Array(touchedKps.length);
+    // Enforce unique (ptId, imageOf) within the same hop by keeping lowest-error keypoint.
+    const hopBest = new Map<string, { kp: number; err: number }>();
     for (let i = 0; i < touchedKps.length; i++) {
       const kp = touchedKps[i];
       const ptId = bestPt[kp];
-      pointOf[kp] = ptId;
-      nextKp[i] = kp;
-      nextPt[i] = ptId;
+      const tImg = imageOf[kp];
+      if (pointHasImage(pointImageMap, ptId, tImg)) continue;
+      const key = `${ptId}:${tImg}`;
+      const prev = hopBest.get(key);
+      if (!prev || bestErr[kp] < prev.err) {
+        hopBest.set(key, { kp, err: bestErr[kp] });
+      }
     }
-    totalAdded += touchedKps.length;
+
+    const nextKp: number[] = [];
+    const nextPt: number[] = [];
+    for (const { kp } of hopBest.values()) {
+      const ptId = bestPt[kp];
+      pointOf[kp] = ptId;
+      addPointImage(pointImageMap, ptId, imageOf[kp]);
+      nextKp.push(kp);
+      nextPt.push(ptId);
+    }
+    if (nextKp.length === 0) break;
+    totalAdded += nextKp.length;
     frontierKp = nextKp;
     frontierPt = nextPt;
   }
@@ -446,7 +561,7 @@ export function completeTracks(state: KeystoneSceneState): number {
  * combined observations reproject within `maxReprojectionErrorPx` with positive depth.
  */
 export function mergeTracks(state: KeystoneSceneState): number {
-  const { corrPtr, corrTarget, pointOf, alive, xyz } = state;
+  const { corrPtr, corrTarget, pointOf, alive, xyz, imageOf } = state;
   const maxSq = state.maxReprojectionErrorPx * state.maxReprojectionErrorPx;
   const csr = buildPointObsCSR(state);
   if (csr.numLivePoints < 2) return 0;
@@ -455,6 +570,8 @@ export function mergeTracks(state: KeystoneSceneState): number {
   const stride = state.pointCount + 1;
   const tried = new Set<number>();
   const claimed = new Uint8Array(state.pointCount);
+  const imgStamp = new Int32Array(state.numImages);
+  let curImgStamp = 0;
   // Holds concatenated observations for points that absorbed another track in earlier waves.
   const mergedObs = new Map<number, Int32Array>();
   let totalChangedObs = 0;
@@ -498,6 +615,33 @@ export function mergeTracks(state: KeystoneSceneState): number {
           const lLo = obsLo.length;
           const lHi = obsHi.length;
           if (lLo === 0 || lHi === 0) continue;
+
+          // Reject merge if the two tracks share any image ID.
+          curImgStamp += 1;
+          if (curImgStamp === 0x7fffffff) {
+            imgStamp.fill(0);
+            curImgStamp = 1;
+          }
+          let sharesImage = false;
+          for (let k = 0; k < lLo; k++) {
+            const img = imageOf[obsLo[k]];
+            if (imgStamp[img] === curImgStamp) {
+              sharesImage = true;
+              break;
+            }
+            imgStamp[img] = curImgStamp;
+          }
+          if (!sharesImage) {
+            for (let k = 0; k < lHi; k++) {
+              const img = imageOf[obsHi[k]];
+              if (imgStamp[img] === curImgStamp) {
+                sharesImage = true;
+                break;
+              }
+              imgStamp[img] = curImgStamp;
+            }
+          }
+          if (sharesImage) continue;
 
           const invSum = 1.0 / (lLo + lHi);
           const mx = (lLo * xyz[lo * 3] + lHi * xyz[hi * 3]) * invSum;
@@ -694,11 +838,25 @@ export function filterPoints(
     }
 
     // Pass 1: reprojection error filter, caching kept observations in keptBuf.
+    // Enforce unique imageOf per 3D point by keeping only the lowest-error observation per image.
     let kept = 0;
+    const seenImgToSlot = new Map<number, { slot: number; errSq: number }>();
     for (let k = start; k < end; k++) {
       const kp = obsKp[k];
-      if (computeSquaredReprojError(state, kp, px, py, pz) <= maxSq) {
-        keptBuf[kept++] = kp;
+      const errSq = computeSquaredReprojError(state, kp, px, py, pz);
+      if (errSq <= maxSq) {
+        const img = imageOf[kp];
+        const prev = seenImgToSlot.get(img);
+        if (!prev) {
+          seenImgToSlot.set(img, { slot: kept, errSq });
+          keptBuf[kept++] = kp;
+        } else if (errSq < prev.errSq) {
+          pointOf[keptBuf[prev.slot]] = -1;
+          keptBuf[prev.slot] = kp;
+          prev.errSq = errSq;
+        } else {
+          pointOf[kp] = -1;
+        }
       } else {
         pointOf[kp] = -1;
       }

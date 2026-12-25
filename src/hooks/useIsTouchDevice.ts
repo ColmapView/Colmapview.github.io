@@ -4,9 +4,9 @@ import {
   getTouchCapabilitiesFromEnvironment,
   NO_TOUCH_CAPABILITIES,
   TOUCH_CAPABILITY_MEDIA_QUERIES,
-} from './touchDevicePolicy';
+} from '../utils/touchDevicePolicy';
 export { detectTouchDevice };
-import type { TouchCapabilities, TouchEnvironment } from './touchDevicePolicy';
+import type { TouchCapabilities, TouchEnvironment } from '../utils/touchDevicePolicy';
 
 // Browser adapter for touch-mode detection. Decision logic lives in touchDevicePolicy.
 function getCurrentTouchEnvironment(): TouchEnvironment {

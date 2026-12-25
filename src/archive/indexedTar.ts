@@ -1,7 +1,7 @@
 import { validateByteRange } from './byteSource';
 import { assembleEntry, canStreamModel, entryFile, IndexedArchiveBackend } from './indexedEntry';
 import { archiveError, ARCHIVE_ENTRY_COUNT_LIMIT, type ArchiveMetadata, type ArchiveStream } from './protocol';
-import { MAX_TAR_PREFIX_METADATA_BYTES } from './geometryLimits';
+import { MAX_TAR_PREFIX_METADATA_BYTES } from '../types/geometryLimits';
 
 interface TarEntry extends ArchiveMetadata { offset: number }
 const decoder = new TextDecoder();

@@ -10,7 +10,7 @@ import {
 } from './imageDetailCanvasDrawing';
 import type { MatchViewLayout } from './imageDetailLayoutViewModel';
 import { buildImage, buildPoint2D } from '../../test/builders/colmapBuilders';
-import { MAX_OBSERVATION_PAGE } from '../../wasm/reconstructionProtocol';
+import { MAX_OBSERVATION_PAGE } from '../../reconstruction/reconstructionProtocol';
 import { paintKeypointPages, paintMatchPages, type ImageObservationStream } from './imageDetailObservationPages';
 
 class RecordingCanvasContext implements ImageDetailCanvasContext {

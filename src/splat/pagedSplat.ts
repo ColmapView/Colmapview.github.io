@@ -1,4 +1,4 @@
-import { getTouchMediaState, shouldUseTouchMode } from '../hooks/touchDevicePolicy';
+import { getTouchMediaState, shouldUseTouchMode } from '../utils/touchDevicePolicy';
 import { hasMobileSceneBudget, sceneBudget } from '../paging/policy';
 import type { SpatialBatch } from '../paging/spatial';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
@@ -16,23 +16,14 @@ import type { PagedSplatRequest, PagedSplatResponse } from './pagedSplatProtocol
 import type { PackedWebGpuGaussianCloud } from './webgpu/gaussianCloudPacking';
 import { disposeWorker } from '../utils/disposeWorker';
 
-const classification = new WeakMap<Pick<File, 'name' | 'size'>, boolean | Error>();
-
-export function shouldPageSplat(file: Pick<File, 'name' | 'size'> & { splatCount?: number | null }): boolean {
-  const known = classification.get(file);
-  if (known !== undefined) return known !== false;
-  return file.size > 0 && shouldPageSplatMetadata(file.name, file.size, file.splatCount);
-}
-
-/** A catalog may know the actual count even when the host blocks HEAD. */
-export function shouldPageSplatMetadata(name: string, size: number, count?: number | null): boolean {
-  const extension = getSplatFileExtension(name);
-  if (!extension) return false;
-  if (size >= (extension === '.ply' ? PAGED_SPLAT_BYTES : PAGED_COMPRESSED_SPLAT_BYTES)) return true;
-  // Even SH0 expands to 14 float32 values per Gaussian.
-  return count != null && (count * gaussianPlyStride(0) >= PAGED_SPLAT_BYTES
-    || (extension === '.sog' && count > sogEagerCountLimit()));
-}
+import {
+  registerPagedSplatClassifier,
+  registerSogEagerCountLimitProvider,
+  shouldPageSplat,
+  shouldPageSplatMetadata,
+  splatPagingClassification as classification,
+} from '../utils/splatPagingPolicy';
+export { shouldPageSplat, shouldPageSplatMetadata };
 
 // Chromium moved the fallback flag from GPUAdapter to GPUAdapterInfo.
 type SplatAdapter = {
@@ -124,6 +115,9 @@ export async function classifyPagedSplat(file: File, signal?: AbortSignal): Prom
   return decision !== false;
 }
 
+registerSogEagerCountLimitProvider(sogEagerCountLimit);
+registerPagedSplatClassifier(classifyPagedSplat);
+
 /** Repeatable batches of standard binary little-endian Gaussian PLY rows. */
 export interface GaussianPageSource {
   count: number;
@@ -153,7 +147,8 @@ export class PagedSplatSource {
     reject: (reason?: unknown) => void;
   };
   private lastPage: File | null = null;
-  private lastPacked: PackedWebGpuGaussianCloud | null = null;
+  private lastPackedRef: WeakRef<PackedWebGpuGaussianCloud> | null = null;
+  private lastPackedEmpty = false;
 
   constructor(
     file: File,
@@ -196,6 +191,12 @@ export class PagedSplatSource {
       };
       this.worker = worker;
     }
+    if (format === 'packed') {
+      this.lastPage = null;
+    } else {
+      this.lastPackedRef = null;
+      this.lastPackedEmpty = false;
+    }
     const deferred = Promise.withResolvers<File | PackedWebGpuGaussianCloud | null>();
     this.pending = { format, resolve: deferred.resolve, reject: deferred.reject };
     const request: PagedSplatRequest = {
@@ -228,12 +229,28 @@ export class PagedSplatSource {
       this.onPreviewPacked?.(message.cloud);
       return;
     }
-    if (message.type === 'page') this.lastPage = message.page;
-    if (message.type === 'packed') this.lastPacked = message.cloud;
+    if (message.type === 'page') {
+      this.lastPage = message.page;
+      this.lastPackedRef = null;
+      this.lastPackedEmpty = false;
+    }
+    if (message.type === 'packed') {
+      this.lastPage = null;
+      this.lastPackedEmpty = message.cloud === null;
+      this.lastPackedRef = message.cloud ? new WeakRef(message.cloud) : null;
+      const current = this.pending;
+      this.pending = undefined;
+      current?.resolve(message.cloud);
+      return;
+    }
     const current = this.pending;
     this.pending = undefined;
     if (!current) return;
-    current.resolve(current.format === 'packed' ? this.lastPacked : this.lastPage);
+    current.resolve(
+      current.format === 'packed'
+        ? (this.lastPackedEmpty ? null : (this.lastPackedRef?.deref() ?? null))
+        : this.lastPage,
+    );
   }
 
   private fail(error: unknown): void {
@@ -247,7 +264,8 @@ export class PagedSplatSource {
     this.pending = undefined;
     this.initialFile = undefined;
     this.lastPage = null;
-    this.lastPacked = null;
+    this.lastPackedRef = null;
+    this.lastPackedEmpty = false;
     const worker = this.worker;
     if (!worker) return;
     this.worker = undefined;

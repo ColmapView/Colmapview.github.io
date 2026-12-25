@@ -7,7 +7,7 @@ import {
   type ZipUrlValidationOptions,
 } from './zipValidation';
 import { buildResponse } from '../test/builders';
-import { HfError } from '../features/huggingface/http';
+import { HfError } from '../utils/huggingFaceHttpError';
 
 type FetchImpl = NonNullable<ZipUrlValidationOptions['fetchImpl']>;
 

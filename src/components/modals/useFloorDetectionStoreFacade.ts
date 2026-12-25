@@ -8,7 +8,7 @@ import {
   type UIState,
 } from '../../store';
 import type { Reconstruction } from '../../types/colmap';
-import type { ReconstructionSource } from '../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
 
 interface FloorDetectionDataFacade {
   reconstruction: Reconstruction | null;

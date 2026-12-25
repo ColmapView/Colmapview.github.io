@@ -360,11 +360,13 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
     y = unpack4x8unorm(photographs[i]).rgb;
   }
   var dSsim = vec3f(0.0);
-  for (var c = 0u; c < 3u; c++) {
-    let b = filterScalarPlane(c * pixels, origin, lane, local, valid);
-    let r = filterScalarPlane((3u + c) * pixels, origin, lane, local, valid);
-    let p = filterScalarPlane((6u + c) * pixels, origin, lane, local, valid);
-    dSsim[c] = b + r * x[c] + p * y[c];
+  if (frame.ssimWeight > 0.0) {
+    for (var c = 0u; c < 3u; c++) {
+      let b = filterScalarPlane(c * pixels, origin, lane, local, valid);
+      let r = filterScalarPlane((3u + c) * pixels, origin, lane, local, valid);
+      let p = filterScalarPlane((6u + c) * pixels, origin, lane, local, valid);
+      dSsim[c] = b + r * x[c] + p * y[c];
+    }
   }
   var err = 0u;
   var cnt = 0u;
@@ -854,10 +856,11 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const storage = (name: string, size: number) => ctx.createBuffer({
     label: name, size, usage: GPUBufferUsage.STORAGE,
   });
+  const useSsim = ctx.ssimWeight > 0;
   const binsPromise = createBins(ctx);
   const renderedBuf = storage('Rendered RGB', pixels * 12);
   const raysBuf = storage('Supervised rays', ctx.maxTiles * 64 * 32);
-  const mapsBuf = storage('SSIM derivatives', pixels * 36);
+  const mapsBuf = storage(useSsim ? 'SSIM derivatives' : 'SSIM derivatives (unused)', useSsim ? pixels * 36 : 64);
 
   const types: GPUBufferBindingType[] = [
     'uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage',
@@ -909,7 +912,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   }
   const [render, ssim, loss, backward] = await Promise.all([
     compile('render', [0, 1, 2, 3, 7, 8, 9]),
-    compile('ssim', [0, 4, 8, 10]),
+    useSsim ? compile('ssim', [0, 4, 8, 10]) : undefined,
     compile('loss', [0, 4, 6, 8, 9, 10]),
     backwardPromise,
   ]);
@@ -933,7 +936,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     };
   }
   const forward = makeKernel(render, [0, 1, 2, 3, 7, 8, 9]);
-  const windows = makeKernel(ssim, [0, 4, 8, 10]);
+  const windows = ssim ? makeKernel(ssim, [0, 4, 8, 10]) : undefined;
   const supervise = makeKernel(loss, [0, 4, 6, 8, 9, 10]);
   const reverse = makeKernel(backward, [0, 1, 2, 3, 5, 7, 9]);
   function dispatchRaster(
@@ -948,7 +951,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     const superX = Math.ceil(width / 32);
     const superY = Math.ceil(height / 32);
     forward(pass, columns, tiles, frameSlice);
-    windows(pass, columns, tiles, frameSlice, photoSlice);
+    windows?.(pass, columns, tiles, frameSlice, photoSlice);
     supervise(pass, superX, superY, frameSlice, photoSlice);
     reverse(pass, columns, tiles, frameSlice);
   }

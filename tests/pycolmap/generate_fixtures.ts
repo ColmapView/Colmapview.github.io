@@ -15,7 +15,7 @@ import {
   writePoints3DBinary,
 } from '../../src/parsers/colmapBinaryWriters';
 import type { Reconstruction } from '../../src/types/colmap';
-import { WasmReconstructionWrapper } from '../../src/wasm/reconstruction';
+import { WasmReconstructionWrapper } from '../../src/reconstruction/wasmReconstruction';
 import {
   createSim3dFromEuler,
   transformReconstruction,

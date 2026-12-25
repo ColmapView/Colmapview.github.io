@@ -1,6 +1,6 @@
 import type { PublishAsset } from './types';
 import type { ColmapManifest } from '../../types/manifest';
-import { disposeExport } from '../../parsers/exportStorage';
+import { disposeExport } from '../../archive/exportStorage';
 
 export const PUBLICATION_MODEL_DIRECTORY = 'sparse/0';
 

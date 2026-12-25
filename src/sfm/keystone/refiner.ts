@@ -1,5 +1,11 @@
-import { bundleAdjust, refinePoseCauchy, solvePnpPose } from './bundleAdjust';
-import { getCameraFxFyCxCy, hasBogusCameraParams, projectCamPoint } from './cameraModels';
+import { refinePoseCauchy, solvePnpPose } from './pnp';
+import { bundleAdjust } from './schurBa';
+import {
+  computeViewingRaysForImage,
+  getCameraFxFyCxCy,
+  hasBogusCameraParams,
+  projectCamPoint,
+} from './cameraModels';
 import { selectGlobalGauge, selectSharedIntrinsicsGauge } from './correspondenceGraph';
 import {
   buildPointObsCSR,
@@ -19,6 +25,7 @@ import {
   KEYSTONE_CAMERA_MODEL,
   resolveKeystoneOptions,
   type KeystoneCameraDistortion,
+  type KeystoneCameraModelKind,
   type KeystoneOptions,
   type KeystonePackedPoints,
   type KeystoneProgress,
@@ -169,6 +176,8 @@ export function stateToSerializedCameras(state: KeystoneSceneState): KeystoneSer
         cx: cx - off,
         cy: cy - off,
       },
+      groupKey: String(state.cameraIds[cam]),
+      modelKind: kind as KeystoneCameraModelKind,
       ...(distortion ? { distortion } : {}),
     });
   }
@@ -328,32 +337,59 @@ function buildObservedMask(state: KeystoneSceneState, includeImages?: Uint8Array
   return obs;
 }
 
+const MAX_COVIS_TRACK_VIEWS = 64;
+
 function buildCovisibilityCounts(
   state: KeystoneSceneState,
   existingCsr?: PointObsCSR,
-): Int32Array {
+): Map<number, number> {
   const csr = existingCsr ?? buildPointObsCSR(state);
   const { obsKp, ptPtr } = csr;
   const { imageOf, registered, alive, pointOf } = state;
   const n = state.numImages;
-  const counts = new Int32Array(n * n);
+  const counts = new Map<number, number>();
+  const regImages: number[] = [];
+
   for (let p = 0; p < state.pointCount; p++) {
     if (!alive[p]) continue;
     const s = ptPtr[p];
     const e = ptPtr[p + 1];
-    for (let a = s; a < e; a++) {
-      const kpA = obsKp[a];
-      if (existingCsr && pointOf[kpA] !== p) continue;
-      const ia = imageOf[kpA];
-      if (!registered[ia]) continue;
-      for (let b = a + 1; b < e; b++) {
-        const kpB = obsKp[b];
-        if (existingCsr && pointOf[kpB] !== p) continue;
-        const ib = imageOf[kpB];
-        if (!registered[ib] || ia === ib) continue;
+    regImages.length = 0;
+    for (let k = s; k < e; k++) {
+      const kp = obsKp[k];
+      if (existingCsr && pointOf[kp] !== p) continue;
+      const img = imageOf[kp];
+      if (registered[img]) regImages.push(img);
+    }
+    const len = regImages.length;
+    if (len < 2) continue;
+
+    // For mega-tracks (> 64 views), sample bounded pairs evenly to prevent O(V^2) blow-up.
+    if (len > MAX_COVIS_TRACK_VIEWS) {
+      const step = len / MAX_COVIS_TRACK_VIEWS;
+      for (let a = 0; a < MAX_COVIS_TRACK_VIEWS; a++) {
+        const ia = regImages[Math.floor(a * step)];
+        for (let b = a + 1; b < MAX_COVIS_TRACK_VIEWS; b++) {
+          const ib = regImages[Math.floor(b * step)];
+          if (ia === ib) continue;
+          const lo = ia < ib ? ia : ib;
+          const hi = ia < ib ? ib : ia;
+          const key = lo * n + hi;
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+      }
+      continue;
+    }
+
+    for (let a = 0; a < len; a++) {
+      const ia = regImages[a];
+      for (let b = a + 1; b < len; b++) {
+        const ib = regImages[b];
+        if (ia === ib) continue;
         const lo = ia < ib ? ia : ib;
         const hi = ia < ib ? ib : ia;
-        counts[lo * n + hi] += 1;
+        const key = lo * n + hi;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     }
   }
@@ -604,7 +640,55 @@ export function registerUnposedImages(
         100,
       );
 
-      if (!refined.ok) {
+      if (
+        !refined.ok ||
+        (canRefineCam &&
+          hasBogusCameraParams(
+            state.cameraParams,
+            cam,
+            kind,
+            state.cameraWidth[cam],
+            state.cameraHeight[cam],
+          ))
+      ) {
+        state.rotation.set(prevR, imgIdx * 9);
+        state.translation.set(prevT, imgIdx * 3);
+        state.cameraParams.set(prevP, cam * CAMERA_PARAM_STRIDE);
+        continue;
+      }
+
+      // Re-evaluate 2D-3D reprojection error with the refined pose to compute post-refinement
+      // inliers, enforcing unique imageOf per 3D point (lowest error wins per point).
+      const maxErrSq = MAX_REG_ERROR_PX * MAX_REG_ERROR_PX;
+      const ro = imgIdx * 9;
+      const to = imgIdx * 3;
+      const projUV = new Float64Array(2);
+      const bestKpByPt = new Map<number, { kp: number; errSq: number }>();
+      let postInlierCount = 0;
+
+      for (let i = 0; i < count; i++) {
+        const px = worldPts[i * 3];
+        const py = worldPts[i * 3 + 1];
+        const pz = worldPts[i * 3 + 2];
+        const xc = state.rotation[ro] * px + state.rotation[ro + 1] * py + state.rotation[ro + 2] * pz + state.translation[to];
+        const yc = state.rotation[ro + 3] * px + state.rotation[ro + 4] * py + state.rotation[ro + 5] * pz + state.translation[to + 1];
+        const zc = state.rotation[ro + 6] * px + state.rotation[ro + 7] * py + state.rotation[ro + 8] * pz + state.translation[to + 2];
+        if (!(zc > DEPTH_EPSILON)) continue;
+        if (!projectCamPoint(state.cameraParams, cam, kind, xc, yc, zc, projUV, 0)) continue;
+        const dx = projUV[0] - imagePts[i * 2];
+        const dy = projUV[1] - imagePts[i * 2 + 1];
+        const errSq = dx * dx + dy * dy;
+        if (errSq > maxErrSq) continue;
+        postInlierCount += 1;
+        const kp = kpIdx[i];
+        const p = ptId[i];
+        const prev = bestKpByPt.get(p);
+        if (!prev || errSq < prev.errSq) {
+          bestKpByPt.set(p, { kp, errSq });
+        }
+      }
+
+      if (postInlierCount < minInliers) {
         state.rotation.set(prevR, imgIdx * 9);
         state.translation.set(prevT, imgIdx * 3);
         state.cameraParams.set(prevP, cam * CAMERA_PARAM_STRIDE);
@@ -614,12 +698,22 @@ export function registerUnposedImages(
       state.registered[imgIdx] = 1;
       regPerCam[cam] += 1;
 
-      // Continue tracks for inlier keypoints that are currently untriangulated.
-      for (let i = 0; i < count; i++) {
-        if (!pnp.inliers[i]) continue;
-        const kp = kpIdx[i];
+      // Ensure viewing rays exist for the newly registered image before triangulation.
+      computeViewingRaysForImage(state, imgIdx);
+
+      // Build set of 3D points already observed by this image (defensive check).
+      const alreadyObserved = new Set<number>();
+      for (let kp = state.imageOffset[imgIdx]; kp < state.imageOffset[imgIdx + 1]; kp++) {
+        const p = state.pointOf[kp];
+        if (p >= 0 && state.alive[p]) alreadyObserved.add(p);
+      }
+
+      // Continue tracks for post-refinement inlier keypoints (unique image per 3D point).
+      for (const [p, { kp }] of bestKpByPt.entries()) {
+        if (alreadyObserved.has(p)) continue;
         if (state.pointOf[kp] < 0) {
-          state.pointOf[kp] = ptId[i];
+          state.pointOf[kp] = p;
+          alreadyObserved.add(p);
         }
       }
 
@@ -859,7 +953,15 @@ export function runKeystoneRounds(
     // 4. Shared-intrinsics cross-component BA (if cameras are shared across components).
     if (sharedIntrinsics && countLivePointsAndObservations(state).numPoints > 0) {
       const obs = buildObservedMask(state);
-      const gauge = selectSharedIntrinsicsGauge(state.numImages, state.component, obs);
+      const covis = buildCovisibilityCounts(state);
+      const gauge = selectSharedIntrinsicsGauge(
+        state.numImages,
+        state.component,
+        obs,
+        state.rotation,
+        state.translation,
+        covis,
+      );
       bundleAdjust(state, gauge, {
         refineFocalLength: options.refineFocalLength,
         refinePrincipalPoint: options.refinePrincipalPoint,
@@ -888,7 +990,9 @@ export function runKeystoneRounds(
   const finalCounts = countLivePointsAndObservations(state);
   let rolledBack = false;
   let rollbackReason: string | undefined;
-  if (!aborted) {
+  if (aborted) {
+    restoreSnapshot(state, initialSnapshot);
+  } else {
     if (finalCounts.numPoints === 0) {
       rollbackReason = '0 triangulated 3D points';
     } else if (hasNonFiniteState(state)) {

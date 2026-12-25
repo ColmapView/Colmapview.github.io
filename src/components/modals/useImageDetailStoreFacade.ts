@@ -2,7 +2,7 @@ import { useDataset, type DatasetManager } from '../../dataset';
 import { useReconstructionStore, useUIStore, type UIState } from '../../store';
 import type { MediaLayer } from '../../store/sceneLayers';
 import type { ImageId, Reconstruction } from '../../types/colmap';
-import type { ReconstructionSource } from '../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
 
 interface ImageDetailDataFacade {
   dataset: DatasetManager;

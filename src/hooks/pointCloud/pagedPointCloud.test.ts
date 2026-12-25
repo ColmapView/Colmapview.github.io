@@ -7,7 +7,7 @@ import { previewOrdinal } from '../../paging/previewOrdinal';
 import { useNotificationStore } from '../../store/stores/notificationStore';
 import { buildReconstruction, buildWasmReconstructionWrapper } from '../../test/builders';
 import { subscribeSceneRenderInvalidation } from '../../utils/sceneRenderInvalidation';
-import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
+import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 import { usePointCloudData, type UsePointCloudDataParams } from './usePointCloudData';
 
 const FIRST = 9_007_199_254_740_993n;

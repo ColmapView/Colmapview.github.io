@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StorageAccessPrompt } from './StorageAccessPrompt';
 import { useReconstructionStore } from '../../store';
-import { offerUrlLoadRetry } from '../../appStartupRetry';
+import { offerUrlLoadRetry } from '../../features/startup/startupRetry';
 import { bucketConnection } from '../../features/bucketStorage/connection';
 import { hfAuth } from '../../features/huggingface/auth';
 import * as googleOAuth from '../../features/googleDrive/auth';

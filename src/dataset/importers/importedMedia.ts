@@ -6,8 +6,8 @@ import { imageResourceUrl } from './sourcePaths';
 import { cameraSourceArchiveEntry, readCameraSourceFile, MAX_CAMERA_MEDIA_BYTES } from './sourceAccess';
 import { readImageDimensions, readImageOrientation } from '../../utils/imageDimensions';
 import { decodeRasterBitmap } from '../../utils/rasterDecode';
-import { fetchUrlImage, fetchUrlImageRaw, getUrlImageCached, fetchUrlMask } from '../../utils/urlImageFiles';
-import { fetchZipImage, getZipImageCached, fetchZipMask } from '../../utils/zipImageFiles';
+import { fetchUrlImage, fetchUrlImageRaw, getUrlImageCached, fetchUrlMask } from '../urlImageFiles';
+import { fetchZipImage, getZipImageCached, fetchZipMask } from '../zipImageFiles';
 import { createUrlFileCache } from '../urlFileCache';
 
 const contexts = new WeakMap<CameraDatasetImportContext, {

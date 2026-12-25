@@ -328,23 +328,32 @@ export class SfmFeatureStore {
   }> {
     const resKp = this.keypointsByUuid.get(uuid);
     if (resKp) {
-      // Keep resident keypoints/RGB and read only descriptors (single slice) so
-      // both descriptorsU8 and rgb live in standalone byteOffset === 0 ArrayBuffers.
+      // Evict resident keypoints and full feature cache entry first so OPFS direct
+      // reads transfer a standalone byteOffset === 0 ArrayBuffer with owned: true (zero copy).
       this.keypointsByUuid.delete(uuid);
       this.keypointsLruBytes = Math.max(0, this.keypointsLruBytes - estimateKeypointsBytes(resKp));
-      const loadedDesc = await this.loadDescriptors(uuid);
       const cachedFeat = this.featuresByUuid.get(uuid);
       if (cachedFeat) {
         this.featuresByUuid.delete(uuid);
         this.featuresLruBytes = Math.max(0, this.featuresLruBytes - estimateFeatureBytes(cachedFeat));
       }
+      const loadedDesc =
+        this.opfsDirectoryName !== null
+          ? await this.loadDescriptors(uuid)
+          : cachedFeat
+            ? { desc: cachedFeat.descriptorsU8, owned: false }
+            : await this.loadDescriptors(uuid);
       return { kpSource: resKp, loadedDesc, fullFeature: null };
     }
     const feat = await this.loadFeatures(uuid);
     if (feat) {
       this.featuresByUuid.delete(uuid);
       this.featuresLruBytes = Math.max(0, this.featuresLruBytes - estimateFeatureBytes(feat));
-      this.keypointsByUuid.delete(uuid);
+      const evictedKp = this.keypointsByUuid.get(uuid);
+      if (evictedKp) {
+        this.keypointsByUuid.delete(uuid);
+        this.keypointsLruBytes = Math.max(0, this.keypointsLruBytes - estimateKeypointsBytes(evictedKp));
+      }
       return { kpSource: feat, loadedDesc: null, fullFeature: feat };
     }
     return { kpSource: null, loadedDesc: null, fullFeature: null };

@@ -4,7 +4,7 @@
 
 import * as THREE from 'three';
 import { RAINBOW } from '../theme/colors';
-import { getCssHexColorRgb } from './hexColor';
+import { getCssHexColorRgb } from '../theme/hexColor';
 
 // Reusable Color object to avoid allocations in animation loop
 const tempColor = new THREE.Color();

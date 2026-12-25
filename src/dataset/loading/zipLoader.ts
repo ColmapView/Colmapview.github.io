@@ -10,7 +10,7 @@ import type { ArchiveEntry, ArchiveReader } from '../../archive/types';
 import { isRawVideoPath } from '../../utils/imageFileLookupPolicy';
 import { isSplatFilePath } from '../../utils/splatFilePolicy';
 import { getFilenameFromUrl } from '../../utils/urlUtils';
-import { downloadZip, isArchiveDownloadDiskBacked, releaseArchiveDownload, type ZipDownloadOptions, type ZipProgress } from '../../archive/zipDownload';
+import { downloadZip, isArchiveDownloadDiskBacked, releaseArchiveDownload, type ZipProgress, type ZipUrlLoadOptions } from '../../archive/zipDownload';
 import { findDatasetViewerSettingsEntry, isDatasetViewerSettingsPath } from '../../config/datasetViewerSettings';
 import { MAX_VIEWER_STATE_BYTES } from '../../config/publishedViewerState';
 import { appLogger } from '../../utils/logger';
@@ -80,11 +80,7 @@ export interface ZipLoadResult {
   videoCount?: number;
 }
 
-export interface ZipUrlLoadOptions {
-  filename?: string;
-  size?: number;
-  fetchImpl?: ZipDownloadOptions['fetchImpl'];
-}
+export type { ZipUrlLoadOptions };
 
 // ============================================================================
 // ZIP Detection

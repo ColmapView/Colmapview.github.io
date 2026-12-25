@@ -7,7 +7,7 @@ export type TrainingSettings = {
   maxGaussians: number;         // 0 = Auto, else cap (250_000 | 500_000 | 1_000_000 | 1_850_000)
   lrScale: number;              // user multiplier on auto-scaled LR (default 1.0)
   densifyGradThreshold: number; // default 0.00060
-  ssimWeight: number;           // D-SSIM lambda in [0, 0.5] (default 0.2)
+  ssimWeight: number;           // D-SSIM lambda in [0, 0.5] (default 0.3)
 };
 
 export const DEFAULT_TRAINING_SETTINGS: TrainingSettings = {

@@ -1,5 +1,6 @@
 import { hfAuth, type HfAuthState } from './auth';
 import { HfAccessDeniedError, HfError } from './http';
+import { registerDatasetRequestProvider } from '../../utils/fetchDatasetResource';
 import { huggingFaceDatasetReadRepoId } from '../../utils/huggingFaceUrl';
 import { appLogger } from '../../utils/logger';
 
@@ -121,3 +122,5 @@ export async function checkHuggingFaceDatasetAccess(infoUrl: string,
   }
   throw new HfError(`Could not check Hugging Face dataset access (${response.status}). Please retry.`, response.status);
 }
+
+registerDatasetRequestProvider('huggingface', 20, fetchHuggingFaceDatasetRequest);

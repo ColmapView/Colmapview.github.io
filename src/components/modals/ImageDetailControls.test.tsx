@@ -2,6 +2,7 @@ import { createRef } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DesktopImageControls, TouchImageControls } from './ImageDetailControls';
+import { ImageDetailNavigationControls } from './ImageDetailNavigationControls';
 
 afterEach(() => {
   cleanup();
@@ -74,23 +75,28 @@ describe('ImageDetailControls', () => {
         matchLineOpacity={0.5}
         setMatchedImageId={setMatchedImageId}
         setMatchLineOpacity={setMatchLineOpacity}
-        hasPrev={false}
-        hasNext
-        imageDetailId={7}
-        imageCount={3}
+        navigationControls={
+          <ImageDetailNavigationControls
+            variant="desktop"
+            hasPrev={false}
+            hasNext
+            imageDetailId={7}
+            imageCount={3}
+            onPrev={vi.fn()}
+            onNext={onNext}
+            onOpenImageId={vi.fn()}
+            imageExists={() => true}
+          />
+        }
         isEditingOpacity={false}
         opacityInputRef={createRef<HTMLInputElement>()}
         opacityInputValue="50"
         setOpacityInputValue={vi.fn()}
-        onPrev={vi.fn()}
-        onNext={onNext}
         onMatchedImageWheel={vi.fn()}
         onOpacityWheel={vi.fn()}
         onOpacityDoubleClick={onOpacityDoubleClick}
         onOpacityBlur={vi.fn()}
         onOpacityKeyDown={vi.fn()}
-        onOpenImageId={vi.fn()}
-        imageExists={() => true}
       />
     );
 
@@ -113,24 +119,27 @@ describe('ImageDetailControls', () => {
       <DesktopImageControls
         {...buildSharedControlProps()}
         isUnposed
-        hasPrev={false}
-        hasNext
-        currentIndex={0}
-        imageCount={3}
-        imageDetailId={-1}
+        navigationControls={
+          <ImageDetailNavigationControls
+            variant="desktop"
+            showJumpInput={false}
+            hasPrev={false}
+            hasNext
+            currentIndex={0}
+            imageCount={3}
+            onPrev={vi.fn()}
+            onNext={onNext}
+          />
+        }
         isEditingOpacity={false}
         opacityInputRef={createRef<HTMLInputElement>()}
         opacityInputValue="50"
         setOpacityInputValue={vi.fn()}
-        onPrev={vi.fn()}
-        onNext={onNext}
         onMatchedImageWheel={vi.fn()}
         onOpacityWheel={vi.fn()}
         onOpacityDoubleClick={vi.fn()}
         onOpacityBlur={vi.fn()}
         onOpacityKeyDown={vi.fn()}
-        onOpenImageId={vi.fn()}
-        imageExists={() => false}
       />
     );
 

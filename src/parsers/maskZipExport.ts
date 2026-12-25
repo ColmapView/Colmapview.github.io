@@ -1,4 +1,4 @@
-import { downloadExport } from './exportStorage';
+import { downloadExport } from '../archive/exportStorage';
 import { exportMediaZip, type MediaZipExportResult, type MediaZipExportSummary } from './mediaZipExport';
 
 export type MaskFetchFunction = (imageName: string, signal?: AbortSignal) => Promise<File | null>;

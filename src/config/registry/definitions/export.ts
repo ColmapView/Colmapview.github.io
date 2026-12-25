@@ -2,7 +2,7 @@
  * Export Property Definitions
  */
 import { defineSection } from '../types';
-import { SCREENSHOT_SIZES, SCREENSHOT_FORMATS } from '../../../store/types';
+import { SCREENSHOT_SIZES, SCREENSHOT_FORMATS } from '../../../types/viewerSettings';
 
 // Model export formats (excluding 'config' which is a special action)
 const MODEL_EXPORT_FORMATS = ['text', 'binary', 'ply', 'zip'] as const;

@@ -1,6 +1,6 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
-import { stageExport } from '../../parsers/exportStorage';
+import { stageExport } from '../../archive/exportStorage';
 import { stubStreamStorage } from '../../test/streamStorage';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';

@@ -35,7 +35,7 @@ import {
 import {
   createImageBitmapWithTimeout,
   resizeImageBitmapToMaxSizeWithTimeout,
-} from './asyncImageDecode';
+} from '../utils/asyncImageDecode';
 import { createFrustumCacheRetention } from './frustumCacheRetention';
 import { createFrustumDecodeQueue, type FrustumDecodePriority } from './frustumDecodeQueue';
 

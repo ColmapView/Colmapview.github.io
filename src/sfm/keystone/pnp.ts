@@ -3,6 +3,7 @@ import {
   getCameraFxFyCxCy,
   projectCamPoint,
   projectCamPointWithJacobian,
+  undistortNormalized,
 } from './cameraModels';
 import {
   orthonormalize3x3,
@@ -92,6 +93,7 @@ export function refinePoseCauchy(
   const g = new Float64Array(nParams);
   const negG = new Float64Array(nParams);
   const step = new Float64Array(nParams);
+  const validMask = new Uint8Array(count);
 
   const evalPose = (
     R: Float64Array,
@@ -105,6 +107,7 @@ export function refinePoseCauchy(
     if (buildNormal) {
       H.fill(0);
       g.fill(0);
+      validMask.fill(0);
     }
     for (let i = 0; i < count; i++) {
       const px = worldPts[i * 3];
@@ -116,12 +119,26 @@ export function refinePoseCauchy(
       const xc = rotX + t[0];
       const yc = rotY + t[1];
       const zc = rotZ + t[2];
-      if (!(zc > DEPTH_EPSILON)) continue;
+      if (!(zc > DEPTH_EPSILON)) {
+        if (!buildNormal && validMask[i]) {
+          return { cost: Infinity, meanErr: Infinity, valid: 0 };
+        }
+        continue;
+      }
 
       const ok = buildNormal
         ? projectCamPointWithJacobian(P, 0, kind, xc, yc, zc, projUV, dPoint, dParams)
         : projectCamPoint(P, 0, kind, xc, yc, zc, projUV, 0);
-      if (!ok) continue;
+      if (!ok) {
+        if (!buildNormal && validMask[i]) {
+          return { cost: Infinity, meanErr: Infinity, valid: 0 };
+        }
+        continue;
+      }
+
+      if (buildNormal) {
+        validMask[i] = 1;
+      }
 
       const rx = projUV[0] - imagePts[i * 2];
       const ry = projUV[1] - imagePts[i * 2 + 1];
@@ -198,7 +215,7 @@ export function refinePoseCauchy(
     }
 
     const candEval = evalPose(candR, candT, candP, false);
-    if (candEval.valid >= 4 && candEval.cost < curEval.cost) {
+    if (candEval.valid >= 4 && candEval.valid >= curEval.valid && candEval.cost < curEval.cost) {
       const converged = curEval.cost - candEval.cost <= 1e-10 * Math.max(1e-12, curEval.cost);
       curR.set(candR);
       curT.set(candT);
@@ -254,46 +271,86 @@ export function solvePnpPose(
 ): { R: Float64Array; t: Float64Array; inliers: Uint8Array; inlierCount: number } | null {
   if (count < 6) return null;
   const [fx, fy, cx, cy] = getCameraFxFyCxCy(params, camIdx, kind);
+  const invFx = fx > 1e-9 ? 1.0 / fx : 1.0;
+  const invFy = fy > 1e-9 ? 1.0 / fy : 1.0;
+  const maxSq = maxErrorPx * maxErrorPx;
+  const projUV = new Float64Array(2);
+  const evalMask = new Uint8Array(count);
 
-  // Fast path: websfm-core WASM P3P MSAC.
-  if (_wasmModule?.solve_pnp) {
-    const flat3 = new Float32Array(count * 3);
-    const flat2 = new Float32Array(count * 2);
+  const evalCandidate = (R: Float64Array, t: Float64Array): number => {
+    let inl = 0;
     for (let i = 0; i < count; i++) {
-      flat3[i * 3] = worldPts[i * 3];
-      flat3[i * 3 + 1] = worldPts[i * 3 + 1];
-      flat3[i * 3 + 2] = worldPts[i * 3 + 2];
-      flat2[i * 2] = imagePts[i * 2];
-      flat2[i * 2 + 1] = imagePts[i * 2 + 1];
+      const px = worldPts[i * 3];
+      const py = worldPts[i * 3 + 1];
+      const pz = worldPts[i * 3 + 2];
+      const xc = R[0] * px + R[1] * py + R[2] * pz + t[0];
+      const yc = R[3] * px + R[4] * py + R[5] * pz + t[1];
+      const zc = R[6] * px + R[7] * py + R[8] * pz + t[2];
+      if (!(zc > DEPTH_EPSILON)) {
+        evalMask[i] = 0;
+        continue;
+      }
+      if (!projectCamPoint(params, camIdx, kind, xc, yc, zc, projUV, 0)) {
+        evalMask[i] = 0;
+        continue;
+      }
+      const dx = projUV[0] - imagePts[i * 2];
+      const dy = projUV[1] - imagePts[i * 2 + 1];
+      if (dx * dx + dy * dy <= maxSq) {
+        evalMask[i] = 1;
+        inl += 1;
+      } else {
+        evalMask[i] = 0;
+      }
+    }
+    return inl;
+  };
+
+  // Undistort observations into pinhole normalized coords before WASM P3P or TS DLT.
+  const undOut = new Float64Array(2);
+  const validIdx: number[] = [];
+  const origToValid = new Int32Array(count).fill(-1);
+  const normPts = new Float64Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const xd = (imagePts[i * 2] - cx) * invFx;
+    const yd = (imagePts[i * 2 + 1] - cy) * invFy;
+    if (undistortNormalized(params, camIdx, kind, xd, yd, undOut, 0)) {
+      const vIdx = validIdx.length;
+      origToValid[i] = vIdx;
+      validIdx.push(i);
+      normPts[vIdx * 2] = undOut[0];
+      normPts[vIdx * 2 + 1] = undOut[1];
+    }
+  }
+  const validCount = validIdx.length;
+  if (validCount < 6) return null;
+
+  // Fast path: websfm-core WASM P3P MSAC on undistorted pinhole pixels.
+  if (_wasmModule?.solve_pnp) {
+    const flat3 = new Float32Array(validCount * 3);
+    const flat2 = new Float32Array(validCount * 2);
+    for (let v = 0; v < validCount; v++) {
+      const i = validIdx[v];
+      flat3[v * 3] = worldPts[i * 3];
+      flat3[v * 3 + 1] = worldPts[i * 3 + 1];
+      flat3[v * 3 + 2] = worldPts[i * 3 + 2];
+      flat2[v * 2] = fx * normPts[v * 2] + cx;
+      flat2[v * 2 + 1] = fy * normPts[v * 2 + 1] + cy;
     }
     const raw = _wasmModule.solve_pnp(flat3, flat2, fx, fy, cx, cy, maxErrorPx, maxIters, seed >>> 0);
-    if (raw && raw.length >= 12 + count) {
+    if (raw && raw.length >= 12 + validCount) {
       const R = new Float64Array(9);
       for (let i = 0; i < 9; i++) R[i] = raw[i];
       const t = new Float64Array([raw[9], raw[10], raw[11]]);
-      const inliers = new Uint8Array(count);
-      let inlierCount = 0;
-      for (let i = 0; i < count; i++) {
-        if (raw[12 + i] > 0.5) {
-          inliers[i] = 1;
-          inlierCount += 1;
-        }
-      }
+      // Re-evaluate final inliers across all observations against raw distorted imagePts.
+      const inlierCount = evalCandidate(R, t);
       if (inlierCount >= 6) {
-        return { R, t, inliers, inlierCount };
+        return { R, t, inliers: evalMask.slice(), inlierCount };
       }
     }
   }
 
   // Fallback: Pure-TS normalized DLT PnP with RANSAC + orthonormalization.
-  const normPts = new Float64Array(count * 2);
-  const invFx = fx > 1e-9 ? 1.0 / fx : 1.0;
-  const invFy = fy > 1e-9 ? 1.0 / fy : 1.0;
-  for (let i = 0; i < count; i++) {
-    normPts[i * 2] = (imagePts[i * 2] - cx) * invFx;
-    normPts[i * 2 + 1] = (imagePts[i * 2 + 1] - cy) * invFy;
-  }
-
   const solveDltSubset = (indices: readonly number[]): { R: Float64Array; t: Float64Array } | null => {
     const m = indices.length;
     if (m < 6) return null;
@@ -321,11 +378,13 @@ export function solvePnpPose(
     const row = new Float64Array(12);
     for (let i = 0; i < m; i++) {
       const idx = indices[i];
+      const vIdx = origToValid[idx];
+      if (vIdx < 0) continue;
       const X = (worldPts[idx * 3] - mx) * scale;
       const Y = (worldPts[idx * 3 + 1] - my) * scale;
       const Z = (worldPts[idx * 3 + 2] - mz) * scale;
-      const u = normPts[idx * 2];
-      const v = normPts[idx * 2 + 1];
+      const u = normPts[vIdx * 2];
+      const v = normPts[vIdx * 2 + 1];
 
       row[0] = X; row[1] = Y; row[2] = Z; row[3] = 1;
       row[4] = 0; row[5] = 0; row[6] = 0; row[7] = 0;
@@ -405,8 +464,6 @@ export function solvePnpPose(
     return { R, t };
   };
 
-  const maxSq = maxErrorPx * maxErrorPx;
-  const projUV = new Float64Array(2);
   let bestR: Float64Array | null = null;
   let bestT: Float64Array | null = null;
   const bestInliers = new Uint8Array(count);
@@ -420,41 +477,10 @@ export function solvePnpPose(
     return (rngState >>> 0) % max;
   };
 
-  const trials = Math.min(maxIters, count <= 10 ? 20 : 120);
+  const trials = Math.min(maxIters, validCount <= 10 ? 20 : 120);
   const sample: number[] = [];
-  const evalMask = new Uint8Array(count);
 
-  const evalCandidate = (R: Float64Array, t: Float64Array): number => {
-    let inl = 0;
-    for (let i = 0; i < count; i++) {
-      const px = worldPts[i * 3];
-      const py = worldPts[i * 3 + 1];
-      const pz = worldPts[i * 3 + 2];
-      const xc = R[0] * px + R[1] * py + R[2] * pz + t[0];
-      const yc = R[3] * px + R[4] * py + R[5] * pz + t[1];
-      const zc = R[6] * px + R[7] * py + R[8] * pz + t[2];
-      if (!(zc > DEPTH_EPSILON)) {
-        evalMask[i] = 0;
-        continue;
-      }
-      if (!projectCamPoint(params, camIdx, kind, xc, yc, zc, projUV, 0)) {
-        evalMask[i] = 0;
-        continue;
-      }
-      const dx = projUV[0] - imagePts[i * 2];
-      const dy = projUV[1] - imagePts[i * 2 + 1];
-      if (dx * dx + dy * dy <= maxSq) {
-        evalMask[i] = 1;
-        inl += 1;
-      } else {
-        evalMask[i] = 0;
-      }
-    }
-    return inl;
-  };
-
-  const allIndices = Array.from({ length: count }, (_, i) => i);
-  const fullSol = solveDltSubset(allIndices);
+  const fullSol = solveDltSubset(validIdx);
   if (fullSol) {
     const inl = evalCandidate(fullSol.R, fullSol.t);
     if (inl > bestCount) {
@@ -468,7 +494,7 @@ export function solvePnpPose(
   for (let tr = 0; tr < trials && bestCount < count * 0.9; tr++) {
     sample.length = 0;
     while (sample.length < 6) {
-      const idx = nextInt(count);
+      const idx = validIdx[nextInt(validCount)];
       if (!sample.includes(idx)) sample.push(idx);
     }
     const sol = solveDltSubset(sample);
@@ -486,7 +512,7 @@ export function solvePnpPose(
 
   const inlIdx: number[] = [];
   for (let i = 0; i < count; i++) {
-    if (bestInliers[i]) inlIdx.push(i);
+    if (bestInliers[i] && origToValid[i] >= 0) inlIdx.push(i);
   }
   const polished = solveDltSubset(inlIdx);
   if (polished) {

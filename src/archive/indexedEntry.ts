@@ -1,7 +1,7 @@
 import { readSceneFile, releaseUninstalledSceneFile } from './sceneFiles';
 import type { ArchiveBackend } from './backend';
 import { archiveFileType, type ArchiveByteSource } from './byteSource';
-import { MAX_GEOMETRY_MEMBER_BYTES } from './geometryLimits';
+import { MAX_GEOMETRY_MEMBER_BYTES } from '../types/geometryLimits';
 import { ARCHIVE_ENTRY_SIZE_LIMIT, type ArchiveMetadata, type ArchiveStream } from './protocol';
 
 /** Keep the existing cap for non-model data and for every compressed member. */

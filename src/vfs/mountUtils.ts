@@ -1,4 +1,4 @@
-import type { DatasetAccessError } from '../dataset/types';
+import type { DatasetAccessError } from '../types/datasetAccess';
 import type { VfsPath, VfsReadOptions, VfsStat } from './types';
 
 export function compareVfsPaths(a: string, b: string): number {
@@ -125,38 +125,4 @@ export async function consumeReadableStream(
   }
 }
 
-export function hasOpfsStorage(): boolean {
-  return typeof navigator !== 'undefined' && typeof navigator.storage?.getDirectory === 'function';
-}
-
-export function hasWebLocks(): boolean {
-  return typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function';
-}
-
-export async function acquireOpfsLease(
-  lockName: string,
-  signal?: AbortSignal,
-): Promise<(() => Promise<void>) | null> {
-  if (!hasWebLocks()) return null;
-  throwIfAborted(signal);
-  const { promise: held, resolve: releaseHeld } = Promise.withResolvers<void>();
-  const { promise: ready, resolve: notifyAcquired, reject: notifyFailed } = Promise.withResolvers<void>();
-  const done = navigator.locks.request(
-    lockName,
-    signal ? { signal } : {},
-    () => {
-      notifyAcquired();
-      return held;
-    },
-  );
-  void done.catch(notifyFailed);
-  await ready;
-
-  let released = false;
-  return async () => {
-    if (released) return;
-    released = true;
-    releaseHeld();
-    await done.catch(() => {});
-  };
-}
+export { hasOpfsStorage, hasWebLocks, acquireOpfsLease } from '../utils/opfsLocks';

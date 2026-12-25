@@ -7,6 +7,7 @@ import type {
   PhotoResponse,
   PrewarmPhotoRequest,
   PrewarmPhotoResponse,
+  RectifyPhotoRequest,
   WorkerPhotoRequest,
   WorkerPhotoResponse,
 } from './types';
@@ -16,6 +17,7 @@ export type {
   PhotoResponse,
   PrewarmPhotoRequest,
   PrewarmPhotoResponse,
+  RectifyPhotoRequest,
   WorkerPhotoRequest,
   WorkerPhotoResponse,
 };
@@ -83,22 +85,36 @@ async function decodePrewarm(request: PrewarmPhotoRequest) {
   }, [rgba.buffer]);
 }
 
-async function decode(request: PhotoRequest) {
-  const { file, camera, maxPixels, maxImageSize } = request;
-  const { size, canScaleJpeg } = await readValidatedMetadata(file);
+function getPlan(camera: PhotoRequest['camera'], size: ImageDimensions, maxPixels: number, maxImageSize: number): PhotoPlan {
   const key = `${camera.cameraId}:${size.width}x${size.height}`;
   let plan = planCache.get(key);
   if (plan) {
     planCache.delete(key);
     planCache.set(key, plan);
-  } else {
-    plan = planPhoto(camera, size, maxPixels, maxImageSize);
-    if (planCache.size >= MAX_PLAN_CACHE) {
-      const oldest = planCache.keys().next().value;
-      if (oldest !== undefined) planCache.delete(oldest);
-    }
-    planCache.set(key, plan);
+    return plan;
   }
+  plan = planPhoto(camera, size, maxPixels, maxImageSize);
+  if (planCache.size >= MAX_PLAN_CACHE) {
+    const oldest = planCache.keys().next().value;
+    if (oldest !== undefined) planCache.delete(oldest);
+  }
+  planCache.set(key, plan);
+  return plan;
+}
+
+async function rectify(request: RectifyPhotoRequest) {
+  const { camera, sourceWidth, sourceHeight, maxPixels, maxImageSize, rgba } = request;
+  const plan = getPlan(camera, { width: sourceWidth, height: sourceHeight }, maxPixels, maxImageSize);
+  const pose = packCamera(request, plan);
+  const pixels = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+  const out = rectifyPhoto(plan, pixels);
+  scope.postMessage({ width: plan.width, height: plan.height, camera: pose, rgba: out }, [pose.buffer, out.buffer]);
+}
+
+async function decode(request: PhotoRequest) {
+  const { file, camera, maxPixels, maxImageSize } = request;
+  const { size, canScaleJpeg } = await readValidatedMetadata(file);
+  const plan = getPlan(camera, size, maxPixels, maxImageSize);
   const pose = packCamera(request, plan);
   const pixels = await decodeCanvasPixels(file, size, plan, canScaleJpeg);
   const rgba = rectifyPhoto(plan, pixels);
@@ -106,7 +122,11 @@ async function decode(request: PhotoRequest) {
 }
 
 scope.onmessage = ({ data }) => {
-  const work = data.mode === 'prewarm' ? decodePrewarm(data) : decode(data);
+  const work = data.mode === 'prewarm'
+    ? decodePrewarm(data)
+    : data.mode === 'rectify'
+      ? rectify(data)
+      : decode(data);
   void work.catch((error: unknown) => {
     scope.postMessage({ error: error instanceof Error ? error.message : String(error) });
   });

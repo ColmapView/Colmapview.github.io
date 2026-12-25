@@ -5,8 +5,6 @@ import { CORE_BYTES, GAUSSIAN_BYTES, type KernelContext, SH_BYTES } from './kern
 import type { PlyChunkReply, PlyChunkRequest } from './plyExport.worker';
 import { SH_DEGREE } from './seed';
 
-const CHUNK_ROWS = Math.floor((8 * 1024 * 1024) / GAUSSIAN_BYTES);
-
 type GaussianModel = Pick<KernelContext, 'device' | 'params' | 'bands'>;
 
 function resolveExportWorkers(chunkCount: number): number {
@@ -15,36 +13,55 @@ function resolveExportWorkers(chunkCount: number): number {
   return Math.min(chunkCount, Math.min(4, Math.max(1, hw - 1)));
 }
 
-/** Pack both live ranges into one mapping, with SH immediately after the cores. */
+/** Pack live ranges into one mapping, with SH immediately after the cores when shDegree > 0. */
 export function mapGaussianPlanes(
-  { device, params, bands }: GaussianModel, staging: GPUBuffer, start: number, rows: number,
+  { device, params, bands }: GaussianModel,
+  staging: GPUBuffer,
+  start: number,
+  rows: number,
+  shDegree: 0 | 1 | 2 = SH_DEGREE,
 ): Promise<void> {
+  const copyBands = shDegree > 0;
+  const rowBytes = copyBands ? GAUSSIAN_BYTES : CORE_BYTES;
   const encoder = device.createCommandEncoder({ label: 'Read Gaussian parameter planes' });
   const coreBytes = rows * CORE_BYTES;
   encoder.copyBufferToBuffer(params, start * CORE_BYTES, staging, 0, coreBytes);
-  encoder.copyBufferToBuffer(bands, start * SH_BYTES, staging, coreBytes, rows * SH_BYTES);
+  if (copyBands) {
+    encoder.copyBufferToBuffer(bands, start * SH_BYTES, staging, coreBytes, rows * SH_BYTES);
+  }
   device.queue.submit([encoder.finish()]);
-  return staging.mapAsync(GPUMapMode.READ, 0, rows * GAUSSIAN_BYTES);
+  return staging.mapAsync(GPUMapMode.READ, 0, rows * rowBytes);
 }
 
 /** Read only the frozen live prefix. The caller retains both parameter buffers. */
 export async function exportGaussianPly(
-  model: GaussianModel, count: number, signal: AbortSignal,
+  model: GaussianModel,
+  count: number,
+  signal: AbortSignal,
   onBounds?: (bounds: WebGpuGaussianCloudBounds) => void,
+  shDegree: 0 | 1 | 2 = SH_DEGREE,
 ): Promise<File> {
   signal.throwIfAborted();
-  if (!Number.isInteger(count) || count < 1 || count * CORE_BYTES > model.params.size || count * SH_BYTES > model.bands.size) {
+  const copyBands = shDegree > 0;
+  if (
+    !Number.isInteger(count)
+    || count < 1
+    || count * CORE_BYTES > model.params.size
+    || (copyBands && count * SH_BYTES > model.bands.size)
+  ) {
     throw new Error('Invalid Gaussian count for PLY export.');
   }
-  const chunkCount = Math.ceil(count / CHUNK_ROWS);
+  const rowBytes = copyBands ? GAUSSIAN_BYTES : CORE_BYTES;
+  const chunkRows = Math.floor((8 * 1024 * 1024) / rowBytes);
+  const chunkCount = Math.ceil(count / chunkRows);
   const workerCount = resolveExportWorkers(chunkCount);
-  const size = Math.min(count, CHUNK_ROWS) * GAUSSIAN_BYTES;
+  const size = Math.min(count, chunkRows) * rowBytes;
   const staging = model.device.createBuffer({
     label: 'Gaussian PLY readback', size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   async function read(start: number) {
-    const rows = Math.min(CHUNK_ROWS, count - start);
-    await mapGaussianPlanes(model, staging, start, rows);
+    const rows = Math.min(chunkRows, count - start);
+    await mapGaussianPlanes(model, staging, start, rows, shDegree);
     return rows;
   }
 
@@ -82,7 +99,7 @@ export async function exportGaussianPly(
       reject(new Error(event.message || 'Could not encode Gaussian PLY.'));
     };
     worker.onmessageerror = () => reject(new Error('Could not receive Gaussian PLY.'));
-    worker.postMessage({ index, params: chunk, computeBounds } satisfies PlyChunkRequest, [buffer]);
+    worker.postMessage({ index, params: chunk, computeBounds, shDegree } satisfies PlyChunkRequest, [buffer]);
     const task = promise.then(
       reply => {
         parts[reply.index] = reply.blob;
@@ -123,7 +140,7 @@ export async function exportGaussianPly(
       signal.throwIfAborted();
       if (hasError) throw firstError;
 
-      const length = rows * GAUSSIAN_BYTES;
+      const length = rows * rowBytes;
       const buffer = freeBuffers.pop() ?? new ArrayBuffer(size);
       const chunk = new Float32Array(buffer, 0, length / 4);
       const src = new Float32Array(staging.getMappedRange(0, length));
@@ -158,7 +175,7 @@ export async function exportGaussianPly(
       const extentSize = Math.max(maxX - minX, maxY - minY, maxZ - minZ);
       onBounds({ min, max, center, size: extentSize });
     }
-    const layout = gaussianPlyLayout(SH_DEGREE);
+    const layout = gaussianPlyLayout(shDegree);
     return new File([layout.header(count), ...parts], `trained-${crypto.randomUUID()}.ply`, {
       type: 'application/octet-stream',
     });

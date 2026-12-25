@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { HOTKEYS } from '../../config/hotkeys';
 import { DesktopImageDetailFrame, TouchImageDetailFrame } from './ImageDetailModalFrames';
+import { ImageDetailNavigationControls } from './ImageDetailNavigationControls';
 import { resolveMediaEntryForGalleryId } from '../gallery/imageGalleryDataViewModel';
 import { useImageDetailDeletionActions } from './useImageDetailDeletionActions';
 import { useImageDetailFiles } from './useImageDetailFiles';
@@ -370,14 +371,9 @@ export function ImageDetailModal() {
       handleToggleCamera={handleToggleCamera}
       handleToggleFrame={handleToggleFrame}
       hasMask={hasMask}
-      hasNext={hasNext}
-      hasPrev={hasPrev}
       image={image}
       imageContainerRef={imageContainerRef}
-      imageCount={imageIds.length}
-      currentIndex={currentIndex}
       imageDetailId={imageDetailId}
-      imageExists={(id) => Boolean(reconstruction?.images.has(id) || resolveMediaEntryForGalleryId(reconstruction, mediaLayer, id))}
       imageSrc={imageSrc}
       isEditingOpacity={isEditingOpacity}
       isMarkedForDeletion={isMarkedForDeletion}
@@ -394,6 +390,30 @@ export function ImageDetailModal() {
       matchedImageId={matchedImageId}
       matchedImageSrc={matchedImageSrc}
       multiCamera={multiCamera}
+      navigationControls={isSyntheticMediaImage ? (
+        <ImageDetailNavigationControls
+          variant="desktop"
+          showJumpInput={false}
+          hasPrev={hasPrev}
+          hasNext={hasNext}
+          currentIndex={currentIndex}
+          imageCount={imageIds.length}
+          onPrev={goToPrev}
+          onNext={goToNext}
+        />
+      ) : (
+        <ImageDetailNavigationControls
+          variant="desktop"
+          hasPrev={hasPrev}
+          hasNext={hasNext}
+          imageDetailId={imageDetailId}
+          imageCount={imageIds.length}
+          onPrev={goToPrev}
+          onNext={goToNext}
+          onOpenImageId={openImageDetail}
+          imageExists={(id) => Boolean(reconstruction?.images.has(id) || resolveMediaEntryForGalleryId(reconstruction, mediaLayer, id))}
+        />
+      )}
       numPoints2D={numPoints2D}
       numPoints3D={numPoints3D}
       opacityInputRef={opacityInputRef}
@@ -412,10 +432,7 @@ export function ImageDetailModal() {
       singleImageLayout={singleImageLayout}
       size={size}
       splitX={splitX}
-      onNext={goToNext}
-      onOpenImageId={openImageDetail}
       onOpacityBlur={applyOpacityValue}
-      onPrev={goToPrev}
       onRemovePhoto={isSyntheticMediaImage ? handleRemovePhoto : undefined}
       onNaturalDimensions={isSyntheticMediaImage && !mediaEntry?.width ? handleNaturalDimensions : undefined}
     />,

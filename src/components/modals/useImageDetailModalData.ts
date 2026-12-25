@@ -3,7 +3,7 @@ import { usePagedImageConnections } from '../../hooks/usePagedImageConnections';
 import { getActiveMediaEntries, type MediaLayer } from '../../store/sceneLayers';
 import { GAP } from '../../theme';
 import { CameraModelId, type Camera, type Image, type ImageId, type Point2D, type Reconstruction } from '../../types/colmap';
-import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { resolveMediaEntryForGalleryId } from '../gallery/imageGalleryDataViewModel';
 import {
   buildConnectedImages,

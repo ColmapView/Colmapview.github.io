@@ -6,15 +6,15 @@ import type {
   parsePoints3DBinary,
   parsePointCloudPlyBuffer,
   parsePoints3DText,
-  parseWithWasm,
 } from '../../parsers';
+import type { parseWithWasm } from '../../reconstruction/wasmParser';
 import type { SkippedCameraRecord } from '../../parsers';
 import type { Camera, Image as ColmapImage, Point3D } from '../../types/colmap';
 import { appLogger } from '../../utils/logger';
 import { getModelPointCount } from '../../wasm/modelPointCount';
 import type { RigData } from '../../types/rig';
-import { ReconstructionService, type ReconstructionSnapshot, type ReconstructionSource } from '../../wasm/reconstructionService';
-import type { ReconstructionPhase } from '../../wasm/reconstructionProtocol';
+import { ReconstructionService, type ReconstructionSnapshot, type ReconstructionSource } from '../../reconstruction/reconstructionService';
+import type { ReconstructionPhase } from '../../reconstruction/reconstructionProtocol';
 import { shouldPageReconstruction } from '../../paging/policy';
 import { detachUntrackedCloudObservations } from '../../parsers/untrackedCloudObservations';
 import { observationIntegrityWarning } from '../../parsers/observationIntegrity';

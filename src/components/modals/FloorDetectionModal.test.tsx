@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { useFloorPlaneStore, useReconstructionStore, useTransformStore, useUIStore } from '../../store';
-import type { ReconstructionFloorResult } from '../../wasm/reconstructionProtocol';
+import type { ReconstructionFloorResult } from '../../reconstruction/reconstructionProtocol';
 import { buildReconstruction, buildWasmReconstructionWrapper } from '../../test/builders';
 import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import { FloorDetectionModal } from './FloorDetectionModal';

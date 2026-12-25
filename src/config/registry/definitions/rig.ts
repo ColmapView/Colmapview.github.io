@@ -2,9 +2,9 @@
  * Rig Property Definitions
  */
 import { defineSection } from '../types';
-import { RIG_DISPLAY_MODES, RIG_COLOR_MODES } from '../../../store/types';
+import { RIG_DISPLAY_MODES, RIG_COLOR_MODES } from '../../../types/viewerSettings';
 import { LINE_WIDTH } from '../../../theme/opacity';
-import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../utils/hexColor';
+import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../theme/hexColor';
 
 export const rigSection = defineSection({
   key: 'rig',

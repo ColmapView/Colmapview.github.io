@@ -1,8 +1,8 @@
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { VIZ_COLORS } from '../../theme';
 import { UNMATCHED_POINT3D_ID, type Image, type Point2D } from '../../types/colmap';
-import { MAX_OBSERVATION_PAGE } from '../../wasm/reconstructionProtocol';
-import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { MAX_OBSERVATION_PAGE } from '../../reconstruction/reconstructionProtocol';
+import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import {
   drawCircle, getMatchLineEndpoints,
   type DrawKeypointsOptions, type DrawMatchLinesOptions, type ImageDetailCanvasContext,

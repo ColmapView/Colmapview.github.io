@@ -10,7 +10,7 @@ import {
   fetchUrlImage,
   fetchUrlMask,
   prefetchUrlImages,
-} from '../utils/urlImageFiles';
+} from './urlImageFiles';
 import {
   getZipImageGeneration,
   fetchZipImageRaw,
@@ -19,7 +19,7 @@ import {
   fetchZipImage,
   fetchZipMask,
   isZipLoadingAvailable,
-} from '../utils/zipImageFiles';
+} from './zipImageFiles';
 
 export interface DatasetSourceAdapter {
   getImage: (state: DatasetState, imageName: string, options?: DatasetAccessOptions) => Promise<File | null>;

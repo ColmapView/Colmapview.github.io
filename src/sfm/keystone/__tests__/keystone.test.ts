@@ -13,10 +13,8 @@ import {
   type Point3D,
   type Reconstruction,
 } from '../../../types/colmap';
-import {
-  bundleAdjust,
-  so3LeftMultiply,
-} from '../bundleAdjust';
+import { so3LeftMultiply } from '../linearAlgebra';
+import { bundleAdjust } from '../schurBa';
 import {
   ensureViewingRays,
   freeParamIndices,

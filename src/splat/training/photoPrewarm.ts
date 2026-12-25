@@ -73,12 +73,14 @@ export function sendTrainingPhotoRequest<TRequest, TResponse, TResult>(
     onMessageError: (resolve: (value: TResult) => void, reject: (error: Error) => void) => void;
     onError: (event: ErrorEvent, reject: (error: Error) => void) => void;
   },
+  transfer?: Transferable[],
 ): Promise<TResult> {
   const { promise, resolve, reject } = Promise.withResolvers<TResult>();
   worker.onmessage = ({ data }: MessageEvent<TResponse>) => handlers.onMessage(data, resolve, reject);
   worker.onmessageerror = () => handlers.onMessageError(resolve, reject);
   worker.onerror = (event) => handlers.onError(event, reject);
-  worker.postMessage(request);
+  if (transfer?.length) worker.postMessage(request, transfer);
+  else worker.postMessage(request);
   return awaitWithAbort(promise, signal);
 }
 
@@ -149,6 +151,21 @@ export function hasPrewarmedPhoto(sceneKey: unknown, name: string): boolean {
   return sceneKey === activeSceneKey && entries.has(name);
 }
 
+function matchesSourceDims(
+  entry: CachedPrewarmPhoto,
+  sourceWidth?: number,
+  sourceHeight?: number,
+): boolean {
+  if (sourceWidth !== undefined && sourceHeight !== undefined) {
+    // Allow aspect-ratio match for downscaled datasets (images_2 / images_4) with 1px rounding tolerance.
+    const diff = Math.abs(entry.sourceWidth * sourceHeight - entry.sourceHeight * sourceWidth);
+    return diff <= Math.max(sourceWidth, sourceHeight);
+  }
+  if (sourceWidth !== undefined && entry.sourceWidth !== sourceWidth) return false;
+  if (sourceHeight !== undefined && entry.sourceHeight !== sourceHeight) return false;
+  return true;
+}
+
 export function takePrewarmedPhoto(
   sceneKey: unknown,
   name: string,
@@ -163,9 +180,44 @@ export function takePrewarmedPhoto(
   entries.delete(name);
   cachedBytes -= entry.rgba.byteLength;
   if (entry.width !== width || entry.height !== height) return null;
-  if (sourceWidth !== undefined && entry.sourceWidth !== sourceWidth) return null;
-  if (sourceHeight !== undefined && entry.sourceHeight !== sourceHeight) return null;
+  if (!matchesSourceDims(entry, sourceWidth, sourceHeight)) return null;
   return entry.rgba;
+}
+
+/**
+ * Consume a prewarmed photo if it matches the target dimensions (or fits within the
+ * pyramid/budget tolerance when N_registered < N_all) and source aspect ratio.
+ */
+export function takePrewarmedPhotoEntry(
+  sceneKey: unknown,
+  name: string,
+  targetWidth: number,
+  targetHeight: number,
+  maxPixels: number,
+  maxImageSize: number,
+  sourceWidth?: number,
+  sourceHeight?: number,
+): { width: number; height: number; rgba: Uint8Array<ArrayBuffer> } | null {
+  if (sceneKey !== activeSceneKey) return null;
+  const entry = entries.get(name);
+  if (!entry) return null;
+  if (!matchesSourceDims(entry, sourceWidth, sourceHeight)) {
+    entries.delete(name);
+    cachedBytes -= entry.rgba.byteLength;
+    return null;
+  }
+  const exact = entry.width === targetWidth && entry.height === targetHeight;
+  const compatible = !exact
+    && entry.width >= 2
+    && entry.height >= 2
+    && entry.width * entry.height <= maxPixels
+    && Math.max(entry.width, entry.height) <= maxImageSize
+    && entry.width >= 0.8 * targetWidth
+    && entry.height >= 0.8 * targetHeight;
+  if (!exact && !compatible) return null;
+  entries.delete(name);
+  cachedBytes -= entry.rgba.byteLength;
+  return { width: entry.width, height: entry.height, rgba: entry.rgba };
 }
 
 export function initTrainingPhotoPrewarmSession(sceneKey: unknown): void {

@@ -220,7 +220,6 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
   };
   const observe = ((encoder, count, width, height) => {
     if (!count) return;
-    clear(encoder);
     const pass = encoder.beginComputePass({ label: 'Structure observation' });
     dispatchInPass(pass, count, width, height);
     pass.end();

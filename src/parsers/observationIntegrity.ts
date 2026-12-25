@@ -1,10 +1,9 @@
 import type { Image, Point3D, Reconstruction } from '../types/colmap';
-import type { ObservationIntegrity } from '../types/observationIntegrity';
+import type { ObservationIntegrity, ObservationVisitor } from '../types/observationIntegrity';
 
-export type { ObservationIntegrity };
+export type { ObservationIntegrity, ObservationVisitor };
 
 type TrackVisitor = (pointIndex: number, imageId: number, point2DIdx: number) => void;
-export type ObservationVisitor = (index: number, pointId: bigint, x: number, y: number) => void;
 interface GraphSource {
   pointCount: number;
   pointId(index: number): bigint;

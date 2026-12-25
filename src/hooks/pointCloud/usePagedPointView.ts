@@ -4,8 +4,8 @@ import type { PointViewResult } from '../../paging/pointView';
 import { sceneBudget } from '../../paging/policy';
 import { useNotificationStore } from '../../store/stores/notificationStore';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
-import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
-import type { PointCloudFilterOptions } from './pointCloudDataPolicy';
+import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
+import type { PointCloudFilterOptions } from '../../paging/pointCloudDataPolicy';
 
 const SETTLE_MS = 120;
 

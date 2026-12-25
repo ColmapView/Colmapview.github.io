@@ -5,11 +5,11 @@ import type { GlobalStats, Reconstruction } from '../../types/colmap';
 import type { Plane } from '../../utils/ransac';
 import type { ColorMode } from '../../store/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
-import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
+import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 import { appLogger } from '../../utils/logger';
 import { detectTouchDevice } from '../useIsTouchDevice';
 import type { Point3DIdLookup, PointCloudDataResult } from './types';
-import type { PointCloudFilterOptions } from './pointCloudDataPolicy';
+import type { PointCloudFilterOptions } from '../../paging/pointCloudDataPolicy';
 import {
   colorPointPage,
   createGeometryLookup,

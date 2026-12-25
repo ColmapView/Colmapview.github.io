@@ -3,7 +3,7 @@
  * UI colors should use CSS variables (--bg-*, --text-*, etc.) via Tailwind classes.
  */
 
-import { requireCssHexColorInt } from '../utils/hexColor';
+import { requireCssHexColorInt } from './hexColor';
 
 // 3D Visualization colors (bright colors preserved for visibility on dark background)
 export const VIZ_COLORS = {

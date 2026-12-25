@@ -6,9 +6,7 @@ const STORE_EXPORT_PATTERN = /export\s+const\s+(use[A-Za-z0-9]+)\s*=\s*create\b/
 const STORE_STATIC_METHOD_PATTERN = /\b(use[A-Za-z0-9]+)\.(getState|subscribe)\s*\(/g;
 const ZUSTAND_CREATE_IMPORT_PATTERN = /import\s*\{[^}]*\bcreate\b[^}]*\}\s*from\s*['"]zustand['"]/;
 // Stores outside src/store also escape the use*Store facade check through their names.
-const DOCUMENTED_STORES_OUTSIDE_STORE_DIR = new Set([
-  'src/theme/uiTheme.ts', // Applied before React mounts; predates this rule.
-]);
+const DOCUMENTED_STORES_OUTSIDE_STORE_DIR = new Set<string>([]);
 const DOCUMENTED_STORE_BOUNDARY_CALLERS = new Set([
   'src/dataset/index.ts',
   'src/hooks/useAlignmentMode.ts',

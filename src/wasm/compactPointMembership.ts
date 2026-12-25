@@ -1,5 +1,5 @@
 import type { ImageToPoint3DIdsMap } from '../types/colmap';
-import type { WasmReconstructionWrapper } from './reconstruction';
+import type { WasmReconstructionWrapper } from '../reconstruction/wasmReconstruction';
 
 /** Dedicated transfer buffers; offsets delimit insertion-ordered, unique IDs for each image. */
 export interface CompactPointMembership {

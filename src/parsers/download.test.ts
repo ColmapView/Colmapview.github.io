@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadFile, __resetDownloadSchedulerForTests } from './writers';
+import { downloadFile, __resetDownloadSchedulerForTests } from '../reconstruction/export/writers';
 
 /**
  * Covers the Chromium-race fix in downloadFile / downloadBlob:

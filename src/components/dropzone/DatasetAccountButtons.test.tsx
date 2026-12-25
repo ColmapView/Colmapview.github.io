@@ -5,7 +5,7 @@ import { googleDriveAuth, loadGoogleOAuthSdk, type GoogleOAuthSdk, type GoogleTo
 import { chooseGoogleDriveArchive, getGoogleDrivePickerConfig } from '../../features/googleDrive/picker';
 import { hfAuth } from '../../features/huggingface/auth';
 import { isGoogleDriveEnabled, resolveGoogleDriveHostingConfig } from '../../features/googleDrive/config';
-import { offerStartupLinkRetry } from '../../appStartupRetry';
+import { offerStartupLinkRetry } from '../../features/startup/startupRetry';
 import { useReconstructionStore } from '../../store';
 import { useGoogleDrivePublishStoreFacade } from '../modals/useGoogleDrivePublishStoreFacade';
 

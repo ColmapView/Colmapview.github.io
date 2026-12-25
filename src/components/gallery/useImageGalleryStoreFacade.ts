@@ -16,7 +16,7 @@ import { shouldExposeSplatMetricVisualizations } from '../../utils/splatBackendP
 import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
 import type { MediaLayer } from '../../store/sceneLayers';
 import type { Reconstruction } from '../../types/colmap';
-import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 
 interface ImageGalleryDataFacade {
   reconstruction: Reconstruction | null;

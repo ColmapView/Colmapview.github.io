@@ -1,6 +1,6 @@
 import {
   shouldIncludePointByFilters, shouldUsePointCloudFastPath,
-} from '../hooks/pointCloud/pointCloudDataPolicy';
+} from './pointCloudDataPolicy';
 import { anySignal } from '../utils/abortSignals';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { sRGBToLinear } from '../utils/pointCloudColors';

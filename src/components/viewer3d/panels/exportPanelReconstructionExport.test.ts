@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildImage, buildReconstruction } from '../../../test/builders';
-import { downloadCameraDatasetPackage } from '../../../parsers/cameraDatasetPackageExport';
+import { downloadCameraDatasetPackage } from '../../../dataset/cameraDatasetPackageExport';
 import type { Sim3dEuler } from '../../../types/sim3d';
 import {
   runReconstructionExport,
   type RunReconstructionExportDeps,
 } from './exportPanelReconstructionExport';
 
-vi.mock('../../../parsers/cameraDatasetPackageExport', async importOriginal => ({
-  ...await importOriginal<typeof import('../../../parsers/cameraDatasetPackageExport')>(),
+vi.mock('../../../dataset/cameraDatasetPackageExport', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../dataset/cameraDatasetPackageExport')>(),
   downloadCameraDatasetPackage: vi.fn(),
 }));
 

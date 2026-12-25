@@ -1,5 +1,5 @@
 import { awaitWithAbort } from '../utils/awaitWithAbort';
-import { downloadExport, stageExport } from './exportStorage';
+import { downloadExport, stageExport } from '../archive/exportStorage';
 import { ZIP_MIME_TYPE, type ZipCompressionLevel } from './zipExportPolicy';
 
 export type AddZipBlob = (path: string, blob: Blob) => Promise<void>;

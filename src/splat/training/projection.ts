@@ -55,8 +55,8 @@ export async function createProjection(ctx: KernelContext): Promise<{
     usage: GPUBufferUsage.STORAGE,
   });
   const bandMoments = ctx.createBuffer({
-    label: 'Gaussian SH packed Adam moments',
-    size: capacity * SH_BYTES,
+    label: ctx.shDegree === 0 ? 'Gaussian SH packed Adam moments (unused)' : 'Gaussian SH packed Adam moments',
+    size: ctx.shDegree === 0 ? SH_BYTES : capacity * SH_BYTES,
     usage: GPUBufferUsage.STORAGE,
   });
   const history = ctx.createBuffer({

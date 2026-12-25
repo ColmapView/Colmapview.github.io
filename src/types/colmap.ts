@@ -133,7 +133,7 @@ export type SplatFileSource = LocalSplatFileSource | RemoteSplatFileSource;
 // File structure for loaded data
 export interface LoadedFiles {
   /** On-demand frames owned by this scene; no video bytes enter the reconstruction. */
-  videoFrames?: import('../dataset/video/types').VideoFrameMedia;
+  videoFrames?: import('./videoFrameMedia').VideoFrameMedia;
   cameraImport?: CameraDatasetImportContext;
   /** Physical media bindings for an unchanged native COLMAP reconstruction. */
   nativeMedia?: CameraDatasetImportContext;
@@ -149,8 +149,8 @@ export interface LoadedFiles {
   hasMasks: boolean;
 }
 
-// Re-export for backwards compatibility (moved to store/types.ts)
-export type { ColorMode } from '../store/types';
+// Re-export for backwards compatibility
+export type { ColorMode } from './viewerSettings';
 
 /**
  * Camera intrinsics extracted from COLMAP camera parameters.

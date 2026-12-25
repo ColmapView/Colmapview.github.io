@@ -4,10 +4,12 @@ import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import { useReconstructionStore } from '../../store/reconstructionStore';
 import { useNotificationStore } from '../../store/stores/notificationStore';
-import type { Image, Reconstruction } from '../../types/colmap';
+import type { Camera, Image, Reconstruction } from '../../types/colmap';
 import { anySignal, timeoutSignal } from '../../utils/abortSignals';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
+import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
+import { getCameraModelDescriptor } from '../../utils/cameraModelRegistry';
 import { localPhotoWorkers, trainingPhotoBytes } from './photoBudget';
 import {
   MAX_TRAINING_VIEWS,
@@ -15,13 +17,13 @@ import {
   hasPrewarmedPhoto,
   sendTrainingPhotoRequest,
   stopTrainingPhotoPrewarmWorkers,
-  takePrewarmedPhoto,
+  takePrewarmedPhotoEntry,
 } from './photoPrewarm';
 import { DEFAULT_TRAINING_SETTINGS } from './settings';
 import { type Augmented, augmentSeeds, isStereoView, planStereoOverlap } from './stereo';
-import { packCamera, type PhotoPlan, planPhoto, rectifyPhoto } from './trainingCamera';
+import { computeTrainingTargetSize, packCamera, type PhotoPlan, planPhoto } from './trainingCamera';
 import { trainingExtent, trainingSeeds } from './trainingPoints';
-import type { PhotoRequest, PhotoResponse, TrainingData, TrainingProgress, TrainingView } from './types';
+import type { PhotoRequest, PhotoResponse, RectifyPhotoRequest, TrainingData, TrainingProgress, TrainingView } from './types';
 
 export type { TrainingData, TrainingView };
 
@@ -58,8 +60,13 @@ async function selectPhotos(scene: Reconstruction, dataset: DatasetManager, sign
   return images;
 }
 
-function decodePhoto(worker: Worker, request: PhotoRequest, signal: AbortSignal): Promise<TrainingView> {
-  return sendTrainingPhotoRequest<PhotoRequest, PhotoResponse, TrainingView>(
+function decodePhoto(
+  worker: Worker,
+  request: PhotoRequest | RectifyPhotoRequest,
+  signal: AbortSignal,
+  transfer?: Transferable[],
+): Promise<TrainingView> {
+  return sendTrainingPhotoRequest<PhotoRequest | RectifyPhotoRequest, PhotoResponse, TrainingView>(
     worker,
     request,
     signal,
@@ -71,7 +78,15 @@ function decodePhoto(worker: Worker, request: PhotoRequest, signal: AbortSignal)
       onMessageError: (_resolve, reject) => reject(new Error('Unable to receive the decoded photo.')),
       onError: (event, reject) => reject(new Error(event.message || 'Unable to start the photo decoder worker.')),
     },
+    transfer,
   );
+}
+
+function cameraHasDistortion(camera: Camera): boolean {
+  const model = getCameraModelDescriptor(camera.modelId);
+  if (!model || model.projectionClass !== 'perspective-radial') return false;
+  const i = getCameraIntrinsics(camera);
+  return Boolean(i.k1 || i.k2 || i.k3 || i.k4 || i.k5 || i.k6 || i.p1 || i.p2);
 }
 
 // The plan's unique indices are in registration order. Keep the rest in
@@ -155,20 +170,54 @@ export async function prepareTraining(
       if (!camera) throw new Error(`Registered photo “${name}” refers to missing camera ${cameraId}. Check the reconstruction.`);
       if (camera.width > 0 && camera.height > 0 && hasPrewarmedPhoto(mediaLayer, name)) {
         try {
-          const planKey = `${cameraId}:${camera.width}x${camera.height}`;
-          let photoPlan = photoPlans.get(planKey);
-          if (!photoPlan) {
-            photoPlan = planPhoto(camera, { width: camera.width, height: camera.height }, maxPixels, maxImageSize);
-            photoPlans.set(planKey, photoPlan);
-          }
-          const prewarmed = takePrewarmedPhoto(mediaLayer, name, photoPlan.width, photoPlan.height, camera.width, camera.height);
+          const target = computeTrainingTargetSize(
+            { width: camera.width, height: camera.height },
+            maxPixels,
+            maxImageSize,
+          );
+          const prewarmed = takePrewarmedPhotoEntry(
+            mediaLayer,
+            name,
+            target.width,
+            target.height,
+            maxPixels,
+            maxImageSize,
+            camera.width,
+            camera.height,
+          );
           if (prewarmed) {
-            const pixels = new Uint8ClampedArray(prewarmed.buffer, prewarmed.byteOffset, prewarmed.byteLength);
+            if (cameraHasDistortion(camera)) {
+              const worker = workers[slot] ??= new Worker(new URL('./trainingPhoto.worker.ts', import.meta.url),
+                { type: 'module', name: 'training-photos' });
+              const rectifySignal = anySignal([signal, timeoutSignal(90_000)]);
+              return await decodePhoto(
+                worker,
+                {
+                  mode: 'rectify',
+                  camera,
+                  qvec,
+                  tvec,
+                  sourceWidth: prewarmed.width,
+                  sourceHeight: prewarmed.height,
+                  maxPixels,
+                  maxImageSize,
+                  rgba: prewarmed.rgba,
+                },
+                rectifySignal,
+                [prewarmed.rgba.buffer],
+              );
+            }
+            const planKey = `${cameraId}:${prewarmed.width}x${prewarmed.height}`;
+            let photoPlan = photoPlans.get(planKey);
+            if (!photoPlan) {
+              photoPlan = planPhoto(camera, { width: prewarmed.width, height: prewarmed.height }, maxPixels, maxImageSize);
+              photoPlans.set(planKey, photoPlan);
+            }
             return {
               width: photoPlan.width,
               height: photoPlan.height,
               camera: packCamera(images[index], photoPlan),
-              rgba: rectifyPhoto(photoPlan, pixels),
+              rgba: prewarmed.rgba,
             };
           }
         } catch {

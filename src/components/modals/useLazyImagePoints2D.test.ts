@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildImage, buildPoint2D, buildReconstruction } from '../../test/builders';
 import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import type { ImageId, Point2D } from '../../types/colmap';
-import { WasmReconstructionWrapper } from '../../wasm/reconstruction';
+import { WasmReconstructionWrapper } from '../../reconstruction/wasmReconstruction';
 import { useLazyImagePoints2D } from './useLazyImagePoints2D';
 
 type HookOptions = Parameters<typeof useLazyImagePoints2D>[0];

@@ -20,7 +20,7 @@ import { useSharePanelStoreFacade } from './useSharePanelStoreFacade';
 import { getHfAccountConfiguration, getHfConfiguration } from '../../../features/huggingface/config';
 import { getGoogleDriveClientId } from '../../../features/googleDrive/auth';
 import { GOOGLE_DRIVE_ENABLED_ORIGIN, GOOGLE_DRIVE_HANDOFF_TOOLTIP, isGoogleDriveEnabled } from '../../../features/googleDrive/config';
-import { getGoogleDriveHandoffUrl } from '../googleDriveHandoff';
+import { getGoogleDriveHandoffUrl } from '../../../features/googleDrive/handoff';
 import { HuggingFaceAccountDialog } from '../HuggingFaceAccountDialog';
 import { LazyToolModal } from '../LazyToolModal';
 import { getHubBaseUrl } from '../../../features/colmapviewHub/config';

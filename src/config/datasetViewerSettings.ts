@@ -8,6 +8,7 @@ import {
   parsePublishedViewerState, type PublishedViewerState,
 } from './publishedViewerState';
 import type { ShareConfig } from '../utils/shareDataCodec';
+import { registerDatasetViewerSettingsResolver } from '../utils/viewerSettingsResolverRegistry';
 
 export const DATASET_VIEWER_SETTINGS_FILE = 'colmapview.yaml';
 
@@ -126,3 +127,5 @@ export async function resolveDatasetViewerSettings(files: ReadonlyMap<string, Fi
   onSkipped?.();
   return fromSource ?? null;
 }
+
+registerDatasetViewerSettingsResolver(resolveDatasetViewerSettings);

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { runStartupLoadPlan, type StartupLoaders } from '../../appStartupLoad';
-import { getAppStartupLoadPlan } from '../../appStartupPolicy';
+import { runStartupLoadPlan, type StartupLoaders } from '../../features/startup/startupLoad';
+import { getAppStartupLoadPlan } from '../../features/startup/startupPolicy';
 import { googleDriveAuth } from '../../features/googleDrive/auth';
 import { getGoogleDriveHostingConfig } from '../../features/googleDrive/config';
 import { googleDriveOpenWithHandoff, googleDriveOpenWithViewerUrl, parseGoogleDriveOpenWith } from '../../features/googleDrive/openWith';

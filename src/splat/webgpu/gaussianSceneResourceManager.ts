@@ -175,13 +175,16 @@ export class GaussianSceneResourceManager {
       const controller = new AbortController();
       const uploader = this.createBufferUploader(device);
       const targetEntries = entries;
+      let createdFlight: InFlightUpload | undefined;
       const promise = upload(uploader, {
         ...options,
         signal: controller.signal,
         labelPrefix: options.labelPrefix ?? fallbackLabelPrefix ?? sceneId,
       }).then((resources) => {
         if (
-          this.entriesByDevice.get(device) !== targetEntries
+          controller.signal.aborted
+          || createdFlight?.waiters === 0
+          || this.entriesByDevice.get(device) !== targetEntries
           || (this.deviceEpochs.get(device) ?? 0) !== epoch
         ) {
           resources.dispose();
@@ -203,7 +206,7 @@ export class GaussianSceneResourceManager {
           }
         }
       });
-      flight = { promise, controller, waiters: 0 };
+      flight = createdFlight = { promise, controller, waiters: 0 };
       inFlightMap.set(sceneId, flight);
     }
 
@@ -219,8 +222,22 @@ export class GaussianSceneResourceManager {
     };
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
+    let resolvedEntry: ResourceEntry | undefined;
+    const cleanupOrphanEntry = (orphan: ResourceEntry | undefined) => {
+      if (orphan && !orphan.disposed && orphan.refCount === 0 && flight!.waiters === 0) {
+        this.disposeEntry(orphan);
+        const currentEntries = this.entriesByDevice.get(device);
+        if (currentEntries?.get(sceneId) === orphan) {
+          currentEntries.delete(sceneId);
+          if (currentEntries.size === 0) {
+            this.entriesByDevice.delete(device);
+          }
+        }
+      }
+    };
     try {
-      const entry = await awaitWithAbort(flight.promise, options.signal);
+      const entry = await awaitWithAbort(flight.promise, options.signal, cleanupOrphanEntry);
+      resolvedEntry = entry;
       if (!settled) {
         settled = true;
         flight.waiters = Math.max(0, flight.waiters - 1);
@@ -235,6 +252,13 @@ export class GaussianSceneResourceManager {
       }
       entry.refCount += 1;
       return this.createSceneRef(device, sceneId, entry);
+    } catch (error) {
+      if (!settled) {
+        settled = true;
+        flight.waiters = Math.max(0, flight.waiters - 1);
+      }
+      cleanupOrphanEntry(resolvedEntry);
+      throw error;
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
       if (!settled) {

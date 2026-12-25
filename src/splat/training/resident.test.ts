@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import type { GpuGaussianSceneRef } from '../webgpu/gaussianSceneResourceManager';
 import { getTrainingPreview } from './previewChannel';
 import {
-  finishTrainingPreview, GaussianSceneHandle, getTrainedScene, releaseTrainedScene, retainTrainedScene,
+  acquireTrainedScene, finishTrainingPreview, GaussianSceneHandle, getTrainedScene, releaseTrainedScene, retainTrainedScene,
 } from './resident';
 
 function trainedFile() {
@@ -144,4 +144,94 @@ it('ignores delayed loss of a replaced device and retires the active one even be
   expect(active.scene.gaussianBuffer.destroy).toHaveBeenCalledOnce();
   expect(active.scene.shBuffer.destroy).toHaveBeenCalledOnce();
   expect(active.scene.device.destroy).toHaveBeenCalledOnce();
+});
+
+it('defers buffer and device destruction until viewer and PSNR borrowers release, with idempotent release and reject-after-dispose', () => {
+  const { buffers } = trainingDevice();
+  const trainer = new AbortController();
+  const handle = new GaussianSceneHandle(buffers, trainer.signal);
+  const file = trainedFile();
+  handle.publish(10, 50);
+  handle.retain(file);
+
+  const viewer = acquireTrainedScene(file)!;
+  const psnr = acquireTrainedScene(file)!;
+  expect(viewer).toBeDefined();
+  expect(psnr).toBeDefined();
+  expect(viewer.gaussianBuffer).toBe(buffers.gaussianBuffer);
+  expect(psnr.gaussianBuffer).toBe(buffers.gaussianBuffer);
+
+  // Dispose while both borrowers still hold references.
+  releaseTrainedScene(file);
+  expect(getTrainedScene(file)).toBeUndefined();
+  expect(acquireTrainedScene(file)).toBeUndefined();
+  expect(handle.acquireBorrowed()).toBeUndefined();
+  expect(buffers.gaussianBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.shBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.device.destroy).not.toHaveBeenCalled();
+
+  // First borrower releases twice: second call must be a no-op and must not destroy while PSNR holds a ref.
+  viewer.release();
+  viewer.release();
+  expect(buffers.gaussianBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.shBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.device.destroy).not.toHaveBeenCalled();
+
+  // Final borrower releases: buffers and device destroy immediately, once each.
+  psnr.release();
+  expect(buffers.gaussianBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.shBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.device.destroy).toHaveBeenCalledOnce();
+
+  psnr.release();
+  expect(buffers.gaussianBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.shBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.device.destroy).toHaveBeenCalledOnce();
+  expect(acquireTrainedScene(file)).toBeUndefined();
+});
+
+it('defers buffer destruction on trainer-owned handle without destroying the trainer device', () => {
+  const { buffers } = trainingDevice();
+  const trainer = new AbortController();
+  const handle = new GaussianSceneHandle(buffers, trainer.signal);
+  handle.publish(5, 10);
+
+  const borrower = handle.acquireBorrowed()!;
+  expect(borrower).toBeDefined();
+
+  trainer.abort();
+  expect(handle.scene).toBeUndefined();
+  expect(handle.acquireBorrowed()).toBeUndefined();
+  expect(buffers.gaussianBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.shBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.device.destroy).not.toHaveBeenCalled();
+
+  borrower.release();
+  borrower.release();
+  expect(buffers.gaussianBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.shBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.device.destroy).not.toHaveBeenCalled();
+});
+
+it('defers destruction on device.lost while a borrower still holds a reference', async () => {
+  const { buffers, lose } = trainingDevice();
+  const trainer = new AbortController();
+  const handle = new GaussianSceneHandle(buffers, trainer.signal);
+  const file = trainedFile();
+  handle.publish(4, 10);
+  handle.retain(file);
+
+  const borrower = acquireTrainedScene(file)!;
+  lose();
+  await buffers.device.lost;
+  expect(getTrainedScene(file)).toBeUndefined();
+  expect(acquireTrainedScene(file)).toBeUndefined();
+  expect(buffers.gaussianBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.shBuffer.destroy).not.toHaveBeenCalled();
+  expect(buffers.device.destroy).not.toHaveBeenCalled();
+
+  borrower.release();
+  expect(buffers.gaussianBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.shBuffer.destroy).toHaveBeenCalledOnce();
+  expect(buffers.device.destroy).toHaveBeenCalledOnce();
 });

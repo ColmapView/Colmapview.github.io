@@ -11,7 +11,7 @@ import {
   type TransformState,
 } from '../../../store';
 import type { Reconstruction } from '../../../types/colmap';
-import type { ReconstructionSource } from '../../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../../reconstruction/reconstructionService';
 import { selectHasPendingTransform } from './transformPanelViewModel';
 
 interface AlignPanelDataFacade {

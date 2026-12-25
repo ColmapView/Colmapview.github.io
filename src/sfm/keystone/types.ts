@@ -76,6 +76,8 @@ export interface KeystoneCameraDistortion {
 
 export interface KeystoneSerializedCamera extends SerializedSfmCamera {
   readonly distortion?: KeystoneCameraDistortion | null;
+  readonly groupKey?: string;
+  readonly modelKind?: KeystoneCameraModelKind;
 }
 
 export interface KeystoneReport {

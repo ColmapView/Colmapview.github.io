@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useNotificationStore, usePointCloudStore, useReconstructionStore, useUIStore } from '../../store';
 import type { CameraDatasetManifest } from '../../types/cameraDatasetManifest';
-import { isReconstructionSnapshot, ReconstructionService } from '../../wasm/reconstructionService';
+import { isReconstructionSnapshot, ReconstructionService } from '../../reconstruction/reconstructionService';
 import { loadCameraUrlSource } from './urlLoaderCameraSource';
 import { useFileDropzone } from '../../hooks/useFileDropzone';
 

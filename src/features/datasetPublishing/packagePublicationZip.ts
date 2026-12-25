@@ -1,5 +1,5 @@
 import { stageStreamingZip, type AddZipBlob } from '../../parsers/streamingZipExport';
-import { disposeExport } from '../../parsers/exportStorage';
+import { disposeExport } from '../../archive/exportStorage';
 import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { DATASET_VIEWER_SETTINGS_FILE, serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';

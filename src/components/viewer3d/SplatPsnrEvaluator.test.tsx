@@ -52,6 +52,7 @@ vi.mock('../../splat/webgpu/psnrSplatSession', () => ({
 
 vi.mock('../../splat/training/resident', () => ({
   getTrainedScene: getTrainedSceneMock,
+  acquireTrainedScene: getTrainedSceneMock,
 }));
 
 vi.mock('../../splat/gaussianCloudLoader', () => ({
@@ -1346,7 +1347,7 @@ describe('SplatPsnrEvaluator', () => {
     });
     useSplatPsnrEvaluatorStoreFacadeMock.mockReturnValue(facade);
     const { promise: lost, resolve: loseDevice } = Promise.withResolvers<GPUDeviceLostInfo>();
-    const scene = { device: { lost } };
+    const scene = { device: { lost }, release: vi.fn() };
     getTrainedSceneMock.mockImplementation((candidate) => candidate === file ? scene : undefined);
     const pending = createDeferredMetric();
     const resident = { computeImageMetric: vi.fn(() => pending.promise), dispose: vi.fn() };

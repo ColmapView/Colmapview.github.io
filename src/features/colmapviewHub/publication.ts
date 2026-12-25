@@ -4,7 +4,7 @@ import { buildHubPayload, type HubAccess, type HubLinkPayload, type HubMetadata 
 import { hubShareLinks, sameHubSource, type HubSource } from './hubShareLinks';
 import { timeoutSignal } from '../../utils/abortSignals';
 import { toBase64Url } from '../../utils/urlCameraStateCodec';
-import { retryAfterDeadline } from '../../dataset/urlMediaScheduler';
+import { retryAfterDeadline } from '../../utils/urlMediaScheduler';
 import { useNotificationStore } from '../../store';
 import { bucketAccess, type BucketAccess } from '../bucketStorage/publicAccess';
 import type { PublicationAssetSummary } from '../datasetPublishing/types';

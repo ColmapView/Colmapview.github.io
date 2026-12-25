@@ -47,7 +47,7 @@ struct Coast {
   decayM: f32,
   decayV: f32,
   floorFactor: f32,
-  pad: f32,
+  meanStep: f32,
   rates: AdamRates,
 }
 
@@ -441,12 +441,13 @@ fn missedSteps(previous: u32) -> Coast {
   let power = decayM * inverseSqrt(decayV);
   let weight = (q / (1.0 - q)) * (1.0 - power);
   let mean = 1.0 / (1.0 - q) - n * power / (1.0 - power);
-  var rates = adamRates(f32(previous) + mean, weight);
+  let meanStep = f32(previous) + mean;
+  var rates = adamRates(meanStep, weight);
   // Factoring sqrt(0.999^j) out of the denominator also rescales
   // epsilon and the SH variance floor (applied before each decay).
   let invRoot = pow(0.999, -0.5 * mean);
   rates.epsilon *= invRoot;
-  return Coast(decayM, decayV, 0.999 * invRoot * invRoot, 0.0, rates);
+  return Coast(decayM, decayV, 0.999 * invRoot * invRoot, meanStep, rates);
 }
 
 // Precompute the 99-entry lazy-Adam coast lookup once per step before updateGaussians.
@@ -514,8 +515,9 @@ fn updateBands(i: u32, sh: Bands, a: Appearance, dc: vec4f, rates: AdamRates, mi
   // no initialization or writes while a newly active band remains zero.
   let stepF = f32(frame.step);
   let w1 = bandWarmup(stepF, frame.sh1Start);
+  let mw1 = select(1.0, bandWarmup(missed.meanStep, frame.sh1Start), missed.decayM != 0.0);
   let r1 = vec4f(rates.rest * w1);
-  let mr1 = vec4f(missed.rates.rest * w1);
+  let mr1 = vec4f(missed.rates.rest * mw1);
   let v1 = select(0.0, 1e-15, frame.maxShDegree >= 1u && frame.step > frame.sh1Start);
   let f1 = vec4f(v1);
   let dc3 = dc.xyz;
@@ -537,8 +539,9 @@ fn updateBands(i: u32, sh: Bands, a: Appearance, dc: vec4f, rates: AdamRates, mi
   }
 
   let w2 = bandWarmup(stepF, frame.sh2Start);
+  let mw2 = select(1.0, bandWarmup(missed.meanStep, frame.sh2Start), missed.decayM != 0.0);
   let r2 = vec4f(rates.rest * w2);
-  let mr2 = vec4f(missed.rates.rest * w2);
+  let mr2 = vec4f(missed.rates.rest * mw2);
   let v2 = select(0.0, 1e-15, frame.maxShDegree >= 2u && frame.step > frame.sh2Start);
   let f2 = vec4f(v2);
   let c = a.band2;
@@ -552,6 +555,11 @@ fn updateBands(i: u32, sh: Bands, a: Appearance, dc: vec4f, rates: AdamRates, mi
   updateBandSlot(i, 3u, sh[3], vec4f(g5, g6.x), r2, mr2, rates.epsilon, missed, seed + 28u, f2);
   updateBandSlot(i, 4u, sh[4], vec4f(g6.yz, g7.xy), r2, mr2, rates.epsilon, missed, seed + 32u, f2);
   updateBandSlot(i, 5u, sh[5], vec4f(g7.z, g8), r2, mr2, rates.epsilon, missed, seed + 36u, f2);
+}
+
+fn safeNormalize4(v: vec4f) -> vec4f {
+  let n2 = dot(v, v);
+  return select(vec4f(1.0, 0.0, 0.0, 0.0), v * inverseSqrt(n2), n2 > 1e-24);
 }
 
 // Observation statistics can be nonzero even when every Adam seed is zero.
@@ -689,9 +697,9 @@ fn updateGaussians(@builtin(global_invocation_id) id: vec3u, @builtin(local_invo
   moments[i].scale = scale.packed;
 
   var q = coast(gaussians[i].rotation, moments[i].rotation, missed, vec4f(missed.rates.rotation), vec4f(0.0));
-  if (missed.decayM != 0.0) { q.value = normalize(q.value); }
+  if (missed.decayM != 0.0) { q.value = safeNormalize4(q.value); }
   let rot = adam(q, geometry.rotation, vec4f(rates.rotation), seed + 8u, rates.epsilon);
-  gaussians[i].rotation = normalize(rot.value);
+  gaussians[i].rotation = safeNormalize4(rot.value);
   moments[i].rotation = rot.packed;
 
   // Adam's DC moments live in SH0 space. Apply C0 to both its incoming

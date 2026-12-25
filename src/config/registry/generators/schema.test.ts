@@ -5,7 +5,7 @@ import {
   generateSectionSchema,
 } from './schema';
 import type { PropertyDef, SectionDef } from '../types';
-import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../utils/hexColor';
+import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../theme/hexColor';
 
 describe('registry schema generator', () => {
   it('generates optional number schemas with min, max, integer, and nullable rules', () => {

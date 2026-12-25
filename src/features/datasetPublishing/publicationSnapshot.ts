@@ -1,10 +1,10 @@
 import { useReconstructionStore, useTransformStore, useCameraStore, useDeletionStore, useExportStore } from '../../store';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
-import { collectShareConfig } from '../../hooks/useUrlState';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
+import { collectShareConfig } from '../shareState';
 import { getPublicationViewerBaseUrl } from './publicationLinks';
 import { getPublicationSplatSource } from '../../store/reconstructionStore';
 import type { LoadedFiles } from '../../types/colmap';
-import { getZipImageGeneration } from '../../utils/zipImageFiles';
+import { getZipImageGeneration } from '../../dataset/zipImageFiles';
 import { HfError } from '../huggingface/http';
 import type { PublicationInput } from './preparePublication';
 

@@ -21,7 +21,7 @@ import {
 import {
   writeRigsBinary,
   writeFramesBinary,
-} from './writers';
+} from '../reconstruction/export/writers';
 import { parseRigsBinary } from './rigs';
 import { parseFramesBinary } from './frames';
 

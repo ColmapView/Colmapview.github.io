@@ -1,26 +1,25 @@
 import { create } from 'zustand';
 import type { Reconstruction, LoadedFiles } from '../types/colmap';
-import type { ReconstructionSource } from '../wasm/reconstructionService';
-import { isReconstructionSnapshot } from '../wasm/reconstructionService';
+import type { ReconstructionSource } from '../reconstruction/reconstructionService';
+import { isReconstructionSnapshot } from '../reconstruction/reconstructionService';
 import { cancelPendingReconstructionLoad, hasReconstructionSceneCommitted, isReconstructionLoadPending } from '../wasm/reconstructionLoadLifecycle';
 import { clearActiveZipArchive } from '../archive/zipArchiveState';
 import type { ColmapManifest } from '../types/manifest';
-import type { PublishedViewerState } from '../config/publishedViewerState';
+import type { PublishedViewerState } from '../types/viewerConfig';
 import { useUIStore } from './stores/uiStore';
 import { useSplatBackendStore } from './stores/splatBackendStore';
 import { useImageMetricsStore } from './stores/imageMetricsStore';
-import { shouldPageSplat } from '../splat/pagedSplat';
+import { shouldPageSplat } from '../utils/splatPagingPolicy';
 import { useTransformStore } from './stores/transformStore';
 import { useDeletionStore } from './stores/deletionStore';
 import { useCameraStore } from './stores/cameraStore';
-import { usePointPickingStore } from './stores/pointPickingStore';
-import { useFloorPlaneStore } from './stores/floorPlaneStore';
+import { resetSceneDomainStores } from './actions/resetSceneDomainStores';
 import { getAutoCameraScale } from '../utils/cameraAutoScale';
 import { getModelPointCount } from '../wasm/modelPointCount';
 import { getImageWorldPosition } from '../utils/colmapTransforms';
 import { getDefaultBackgroundColorForSplatLoad } from './splatBackgroundPolicy';
 import type { SceneVfs, VfsPath } from '../vfs/types';
-import type { SfmCommitResult } from '../sfm/types';
+import type { SfmBakedCopyInfo, SfmCommitResult } from '../types/sfm';
 import {
   invalidateSfmSessionExtendability,
   markMediaDeleted,
@@ -71,7 +70,7 @@ export {
 };
 
 /** Effective baked-copy update applied to a MediaEntry when SfM commits. Alias for SfmBakedCopyInfo. */
-export type MediaEffectiveCopyUpdate = import('../sfm/types').SfmBakedCopyInfo;
+export type MediaEffectiveCopyUpdate = SfmBakedCopyInfo;
 
 /** Source type for loaded reconstruction */
 export type ReconstructionSourceType = 'local' | 'url' | 'manifest' | 'zip' | null;
@@ -125,6 +124,18 @@ function applyAutoCameraScale(reconstruction: Reconstruction): void {
   const camera = useCameraStore.getState();
   camera.setCameraScaleFactor(size.factor);
   camera.setCameraScale(size.scale);
+}
+
+function disposeSceneVfs(
+  prevVfs: SceneVfs | null,
+  nextVfs: SceneVfs | null,
+  currentEpoch: number,
+  forceBump = false,
+): number {
+  if (prevVfs && prevVfs !== nextVfs) {
+    void prevVfs.dispose().catch(() => {});
+  }
+  return forceBump || (prevVfs !== null && prevVfs !== nextVfs) ? currentEpoch + 1 : currentEpoch;
 }
 
 function disposeReplacedWasm(
@@ -344,11 +355,8 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
   },
 
   setSceneVfs: (vfs) => {
-    const prev = get().sceneVfs;
-    if (prev && prev !== vfs) {
-      void prev.dispose().catch(() => {});
-    }
-    const nextVfsEpoch = prev !== null && prev !== vfs ? get().vfsEpoch + 1 : get().vfsEpoch;
+    const prev = get();
+    const nextVfsEpoch = disposeSceneVfs(prev.sceneVfs, vfs, prev.vfsEpoch);
     set({ sceneVfs: vfs, vfsEpoch: nextVfsEpoch });
   },
 
@@ -356,11 +364,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
 
   attachVfsAndMedia: (vfs, mediaLayer, options) => {
     const prev = get();
-    const prevVfs = prev.sceneVfs;
-    if (prevVfs && prevVfs !== vfs) {
-      void prevVfs.dispose().catch(() => {});
-    }
-    const nextVfsEpoch = prevVfs !== null && prevVfs !== vfs ? prev.vfsEpoch + 1 : prev.vfsEpoch;
+    const nextVfsEpoch = disposeSceneVfs(prev.sceneVfs, vfs, prev.vfsEpoch);
     const shouldSetHasMasks = Boolean(options?.hasMasks && prev.loadedFiles && !prev.loadedFiles.hasMasks);
     set({
       sceneVfs: vfs,
@@ -427,11 +431,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       prev.loadedFiles?.videoFrames?.dispose();
     }
     disposeReplacedWasm(prev.wasmReconstruction, wasmReconstruction);
-    const prevVfs = prev.sceneVfs;
-    if (prevVfs && prevVfs !== sceneVfs) {
-      void prevVfs.dispose().catch(() => {});
-    }
-    const nextVfsEpoch = prevVfs !== null && prevVfs !== sceneVfs ? prev.vfsEpoch + 1 : prev.vfsEpoch;
+    const nextVfsEpoch = disposeSceneVfs(prev.sceneVfs, sceneVfs, prev.vfsEpoch);
 
     if (source && readHubViewerUrl() && (!source.url || prev.sourceType !== null && source.url !== prev.sourceUrl)) {
       clearUrlLoadRequestFromLocation();
@@ -487,31 +487,25 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
 
   installUnposedMediaScene: ({ sceneVfs, mediaLayer, sourceType, sourceUrl = null, sourceName = null, splatState, droppedFiles = null }) => {
     cancelPendingSplatLoad();
-    const oldWasm = get().wasmReconstruction;
+    const prev = get();
+    const oldWasm = prev.wasmReconstruction;
     if (oldWasm) {
       oldWasm.dispose();
     }
-    const prevVfs = get().sceneVfs;
-    if (prevVfs && prevVfs !== sceneVfs) {
-      void prevVfs.dispose().catch(() => {});
-    }
-    const nextVfsEpoch = prevVfs !== null && prevVfs !== sceneVfs ? get().vfsEpoch + 1 : get().vfsEpoch;
+    const nextVfsEpoch = disposeSceneVfs(prev.sceneVfs, sceneVfs, prev.vfsEpoch);
     if (sourceType !== 'zip') {
       clearActiveZipArchive();
     }
-    if (readHubViewerUrl() && (!sourceUrl || get().sourceType !== null && sourceUrl !== get().sourceUrl)) {
+    if (readHubViewerUrl() && (!sourceUrl || prev.sourceType !== null && sourceUrl !== prev.sourceUrl)) {
       clearUrlLoadRequestFromLocation();
     }
-    useDeletionStore.getState().clearPendingDeletions();
-    useTransformStore.getState().resetTransform();
-    useTransformStore.getState().resetSplatTransform();
-    usePointPickingStore.getState().reset();
-    useFloorPlaneStore.getState().reset();
-    useCameraStore.getState().setSelectedImageId(null);
-    useUIStore.getState().closeImageDetail();
-    useUIStore.getState().closeContextMenu();
-    useUIStore.getState().closeContextMenuEditor();
-    useImageMetricsStore.getState().clearSplatPsnr();
+    resetSceneDomainStores({
+      resetTransform: true,
+      resetSplatTransform: true,
+      clearPendingDeletions: true,
+      clearImageMetrics: true,
+      closeContextMenus: true,
+    });
     updateObservationIntegrityNotification();
     set({
       reconstruction: null,
@@ -608,16 +602,19 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       } : {}),
     };
 
-    const prevWasm = get().wasmReconstruction;
-    const keepsWasmAlive = wasmReconstruction !== null && (
-      prevWasm === wasmReconstruction
-      || (isReconstructionSnapshot(prevWasm) && isReconstructionSnapshot(wasmReconstruction) && prevWasm.service === wasmReconstruction.service)
-    );
-    if (keepsWasmAlive) {
-      // Keep a reused WASM source or shared service alive across setLoadedFiles' file-change disposal check.
-      set({ wasmReconstruction: null });
+    const prev = get();
+    cancelPendingSplatLoad();
+    if (prev.loadedFiles?.videoFrames !== nextLoadedFiles.videoFrames) {
+      prev.loadedFiles?.videoFrames?.dispose();
     }
-    get().setLoadedFiles(nextLoadedFiles);
+    disposeReplacedWasm(prev.wasmReconstruction, wasmReconstruction);
+
+    const { resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch } = resolveIncomingLoadedFiles(
+      nextLoadedFiles,
+      prev.loadedFiles,
+      prev.requestedSplatSourceId,
+    );
+    applyLoadedFilesVisualSideEffects(resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch);
     if (isExtend && savedSplatTransform) {
       useTransformStore.getState().setSplatTransform(savedSplatTransform);
     } else if (!isExtend && hadSplat) {
@@ -625,14 +622,29 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       restorePointDisplayWithoutSplat();
     }
 
-    get().setWasmReconstruction(wasmReconstruction);
-    get().setReconstruction(reconstruction, { edited: isExtend, sameScene: true });
+    const nextNoneChosen = !hasSplatFile && (prev.requestedSplatSourceId === '' || prev.splatNoneChosen);
     set({
+      reconstruction,
+      wasmReconstruction,
       reconstructionOrigin: 'websfm',
+      reconstructionEditRevision: isExtend ? prev.reconstructionEditRevision + 1 : 0,
+      loadedFiles: resolvedLoadedFiles,
+      requestedSplatSourceId: null,
+      splatNoneChosen: nextNoneChosen,
       sfmSessionLayer: sessionLayer,
       mediaLayer: nextMediaLayer,
-      sourceType: get().sourceType ?? 'local',
+      sourceType: prev.sourceType ?? 'local',
+      loading: false,
+      progress: 100,
+      error: null,
     });
+
+    updateObservationIntegrityNotification(reconstruction.observationIntegrity, !isExtend);
+    if (!isExtend) {
+      useDeletionStore.getState().clearPendingDeletions();
+      useTransformStore.getState().resetTransform();
+      applyAutoCameraScale(reconstruction);
+    }
   },
 
   setLoadedFiles: (loadedFiles, options) => {
@@ -729,23 +741,20 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     // The warnings describe the scene being cleared.
     dismissDatasetTimeoutWarnings();
     updateObservationIntegrityNotification();
-    // Dispose WASM wrapper and scene VFS on clear
-    const oldWasm = get().wasmReconstruction;
+    const prev = get();
+    const oldWasm = prev.wasmReconstruction;
     if (oldWasm) {
       oldWasm.dispose();
     }
-    const oldVfs = get().sceneVfs;
-    if (oldVfs) {
-      void oldVfs.dispose().catch(() => {});
-    }
+    const nextVfsEpoch = disposeSceneVfs(prev.sceneVfs, null, prev.vfsEpoch, true);
     set({
       reconstruction: null,
-      sceneGeneration: get().sceneGeneration + 1,
+      sceneGeneration: prev.sceneGeneration + 1,
       reconstructionEditRevision: 0,
       wasmReconstruction: null,
       reconstructionOrigin: null,
       sceneVfs: null,
-      vfsEpoch: get().vfsEpoch + 1,
+      vfsEpoch: nextVfsEpoch,
       mediaLayer: null,
       sfmSessionLayer: null,
       loadedFiles: null,
@@ -770,9 +779,10 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       urlProgress: null,
       urlError: null,
     });
-    useTransformStore.getState().resetSplatTransform();
-    useDeletionStore.getState().clearPendingDeletions();
-    useFloorPlaneStore.getState().reset();
+    resetSceneDomainStores({
+      resetSplatTransform: true,
+      clearPendingDeletions: true,
+    });
   },
 }));
 

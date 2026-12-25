@@ -7,7 +7,7 @@ import {
 import { getActiveMediaEntries } from '../sceneLayers';
 import { usePointPickingStore, type PointPickingMode } from '../stores/pointPickingStore';
 import type { Reconstruction } from '../../types/colmap';
-import type { ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 
 export function getLiveReconstructionState(): ReconstructionState {
   return useReconstructionStore.getState();

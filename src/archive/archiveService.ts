@@ -6,7 +6,7 @@ import { ARCHIVE_INITIALIZATION_TIMEOUT_MS, archiveError, type ArchiveMetadata, 
 import { validateByteRange } from './byteSource';
 import { removeArchiveTemporaryFile } from './temporaryStorage';
 import { ArchiveEntryFiles } from './indexedEntry';
-import { getStorageAccessRequest } from '../features/storageAccess';
+import { getStorageAccessRequest } from '../utils/storageAccessRuntime';
 
 export type ArchiveWorker = Pick<Worker, 'postMessage' | 'terminate' | 'addEventListener' | 'removeEventListener'>;
 export interface ArchiveServiceOptions {

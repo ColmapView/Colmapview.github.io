@@ -1,4 +1,4 @@
-import { getTouchMediaState, shouldUseTouchMode } from '../hooks/touchDevicePolicy';
+import { getTouchMediaState, shouldUseTouchMode } from '../utils/touchDevicePolicy';
 
 export interface PageableReconstructionFiles {
   readonly camerasFile?: File;

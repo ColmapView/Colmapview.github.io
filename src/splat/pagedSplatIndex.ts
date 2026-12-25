@@ -2,6 +2,7 @@ import { parsePLYHeader, sigmoid, type PLYProperty } from 'gs-toolbox';
 import { sceneBudget } from '../paging/policy';
 import { buildSpatialIndex, spatialVisibility, type SpatialIndex, type SpatialView } from '../paging/spatial';
 import { copyRow } from '../paging/spatialTree';
+import { IS_LITTLE_ENDIAN } from '../utils/endianness';
 import { getSplatFileExtension } from '../utils/splatFilePolicy';
 import type { BoundingBox } from '../wasm/types';
 import { BATCH_ROWS, openCompressedSplat } from './compressedPaging';
@@ -20,12 +21,6 @@ export interface PagedSplatIndex {
   read(view: SplatIndexView): Promise<SplatReadResult>;
   dispose(): Promise<void>;
 }
-
-const IS_LITTLE_ENDIAN = (() => {
-  const b = new ArrayBuffer(4);
-  new Uint32Array(b)[0] = 1;
-  return new Uint8Array(b)[0] === 1;
-})();
 
 interface PlyPackLayout {
   stride: number;
@@ -47,6 +42,10 @@ interface PlyPackLayout {
   dc1Off: number;
   dc2Off: number;
   shOffsets: Int32Array;
+  shF: Int32Array;
+  scratchRows: number;
+  scratch: Uint8Array | null;
+  scratchF32: Float32Array | null;
   types: {
     px: string; py: string; pz: string;
     sx: string; sy: string; sz: string;
@@ -92,6 +91,9 @@ function createPlyPackLayout(headerBytes: Uint8Array): PlyPackLayout {
   const dc0 = prop('f_dc_0'), dc1 = prop('f_dc_1'), dc2 = prop('f_dc_2');
   const allFloat32 = IS_LITTLE_ENDIAN && stride > 0 && (stride & 3) === 0
     && props.every(p => (p.type === 'float' || p.type === 'float32') && (p.offset & 3) === 0);
+  const shF = new Int32Array(shTotal);
+  for (let k = 0; k < shTotal; k++) shF[k] = shOffsets[k] >= 0 ? shOffsets[k] >>> 2 : -1;
+  const scratchRows = allFloat32 ? Math.max(1, Math.floor(65536 / stride)) : 0;
   return {
     stride,
     shDegree,
@@ -103,6 +105,10 @@ function createPlyPackLayout(headerBytes: Uint8Array): PlyPackLayout {
     opacOff: opac?.offset ?? -1,
     dc0Off: dc0?.offset ?? -1, dc1Off: dc1?.offset ?? -1, dc2Off: dc2?.offset ?? -1,
     shOffsets,
+    shF,
+    scratchRows,
+    scratch: null,
+    scratchF32: null,
     types: {
       px: px?.type ?? '', py: py?.type ?? '', pz: pz?.type ?? '',
       sx: sx?.type ?? '', sy: sy?.type ?? '', sz: sz?.type ?? '',
@@ -151,9 +157,17 @@ function packPlyRowsInto(
   if (allFloat32) {
     const strideF = stride >>> 2;
     const aligned = (bytes.byteOffset & 3) === 0;
-    const scratchRows = aligned ? rows : Math.min(rows, Math.max(1, Math.floor(65536 / stride)));
-    const scratch = aligned ? null : new Uint8Array(scratchRows * stride);
-    const scratchF32 = scratch ? new Float32Array(scratch.buffer) : null;
+    const scratchRows = aligned ? rows : Math.min(rows, layout.scratchRows);
+    let scratch: Uint8Array | null = null;
+    let scratchF32: Float32Array | null = null;
+    if (!aligned) {
+      if (!layout.scratch || !layout.scratchF32) {
+        layout.scratch = new Uint8Array(layout.scratchRows * stride);
+        layout.scratchF32 = new Float32Array(layout.scratch.buffer);
+      }
+      scratch = layout.scratch;
+      scratchF32 = layout.scratchF32;
+    }
     const directF32 = aligned ? new Float32Array(bytes.buffer, bytes.byteOffset, rows * strideF) : null;
     const pxF = layout.pxOff >= 0 ? layout.pxOff >>> 2 : -1;
     const pyF = layout.pyOff >= 0 ? layout.pyOff >>> 2 : -1;
@@ -169,8 +183,7 @@ function packPlyRowsInto(
     const dc0F = layout.dc0Off >= 0 ? layout.dc0Off >>> 2 : -1;
     const dc1F = layout.dc1Off >= 0 ? layout.dc1Off >>> 2 : -1;
     const dc2F = layout.dc2Off >= 0 ? layout.dc2Off >>> 2 : -1;
-    const shF = new Int32Array(shTotal);
-    for (let k = 0; k < shTotal; k++) shF[k] = shOffsets[k] >= 0 ? shOffsets[k] >>> 2 : -1;
+    const { shF } = layout;
 
     for (let start = 0; start < rows; start += scratchRows) {
       const chunk = Math.min(scratchRows, rows - start);

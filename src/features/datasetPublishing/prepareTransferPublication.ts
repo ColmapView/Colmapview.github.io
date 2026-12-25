@@ -7,6 +7,7 @@ import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { readBoundedResponse } from '../../config/publishedViewerState';
 import { buildMaskUrlCandidates, URL_MASK_ABSENCE_THRESHOLD } from '../../utils/imageFileLookupPolicy';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
+import '../huggingface/datasetAccess';
 import { HfError, boundedFetch } from '../huggingface/http';
 
 /** A malformed URL comes from the captured dataset, so it fails the same way on every retry. */

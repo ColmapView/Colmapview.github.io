@@ -14,7 +14,7 @@ import {
   type PointPickingState,
 } from '../../../store';
 import type { Reconstruction } from '../../../types/colmap';
-import type { ReconstructionPointSource } from '../../../wasm/reconstructionProtocol';
+import type { ReconstructionPointSource } from '../../../reconstruction/reconstructionProtocol';
 
 interface PointCloudDataFacade {
   reconstruction: Reconstruction | null;

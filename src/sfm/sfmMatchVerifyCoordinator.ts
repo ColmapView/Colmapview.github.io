@@ -305,6 +305,9 @@ export class SfmMatchVerifyCoordinator {
   }
 
   async flushIfDirty(): Promise<void> {
+    while (this.activeFlush) {
+      await this.activeFlush;
+    }
     if (this.batchDirty) {
       await this.cache.writeMatchBatch(this.matchBatchFingerprint, this.updatedBatch.values(), this.signal);
       this.batchDirty = false;
@@ -414,9 +417,20 @@ export class SfmMatchVerifyCoordinator {
 
   private async waitForVerifyBackpressure(): Promise<void> {
     while (this.verifyQueue.length >= this.maxVerifyQueueDepth && !this.verifyError && !this.signal.aborted) {
-      await new Promise<void>((resolve) => {
-        this.verifyResumeWaiters.push(resolve);
-      });
+      let onAbort: (() => void) | undefined;
+      try {
+        await new Promise<void>((resolve) => {
+          onAbort = () => {
+            const idx = this.verifyResumeWaiters.indexOf(resolve);
+            if (idx >= 0) this.verifyResumeWaiters.splice(idx, 1);
+            resolve();
+          };
+          this.verifyResumeWaiters.push(resolve);
+          this.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      } finally {
+        if (onAbort) this.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -428,7 +442,7 @@ export class SfmMatchVerifyCoordinator {
         this.notifyVerifyIdle();
       });
     }
-    if (this.activeFlush) {
+    while (this.activeFlush) {
       await this.activeFlush;
     }
   }

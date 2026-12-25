@@ -22,7 +22,7 @@ import {
   computePlaneAlignment,
   transformReconstruction,
 } from '../utils/sim3dTransforms';
-import { writePoints3DBinary, writeImagesBinary } from './writers';
+import { writePoints3DBinary, writeImagesBinary } from '../reconstruction/export/writers';
 import { parsePoints3DBinary } from './points3d';
 import { parseImagesBinary } from './images';
 import type { Camera, Image, Point3D, Reconstruction } from '../types/colmap';

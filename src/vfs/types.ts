@@ -1,12 +1,9 @@
 import type { DatasetAccessError, MediaPriority } from '../types/datasetAccess';
 import type { ColmapManifest } from '../types/manifest';
-import type { PublishedViewerState } from '../config/publishedViewerState';
+import type { PublishedViewerState } from '../types/viewerConfig';
+import type { VfsPath } from '../types/vfsPath';
 
-/**
- * Canonical POSIX path relative to a mount's owning scene root:
- * no leading '/', no '.'/'..' segments, no backslashes, no NUL bytes.
- */
-export type VfsPath = string & { readonly __brand: 'VfsPath' };
+export type { VfsPath };
 
 /**
  * Exact external resource reference for absolute, cross-origin, or signed/query-bearing URLs

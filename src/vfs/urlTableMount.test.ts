@@ -1,6 +1,6 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { UrlMediaScheduler } from '../dataset/urlMediaScheduler';
+import type { UrlMediaScheduler } from '../utils/urlMediaScheduler';
 import { assertVfsPath } from './paths';
 import type { ExternalUrlBinding, VfsPath } from './types';
 import { createUrlTableMount } from './urlTableMount';

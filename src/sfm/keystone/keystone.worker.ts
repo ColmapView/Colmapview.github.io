@@ -1,7 +1,7 @@
 import { ensureOwnTransferable } from '../../utils/transferables';
 import type { LiveSnapshotPayload } from '../sfmReconstructProtocol';
 import { toErrorMessage } from '../workerUtils';
-import { tryInitReconstructionWasm } from './bundleAdjust';
+import { tryInitReconstructionWasm } from './pnp';
 import { runKeystoneRounds } from './refiner';
 import {
   createKeystoneSceneState,

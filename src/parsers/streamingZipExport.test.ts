@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { unzipSync } from 'fflate';
 import { BlobReader, ZipReader } from '@zip.js/zip.js/lib/zip-core-native.js';
 import { downloadStreamingZip, saveStreamingZip, writeStreamingZip } from './streamingZipExport';
-import { exportReconstructionSnapshot } from './reconstructionSnapshotExport';
-import { disposeExport } from './exportStorage';
+import { exportReconstructionSnapshot } from '../reconstruction/export/reconstructionSnapshotExport';
+import { disposeExport } from '../archive/exportStorage';
 import { downloadMasksZip } from './maskZipExport';
-import { exportReconstructionZipFromWriters } from './reconstructionZipExport';
-import { createVideoFrameFile } from '../dataset/video/videoFrameFile';
+import { exportReconstructionZipFromWriters } from '../reconstruction/export/reconstructionZipExport';
+import { createVideoFrameFile } from '../utils/videoFrameFile';
 import { convertToJpeg } from '../utils/convertToJpeg';
-import type { ReconstructionSnapshot } from '../wasm/reconstructionService';
+import type { ReconstructionSnapshot } from '../reconstruction/reconstructionService';
 import { downloadBlob } from '../utils/download';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 

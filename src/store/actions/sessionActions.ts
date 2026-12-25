@@ -5,19 +5,15 @@
  * These actions provide clean reset and deselection patterns across multiple stores.
  */
 
-import { clearAllCaches } from '../../cache/index.js';
+import { clearRegisteredCaches } from '../../utils/cacheResetRegistry';
 import { isTrainedSplatFile, useReconstructionStore } from '../reconstructionStore.js';
 import { getActiveMediaEntries } from '../sceneLayers.js';
-import { useUIStore } from '../stores/uiStore.js';
-import { useCameraStore } from '../stores/cameraStore.js';
+import { resetSceneDomainStores } from './resetSceneDomainStores';
 import { useTransformStore, type TransformState } from '../stores/transformStore.js';
-import { usePointPickingStore } from '../stores/pointPickingStore.js';
 import { useDeletionStore } from '../stores/deletionStore.js';
-import { useImageMetricsStore } from '../stores/imageMetricsStore.js';
-import { useExportStore } from '../stores/exportStore.js';
 import { createIdentityEuler, isSameEuler } from '../../utils/sim3dTransforms.js';
 import { requestConfirmation } from '../../utils/confirmation.js';
-import { resolveDatasetViewerSettings } from '../../config/datasetViewerSettings';
+import { resolveRegisteredDatasetViewerSettings } from '../../utils/viewerSettingsResolverRegistry';
 
 /** The scene and splat alignment that Reload re-applies. */
 type ReloadBaseline = Pick<TransformState, 'transform' | 'splatTransform'>;
@@ -60,7 +56,7 @@ export function hasUnsavedReloadState(
 async function getReloadBaseline(): Promise<ReloadBaseline> {
   const { droppedFiles, getBoundSourceViewerState } = useReconstructionStore.getState();
   // Reload hands the load these files and the settings retained beside exactly them (a URL dataset's).
-  const saved = droppedFiles && await resolveDatasetViewerSettings(droppedFiles, getBoundSourceViewerState(droppedFiles));
+  const saved = droppedFiles && await resolveRegisteredDatasetViewerSettings(droppedFiles, getBoundSourceViewerState(droppedFiles));
   // Files replaced during the read make that reading another dataset's: fall back to identity.
   const current = useReconstructionStore.getState().droppedFiles === droppedFiles ? saved : null;
   return {
@@ -119,35 +115,18 @@ export async function confirmCloseScene(): Promise<boolean> {
  */
 export function resetSession(): void {
   // Clear all caches (including ZIP)
-  clearAllCaches();
+  clearRegisteredCaches();
 
   // Clear reconstruction store
   useReconstructionStore.getState().clear();
-  useImageMetricsStore.getState().clearSplatPsnr();
-  useExportStore.getState().setGifBlobUrl(null);
-
-  // Reset transform state
-  const transformStore = useTransformStore.getState();
-  transformStore.resetTransform();
-  transformStore.resetSplatTransform();
-
-  // Reset point picking state
-  usePointPickingStore.getState().reset();
-  useDeletionStore.getState().clearPendingDeletions();
-
-  // Clear camera selections and navigation history
-  const cameraStore = useCameraStore.getState();
-  cameraStore.setSelectedImageId(null);
-  cameraStore.clearFlyTo();
-  cameraStore.clearNavigationHistory();
-  cameraStore.clearFlyToViewState();
-
-  // Close any open modals
-  const uiStore = useUIStore.getState();
-  uiStore.closeImageDetail();
-  uiStore.closeContextMenu();
-  uiStore.closeContextMenuEditor();
-
-  // Reset view
-  uiStore.resetView();
+  resetSceneDomainStores({
+    resetTransform: true,
+    resetSplatTransform: true,
+    clearPendingDeletions: true,
+    clearImageMetrics: true,
+    clearGifBlobUrl: true,
+    resetCameraFlyTo: true,
+    closeContextMenus: true,
+    resetView: true,
+  });
 }

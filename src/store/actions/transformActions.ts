@@ -22,7 +22,7 @@ import {
 import { useReconstructionStore } from '../reconstructionStore.js';
 import { useTransformStore } from '../stores/transformStore.js';
 import { useFloorPlaneStore } from '../stores/floorPlaneStore.js';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { useNotificationStore } from '../stores/notificationStore';
 
 /**

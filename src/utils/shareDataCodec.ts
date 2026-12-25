@@ -30,22 +30,8 @@ export async function loadShareDataCompression(): Promise<void> {
   fflateLoaded = true;
 }
 
-/**
- * Shareable UI configuration that gets embedded in the URL.
- * Uses the same structure as the stores' persisted state for automatic compatibility.
- */
-export interface ShareConfig {
-  // Each key matches a store's persisted state - automatically includes all partialize fields
-  pointCloud?: Record<string, unknown>;
-  ui?: Record<string, unknown>;
-  camera?: Record<string, unknown>;
-  rig?: Record<string, unknown>;
-  splat?: {
-    activeSourceId?: string;
-    transform?: Sim3dEuler;
-  };
-  transform?: Sim3dEuler;
-}
+import type { ShareConfig } from '../types/viewerConfig';
+export type { ShareConfig };
 
 /**
  * Decoded share data structure.

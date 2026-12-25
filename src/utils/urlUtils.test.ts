@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { File as NativeFile } from 'node:buffer';
 import { readSceneFile } from '../archive/sceneFiles';
+import { fetchRemoteSplatFile } from '../store/splatCatalogController';
 import {
   normalizeCloudStorageUrl,
   normalizeGitHostingUrl,
   isManifestUrl,
-  fetchRemoteSplatFile,
   getFilenameFromUrl,
 } from './urlUtils';
 

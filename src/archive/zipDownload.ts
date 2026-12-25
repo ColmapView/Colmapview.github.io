@@ -2,7 +2,7 @@ import { fetchDatasetResource } from '../utils/fetchDatasetResource';
 import { ARCHIVE_SIZE_LIMIT } from './zipValidation';
 import { removeArchiveTemporaryFile } from './temporaryStorage';
 import { readDownloadedBlob } from './sceneFiles';
-import { assertStorageReadAccess } from '../features/storageAccess';
+import { assertStorageReadAccess } from '../utils/storageAccessRuntime';
 
 /** Progress callback payload for ZIP operations */
 export interface ZipProgress {
@@ -25,6 +25,12 @@ export interface ZipDownloadOptions {
   sizeLimit?: number;
   /** Size from a trusted metadata response when Content-Length is unavailable. */
   expectedSize?: number;
+}
+
+export interface ZipUrlLoadOptions {
+  filename?: string;
+  size?: number;
+  fetchImpl?: ZipDownloadOptions['fetchImpl'];
 }
 
 const DOWNLOAD_TIMEOUT = 120000;

@@ -6,7 +6,6 @@ import type { TrainingData } from './types';
 import { COMMON, CORE_BYTES, type KernelContext, SH_BYTES } from './kernels';
 import preview from './preview.wgsl?raw';
 import { GaussianSceneHandle } from './resident';
-import { SH_DEGREE } from './seed';
 
 const GROUP_SIZE = 128;
 
@@ -63,7 +62,8 @@ export async function createTrainingPreview(
 ): Promise<TrainingPreview> {
   const { device, params, bands } = ctx;
   signal.throwIfAborted();
-  const allocation = getWebGpuSplatBufferRequirementsForCloudShape({ count: ctx.capacity, shDegree: SH_DEGREE });
+  const shDegree = ctx.shDegree;
+  const allocation = getWebGpuSplatBufferRequirementsForCloudShape({ count: ctx.capacity, shDegree });
   assertWebGpuDeviceMeetsSplatRequiredLimits(device, allocation);
   const label = 'Gaussian training preview';
   const pipelines = precompiled ?? await compilePreviewPipelines(device);
@@ -76,7 +76,9 @@ export async function createTrainingPreview(
   let shBuffer: GPUBuffer;
   try {
     shBuffer = device.createBuffer({
-      label: 'Preview SH2', size: allocation.shBufferBytes, usage: GPUBufferUsage.STORAGE,
+      label: shDegree === 0 ? 'Preview SH (unused)' : 'Preview SH2',
+      size: Math.max(16, allocation.shBufferBytes),
+      usage: GPUBufferUsage.STORAGE,
     });
   } catch (error) {
     gaussianBuffer.destroy();
@@ -84,25 +86,26 @@ export async function createTrainingPreview(
   }
   // The handle never points back at this packer, its optimizer parameters or bind group.
   const handle = new GaussianSceneHandle({
-    sceneId, device, shDegree: SH_DEGREE, bounds, gaussianBuffer, shBuffer,
+    sceneId, device, shDegree, bounds, gaussianBuffer, shBuffer,
   }, signal);
   let fullGroup: GPUBindGroup | undefined;
   let coreGroup: GPUBindGroup | undefined;
 
-  function pack(count: number, step: number, copySh = true) {
+  function pack(count: number, step: number, copySh = shDegree >= 1) {
     signal.throwIfAborted();
+    const useSh = shDegree >= 1 && copySh;
     if (handle.scene?.count !== count) {
       fullGroup = undefined;
       coreGroup = undefined;
     }
-    const pipeline = copySh ? pipelines.full : pipelines.core;
-    let group = copySh ? fullGroup : coreGroup;
+    const pipeline = useSh ? pipelines.full : pipelines.core;
+    let group = useSh ? fullGroup : coreGroup;
     if (!group) {
       // The final pack runs after training scratch is freed. Bind only the
       // live prefix so the shader can use arrayLength without the frame uniform.
       group = device.createBindGroup({
         label, layout: pipeline.getBindGroupLayout(0),
-        entries: copySh
+        entries: useSh
           ? [
             { binding: 0, resource: { buffer: params, size: count * CORE_BYTES } },
             { binding: 1, resource: { buffer: bands, size: count * SH_BYTES } },
@@ -114,7 +117,7 @@ export async function createTrainingPreview(
             { binding: 2, resource: { buffer: gaussianBuffer } },
           ],
       });
-      if (copySh) fullGroup = group;
+      if (useSh) fullGroup = group;
       else coreGroup = group;
     }
     const encoder = device.createCommandEncoder({ label });

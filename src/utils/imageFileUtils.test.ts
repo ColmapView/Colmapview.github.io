@@ -6,8 +6,8 @@ import {
   buildResponse,
 } from '../test/builders';
 
-// Mock the zipLoader module so fetchZipMask can populate the cache
-vi.mock('../dataset/loading/zipLoader', () => ({
+// Mock the zipArchiveState module so fetchZipMask can populate the cache
+vi.mock('../archive/zipArchiveState', () => ({
   hasActiveZipArchive: vi.fn(),
   findZipEntry: vi.fn(),
   extractZipImage: vi.fn(),
@@ -15,14 +15,14 @@ vi.mock('../dataset/loading/zipLoader', () => ({
   clearActiveZipArchive: vi.fn(),
 }));
 
-import { hasActiveZipArchive, findZipEntry, getActiveZipImageIndex, extractZipImage } from '../dataset/loading/zipLoader';
+import { hasActiveZipArchive, findZipEntry, getActiveZipImageIndex, extractZipImage } from '../archive/zipArchiveState';
 import {
   collectImageFiles,
   getImageFile,
   getMaskFile,
 } from './imageFileUtils';
 import { getMaskPathVariants } from './imageFileLookupPolicy';
-import { clearUrlImageCache, fetchUrlImage } from './urlImageFiles';
+import { clearUrlImageCache, fetchUrlImage } from '../dataset/urlImageFiles';
 import {
   fetchZipImage,
   fetchZipMask,
@@ -30,7 +30,7 @@ import {
   removeZipMaskCacheEntries,
   getZipMaskCacheStats,
   clearZipCache,
-} from './zipImageFiles';
+} from '../dataset/zipImageFiles';
 import { appLogger } from './logger';
 
 let infoLog: ReturnType<typeof vi.spyOn>;

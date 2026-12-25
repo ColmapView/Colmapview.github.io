@@ -4,15 +4,14 @@ import { resolveColmapPaths } from '../../utils/colmapPathResolver';
 import { resolveImageSource } from '../../utils/imageSourceResolution';
 import { IMAGE_SOURCE_STRATEGIES } from '../../utils/imageSourceStrategies';
 import { isSplatFilePath } from '../../utils/splatFilePolicy';
+import { registerBucketLayoutDiscoverer, type BucketFolderLayout } from '../../utils/bucketDiscoveryRegistry';
 import { discoverRemotePhotoPaths } from '../../vfs/remoteHttpMount';
 import { bucketConnection } from './connection';
 import { listBucketPage } from './client';
 import { bucketKeyFromUrl, bucketObjectUrl, normalizeBucketRoot } from './paths';
 import { BucketError } from './types';
 
-export type BucketFolderLayout =
-  | { kind: 'colmap'; manifest: ColmapManifest }
-  | { kind: 'photos'; baseUrl: string; filePaths: readonly string[] };
+export type { BucketFolderLayout };
 
 /** Discover a selected bucket folder as either a COLMAP model or a photo-only folder. */
 export async function discoverBucketFolderLayout(baseUrl: string,
@@ -76,3 +75,5 @@ export async function discoverBucketManifest(baseUrl: string,
   const layout = await discoverBucketFolderLayout(baseUrl, fetchImpl);
   return layout?.kind === 'colmap' ? layout.manifest : null;
 }
+
+registerBucketLayoutDiscoverer(discoverBucketFolderLayout);

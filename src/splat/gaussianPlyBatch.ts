@@ -1,4 +1,5 @@
 import type { SpatialBatch } from '../paging/spatial';
+import { IS_LITTLE_ENDIAN } from '../utils/endianness';
 import { validateGaussianCloud, type GaussianCloud } from './gaussianCloud';
 
 const positionAndColor = ['x', 'y', 'z', 'f_dc_0', 'f_dc_1', 'f_dc_2'];
@@ -22,11 +23,6 @@ export function gaussianPlyLayout(shDegree: number) {
   };
 }
 
-const IS_LITTLE_ENDIAN = (() => {
-  const b = new ArrayBuffer(4);
-  new Uint32Array(b)[0] = 1;
-  return new Uint8Array(b)[0] === 1;
-})();
 const MIN_POSITIVE_SCALE = 1e-38;
 
 /** Convert an activated gs-toolbox batch to raw PLY fields for both renderers. */

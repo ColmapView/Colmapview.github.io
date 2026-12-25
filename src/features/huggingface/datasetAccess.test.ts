@@ -5,7 +5,7 @@ import { checkHuggingFaceDatasetAccess, fetchHuggingFaceDatasetRequest } from '.
 import { HfError } from './http';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { downloadZip } from '../../archive/zipDownload';
-import { UrlMediaScheduler } from '../../dataset/urlMediaScheduler';
+import { UrlMediaScheduler } from '../../utils/urlMediaScheduler';
 import { getOrLoadFrustumBitmap } from '../../hooks/frustumTextureCache';
 import { startOptionalDatasetViewerSettings } from '../../dataset/loading/urlLoaderViewerState';
 import { appLogger } from '../../utils/logger';

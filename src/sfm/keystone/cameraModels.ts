@@ -39,6 +39,37 @@ const _bcScratch: BrownConradyOut = {
   valid: true,
 };
 
+export function isSupportedColmapCameraModel(modelId: CameraModelId): boolean {
+  switch (modelId) {
+    case CameraModelId.SIMPLE_PINHOLE:
+    case CameraModelId.PINHOLE:
+    case CameraModelId.SIMPLE_RADIAL:
+    case CameraModelId.RADIAL:
+    case CameraModelId.OPENCV:
+    case CameraModelId.FULL_OPENCV:
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function keystoneModelToColmap(kind: KeystoneCameraModelKind): CameraModelId {
+  switch (kind) {
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE:
+      return CameraModelId.SIMPLE_PINHOLE;
+    case KEYSTONE_CAMERA_MODEL.PINHOLE:
+      return CameraModelId.PINHOLE;
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL:
+      return CameraModelId.SIMPLE_RADIAL;
+    case KEYSTONE_CAMERA_MODEL.RADIAL:
+      return CameraModelId.RADIAL;
+    case KEYSTONE_CAMERA_MODEL.OPENCV:
+      return CameraModelId.OPENCV;
+    case KEYSTONE_CAMERA_MODEL.FULL_OPENCV:
+      return CameraModelId.FULL_OPENCV;
+  }
+}
+
 export function colmapModelToKeystone(modelId: CameraModelId): KeystoneCameraModelKind {
   switch (modelId) {
     case CameraModelId.SIMPLE_PINHOLE:
@@ -54,7 +85,9 @@ export function colmapModelToKeystone(modelId: CameraModelId): KeystoneCameraMod
     case CameraModelId.FULL_OPENCV:
       return KEYSTONE_CAMERA_MODEL.FULL_OPENCV;
     default:
-      return KEYSTONE_CAMERA_MODEL.PINHOLE;
+      throw new Error(
+        `Keystone refinement does not support camera model ID ${String(modelId)} (only perspective/Brown-Conrady models SIMPLE_PINHOLE, PINHOLE, SIMPLE_RADIAL, RADIAL, OPENCV, FULL_OPENCV are supported).`,
+      );
   }
 }
 
@@ -167,29 +200,6 @@ export function freeParamIndices(
   return out;
 }
 
-function readDistortionCoeffs(
-  params: Float64Array,
-  o: number,
-  kind: number,
-): [number, number, number, number, number, number, number, number] {
-  if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
-    return [params[o + 3], 0, 0, 0, 0, 0, 0, 0];
-  }
-  if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
-    return [params[o + 3], params[o + 4], 0, 0, 0, 0, 0, 0];
-  }
-  if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
-    return [params[o + 4], params[o + 5], params[o + 6], params[o + 7], 0, 0, 0, 0];
-  }
-  if (kind === KEYSTONE_CAMERA_MODEL.FULL_OPENCV) {
-    return [
-      params[o + 4], params[o + 5], params[o + 6], params[o + 7],
-      params[o + 8], params[o + 9], params[o + 10], params[o + 11],
-    ];
-  }
-  return [0, 0, 0, 0, 0, 0, 0, 0];
-}
-
 /**
  * Project a camera-frame 3D point `(xc, yc, zc)` to distorted pixel `(u, v)`.
  * Writes result into `out[outOffset]` and `out[outOffset + 1]`.
@@ -229,8 +239,43 @@ export function projectCamPoint(
     cx = params[o + 2];
     cy = params[o + 3];
   } else {
-    [fx, fy, cx, cy] = getCameraFxFyCxCy(params, camIdx, kind);
-    const [k1, k2, p1, p2, k3, k4, k5, k6] = readDistortionCoeffs(params, o, kind);
+    let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
+    if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+      fx = params[o];
+      fy = fx;
+      cx = params[o + 1];
+      cy = params[o + 2];
+      k1 = params[o + 3];
+    } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+      fx = params[o];
+      fy = fx;
+      cx = params[o + 1];
+      cy = params[o + 2];
+      k1 = params[o + 3];
+      k2 = params[o + 4];
+    } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+      fx = params[o];
+      fy = params[o + 1];
+      cx = params[o + 2];
+      cy = params[o + 3];
+      k1 = params[o + 4];
+      k2 = params[o + 5];
+      p1 = params[o + 6];
+      p2 = params[o + 7];
+    } else {
+      fx = params[o];
+      fy = params[o + 1];
+      cx = params[o + 2];
+      cy = params[o + 3];
+      k1 = params[o + 4];
+      k2 = params[o + 5];
+      p1 = params[o + 6];
+      p2 = params[o + 7];
+      k3 = params[o + 8];
+      k4 = params[o + 9];
+      k5 = params[o + 10];
+      k6 = params[o + 11];
+    }
     if (!evalBrownConradyForward(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch)) {
       return false;
     }
@@ -302,8 +347,43 @@ export function projectCamPointWithJacobian(
     dParams[rowStride + 1] = my;
     dParams[rowStride + 3] = 1.0;
   } else {
-    [fx, fy, cx, cy] = getCameraFxFyCxCy(params, camIdx, kind);
-    const [k1, k2, p1, p2, k3, k4, k5, k6] = readDistortionCoeffs(params, o, kind);
+    let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
+    if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+      fx = params[o];
+      fy = fx;
+      cx = params[o + 1];
+      cy = params[o + 2];
+      k1 = params[o + 3];
+    } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+      fx = params[o];
+      fy = fx;
+      cx = params[o + 1];
+      cy = params[o + 2];
+      k1 = params[o + 3];
+      k2 = params[o + 4];
+    } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+      fx = params[o];
+      fy = params[o + 1];
+      cx = params[o + 2];
+      cy = params[o + 3];
+      k1 = params[o + 4];
+      k2 = params[o + 5];
+      p1 = params[o + 6];
+      p2 = params[o + 7];
+    } else {
+      fx = params[o];
+      fy = params[o + 1];
+      cx = params[o + 2];
+      cy = params[o + 3];
+      k1 = params[o + 4];
+      k2 = params[o + 5];
+      p1 = params[o + 6];
+      p2 = params[o + 7];
+      k3 = params[o + 8];
+      k4 = params[o + 9];
+      k5 = params[o + 10];
+      k6 = params[o + 11];
+    }
     evalBrownConradyForwardAndJacobian(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch);
     if (!Number.isFinite(_bcScratch.x) || !Number.isFinite(_bcScratch.y)) return false;
     mx = _bcScratch.x;
@@ -419,7 +499,27 @@ export function undistortNormalized(
     return true;
   }
   const o = camIdx * CAMERA_PARAM_STRIDE;
-  const [k1, k2, p1, p2, k3, k4, k5, k6] = readDistortionCoeffs(params, o, kind);
+  let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
+  if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+    k1 = params[o + 3];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+    k1 = params[o + 3];
+    k2 = params[o + 4];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+    k1 = params[o + 4];
+    k2 = params[o + 5];
+    p1 = params[o + 6];
+    p2 = params[o + 7];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.FULL_OPENCV) {
+    k1 = params[o + 4];
+    k2 = params[o + 5];
+    p1 = params[o + 6];
+    p2 = params[o + 7];
+    k3 = params[o + 8];
+    k4 = params[o + 9];
+    k5 = params[o + 10];
+    k6 = params[o + 11];
+  }
   const valid = undistortBrownConradyScalar(
     xd, yd, k1, k2, p1, p2, k3, k4, k5, k6,
     _bcScratch, 20, 1e-20, 1e-3,
@@ -436,14 +536,11 @@ export function undistortNormalized(
 
 /**
  * Recompute cached unit camera-frame viewing rays for all matched keypoints of
- * registered images when intrinsics change. Delegates to the shared zero-alloc
- * `undistortBrownConradyScalar` (single Newton implementation across codebase).
+ * a single image. Stores `(0, 0, 0)` when iterative undistortion fails to converge
+ * on an orientation-preserving branch so triangulation/tracks can skip it.
  */
-export function ensureViewingRays(state: KeystoneSceneState): void {
-  if (!state.raysDirty) return;
+export function computeViewingRaysForImage(state: KeystoneSceneState, img: number): void {
   const {
-    numImages,
-    registered,
     imageOffset,
     imageCamera,
     cameraModel,
@@ -452,48 +549,85 @@ export function ensureViewingRays(state: KeystoneSceneState): void {
     xy,
     rays,
   } = state;
+  const startKp = imageOffset[img];
+  const endKp = imageOffset[img + 1];
+  if (startKp === endKp) return;
 
+  const cam = imageCamera[img];
+  const kind = cameraModel[cam];
+  const o = cam * CAMERA_PARAM_STRIDE;
+  let fx: number;
+  let fy: number;
+  let cx: number;
+  let cy: number;
+  let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
+
+  if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE) {
+    fx = cameraParams[o]; fy = fx; cx = cameraParams[o + 1]; cy = cameraParams[o + 2];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.PINHOLE) {
+    fx = cameraParams[o]; fy = cameraParams[o + 1]; cx = cameraParams[o + 2]; cy = cameraParams[o + 3];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+    fx = cameraParams[o]; fy = fx; cx = cameraParams[o + 1]; cy = cameraParams[o + 2];
+    k1 = cameraParams[o + 3];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+    fx = cameraParams[o]; fy = fx; cx = cameraParams[o + 1]; cy = cameraParams[o + 2];
+    k1 = cameraParams[o + 3]; k2 = cameraParams[o + 4];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+    fx = cameraParams[o]; fy = cameraParams[o + 1]; cx = cameraParams[o + 2]; cy = cameraParams[o + 3];
+    k1 = cameraParams[o + 4]; k2 = cameraParams[o + 5]; p1 = cameraParams[o + 6]; p2 = cameraParams[o + 7];
+  } else {
+    fx = cameraParams[o]; fy = cameraParams[o + 1]; cx = cameraParams[o + 2]; cy = cameraParams[o + 3];
+    k1 = cameraParams[o + 4]; k2 = cameraParams[o + 5]; p1 = cameraParams[o + 6]; p2 = cameraParams[o + 7];
+    k3 = cameraParams[o + 8]; k4 = cameraParams[o + 9]; k5 = cameraParams[o + 10]; k6 = cameraParams[o + 11];
+  }
+
+  const invFx = fx > 1e-9 ? 1.0 / fx : 0.0;
+  const invFy = fy > 1e-9 ? 1.0 / fy : 0.0;
+  const hasDistortion =
+    k1 !== 0 || k2 !== 0 || p1 !== 0 || p2 !== 0 || k3 !== 0 || k4 !== 0 || k5 !== 0 || k6 !== 0;
+
+  for (let kp = startKp; kp < endKp; kp++) {
+    if (corrPtr[kp] === corrPtr[kp + 1]) continue;
+    const ro = kp * 3;
+    const xd = (xy[kp * 2] - cx) * invFx;
+    const yd = (xy[kp * 2 + 1] - cy) * invFy;
+    let a = xd;
+    let b = yd;
+
+    if (hasDistortion) {
+      const valid = undistortBrownConradyScalar(
+        xd, yd, k1, k2, p1, p2, k3, k4, k5, k6,
+        _bcScratch, 20, 1e-20, 1e-3,
+      );
+      if (valid && _bcScratch.x * _bcScratch.x + _bcScratch.y * _bcScratch.y <= 100.0) {
+        a = _bcScratch.x;
+        b = _bcScratch.y;
+      } else {
+        rays[ro] = 0;
+        rays[ro + 1] = 0;
+        rays[ro + 2] = 0;
+        continue;
+      }
+    }
+
+    const invNorm = 1.0 / Math.sqrt(a * a + b * b + 1.0);
+    rays[ro] = a * invNorm;
+    rays[ro + 1] = b * invNorm;
+    rays[ro + 2] = invNorm;
+  }
+}
+
+/**
+ * Recompute cached unit camera-frame viewing rays for all matched keypoints of
+ * registered images when intrinsics change. Delegates to the shared zero-alloc
+ * `undistortBrownConradyScalar` (single Newton implementation across codebase).
+ */
+export function ensureViewingRays(state: KeystoneSceneState): void {
+  if (!state.raysDirty) return;
+  const { numImages, registered } = state;
   for (let img = 0; img < numImages; img++) {
     if (!registered[img]) continue;
-    const startKp = imageOffset[img];
-    const endKp = imageOffset[img + 1];
-    if (startKp === endKp) continue;
-
-    const cam = imageCamera[img];
-    const kind = cameraModel[cam];
-    const o = cam * CAMERA_PARAM_STRIDE;
-    const [fx, fy, cx, cy] = getCameraFxFyCxCy(cameraParams, cam, kind);
-    const [k1, k2, p1, p2, k3, k4, k5, k6] = readDistortionCoeffs(cameraParams, o, kind);
-
-    const invFx = fx > 1e-9 ? 1.0 / fx : 0.0;
-    const invFy = fy > 1e-9 ? 1.0 / fy : 0.0;
-    const hasDistortion =
-      k1 !== 0 || k2 !== 0 || p1 !== 0 || p2 !== 0 || k3 !== 0 || k4 !== 0 || k5 !== 0 || k6 !== 0;
-
-    for (let kp = startKp; kp < endKp; kp++) {
-      if (corrPtr[kp] === corrPtr[kp + 1]) continue;
-      const xd = (xy[kp * 2] - cx) * invFx;
-      const yd = (xy[kp * 2 + 1] - cy) * invFy;
-      let a = xd;
-      let b = yd;
-
-      if (hasDistortion) {
-        const valid = undistortBrownConradyScalar(
-          xd, yd, k1, k2, p1, p2, k3, k4, k5, k6,
-          _bcScratch, 20, 1e-20, 1e-3,
-        );
-        if (valid && _bcScratch.x * _bcScratch.x + _bcScratch.y * _bcScratch.y <= 100.0) {
-          a = _bcScratch.x;
-          b = _bcScratch.y;
-        }
-      }
-
-      const invNorm = 1.0 / Math.sqrt(a * a + b * b + 1.0);
-      const ro = kp * 3;
-      rays[ro] = a * invNorm;
-      rays[ro + 1] = b * invNorm;
-      rays[ro + 2] = invNorm;
-    }
+    computeViewingRaysForImage(state, img);
   }
   state.raysDirty = false;
 }
@@ -599,7 +733,11 @@ export function computeAngularError(
   const norm = Math.hypot(xc, yc, zc);
   if (!(norm > 1e-18)) return Math.PI;
   const rayO = kp * 3;
-  const dot = (state.rays[rayO] * xc + state.rays[rayO + 1] * yc + state.rays[rayO + 2] * zc) / norm;
+  const rx = state.rays[rayO];
+  const ry = state.rays[rayO + 1];
+  const rz = state.rays[rayO + 2];
+  if (rx * rx + ry * ry + rz * rz <= 1e-12) return Math.PI;
+  const dot = (rx * xc + ry * yc + rz * zc) / norm;
   const clamped = dot > 1.0 ? 1.0 : dot < -1.0 ? -1.0 : dot;
   return Math.acos(clamped);
 }

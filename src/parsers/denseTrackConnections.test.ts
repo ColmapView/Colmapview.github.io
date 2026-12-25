@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { denseTrackConnections } from './denseTrackConnections';
 import { computeImageStats, computeImageStatsFromWasm } from './imageStats';
 import type { Image, Point3D } from '../types/colmap';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { WasmReconstructionWrapper } from '../reconstruction/wasmReconstruction';
 
 function fixture(registered = 128, duplicate = false) {
   const count = 300, offsets = [0], tracks: number[] = [];

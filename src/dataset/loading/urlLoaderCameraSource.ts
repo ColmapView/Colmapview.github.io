@@ -8,8 +8,8 @@ import type { CameraDatasetManifest } from '../../types/cameraDatasetManifest';
 import type { LoadManifestSourceDeps } from './urlLoaderManifestSource';
 import { discoverManifestSplatCatalog } from './urlLoaderSplatDiscovery';
 import { fetchPublishedViewerState } from './urlLoaderViewerState';
-import { getSplatAutoLoadDecision } from '../../splat/loadingPolicy';
-import { detectTouchDevice } from '../../hooks/touchDevicePolicy';
+import { getSplatAutoLoadDecision } from '../../utils/splatLoadingPolicy';
+import { detectTouchDevice } from '../../utils/touchDevicePolicy';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 
 type CameraSourceDeps = Pick<LoadZipUrlSourceDeps,

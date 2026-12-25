@@ -7,6 +7,8 @@ Pure Lean 4.37.1 (zero external dependencies) formalizations of:
 2. `LoadGeneration` staleness guard.
 3. `CacheManager` priority-ordered eviction, DAG dependency ordering, and bounded LRU
    (matching `src/cache/CacheManager.ts`).
+4. `GaussianSceneHandle` refcounted borrow/dispose state machine
+   (matching `src/splat/training/resident.ts`).
 -/
 
 namespace ColmapWebview.MemoryAndConcurrency
@@ -377,5 +379,158 @@ theorem lruAdmit_preserves_bound (c : LruCache) (key bytes : Nat)
     simp only [lruBytes]
     have htrim := trimOldest_bytes_le (c.maxBytes - bytes) c.entries
     omega
+
+/-! ## 4. `GaussianSceneHandle` Refcounted Borrow & Dispose -/
+
+structure SceneHandleState where
+  borrowerCount : Nat
+  pendingDispose : Bool
+  destroyed : Bool
+  deriving Repr, DecidableEq
+
+def SceneHandleState.init : SceneHandleState := ⟨0, false, false⟩
+
+/-- Safety & liveness invariant:
+    1. Zero use-after-destroy: active borrowers imply the scene is not destroyed.
+    2. Eventual destruction: pending dispose with zero borrowers implies destroyed.
+    3. Destruction only occurs after dispose has been requested. -/
+def SceneHandleState.WellFormed (s : SceneHandleState) : Prop :=
+  (s.borrowerCount > 0 → s.destroyed = false) ∧
+  (s.pendingDispose = true ∧ s.borrowerCount = 0 → s.destroyed = true) ∧
+  (s.destroyed = true → s.pendingDispose = true)
+
+def acquireBorrowed (s : SceneHandleState) : SceneHandleState × Bool :=
+  if !s.pendingDispose && !s.destroyed then
+    ({ s with borrowerCount := s.borrowerCount + 1 }, true)
+  else (s, false)
+
+def releaseScene (s : SceneHandleState) : SceneHandleState :=
+  let nextCount := s.borrowerCount - 1
+  let nextDestroyed := s.destroyed || (s.pendingDispose && decide (nextCount = 0))
+  { s with borrowerCount := nextCount, destroyed := nextDestroyed }
+
+def disposeScene (s : SceneHandleState) : SceneHandleState :=
+  if s.destroyed || s.pendingDispose then s
+  else if s.borrowerCount = 0 then { s with pendingDispose := true, destroyed := true }
+  else { s with pendingDispose := true }
+
+inductive SceneHandleOp where
+  | acquireBorrowed
+  | release
+  | dispose
+
+def applySceneOp (s : SceneHandleState) : SceneHandleOp → SceneHandleState
+  | .acquireBorrowed => (acquireBorrowed s).1
+  | .release => releaseScene s
+  | .dispose => disposeScene s
+
+def runSceneTrace (s : SceneHandleState) : List SceneHandleOp → SceneHandleState
+  | [] => s
+  | op :: rest => runSceneTrace (applySceneOp s op) rest
+
+theorem sceneHandle_init_wellFormed : SceneHandleState.init.WellFormed := by
+  simp [SceneHandleState.WellFormed, SceneHandleState.init]
+
+theorem acquireBorrowed_preserves_wellFormed (s : SceneHandleState)
+    (hwf : s.WellFormed) :
+    (acquireBorrowed s).1.WellFormed := by
+  unfold acquireBorrowed
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+    refine ⟨fun _ => h.2, ?_, ?_⟩
+    · intro hp; simp [h.1] at hp
+    · intro hd; simp [h.2] at hd
+  · exact hwf
+
+theorem releaseScene_preserves_wellFormed (s : SceneHandleState)
+    (hwf : s.WellFormed) :
+    (releaseScene s).WellFormed := by
+  simp only [SceneHandleState.WellFormed, releaseScene] at *
+  refine ⟨?_, ?_, ?_⟩
+  · intro hpos
+    have hprev : s.borrowerCount > 0 := by omega
+    have hnd := hwf.1 hprev
+    have hne : s.borrowerCount - 1 ≠ 0 := by omega
+    simp [hnd, hne]
+  · intro ⟨hp, hz⟩
+    simp [hp, hz]
+  · intro hd
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hd
+    cases hd with
+    | inl h => exact hwf.2.2 h
+    | inr h => exact h.1
+
+theorem disposeScene_preserves_wellFormed (s : SceneHandleState)
+    (hwf : s.WellFormed) :
+    (disposeScene s).WellFormed := by
+  unfold disposeScene
+  split
+  · exact hwf
+  · split
+    · rename_i _ hz
+      simp [SceneHandleState.WellFormed, hz]
+    · rename_i hne hnz
+      simp only [Bool.or_eq_true, not_or] at hne
+      simp only [SceneHandleState.WellFormed]
+      refine ⟨fun _ => ?_, fun ⟨_, hz⟩ => absurd hz hnz, fun hd => ?_⟩
+      · exact Bool.eq_false_iff.mpr hne.1
+      · exact absurd (by simp [hd]) hne.1
+
+theorem sceneHandle_trace_wellFormed (ops : List SceneHandleOp) :
+    (runSceneTrace SceneHandleState.init ops).WellFormed := by
+  have hgen : ∀ (s : SceneHandleState) (os : List SceneHandleOp),
+      s.WellFormed → (runSceneTrace s os).WellFormed := by
+    intro s os
+    induction os generalizing s with
+    | nil => exact id
+    | cons op rest ih =>
+      intro hwf
+      apply ih
+      cases op with
+      | acquireBorrowed => exact acquireBorrowed_preserves_wellFormed s hwf
+      | release => exact releaseScene_preserves_wellFormed s hwf
+      | dispose => exact disposeScene_preserves_wellFormed s hwf
+  exact hgen SceneHandleState.init ops sceneHandle_init_wellFormed
+
+/-- Zero use-after-destroy across every reachable `GaussianSceneHandle` trace. -/
+theorem sceneHandle_no_use_after_destroy (ops : List SceneHandleOp) :
+    let s := runSceneTrace SceneHandleState.init ops
+    s.borrowerCount > 0 → s.destroyed = false :=
+  (sceneHandle_trace_wellFormed ops).1
+
+/-- Eventual destruction across every reachable `GaussianSceneHandle` trace. -/
+theorem sceneHandle_eventual_destruction (ops : List SceneHandleOp) :
+    let s := runSceneTrace SceneHandleState.init ops
+    s.pendingDispose = true ∧ s.borrowerCount = 0 → s.destroyed = true :=
+  (sceneHandle_trace_wellFormed ops).2.1
+
+/-- Calling `dispose` when no borrower holds the scene destroys it immediately. -/
+theorem sceneHandle_dispose_destroys_when_idle (s : SceneHandleState)
+    (hwf : s.WellFormed) (hidle : s.borrowerCount = 0) :
+    (disposeScene s).destroyed = true := by
+  unfold disposeScene
+  split
+  · rename_i h
+    simp only [Bool.or_eq_true] at h
+    cases h with
+    | inl hd => exact hd
+    | inr hp => exact hwf.2.1 ⟨hp, hidle⟩
+  · simp
+
+/-- Releasing the final borrower when `pendingDispose = true` destroys the scene. -/
+theorem sceneHandle_final_release_destroys (s : SceneHandleState)
+    (hp : s.pendingDispose = true) (hlast : s.borrowerCount = 1) :
+    (releaseScene s).destroyed = true := by
+  simp [releaseScene, hp, hlast]
+
+/-- No new borrow can be acquired once `pendingDispose` or `destroyed` is set. -/
+theorem sceneHandle_acquire_after_dispose_fails (s : SceneHandleState)
+    (hclosed : s.pendingDispose = true ∨ s.destroyed = true) :
+    acquireBorrowed s = (s, false) := by
+  unfold acquireBorrowed
+  cases hclosed with
+  | inl hp => simp [hp]
+  | inr hd => simp [hd]
 
 end ColmapWebview.MemoryAndConcurrency

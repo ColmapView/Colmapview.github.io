@@ -3,7 +3,8 @@ import { anySignal } from '../../utils/abortSignals';
 import { getStorageCorsOrigins, isPreSignedUrl } from '../../utils/urlCloudStorage';
 import { bucketKeyFromUrl, bucketObjectUrl, inferBucketRootUrl, validateBucketConfig } from './paths';
 import { BucketError, type BucketConfig, type BucketCredentials, type BucketSession } from './types';
-import { recordStorageAccessFailure, storageAccessFailure } from '../storageAccess';
+import { registerDatasetRequestProvider } from '../../utils/fetchDatasetResource';
+import { recordStorageAccessFailure, storageAccessFailure } from '../../utils/storageAccessRuntime';
 
 interface BucketConnectionState { config: Readonly<BucketConfig> | null; canWrite: boolean }
 type FetchRequest = (url: string, init: RequestInit) => Promise<Response>;
@@ -107,3 +108,5 @@ export function fetchBucketDatasetRequest(url: string, init: RequestInit = {}): 
     return response;
   });
 }
+
+registerDatasetRequestProvider('bucket', 10, fetchBucketDatasetRequest);

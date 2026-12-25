@@ -1,7 +1,7 @@
 import type { ColmapManifest } from '../../types/manifest';
 import { clearAllCaches } from '../../cache';
 import { openUnposedMediaFromVfs, openUnposedSceneWithMounts } from '../sceneMediaActions';
-import { urlMediaScheduler } from '../urlMediaScheduler';
+import { urlMediaScheduler } from '../../utils/urlMediaScheduler';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { isDatasetMaskImagePath, isMaskImagePath } from '../../utils/imageFileLookupPolicy';
 import { appLogger } from '../../utils/logger';

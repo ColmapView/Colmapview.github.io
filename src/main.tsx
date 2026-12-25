@@ -11,11 +11,11 @@ import '@fontsource-variable/ibm-plex-sans'
 import '@fontsource-variable/jetbrains-mono'
 import './index.css'
 import App from './App.tsx'
-import { initializeUITheme } from './theme/uiTheme'
+import { initializeUITheme } from './store/stores/uiThemeStore'
 
 const disposeUITheme = initializeUITheme();
 if (import.meta.hot) import.meta.hot.dispose(disposeUITheme);
-import { registerAllCaches } from './cache'
+import { registerAllCaches } from './app/registerCaches'
 
 // Register all caches for centralized management
 registerAllCaches();

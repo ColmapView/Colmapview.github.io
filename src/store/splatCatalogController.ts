@@ -22,9 +22,28 @@ import {
   getLoadedFilesWithActiveSplatSource,
   mergeRemoteSplatCatalog as mergeRemoteSplatCatalogIntoLoadedFiles,
 } from '../utils/splatFileSourcePolicy';
-import { fetchRemoteSplatFile } from '../utils/urlUtils';
-import { releaseUninstalledSceneFile } from '../archive/sceneFiles';
-import { classifyPagedSplat } from '../splat/pagedSplat';
+import { fetchDatasetResource } from '../utils/fetchDatasetResource';
+import { getFilenameFromUrl, type DownloadProgressCallback } from '../utils/urlUtils';
+import { readSceneFile, releaseUninstalledSceneFile } from '../archive/sceneFiles';
+
+/**
+ * Fetch a splat file from a URL on demand (e.g. when switching to a lazy tile).
+ * The inactivity timeout allows large downloads to continue while bytes arrive.
+ * A caller signal cancels both the request and its response stream.
+ */
+export async function fetchRemoteSplatFile(
+  url: string,
+  onProgress?: DownloadProgressCallback,
+  signal?: AbortSignal
+): Promise<File> {
+  const response = await fetchDatasetResource(url, undefined, { signal });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`Failed to fetch splat (${response.status})`);
+  }
+  return readSceneFile(response, getFilenameFromUrl(url), { signal, onProgress });
+}
+import { classifyRegisteredPagedSplat } from '../utils/splatPagingPolicy';
 import { getSplatDownloadProgress, isSplatLoadingProgressForFile } from '../utils/splatLoadingProgressPolicy';
 import { clearUrlLoadRequestFromLocation } from './urlLoadSlice';
 
@@ -356,7 +375,7 @@ export function createSplatCatalogSlice<
         const file = await fetchRemoteSplatFile(source.url, onDownloadProgress, signal);
         try {
           signal.throwIfAborted();
-          await classifyPagedSplat(file, signal);
+          await classifyRegisteredPagedSplat(file, signal);
           signal.throwIfAborted();
           const latest = get().loadedFiles ?? loadedFiles;
           // Subscribers can immediately reject the file. It must no longer count as a pending selection.

@@ -3,7 +3,7 @@ import { createArchiveImageEncoder, openArchiveReader, type ArchiveWorker } from
 import type { ArchiveRequest, ArchiveResponse } from './protocol';
 import type { MediaPriority } from '../dataset/types';
 import { removeArchiveTemporaryFile } from './temporaryStorage';
-import { HfError } from '../features/huggingface/http';
+import { HfError } from '../utils/huggingFaceHttpError';
 
 vi.mock('./temporaryStorage', () => ({ removeArchiveTemporaryFile: vi.fn(async () => {}), canUseArchiveStorage: async () => false }));
 class FakeWorker extends EventTarget {

@@ -8,7 +8,7 @@ import { appLogger } from '../../utils/logger';
 import { getManifestColmapFileEntries, joinManifestUrlPath } from './urlLoaderPolicy';
 import { isUrlLoadError } from './urlLoaderErrorHandling';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
-import { assertStorageReadAccess } from '../../features/storageAccess';
+import { assertStorageReadAccess } from '../../utils/storageAccessRuntime';
 import { readBoundedResponseBytes } from '../importers/sourceAccess';
 import { isNerfTransforms } from '../importers/nerfTransforms';
 import { isOpenSfm, isOpenMvg } from '../importers/sfmFormats';

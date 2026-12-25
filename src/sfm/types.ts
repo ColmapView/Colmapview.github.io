@@ -1,19 +1,22 @@
-import type { VfsPath } from '../vfs/types';
+import type {
+  SfmBakedCopyInfo,
+  SfmCameraGrouping,
+  SfmCommitResult,
+  SfmLensModel,
+  SfmPairingMode,
+  SfmSecondaryModelSummary,
+  SfmSettings,
+} from '../types/sfm';
 
-/** Perspective-only lens models supported for WebSfM v1 (compatible with 3DGS & seedFromModel). */
-export type SfmLensModel = 'radial' | 'radial2' | 'opencv' | 'full_opencv' | 'pinhole';
-
-export type SfmPairingMode = 'auto' | 'sequential' | 'exhaustive' | 'retrieval';
-
-export type SfmCameraGrouping = 'auto' | 'shared' | 'per-image';
-
-export interface SfmSettings {
-  /** Maximum image long-side resolution in pixels (0 = full resolution). */
-  readonly maxImageSize: number;
-  readonly pairing: SfmPairingMode;
-  readonly lensModel: SfmLensModel;
-  readonly cameraGrouping: SfmCameraGrouping;
-}
+export type {
+  SfmBakedCopyInfo,
+  SfmCameraGrouping,
+  SfmCommitResult,
+  SfmLensModel,
+  SfmPairingMode,
+  SfmSecondaryModelSummary,
+  SfmSettings,
+};
 
 export type SfmStage =
   | 'normalizing'
@@ -31,13 +34,6 @@ export interface SfmProgress {
   readonly total: number;
   readonly registeredCameras?: number;
   readonly sparsePoints?: number;
-}
-
-export interface SfmSecondaryModelSummary {
-  readonly index: number;
-  readonly cameraCount: number;
-  readonly pointCount: number;
-  readonly imagePaths: readonly VfsPath[];
 }
 
 /**
@@ -90,6 +86,9 @@ export interface SfmSolvedDistortion {
   readonly k1?: number;
   readonly k2?: number;
   readonly k3?: number;
+  readonly k4?: number;
+  readonly k5?: number;
+  readonly k6?: number;
   readonly p1?: number;
   readonly p2?: number;
 }
@@ -108,6 +107,7 @@ export interface SfmSolvedCamera {
   };
   readonly distortion?: SfmSolvedDistortion | null;
   readonly groupKey?: string;
+  readonly originalColmapModel?: number;
 }
 
 export interface SfmSolvedPoint {
@@ -122,16 +122,6 @@ export interface SfmSolvedPoint {
   }[];
 }
 
-export interface SfmBakedCopyInfo {
-  readonly path: VfsPath;
-  readonly effectivePath: VfsPath;
-  readonly effectiveName: string;
-  readonly width: number;
-  readonly height: number;
-  readonly originalOrientation?: number;
-  readonly rawExifMetadata?: Record<string, unknown>;
-}
-
 export interface SfmSecondaryModelPayload {
   readonly summary: SfmSecondaryModelSummary;
   readonly solvedCameras: readonly SfmSolvedCamera[];
@@ -140,22 +130,6 @@ export interface SfmSecondaryModelPayload {
 
 export interface SfmPreparedPhotoRef {
   readonly uuid: string;
-  readonly path: VfsPath;
+  readonly path: import('../types/vfsPath').VfsPath;
   readonly registeredName: string;
-}
-
-export interface SfmCommitResult {
-  readonly camerasFile: File;
-  readonly imagesFile: File;
-  readonly points3DFile: File;
-  readonly registeredPaths: readonly VfsPath[];
-  readonly unregisteredPaths: readonly VfsPath[];
-  readonly cameraCount: number;
-  readonly pointCount: number;
-  /** In-memory COLMAP model for non-paged commits, avoiding immediate .bin re-parsing. */
-  readonly directModel?: {
-    readonly cameras: Map<import('../types/colmap').CameraId, import('../types/colmap').Camera>;
-    readonly images: Map<import('../types/colmap').ImageId, import('../types/colmap').Image>;
-    readonly points3D: Map<import('../types/colmap').Point3DId, import('../types/colmap').Point3D>;
-  };
 }

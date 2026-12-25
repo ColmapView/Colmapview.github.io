@@ -5,7 +5,7 @@
  *
  * 1. At app startup (main.tsx):
  *    ```
- *    import { registerAllCaches } from './cache';
+ *    import { registerAllCaches } from './app/registerCaches';
  *    registerAllCaches();
  *    ```
  *
@@ -25,7 +25,6 @@ export type {
   CacheLoadStrategy,
   CacheMemoryType,
 } from './CacheManager';
-export { registerAllCaches, resetCacheRegistration } from './registerCaches';
 
 import { CacheManager, type ClearAllOptions, type CacheLoadStrategy, type CacheMemoryType, type CacheMemoryStats } from './CacheManager';
 

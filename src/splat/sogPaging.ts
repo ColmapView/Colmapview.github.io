@@ -1,16 +1,13 @@
 import type { decode as decodeWebp, RawImageData } from '@nktkas/webp';
 import { sigmoid } from 'gs-toolbox';
 import type { SpatialFile } from '../paging/spatialFile';
+import { anySignal } from '../utils/abortSignals';
+import { IS_LITTLE_ENDIAN } from '../utils/endianness';
 import { gaussianPlyBatch } from './gaussianPlyBatch';
 import { readSogTexture, SogBundleError, type SogTexture, type SogTextures } from './sogBundle';
 import { WEBGPU_GAUSSIAN_STRIDE_FLOATS } from './webgpu/gaussianCloudPacking';
 
 const STRIP_BYTES = 1024 * 1024;
-const IS_LITTLE_ENDIAN = (() => {
-  const b = new ArrayBuffer(4);
-  new Uint32Array(b)[0] = 1;
-  return new Uint8Array(b)[0] === 1;
-})();
 const SQRT1_2_OVER_127_5 = 0.7071067811865475 / 127.5;
 
 function writeSmallestThree888(r: number, g: number, b: number, mode: number, out: Float32Array, offset: number) {
@@ -219,10 +216,15 @@ function decodeRgba(decode: typeof decodeWebp, { name, width, height }: SogTextu
 
 /** Both decoders expose unpremultiplied samples. A 2D canvas round trip would
  * silently change codebook indices and quaternion components under alpha. */
-async function copyTexture(texture: SogTexture, count: number, signal: AbortSignal, fallback: typeof decodeWebp | undefined,
-  accept: (offset: number, pixels: Uint8Array) => void) {
+async function decodeTextureBytes(
+  texture: SogTexture,
+  bytes: Uint8Array<ArrayBuffer>,
+  count: number,
+  signal: AbortSignal,
+  fallback: typeof decodeWebp | undefined,
+  accept: (offset: number, pixels: Uint8Array) => void,
+) {
   const { name, width, height } = texture;
-  const bytes = await readSogTexture(texture, signal);
   signal.throwIfAborted();
   // VP8L's alpha_is_used is only a hint. Set it on our CRC-checked, private
   // buffer before branching so neither native nor JS decoders replace opacity
@@ -441,22 +443,58 @@ export async function stageSog(meta: SogTextures, storage: SpatialFile, signal: 
   const fallback = typeof ImageDecoder !== 'undefined' && await ImageDecoder.isTypeSupported('image/webp')
     ? undefined : (await import('@nktkas/webp')).decode;
   const planeBytes = count * 4;
-  for (const [index, texture] of images.entries()) {
-    const samples = index === 6 ? texture.width * texture.height : count;
-    await copyTexture(texture, samples, signal, fallback, (offset, part) => {
-      if (index === 6 && sh) { sh.pixels.set(part, offset); return; }
-      if (index === 3) for (let i = 3; i < part.length; i += 4) {
-        if (part[i] < 252) throw new SogBundleError('Invalid SOG quaternion mode.');
+  const maxConcurrency = Math.min(3, images.length);
+  const active = new Set<Promise<void>>();
+  const abortOnFail = new AbortController();
+  const workSignal = anySignal([signal, abortOnFail.signal]);
+  let failed = false;
+  let firstError: unknown;
+  try {
+    for (let index = 0; index < images.length; index++) {
+      signal.throwIfAborted();
+      if (failed) throw firstError;
+      while (active.size >= maxConcurrency) {
+        await Promise.race(active);
+        signal.throwIfAborted();
+        if (failed) throw firstError;
       }
-      if (index === 5 && sh) for (let i = 0; i < part.length; i += 4) {
-        if ((part[i] | (part[i + 1] << 8)) >= sh.entries) throw new SogBundleError('SOG label is outside the SH palette.');
-      }
-      storage.write(index * planeBytes + offset, part);
-    });
+      const texture = images[index];
+      const bytes = await readSogTexture(texture, workSignal);
+      signal.throwIfAborted();
+      if (failed) throw firstError;
+      const samples = index === 6 ? texture.width * texture.height : count;
+      const task = decodeTextureBytes(texture, bytes, samples, workSignal, fallback, (offset, part) => {
+        if (index === 6 && sh) { sh.pixels.set(part, offset); return; }
+        if (index === 3) for (let i = 3; i < part.length; i += 4) {
+          if (part[i] < 252) throw new SogBundleError('Invalid SOG quaternion mode.');
+        }
+        if (index === 5 && sh) for (let i = 0; i < part.length; i += 4) {
+          if ((part[i] | (part[i + 1] << 8)) >= sh.entries) throw new SogBundleError('SOG label is outside the SH palette.');
+        }
+        storage.write(index * planeBytes + offset, part);
+      }).catch((error: unknown) => {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+          abortOnFail.abort(error);
+        }
+      });
+      active.add(task);
+      void task.finally(() => active.delete(task));
+    }
+    if (active.size) await Promise.all(active);
+    if (failed) throw firstError;
+  } finally {
+    abortOnFail.abort();
+    if (active.size) await Promise.allSettled(active);
   }
   const stride = sh ? 24 : 20;
-  const words = Array.from({ length: stride / 4 }, () => new Uint32Array(Math.min(count, batchRows)));
+  const maxBatchRows = Math.min(count, batchRows);
+  const words = Array.from({ length: stride / 4 }, () => new Uint32Array(maxBatchRows));
   const planes = words.map(column => new Uint8Array(column.buffer));
+  const packedScratch = new Uint32Array(maxBatchRows * words.length);
+  const positionsScratch = new Float32Array(3 * maxBatchRows);
+  const radiiScratch = new Float32Array(maxBatchRows);
   function readPlanes(first: number, rows: number) {
     for (let i = 0; i < planes.length; i++) {
       const plane = planes[i];
@@ -483,19 +521,27 @@ export async function stageSog(meta: SogTextures, storage: SpatialFile, signal: 
       packInto: packer.packInto,
       read(first: number, rows: number) {
         readPlanes(first, rows);
-        // Transpose whole RGBA words without conversion or per-row views.
-        const packed = new Uint32Array(rows * words.length);
+        // Transpose whole RGBA words without conversion or per-row views, reusing batch scratch.
+        const packedLen = rows * words.length;
+        const packed = packedLen === packedScratch.length ? packedScratch : packedScratch.subarray(0, packedLen);
         for (let i = 0; i < words.length; i++) {
           const column = words[i];
           for (let row = 0, dst = i; row < rows; row++, dst += words.length) packed[dst] = column[row];
         }
-        const positions = decodePositions(tables, planes, rows, 4);
-        const radii = new Float32Array(rows);
+        const posLen = 3 * rows;
+        const positions = posLen === positionsScratch.length ? positionsScratch : positionsScratch.subarray(0, posLen);
+        const [low, high] = planes;
+        for (let row = 0, pixel = 0; row < rows; row++, pixel += 4) {
+          for (let c = 0; c < 3; c++) {
+            positions[3 * row + c] = tables.position[c](low[pixel + c] | (high[pixel + c] << 8));
+          }
+        }
+        const radii = rows === radiiScratch.length ? radiiScratch : radiiScratch.subarray(0, rows);
         const scale = planes[2], [sx, sy, sz] = tables.scales;
         for (let row = 0, pixel = 0; row < rows; row++, pixel += 4) {
           radii[row] = 4 * Math.max(sx[scale[pixel]], sy[scale[pixel + 1]], sz[scale[pixel + 2]]);
         }
-        return { positions, radii, records: new Uint8Array(packed.buffer) };
+        return { positions, radii, records: new Uint8Array(packed.buffer, packed.byteOffset, packed.byteLength) };
       },
     },
   };

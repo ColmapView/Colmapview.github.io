@@ -2,7 +2,7 @@
  * Type definitions for the settings profile storage system.
  */
 
-import type { PartialAppConfiguration } from '../config/configuration';
+import type { PartialAppConfiguration } from '../types/viewerConfig';
 
 /** The default profile name - this profile is read-only and always uses project defaults */
 export const DEFAULT_PROFILE_NAME = 'Default';

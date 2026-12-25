@@ -8,7 +8,7 @@ import { encodePublicationJpeg } from './publicationJpeg';
 import { ArchiveStorageUnavailableError, canUseArchiveStorage, storeArchiveStream } from './temporaryStorage';
 import { archiveError, type ArchiveRequest, type ArchiveResponse } from './protocol';
 import type { ArchiveBackend } from './backend';
-import { getStorageAccessRequest } from '../features/storageAccess';
+import { getStorageAccessRequest } from '../utils/storageAccessRuntime';
 
 const worker = self as unknown as {
   onmessage: (event: MessageEvent<ArchiveRequest>) => void;

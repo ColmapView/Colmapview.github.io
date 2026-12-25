@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import type { ViewDirection } from '../../store/stores/uiStore';
-import { HOTKEYS } from '../../theme';
+import { HOTKEYS } from '../../config/hotkeys';
 import { useViewerControlHotkeyStoreFacade } from './useViewerControlHotkeyStoreFacade';
 
 export const COLMAP_JOKES = [

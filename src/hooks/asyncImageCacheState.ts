@@ -1,4 +1,4 @@
-import { clearFailedImages } from './asyncImageDecode';
+import { clearFailedImages } from '../utils/asyncImageDecode';
 
 export interface AsyncImageCachePendingItem<T> {
   bitmap: ImageBitmap;

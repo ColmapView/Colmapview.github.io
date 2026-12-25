@@ -4,7 +4,7 @@ import { useMatchedImageIds } from '../../hooks/usePagedImageConnections';
 import { getUnmatchedActiveMediaEntries } from '../../store/sceneLayers';
 import { COLUMNS } from '../../theme';
 import { parseSafeIntegerString } from '../../utils/numberParsing';
-import { shouldHideChromeWithButtons } from '../layout/autoHideChromePolicy';
+import { shouldHideChromeWithButtons } from '../../utils/autoHideChromePolicy';
 import { useImageGalleryStoreFacade } from './useImageGalleryStoreFacade';
 import { useImageGalleryThumbnailSettling } from './useImageGalleryThumbnailSettling';
 import { getImageGalleryRightClickAction } from './imageGalleryRightClickPolicy';

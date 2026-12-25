@@ -1,13 +1,13 @@
 import type { ColmapManifest } from '../../types/manifest';
 import { resolveImageSource } from '../../utils/imageSourceResolution';
 import { IMAGE_SOURCE_STRATEGIES } from '../../utils/imageSourceStrategies';
-import { discoverBucketFolderLayout } from '../../features/bucketStorage/discovery';
+import { discoverRegisteredBucketLayout, type BucketLayoutDiscoverer } from '../../utils/bucketDiscoveryRegistry';
 import { readBoundedResponseBytes } from '../importers/sourceAccess';
 import { isCameraMetadataPath } from '../importers/sourcePaths';
 import { MAX_CAMERA_METADATA_BYTES } from '../importers/types';
 import { nativeSceneRoot, nativePhotoVariantMatchesModel } from '../../utils/colmapPathResolver';
 import { discoverRemotePhotoPaths } from '../../vfs/remoteHttpMount';
-import { detectTouchDevice } from '../../hooks/touchDevicePolicy';
+import { detectTouchDevice } from '../../utils/touchDevicePolicy';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import {
   attachNativeManifestMedia,
@@ -30,6 +30,7 @@ type FetchUrl = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface DiscoverColmapDeps {
   fetchImpl?: FetchUrl;
+  discoverBucketLayout?: BucketLayoutDiscoverer;
   log?: (message: string) => void;
   isTouchDevice?: boolean;
   onLargeDatasetWarning?: (message: string) => void;
@@ -168,7 +169,8 @@ export async function withDiscoveredColmapPaths(
   deps: DiscoverColmapDeps = {}
 ): Promise<ColmapManifest> {
   try {
-    const bucketLayout = await discoverBucketFolderLayout(manifest.baseUrl, deps.fetchImpl);
+    const discoverBucketLayout = deps.discoverBucketLayout ?? discoverRegisteredBucketLayout;
+    const bucketLayout = await discoverBucketLayout(manifest.baseUrl, deps.fetchImpl);
     if (bucketLayout?.kind === 'colmap') return { ...manifest, ...bucketLayout.manifest };
     if (bucketLayout?.kind === 'photos') {
       const result = { ...manifest };

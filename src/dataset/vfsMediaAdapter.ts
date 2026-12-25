@@ -1,8 +1,8 @@
 import { getActiveMediaEntries, type MediaEntry, type MediaLayer } from '../store/sceneLayers';
 import { createCoalescedRequestState } from '../utils/imageFileRequestState';
 import { compressAndResizeToJpeg } from '../utils/imageFileCompression';
-import { getUrlImageCached } from '../utils/urlImageFiles';
-import { getZipImageCached } from '../utils/zipImageFiles';
+import { getUrlImageCached } from './urlImageFiles';
+import { getZipImageCached } from './zipImageFiles';
 import type { DroppedFilesMount } from '../vfs/droppedFilesMount';
 import { VFS_ROOT, hasPrefixVfsPath, stripPrefixVfsPath } from '../vfs/paths';
 import type { SceneVfs, VfsMountKind, VfsPath } from '../vfs/types';
@@ -10,6 +10,7 @@ import type { DatasetSourceAdapter } from './datasetSourceAdapters';
 import { alphaMask } from './importers/importedMedia';
 import type { DatasetAccessOptions, DatasetState } from './types';
 import { createUrlFileCache } from './urlFileCache';
+import { registerMediaEvictionHandler } from '../utils/mediaEvictionRegistry';
 
 const DISPLAY_CACHE_BUDGET_BYTES = 64 * 1024 * 1024;
 const MASK_CACHE_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -541,3 +542,5 @@ export const vfsMediaAdapter: Omit<DatasetSourceAdapter, 'prefetchImages'> = {
     return Boolean(state.mediaLayer?.hasMasks);
   },
 };
+
+registerMediaEvictionHandler(evictVfsMediaEntries);

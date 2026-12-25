@@ -19,7 +19,7 @@ import type {
 } from '../../../store/sceneLayers';
 import type { LoadedFiles, Reconstruction } from '../../../types/colmap';
 import type { VfsPath, WritableVfsOverlay } from '../../../vfs/types';
-import type { ReconstructionSource } from '../../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../../reconstruction/reconstructionService';
 
 interface ExportPanelLiveReconstruction {
   reconstruction: Reconstruction | null;

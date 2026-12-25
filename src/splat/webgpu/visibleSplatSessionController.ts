@@ -4,7 +4,7 @@ import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import type { SplatLoadingPhase } from '../../utils/splatLoadingProgressPolicy';
 import type { GaussianCloud, LoadedGaussianCloud } from '../gaussianCloud';
 import type { GaussianCloudLoadProgress } from '../gaussianCloudLoader';
-import { finishTrainingPreview, getTrainedScene, releaseTrainedScene } from '../training/resident';
+import { acquireTrainedScene, finishTrainingPreview, getTrainedScene, releaseTrainedScene } from '../training/resident';
 import type { PackedWebGpuGaussianCloud } from './gaussianCloudPacking';
 import type { WebGpuGaussianSceneUploadProgress } from './gaussianSceneResources';
 import type { VisibleWebGpuSplatRendererAdapter } from './visibleSplatRendererAdapter';
@@ -94,6 +94,13 @@ export function startVisibleSplatSession(params: {
   let adapterPreflightPromise: Promise<WebGpuSplatAdapterPreflight> | null = null;
   let loadedPromise: Promise<LoadedGaussianCloud> | null = null;
   let loadedLogged = false;
+  let releaseBorrowedScene: (() => void) | null = null;
+
+  const releaseBorrowed = () => {
+    const fn = releaseBorrowedScene;
+    releaseBorrowedScene = null;
+    fn?.();
+  };
 
   const setActiveRenderer = (next: VisibleWebGpuSplatRendererAdapter | null) => {
     renderer = next;
@@ -161,18 +168,33 @@ export function startVisibleSplatSession(params: {
     renderer?.dispose();
     setActiveRenderer(null);
     callbacks.onReadyReset();
+    releaseBorrowed();
     releaseTrainedScene(sourceFile);
     void initializeAndLoad();
   }
 
   async function initializeAndLoad(): Promise<void> {
-    const trainedScene = getTrainedScene(sourceFile);
+    const trainedScene = acquireTrainedScene(sourceFile);
     if (trainedScene) {
+      let released = false;
+      const releaseThisBorrow = () => {
+        if (released) return;
+        released = true;
+        trainedScene.release();
+      };
       try {
         const { createResidentVisibleWebGpuSplatRendererAdapter } = await loadVisibleRenderer();
-        if (signal.aborted) return;
-        if (getTrainedScene(sourceFile) !== trainedScene) return initializeAndLoad();
+        if (signal.aborted) {
+          releaseThisBorrow();
+          return;
+        }
+        const current = getTrainedScene(sourceFile);
+        if (!current || current.sceneId !== trainedScene.sceneId || current.gaussianBuffer !== trainedScene.gaussianBuffer) {
+          releaseThisBorrow();
+          return initializeAndLoad();
+        }
 
+        releaseBorrowedScene = releaseThisBorrow;
         const residentRenderer = createResidentVisibleWebGpuSplatRendererAdapter(canvas, trainedScene, {
           onFirstFrame: () => {
             if (signal.aborted || callbacks.isReadyReported()) return;
@@ -187,6 +209,10 @@ export function startVisibleSplatSession(params: {
         setActiveRenderer(residentRenderer);
         requestSceneRender();
       } catch (error) {
+        releaseThisBorrow();
+        if (releaseBorrowedScene === releaseThisBorrow) {
+          releaseBorrowedScene = null;
+        }
         loadAfterHandoffFailure(error instanceof Error ? error.message : String(error));
       }
       return;
@@ -370,6 +396,7 @@ export function startVisibleSplatSession(params: {
     const currentRenderer = renderer;
     renderer = null;
     currentRenderer?.dispose();
+    releaseBorrowed();
     callbacks.onRendererChanged(null);
   };
 }

@@ -225,10 +225,21 @@ export async function translateMaskToWebSfmLut(
     (isTiff && resolvedMaskOrientation >= 2 && resolvedMaskOrientation <= 8);
 
   const decode = options.decode ?? decodeRasterBitmap;
-  const bitmap = await decode(maskBlob, {
+  const needsSwap =
+    (applyMaskOrientation && isOrientationSwapped(resolvedMaskOrientation)) ||
+    (photoOrient >= 2 && photoOrient <= 8 && resolvedMaskOrientation === 1 && options.channel !== 'alpha' && isOrientationSwapped(photoOrient));
+  const decodeOpts: ImageBitmapOptions = {
     colorSpaceConversion: 'none',
     premultiplyAlpha: 'none',
-  });
+    ...(!isTiff && !needsSwap
+      ? {
+          resizeWidth: width,
+          resizeHeight: height,
+          resizeQuality: 'pixelated',
+        }
+      : {}),
+  };
+  const bitmap = await decode(maskBlob, decodeOpts);
 
   try {
     options.signal?.throwIfAborted();

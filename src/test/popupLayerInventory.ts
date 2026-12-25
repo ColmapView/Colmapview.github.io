@@ -149,7 +149,7 @@ export const POPUP_LAYER_INVENTORY: PopupSurfaceInventoryItem[] = [
   {
     id: 'profile-selector-dropdown',
     kind: 'dropdown',
-    ownerPath: 'src/components/dropzone/ProfileSelector.tsx',
+    ownerPath: 'src/components/ui/ProfileSelector.tsx',
     layerSource: 'Z_INDEX.dropdown',
     firstPassMigration: false,
   },

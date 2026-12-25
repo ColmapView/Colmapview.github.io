@@ -1,4 +1,4 @@
-import { downloadExport } from './exportStorage';
+import { downloadExport } from '../archive/exportStorage';
 import { convertToJpeg } from '../utils/convertToJpeg';
 import { exportMediaZip, type MediaZipExportResult, type MediaZipExportSummary } from './mediaZipExport';
 

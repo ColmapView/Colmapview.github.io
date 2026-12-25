@@ -38,9 +38,9 @@ import {
   resizeImageBitmapToMaxSizeWithTimeout,
   shouldLogDecodeFailure,
   shouldLogDecodeFailureSuppression,
-} from './asyncImageDecode';
+} from '../utils/asyncImageDecode';
 
-export { hasImageFailed, getFailedImageCount } from './asyncImageDecode';
+export { hasImageFailed, getFailedImageCount } from '../utils/asyncImageDecode';
 
 const MAX_CONCURRENT_LOADS = SIZE.maxConcurrentLoads;
 

@@ -2,7 +2,7 @@ import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import type { Reconstruction } from '../../types/colmap';
 import { cameraCenterFromPacked3x4 } from '../../utils/poseMath';
-import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
+import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 
 const MAX_SEEDS = 160_000;
 

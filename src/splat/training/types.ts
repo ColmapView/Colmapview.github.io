@@ -32,7 +32,17 @@ export interface PrewarmPhotoRequest {
   maxImageSize: number;
 }
 
-export type WorkerPhotoRequest = PhotoRequest | PrewarmPhotoRequest;
+export interface RectifyPhotoRequest extends Pick<Image, 'qvec' | 'tvec'> {
+  mode: 'rectify';
+  camera: Camera;
+  sourceWidth: number;
+  sourceHeight: number;
+  maxPixels: number;
+  maxImageSize: number;
+  rgba: Uint8Array<ArrayBuffer>;
+}
+
+export type WorkerPhotoRequest = PhotoRequest | PrewarmPhotoRequest | RectifyPhotoRequest;
 
 export interface PrewarmPhotoResponse {
   mode: 'prewarm';

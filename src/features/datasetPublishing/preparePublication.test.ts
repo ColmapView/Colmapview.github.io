@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildCamera, buildImage, buildPoint3D, buildReconstruction, buildLoadedFiles, buildDatasetState, buildRigData,
   buildArchiveEntry, buildArchiveReader } from '../../test/builders';
 import { setActiveZipArchive } from '../../archive/zipArchiveState';
-import { clearZipCache } from '../../utils/zipImageFiles';
+import { clearZipCache } from '../../dataset/zipImageFiles';
 import { createIdentityEuler, createSim3dFromEuler, transformPoint } from '../../utils/sim3dTransforms';
 import { parsePoints3DBinary } from '../../parsers/points3d';
 import { parseImagesBinary } from '../../parsers/images';
@@ -21,7 +21,7 @@ import { createVideoFrameMedia } from '../../dataset/video/videoFrameMedia';
 import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import { stubStreamStorage } from '../../test/streamStorage';
 import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
-import { stageExport } from '../../parsers/exportStorage';
+import { stageExport } from '../../archive/exportStorage';
 import { readSceneFile, syncSceneFiles } from '../../archive/sceneFiles';
 import { packageZipPublication } from './packagePublicationZip';
 import { releasePublicationAssets } from './publicationAssets';

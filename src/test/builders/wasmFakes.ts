@@ -1,4 +1,4 @@
-import { WasmReconstructionWrapper } from '../../wasm/reconstruction';
+import { WasmReconstructionWrapper } from '../../reconstruction/wasmReconstruction';
 import type { ColmapWasmModule } from '../../wasm/types';
 import type { Camera, Image } from '../../types/colmap';
 import { parseCameraModelId } from '../../utils/cameraModelPolicy';

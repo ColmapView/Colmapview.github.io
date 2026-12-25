@@ -12,21 +12,21 @@ import type { TrainingData, TrainingProgress } from './types';
 
 export type { TrainingProgress };
 import {
-    createFrameBatch, createKernelContext, FRAME_COUNT_OFFSET, GAUSSIAN_BYTES, type KernelContext,
+    CORE_BYTES, createFrameBatch, createKernelContext, FRAME_COUNT_OFFSET, GAUSSIAN_BYTES, type KernelContext,
     type Population, STATS_BYTES, trainingDeviceDescriptor,
 } from './kernels';
 import { createMipFilter } from './mip';
 import { seedGaussiansAsync } from './model';
 import { exportGaussianPly, mapGaussianPlanes } from './plyExport';
 import {
-    compilePreviewPipelines, createTrainingPreview, previewBounds,
-    type PreviewPipelines, type TrainingPreview,
+    createTrainingPreview, previewBounds,
+    type TrainingPreview,
 } from './preview';
 import { isTrainingPreviewBusy } from './previewChannel';
 import { createProjection } from './projection';
 import { createRaster } from './raster';
 import { computeTrainingSchedule, type TrainingSchedule } from './schedule';
-import { CORE_FLOATS, interleaveGaussians, SH_DEGREE } from './seed';
+import { CORE_FLOATS, interleaveGaussians } from './seed';
 import { DEFAULT_TRAINING_SETTINGS, normalizeTrainingSettings, type TrainingSettings } from './settings';
 import { createStructure } from './structure';
 import type { WebGpuGaussianCloudBounds } from '../webgpu/gaussianCloudPacking';
@@ -53,6 +53,15 @@ export function shouldResetOpacity(step: number, steps: number, schedule?: Train
   return s.resetEvery > 0 && step > s.densifyFrom && step <= s.densifyTo && step < steps && step % s.resetEvery === 0;
 }
 
+function computeLastStructureStep(steps: number, schedule: TrainingSchedule): number {
+  if (schedule.structureEvery <= 0 || schedule.densifyTo <= schedule.densifyFrom) return 0;
+  const end = Math.min(steps, schedule.densifyTo);
+  for (let s = Math.floor(end / schedule.structureEvery) * schedule.structureEvery; s > schedule.densifyFrom; s -= schedule.structureEvery) {
+    if (!shouldResetOpacity(s, steps, schedule)) return s;
+  }
+  return 0;
+}
+
 function checkSteps(steps: number) {
   if (!Number.isInteger(steps) || steps < 1 || steps > 0xffff_ffff) {
     throw new RangeError('Invalid training step count.');
@@ -70,19 +79,6 @@ export async function trainGaussians(
   checkSteps(steps);
   const schedule = computeTrainingSchedule(steps, normalized);
   return withTrainingDevice(signal, async (deviceReady, session, adapterReady) => {
-    // Overlap preview shader pipeline compilation with photo preparation as soon as deviceReady resolves.
-    const previewPipelinesReady: Promise<PreviewPipelines | undefined> = getBrowserWebGpuCompatibilityBlockReason()
-      ? Promise.resolve(undefined)
-      : deviceReady.then(async device => {
-        if (session.aborted || typeof device.createShaderModule !== 'function') return undefined;
-        try {
-          const compiled = await compilePreviewPipelines(device);
-          return session.aborted ? undefined : compiled;
-        } catch (error) {
-          if (session.aborted || error instanceof GPUPipelineError) return undefined;
-          throw error;
-        }
-      }).catch(() => undefined);
     // Observe device failure even while the first photos are still being read.
     const [device, adapter, data] = await Promise.all([
       deviceReady, adapterReady, prepareTraining(scene, session, report, maxImageSize, deviceReady),
@@ -94,8 +90,7 @@ export async function trainGaussians(
     const ctx = createKernelContext(device, count, data.views, steps, normalized);
     // Capture bounds before the seeding worker consumes the input arrays.
     const preview = getBrowserWebGpuCompatibilityBlockReason() ? undefined
-      : await optionalDisplay(device, async () =>
-        createTrainingPreview(ctx, previewBounds(data), session, await previewPipelinesReady));
+      : await optionalDisplay(device, () => createTrainingPreview(ctx, previewBounds(data), session));
     const { count: finalCount, loss } = await optimize(ctx, data, session, report, steps, true, preview?.pack, schedule);
     session.throwIfAborted();
     ctx.destroyScratch();
@@ -103,18 +98,18 @@ export async function trainGaussians(
 
     // Publish the frozen, filtered prefix exactly once, before exporting it.
     const display = preview && await optionalDisplay(device, () => {
-      preview.pack(finalCount, steps);
+      preview.pack(finalCount, steps, schedule.shDegree >= 1 && steps >= schedule.sh1Start);
       return preview;
     }, preview);
     session.throwIfAborted();
     report({ stage: 'Preparing PLY', completed: steps, total: steps, splats: finalCount, loss });
     session.throwIfAborted();
     let finalBounds: WebGpuGaussianCloudBounds | undefined;
-    const file = await exportGaussianPly(ctx, finalCount, session, bounds => { finalBounds = bounds; });
+    const file = await exportGaussianPly(ctx, finalCount, session, bounds => { finalBounds = bounds; }, schedule.shDegree);
     session.throwIfAborted();
     ctx.params.destroy();
     ctx.bands.destroy();
-    if (classifyTrainedPly(file, finalCount, SH_DEGREE, adapter) || !display) return { value: file };
+    if (classifyTrainedPly(file, finalCount, schedule.shDegree, adapter) || !display) return { value: file };
     return { value: file, handoff: () => display.retain(file, finalBounds) };
   });
 }
@@ -171,19 +166,20 @@ export async function optimizeGaussians(
 
     // Only this raw API needs a full CPU array. Copy the exact live rows out
     // of the mapping before destroying the staging buffer and private device.
-    const size = count * GAUSSIAN_BYTES;
+    const hasBands = ctx.shDegree > 0;
+    const size = count * (hasBands ? GAUSSIAN_BYTES : CORE_BYTES);
     const readback = device.createBuffer({
       label: 'Optimized Gaussians', size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
     try {
-      const ready = mapGaussianPlanes(ctx, readback, 0, count);
+      const ready = mapGaussianPlanes(ctx, readback, 0, count, ctx.shDegree);
       ctx.params.destroy();
       ctx.bands.destroy();
       await ready;
       session.throwIfAborted();
       const mapped = readback.getMappedRange();
       const core = new Float32Array(mapped, 0, count * CORE_FLOATS);
-      const bands = new Float32Array(mapped, core.byteLength);
+      const bands = hasBands ? new Float32Array(mapped, core.byteLength) : undefined;
       return { value: interleaveGaussians(core, bands) };
     } finally {
       readback.destroy();
@@ -293,12 +289,13 @@ async function optimize(
   signal.throwIfAborted();
   const { device } = ctx;
   let population: Population = data.seeds.length / 6;
+  const lastStructureStep = computeLastStructureStep(steps, schedule);
   const projectionReady = createProjection(ctx);
   const [projection, raster, filter, observe] = await Promise.all([
     projectionReady,
     createRaster(ctx),
     createMipFilter(ctx, data.views),
-    schedule.densifyTo > schedule.densifyFrom && steps >= schedule.densifyFrom + OBSERVE_EVERY
+    lastStructureStep > 0
       ? projectionReady.then(({ history }) => createStructure(ctx, history))
       : undefined,
     uploadSeeds(ctx, data, signal, releasePhotos),
@@ -331,20 +328,19 @@ async function optimize(
       wroteBegin = true;
       return encoder.beginComputePass(passDesc);
     };
-    const batchHasGrowth = (() => {
-      for (let s = start + 1; s <= end; s++) {
+    const hasGrowthInRange = (fromStep: number, toStep: number) => {
+      for (let s = fromStep; s <= toStep; s++) {
         const densifying = schedule.densifyTo > 0 && s > schedule.densifyFrom && s <= schedule.densifyTo;
         if (!shouldResetOpacity(s, steps, schedule) && densifying && (s - schedule.densifyFrom) % schedule.densifyEvery === 0) {
           return true;
         }
       }
       return false;
-    })();
-    const singlePass = !batchHasGrowth && typeof population === 'number';
+    };
 
     for (let step = start + 1; step <= end; step++) {
       const densifying = schedule.densifyTo > 0 && step > schedule.densifyFrom && step <= schedule.densifyTo;
-      const observing = Boolean(observe && densifying && step % OBSERVE_EVERY === 0);
+      const observing = Boolean(observe && densifying && step <= lastStructureStep && step % OBSERVE_EVERY === 0);
       const resetting = shouldResetOpacity(step, steps, schedule);
       const growing = !resetting && densifying && (step - schedule.densifyFrom) % schedule.densifyEvery === 0;
       const refiltering = !resetting && !growing && step > schedule.densifyTo && step % 100 === 0 && step < steps - 100;
@@ -356,7 +352,12 @@ async function optimize(
       }
       const stepFrame = frames.beginStep(encoder, step - start - 1, step, population, true);
       if (growing) projection.clearGrowth(encoder);
-      if (!pass) pass = openPass(singlePass || (!growing && step === end));
+      if (!pass) {
+        const isFinalPass = typeof population === 'number'
+          ? !hasGrowthInRange(step, end)
+          : (step === end && !growing);
+        pass = openPass(isFinalPass);
+      }
       // Fuse the entire step (and all consecutive known-count non-growth steps) into one compute pass.
       raster.clearBinsInPass(pass, stepFrame.frame);
       projection.prepareCoastInPass(pass, step, steps, stepFrame.frame);
@@ -377,9 +378,6 @@ async function optimize(
         filter.dispatchInPass(filterPass, population);
         filterPass.end();
         grew = true;
-      } else if (!singlePass) {
-        pass.end();
-        pass = undefined;
       }
     }
     if (pass) {

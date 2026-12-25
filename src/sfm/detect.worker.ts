@@ -340,8 +340,8 @@ async function handleMessage(
       const maskSource = msg.mask.channel === 'alpha' ? msg.blob : msg.mask.blob;
       if (maskSource) {
         const translated = await translateMaskToWebSfmLut(maskSource, {
-          width: nativeWidth,
-          height: nativeHeight,
+          width: targetWidth,
+          height: targetHeight,
           role: msg.mask.role,
           invert: msg.mask.invert,
           normalization: msg.mask.normalization,
@@ -349,6 +349,8 @@ async function handleMessage(
           photoOrientation: msg.mask.photoOrientation,
         });
         maskLut = translated.lut;
+        maskWidth = targetWidth;
+        maskHeight = targetHeight;
         skippedMaskReason = translated.skippedReason;
       }
     }

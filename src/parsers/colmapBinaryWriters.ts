@@ -9,7 +9,7 @@ import type {
   Point3DId,
 } from '../types/colmap';
 import type { Frame, FrameId, Rig, RigId } from '../types/rig';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { WasmReconstructionLike } from '../types/wasmReconstruction';
 import { sortedKeys, toBinaryPoint3DId, type MetadataBlock } from './colmapWriterUtils';
 
 /**
@@ -39,7 +39,7 @@ export function writeCamerasBinary(cameras: Map<CameraId, Camera>, block?: Metad
  */
 export function writeImagesBinary(
   images: Map<ImageId, Image>,
-  wasmReconstruction?: WasmReconstructionWrapper | null
+  wasmReconstruction?: Pick<WasmReconstructionLike, 'getImagePoints2DArray'> | null
 ): ArrayBuffer {
   const writer = new BinaryWriter();
 

@@ -379,14 +379,18 @@ export function triangulateMultiView(
     if (!mask[i]) continue;
     const kp = keypoints[i];
     const rayO = kp * 3;
+    const rx = rays[rayO];
+    const ry = rays[rayO + 1];
+    const rz = rays[rayO + 2];
+    if (rx * rx + ry * ry + rz * rz <= 1e-12) continue;
     accumulateObservationAtA(
       AtA,
       rotation,
       translation,
       imageOf[kp],
-      rays[rayO],
-      rays[rayO + 1],
-      rays[rayO + 2],
+      rx,
+      ry,
+      rz,
     );
     used += 1;
   }
@@ -490,6 +494,10 @@ export function estimatePointLoRansac(
       const rx = rays[rO];
       const ry = rays[rO + 1];
       const rz = rays[rO + 2];
+      if (rx * rx + ry * ry + rz * rz <= 1e-12) {
+        if (maskOut) maskOut[i] = 0;
+        continue;
+      }
 
       if (useFastAngle) {
         const ro = img * 9;
@@ -565,18 +573,23 @@ export function estimatePointLoRansac(
     if (img1 === img2) return;
     const r1 = kp1 * 3;
     const r2 = kp2 * 3;
+    const rx1 = rays[r1], ry1 = rays[r1 + 1], rz1 = rays[r1 + 2];
+    const rx2 = rays[r2], ry2 = rays[r2 + 1], rz2 = rays[r2 + 2];
+    if (rx1 * rx1 + ry1 * ry1 + rz1 * rz1 <= 1e-12 || rx2 * rx2 + ry2 * ry2 + rz2 * rz2 <= 1e-12) {
+      return;
+    }
     if (
       !triangulateTwoViewMidpoint(
         rotation,
         centers,
         img1,
-        rays[r1],
-        rays[r1 + 1],
-        rays[r1 + 2],
+        rx1,
+        ry1,
+        rz1,
         img2,
-        rays[r2],
-        rays[r2 + 1],
-        rays[r2 + 2],
+        rx2,
+        ry2,
+        rz2,
         _triOut,
         0,
       )
@@ -686,24 +699,22 @@ export function estimatePointLoRansac(
         break;
       }
     }
-    if (!allPositive || !hasValidTriAngle(lx, ly, lz, inlierMask)) break;
-
+    if (!allPositive) break;
     const localScore = evalSupport(lx, ly, lz, candMask);
-    if (localScore > bestScore + 1e-12) {
-      bestScore = localScore;
-      _bestOut[0] = lx;
-      _bestOut[1] = ly;
-      _bestOut[2] = lz;
-      let newCount = 0;
-      for (let i = 0; i < count; i++) {
-        const m = candMask[i];
-        inlierMask[i] = m;
-        newCount += m;
-      }
-      bestInlierCount = newCount;
-    } else {
-      break;
+    if (localScore <= bestScore + 1e-12) break;
+    if (!hasValidTriAngle(lx, ly, lz, candMask)) break;
+
+    bestScore = localScore;
+    _bestOut[0] = lx;
+    _bestOut[1] = ly;
+    _bestOut[2] = lz;
+    let newCount = 0;
+    for (let i = 0; i < count; i++) {
+      const m = candMask[i];
+      inlierMask[i] = m;
+      newCount += m;
     }
+    bestInlierCount = newCount;
   }
 
   if (bestInlierCount < 2) {

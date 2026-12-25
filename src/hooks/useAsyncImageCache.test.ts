@@ -4,7 +4,7 @@ import { SIZE } from '../theme';
 import { buildCanvas2dContext, buildIdleDeadline, buildImageBitmap, type Canvas2dContextSource } from '../test/builders';
 import type { TwoDimensionalCanvasContext } from '../utils/canvasTypeGuards';
 import { appLogger } from '../utils/logger';
-import { clearFailedImages, hasImageFailed, markImageFailed } from './asyncImageDecode';
+import { clearFailedImages, hasImageFailed, markImageFailed } from '../utils/asyncImageDecode';
 import { createImageCache } from './useAsyncImageCache';
 
 function deferred<T>() {

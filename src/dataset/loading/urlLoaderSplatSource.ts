@@ -9,7 +9,7 @@ import {
 import { isUrlLoadError } from './urlLoaderErrorHandling';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { readSceneFile, releaseUninstalledSceneFile } from '../../archive/sceneFiles';
-import { assertStorageReadAccess } from '../../features/storageAccess';
+import { assertStorageReadAccess } from '../../utils/storageAccessRuntime';
 
 type FetchUrl = (url: string, init?: RequestInit) => Promise<Response>;
 type ProcessFiles = (

@@ -3,7 +3,7 @@ import { getUrlInputModalOverlayStyle } from '../modals/urlInputModalViewModel';
 import { getHotkeyHelpOverlayStyle } from '../modals/hotkeyHelpViewModel';
 import { getDropZoneHoverCardStyle } from '../dropzone/dropZoneHoverCardViewModel';
 import { getProfileDropdownMenuStyle } from '../dropzone/profileDropdownViewModel';
-import { getProfileSelectorMenuStyle } from '../dropzone/profileSelectorViewModel';
+import { getProfileSelectorMenuStyle } from './profileSelectorViewModel';
 import {
   DESKTOP_IMAGE_DETAIL_FRAME_CLASS,
   TOUCH_IMAGE_DETAIL_FRAME_CLASS,

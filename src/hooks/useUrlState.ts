@@ -1,12 +1,11 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useThree } from '@react-three/fiber';
-import { useCameraStore, useImageMetricsStore, useReconstructionStore, usePointCloudStore, useUIStore,
-  useTransformStore, useRigStore, restorePointDisplayWithoutSplat, type CameraState, type UIState } from '../store';
+import { useCameraStore, useReconstructionStore, restorePointDisplayWithoutSplat, type CameraState, type UIState } from '../store';
 import type { CameraViewState } from '../store/types';
 import type { ColmapManifest } from '../types/manifest';
-import { buildShareableFieldsFromRegistry } from '../config/registry';
 import type { ShareConfig } from '../utils/shareDataCodec';
-import { buildShareConfigFromStoreStates, restoreNullableNumbers } from './urlStateShareConfigPolicy';
+import { applyShareConfig, collectShareConfig } from '../features/shareState';
+export { applyShareConfig, collectShareConfig };
 import { encodeCameraState } from '../utils/urlCameraStateCodec';
 import {
   buildEmbedUrl,
@@ -15,12 +14,12 @@ import {
 } from '../utils/shareUrl';
 import { appLogger } from '../utils/logger';
 import { getViewerStartupUrl, readHubViewerUrl } from '../utils/hubViewerLaunch';
-import { findSplatSourceById, getShareActiveSplatSourceId } from '../utils/splatFileSourcePolicy';
-import { SHARED_CONFIG_SECTIONS, sanitizeShareConfig, type PublishedViewerState } from '../config/publishedViewerState';
+import { findSplatSourceById } from '../utils/splatFileSourcePolicy';
+import type { PublishedViewerState, SharedViewerOverrides } from '../types/viewerConfig';
+export type { SharedViewerOverrides };
 import { decodeShareData } from '../utils/shareDataCodec';
 import { getSplatAutoLoadDecision } from '../splat/loadingPolicy';
 import { detectTouchDevice } from './useIsTouchDevice';
-import { createIdentityEuler } from '../utils/sim3dTransforms';
 import { getControlsViewState } from './urlStateControlsPolicy';
 import {
   decodeCameraStateFromHash,
@@ -34,42 +33,6 @@ export { copyToClipboard, copyWithFeedback } from '../utils/clipboard';
 export { generateIframeHtml } from '../utils/shareUrl';
 export { getControlsViewState } from './urlStateControlsPolicy';
 export type { DecodedShareData, ShareConfig } from '../utils/shareDataCodec';
-
-/**
- * Shareable fields are auto-derived from the config registry.
- * Fields with `persist: true` in the registry are automatically included in URL sharing.
- * To add a new shareable field, add it to the corresponding registry definition file
- * in src/config/registry/definitions/ with `persist: true`.
- */
-const SHAREABLE_FIELDS = buildShareableFieldsFromRegistry();
-
-/**
- * Collect current shareable config from all stores.
- * Uses explicit field lists to ensure only visual state is shared.
- */
-export function collectShareConfig(): ShareConfig {
-  const transformStore = useTransformStore.getState();
-  const config = buildShareConfigFromStoreStates(
-    {
-      pointCloud: usePointCloudStore.getState(),
-      ui: useUIStore.getState(),
-      camera: useCameraStore.getState(),
-      rig: useRigStore.getState(),
-      transform: transformStore.transform,
-      splatTransform: transformStore.splatTransform,
-    },
-    SHAREABLE_FIELDS
-  );
-  const { loadedFiles, splatNoneChosen } = useReconstructionStore.getState();
-  const activeSplatSourceId = getShareActiveSplatSourceId(loadedFiles, splatNoneChosen);
-  if (activeSplatSourceId !== null) {
-    config.splat = { ...config.splat, activeSourceId: activeSplatSourceId };
-  }
-  return config;
-}
-
-/** Settings carried by the viewer URL itself, which take precedence over a dataset's saved state. */
-export interface SharedViewerOverrides { config?: ShareConfig; viewState?: CameraViewState | null }
 
 /** Query parameter that names the splat a viewer link opens with, e.g. `?url=…&splat=surface.ply`. */
 export const SPLAT_QUERY_PARAM = 'splat';
@@ -196,55 +159,6 @@ export async function applySavedViewerState(saved: PublishedViewerState | null, 
   if (sourceId !== undefined && canRestoreSplatSelection()
     && (sourceId === '' || useReconstructionStore.getState().loadedFiles?.splatFile)) {
     useReconstructionStore.getState().setShowSplatPicker(false);
-  }
-}
-
-/**
- * Apply share config to all stores.
- * Automatically applies all fields using setState.
- */
-export function applyShareConfig(input: ShareConfig): void {
-  const config = sanitizeShareConfig(input);
-  for (const key of SHARED_CONFIG_SECTIONS) {
-    const values = config[key];
-    if (values) config[key] = restoreNullableNumbers(values);
-  }
-  if (config.splat?.activeSourceId !== undefined) {
-    if (config.splat.activeSourceId === '') {
-      void useReconstructionStore.getState().selectSplatSource('', { restore: true });
-      useReconstructionStore.getState().setShowSplatPicker(false);
-    } else useReconstructionStore.getState().setRequestedSplatSourceId(config.splat.activeSourceId);
-    useImageMetricsStore.getState().clearSplatPsnr();
-  }
-  // Activating a file can reset its alignment; restore saved transforms afterwards.
-  if (config.splat?.transform) {
-    useTransformStore.getState().setSplatTransform(config.splat.transform);
-    useTransformStore.getState().setTransform(config.transform ?? createIdentityEuler());
-  }
-
-  // Point cloud store
-  if (config.pointCloud) {
-    usePointCloudStore.getState().applyPersistedPatch(config.pointCloud);
-  }
-
-  // UI store
-  if (config.ui) {
-    useUIStore.getState().applyPersistedPatch(config.ui);
-  }
-
-  // Camera store
-  if (config.camera) {
-    useCameraStore.getState().applyPersistedPatch(config.camera);
-  }
-
-  // Rig store
-  if (config.rig) {
-    useRigStore.getState().applyPersistedPatch(config.rig);
-  }
-
-  // Transform store
-  if (config.transform) {
-    useTransformStore.getState().setTransform(config.transform);
   }
 }
 

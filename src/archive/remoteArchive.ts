@@ -3,7 +3,7 @@ import { anySignal, timeoutSignal } from '../utils/abortSignals';
 import type { ZipDownloadOptions } from './zipDownload';
 import { validateByteRange } from './byteSource';
 import { archiveError } from './protocol';
-import { assertStorageReadAccess } from '../features/storageAccess';
+import { assertStorageReadAccess } from '../utils/storageAccessRuntime';
 
 const METADATA_BLOCK_SIZE = 64 * 1024;
 const DATA_BLOCK_SIZE = 1024 * 1024;

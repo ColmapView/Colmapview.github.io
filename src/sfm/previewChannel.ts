@@ -1,7 +1,7 @@
 import type { Image } from '../types/colmap';
 import { getImageWorldPose } from '../utils/colmapTransforms';
 import { createPreviewChannel } from '../utils/previewChannel';
-import { rotationToQuat } from './math';
+import { rotationToQuat } from '../utils/poseMath';
 import type { SfmLivePreviewFrame, SfmPreviewCamera } from './types';
 
 export interface SfmLiveSnapshotCamera {

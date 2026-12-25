@@ -13,7 +13,7 @@ import { isSplatColorMode } from './types';
 import { getActiveZipImageIndex, setActiveZipArchive } from '../archive/zipArchiveState';
 import { buildPendingFetch, buildArchiveReader, buildReconstruction } from '../test/builders';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
-import type { ReconstructionSource } from '../wasm/reconstructionService';
+import type { ReconstructionSource } from '../reconstruction/reconstructionService';
 import { getSplatDownloadProgress, getSplatLoadingProgress } from '../utils/splatLoadingProgressPolicy';
 import type { PublishedViewerState } from '../config/publishedViewerState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';

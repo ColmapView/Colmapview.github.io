@@ -19,7 +19,7 @@ import {
 } from '../utils/cameraUndistortion';
 import { assertVfsPath, joinVfsPath } from '../vfs/paths';
 import type { VfsPath, WritableVfsOverlay } from '../vfs/types';
-import { rotationToQuat } from './math';
+import { rotationToQuat } from '../utils/poseMath';
 import type {
   SfmCommitResult,
   SfmLensModel,
@@ -45,10 +45,19 @@ export function distortNormalizedPoint(
   const k1 = d.k1 ?? 0;
   const k2 = d.k2 ?? 0;
   const k3 = d.k3 ?? 0;
+  const k4 = d.k4 ?? 0;
+  const k5 = d.k5 ?? 0;
+  const k6 = d.k6 ?? 0;
   const p1 = d.p1 ?? 0;
   const p2 = d.p2 ?? 0;
-  if (k1 === 0 && k2 === 0 && k3 === 0 && p1 === 0 && p2 === 0) return [x, y];
-  evalBrownConradyForward(x, y, k1, k2, p1, p2, k3, 0, 0, 0, _commitDistortOut);
+  if (
+    k1 === 0 && k2 === 0 && k3 === 0 &&
+    k4 === 0 && k5 === 0 && k6 === 0 &&
+    p1 === 0 && p2 === 0
+  ) {
+    return [x, y];
+  }
+  evalBrownConradyForward(x, y, k1, k2, p1, p2, k3, k4, k5, k6, _commitDistortOut);
   return [_commitDistortOut.x, _commitDistortOut.y];
 }
 
@@ -198,15 +207,51 @@ export function selectColmapCameraModel(
   const k1 = assertFinite(cam.distortion?.k1 ?? 0, 'distortion.k1');
   const k2 = assertFinite(cam.distortion?.k2 ?? 0, 'distortion.k2');
   const k3 = assertFinite(cam.distortion?.k3 ?? 0, 'distortion.k3');
+  const k4 = assertFinite(cam.distortion?.k4 ?? 0, 'distortion.k4');
+  const k5 = assertFinite(cam.distortion?.k5 ?? 0, 'distortion.k5');
+  const k6 = assertFinite(cam.distortion?.k6 ?? 0, 'distortion.k6');
   const p1 = assertFinite(cam.distortion?.p1 ?? 0, 'distortion.p1');
   const p2 = assertFinite(cam.distortion?.p2 ?? 0, 'distortion.p2');
 
-  const squarePixels = Math.abs(fx - fy) <= SQUARE_PIXEL_EPS;
+  const allZeroDistortion =
+    Math.abs(k1) <= DISTORTION_EPS &&
+    Math.abs(k2) <= DISTORTION_EPS &&
+    Math.abs(k3) <= DISTORTION_EPS &&
+    Math.abs(k4) <= DISTORTION_EPS &&
+    Math.abs(k5) <= DISTORTION_EPS &&
+    Math.abs(k6) <= DISTORTION_EPS &&
+    Math.abs(p1) <= DISTORTION_EPS &&
+    Math.abs(p2) <= DISTORTION_EPS;
 
-  if (requestedLens === 'full_opencv' || Math.abs(k3) > DISTORTION_EPS) {
+  // Preserve original COLMAP perspective model when distortion is zero (e.g. imported PINHOLE).
+  if (allZeroDistortion && cam.originalColmapModel !== undefined) {
+    switch (cam.originalColmapModel) {
+      case CameraModelId.SIMPLE_PINHOLE:
+        return { modelId: CameraModelId.SIMPLE_PINHOLE, params: [fx, cx, cy] };
+      case CameraModelId.PINHOLE:
+        return { modelId: CameraModelId.PINHOLE, params: [fx, fy, cx, cy] };
+      case CameraModelId.SIMPLE_RADIAL:
+        return { modelId: CameraModelId.SIMPLE_RADIAL, params: [fx, cx, cy, 0] };
+      case CameraModelId.RADIAL:
+        return { modelId: CameraModelId.RADIAL, params: [fx, cx, cy, 0, 0] };
+      case CameraModelId.OPENCV:
+        return { modelId: CameraModelId.OPENCV, params: [fx, fy, cx, cy, 0, 0, 0, 0] };
+      case CameraModelId.FULL_OPENCV:
+        return { modelId: CameraModelId.FULL_OPENCV, params: [fx, fy, cx, cy, 0, 0, 0, 0, 0, 0, 0, 0] };
+    }
+  }
+
+  const squarePixels = Math.abs(fx - fy) <= SQUARE_PIXEL_EPS;
+  const hasHigherRadial =
+    Math.abs(k3) > DISTORTION_EPS ||
+    Math.abs(k4) > DISTORTION_EPS ||
+    Math.abs(k5) > DISTORTION_EPS ||
+    Math.abs(k6) > DISTORTION_EPS;
+
+  if (requestedLens === 'full_opencv' || hasHigherRadial) {
     return {
       modelId: CameraModelId.FULL_OPENCV,
-      params: [fx, fy, cx, cy, k1, k2, p1, p2, k3, 0, 0, 0],
+      params: [fx, fy, cx, cy, k1, k2, p1, p2, k3, k4, k5, k6],
     };
   }
 

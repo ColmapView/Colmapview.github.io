@@ -3,7 +3,7 @@ import type { GoogleDriveFileReference } from './googleDriveUrl';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import { getArchiveReadSizeLimit, validateArchiveSize } from '../../archive/zipValidation';
 import { anySignal } from '../../utils/abortSignals';
-import type { ZipUrlLoadOptions } from '../../dataset/loading/zipLoader';
+import type { ZipUrlLoadOptions } from '../../archive/zipDownload';
 import { googleDriveAuth } from './auth';
 import { isGoogleDriveArchiveFilename } from './archivePolicy';
 import { assertGoogleDriveHostAllowed, getGoogleDriveConfiguration, validateGoogleDriveApiKey } from './config';

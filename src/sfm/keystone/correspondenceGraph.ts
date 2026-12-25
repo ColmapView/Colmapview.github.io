@@ -56,41 +56,8 @@ class UnionFind {
 }
 
 // ---------------------------------------------------------------------------
-// Lightweight 2-view match sanitization helper
+// Correspondence graph builder
 // ---------------------------------------------------------------------------
-
-/**
- * Deduplicate and validate interleaved `[ia0, ib0, ...]` matches against keypoint bounds
- * and finiteness of `xy`.
- */
-export function sanitizePairMatches(
-  rawInliers: Uint32Array,
-  xyA: Float64Array,
-  xyB: Float64Array,
-  countA: number,
-  countB: number,
-): Uint32Array {
-  const numPairs = rawInliers.length >>> 1;
-  const seen = new Set<string>();
-  const kept: number[] = [];
-  for (let i = 0; i < numPairs; i++) {
-    const a = rawInliers[i * 2];
-    const b = rawInliers[i * 2 + 1];
-    if (a >= countA || b >= countB) continue;
-    const ax = xyA[a * 2];
-    const ay = xyA[a * 2 + 1];
-    const bx = xyB[b * 2];
-    const by = xyB[b * 2 + 1];
-    if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(bx) || !Number.isFinite(by)) {
-      continue;
-    }
-    const key = `${a}:${b}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    kept.push(a, b);
-  }
-  return new Uint32Array(kept);
-}
 
 /**
  * Build a bidirectional CSR correspondence graph and connected components from
@@ -349,7 +316,32 @@ export function selectGlobalGauge(
   const isFlatCovis = covisibilityCounts instanceof Int32Array;
   const hasCovis = covisibilityCounts !== undefined && (isFlatCovis ? covisibilityCounts.length > 0 : covisibilityCounts.size > 0);
 
-  for (const images of byComp.values()) {
+  // When given a sparse Map<a * numImages + b, count>, scan its entries once per component
+  // instead of an O(n^2) all-pairs loop.
+  const bestByComp = new Map<
+    number,
+    { first: number; second: number; axis: 0 | 1 | 2; score: number }
+  >();
+  if (hasCovis && !isFlatCovis) {
+    for (const [key, cov] of covisibilityCounts.entries()) {
+      if (cov <= 0) continue;
+      const a = Math.floor(key / numImages);
+      const b = key - a * numImages;
+      if (a < 0 || b < 0 || a >= numImages || b >= numImages || a === b) continue;
+      if (!observed[a] || !observed[b]) continue;
+      const c = component[a];
+      if (c < 0 || component[b] !== c) continue;
+      const base = baselineMaxCoord(rotation, translation, b, a);
+      if (base.maxAbs <= 1e-9) continue;
+      const score = cov * (1 + Math.min(base.norm, 10) * 1e-3);
+      const prev = bestByComp.get(c);
+      if (!prev || score > prev.score) {
+        bestByComp.set(c, { first: a, second: b, axis: base.argMax, score });
+      }
+    }
+  }
+
+  for (const [compId, images] of byComp.entries()) {
     if (images.length < 2) continue;
 
     let bestFirst = images[0];
@@ -358,20 +350,30 @@ export function selectGlobalGauge(
     let bestScore = -1;
 
     if (hasCovis) {
-      for (let i = 0; i < images.length; i++) {
-        const a = images[i];
-        for (let j = i + 1; j < images.length; j++) {
-          const b = images[j];
-          const base = baselineMaxCoord(rotation, translation, a, b);
-          if (base.maxAbs <= 1e-9) continue;
-          const key = a * numImages + b;
-          const cov = isFlatCovis ? covisibilityCounts[key] : (covisibilityCounts.get(key) ?? 0);
-          const score = cov > 0 ? cov * (1 + Math.min(base.norm, 10) * 1e-3) : base.norm * 1e-6;
-          if (score > bestScore) {
-            bestScore = score;
-            bestFirst = a;
-            bestSecond = b;
-            bestAxis = base.argMax;
+      if (!isFlatCovis) {
+        const hit = bestByComp.get(compId);
+        if (hit) {
+          bestFirst = hit.first;
+          bestSecond = hit.second;
+          bestAxis = hit.axis;
+          bestScore = hit.score;
+        }
+      } else {
+        for (let i = 0; i < images.length; i++) {
+          const a = images[i];
+          for (let j = i + 1; j < images.length; j++) {
+            const b = images[j];
+            const base = baselineMaxCoord(rotation, translation, b, a);
+            if (base.maxAbs <= 1e-9) continue;
+            const key = a * numImages + b;
+            const cov = covisibilityCounts[key];
+            const score = cov > 0 ? cov * (1 + Math.min(base.norm, 10) * 1e-3) : base.norm * 1e-6;
+            if (score > bestScore) {
+              bestScore = score;
+              bestFirst = a;
+              bestSecond = b;
+              bestAxis = base.argMax;
+            }
           }
         }
       }
@@ -381,7 +383,7 @@ export function selectGlobalGauge(
       bestFirst = images[0];
       for (let j = 1; j < images.length; j++) {
         const candidate = images[j];
-        const base = baselineMaxCoord(rotation, translation, bestFirst, candidate);
+        const base = baselineMaxCoord(rotation, translation, candidate, bestFirst);
         if (base.maxAbs > 1e-9) {
           bestSecond = candidate;
           bestAxis = base.argMax;
@@ -400,25 +402,24 @@ export function selectGlobalGauge(
 }
 
 /**
- * Fix the first two observed images of each component (6-DoF each) for the
- * shared-intrinsics cross-component bundle adjustment pass.
+ * Select per-component 7-DoF `TWO_CAMS_FROM_WORLD` gauge constraints for the
+ * shared-intrinsics cross-component bundle adjustment pass (delegates to
+ * `selectGlobalGauge` to avoid over-constraining 12 DoF per component).
  */
 export function selectSharedIntrinsicsGauge(
   numImages: number,
   component: Int32Array,
   observed: Uint8Array,
+  rotation: Float64Array,
+  translation: Float64Array,
+  covisibilityCounts?: ReadonlyMap<number, number> | Int32Array,
 ): GaugeConstraint {
-  const constantPose = new Uint8Array(numImages);
-  const countByComp = new Map<number, number>();
-  for (let i = 0; i < numImages; i++) {
-    if (!observed[i]) continue;
-    const c = component[i];
-    if (c < 0) continue;
-    const cnt = countByComp.get(c) ?? 0;
-    if (cnt < 2) {
-      constantPose[i] = 1;
-      countByComp.set(c, cnt + 1);
-    }
-  }
-  return { constantPose, fixedTranslation: [] };
+  return selectGlobalGauge(
+    numImages,
+    component,
+    observed,
+    rotation,
+    translation,
+    covisibilityCounts,
+  );
 }

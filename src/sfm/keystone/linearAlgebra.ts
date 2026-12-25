@@ -176,16 +176,13 @@ export function solveCholesky(
 }
 
 /**
- * Ceres' LM diagonal damping with Jacobi scaling, clamped to `[1e-6, 1e32]`.
+ * Ceres' LM diagonal clamping (`[min_diagonal, max_diagonal] = [1e-6, 1e32]`).
  */
 export function lmDampDiagonal(diag: number): number {
   const safeDiag = diag > 0 && Number.isFinite(diag) ? diag : 0;
-  const scale = 1.0 + Math.sqrt(safeDiag);
-  const scaleSq = scale * scale;
-  let scaled = safeDiag / scaleSq;
-  if (scaled < 1e-6) scaled = 1e-6;
-  else if (scaled > 1e32) scaled = 1e32;
-  return scaled * scaleSq;
+  if (safeDiag < 1e-6) return 1e-6;
+  if (safeDiag > 1e32) return 1e32;
+  return safeDiag;
 }
 
 /**

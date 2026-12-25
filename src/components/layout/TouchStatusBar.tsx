@@ -5,7 +5,7 @@ import {
   getTouchEmptyStatusText,
   shouldShowTouchStatusBar,
 } from './statusBarViewModel';
-import { shouldHideChromeWithButtons } from './autoHideChromePolicy';
+import { shouldHideChromeWithButtons } from '../../utils/autoHideChromePolicy';
 import { useTouchStatusBarStoreFacade } from './useTouchStatusBarStoreFacade';
 
 /**

@@ -8,7 +8,7 @@ vi.mock('../utils/imageFileUtils', () => ({
   getMaskFile: vi.fn(),
 }));
 
-vi.mock('../utils/urlImageFiles', () => ({
+vi.mock('./urlImageFiles', () => ({
   fetchUrlImageRaw: vi.fn(),
   getUrlImageCached: vi.fn(),
   getUrlMaskCached: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock('../utils/urlImageFiles', () => ({
   prefetchUrlImages: vi.fn(),
 }));
 
-vi.mock('../utils/zipImageFiles', () => ({
+vi.mock('./zipImageFiles', () => ({
   getZipImageGeneration: vi.fn(() => 0),
   fetchZipImageRaw: vi.fn(),
   getZipImageCached: vi.fn(),
@@ -37,7 +37,7 @@ import {
   getUrlMaskCached,
   fetchUrlImage,
   fetchUrlMask,
-} from '../utils/urlImageFiles';
+} from './urlImageFiles';
 import {
   fetchZipImageRaw,
   getZipImageCached,
@@ -45,7 +45,7 @@ import {
   fetchZipImage,
   fetchZipMask,
   isZipLoadingAvailable,
-} from '../utils/zipImageFiles';
+} from './zipImageFiles';
 
 describe('DatasetManager', () => {
   let manager: DatasetManager;

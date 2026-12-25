@@ -1,4 +1,4 @@
-import { shouldUsePointCloudFastPath } from './pointCloudDataPolicy';
+import { shouldUsePointCloudFastPath } from '../../paging/pointCloudDataPolicy';
 import {
   createPointCloudKernel,
   type PointCloudColumns,

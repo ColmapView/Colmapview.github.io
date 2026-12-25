@@ -22,8 +22,8 @@ describe('viewer dependency direction', () => {
     ['parsers/format.tsx', 'export function Preview() { return <div />; }', 'ui'],
     ['dataset/access.ts', "export * from 'react-dom/client';", 'ui'],
     ['components/gallery/row.ts', "export * from '@/utils/imageFileUtils.ts';", 'dataset'],
-    ['components/row.ts', 'void import(`../utils/urlImageFiles`);', 'dataset'],
-    ['components/row.ts', "import '../utils/zipImageFiles.js';", 'dataset'],
+    ['components/row.ts', 'void import(`../dataset/urlImageFiles`);', 'dataset'],
+    ['components/row.ts', "import '../dataset/zipImageFiles.js';", 'dataset'],
     ['components/row.ts', "import '../dataset/datasetSourceAdapters';", 'dataset'],
     ['components/row.ts', "export { getDatasetManager as getImages } from '../dataset/index';", 'dataset'],
     ['components/row.ts', "import { DatasetManager as Reader } from '../dataset'; export const reader = new Reader();", 'dataset'],
@@ -36,7 +36,7 @@ describe('viewer dependency direction', () => {
     ['components/row.ts', "export { useDataset, type DatasetManager } from '../dataset';"],
     ['components/row.ts', "import '../dataset/video/cachedCameraVideo'; import './components/label';"],
     ['dataset/index.ts', "export { useMemo } from 'react';"],
-    ['dataset/read.ts', "import '../utils/urlImageFiles';"],
+    ['dataset/read.ts', "import './urlImageFiles';"],
     ['App.tsx', "import './components/layout/AppLayout';"],
   ])('allows %s: %s', async (file, source) => {
     expect(await lint(file, source)).toEqual([]);

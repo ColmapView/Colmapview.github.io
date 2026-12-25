@@ -1,6 +1,6 @@
 import { readImageDimensions, readImageOrientation } from '../utils/imageDimensions';
 import { decodeRasterBitmap } from '../utils/rasterDecode';
-import { MAX_BUFFERED_PUBLICATION_FILE_BYTES } from '../features/datasetPublishing/types';
+import { MAX_BUFFERED_PUBLICATION_FILE_BYTES } from '../types/publication';
 
 const PIXEL_LIMIT = 64_000_000;
 

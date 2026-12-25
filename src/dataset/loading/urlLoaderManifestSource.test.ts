@@ -11,7 +11,7 @@ import { SPLAT_LIST_TIMEOUT_MESSAGE, splatListTimeoutWarning } from '../../store
 import { notificationsWithMessage } from '../../test/notifications';
 import { rememberManifestMediaArchives } from './urlLoaderMediaArchives';
 import * as archiveService from '../../archive/archiveService';
-import { clearZipCache } from '../../utils/zipImageFiles';
+import { clearZipCache } from '../zipImageFiles';
 
 const manifest: ColmapManifest = {
   version: 1,

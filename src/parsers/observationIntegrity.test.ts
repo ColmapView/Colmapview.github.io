@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { buildImage, buildPoint2D, buildPoint3D, buildReconstruction } from '../test/builders/colmapBuilders';
 import { assertReconstructionObservationIntegrity, checkReconstructionObservations, observationIntegrityWarning } from './observationIntegrity';
-import { prepareReconstructionFiles } from './prepareReconstructionFiles';
-import { exportReconstructionBinary, exportReconstructionText, exportReconstructionZip, downloadReconstructionZip } from './writers';
+import { prepareReconstructionFiles } from '../reconstruction/export/prepareReconstructionFiles';
+import { exportReconstructionBinary, exportReconstructionText, exportReconstructionZip, downloadReconstructionZip } from '../reconstruction/export/writers';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 
 const highId = 2n ** 63n + 17n;

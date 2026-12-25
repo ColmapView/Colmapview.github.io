@@ -2,8 +2,8 @@ import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { BRIGHTNESS } from '../../theme/colors';
 import type { Reconstruction } from '../../types/colmap';
 import { appLogger } from '../../utils/logger';
-import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
-import { type PointCloudFilterOptions, shouldUsePointCloudFastPath } from './pointCloudDataPolicy';
+import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
+import { type PointCloudFilterOptions, shouldUsePointCloudFastPath } from '../../paging/pointCloudDataPolicy';
 import {
   createPointCloudKernel,
   type PointCloudColumns,

@@ -1,7 +1,7 @@
 import { HfError, boundedFetch } from '../huggingface/http';
 import { fetchDatasetRequest } from '../../utils/fetchDatasetResource';
 import { createTransferTimeout } from '../huggingface/transferTimeout';
-import { disposeExport, MEMORY_EXPORT_LIMIT, registerStagedExport } from '../../parsers/exportStorage';
+import { disposeExport, MEMORY_EXPORT_LIMIT, registerStagedExport } from '../../archive/exportStorage';
 import { readDownloadedBlob } from '../../archive/sceneFiles';
 
 /** Only a stalled transfer times out. The publication owns the result until disposeExport. */

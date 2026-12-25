@@ -10,7 +10,7 @@ import {
   filterExtendPairs,
   validateExtendSession,
 } from './extend';
-import { createSfmBlobHandoffCache, prepareSfmMediaMetadata } from './inputs';
+import { createSfmBlobHandoffCache, hashStableString, prepareSfmMediaMetadata } from './inputs';
 import type { PreparedSfmPhoto } from './inputs';
 import {
   buildEarlyAdjacency,
@@ -65,19 +65,6 @@ export { extractSolvedDistortion, hasSequentialCaptureOrder, planBridgeRepairPai
 
 const DEFAULT_MAX_KEYPOINTS = 10_000;
 const DEFAULT_CONTRAST_THRESHOLD = 0.01;
-
-function hashStableString(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    h1 ^= code;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= code;
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
-}
 
 export function computePhotoMaskFingerprint(photo: Pick<PreparedSfmPhoto, 'mask' | 'orientation'>): string {
   const mask = photo.mask;
@@ -235,11 +222,11 @@ async function executeSfmPipeline(
       pool.terminateAll();
     }
   };
-  if (!ownsPool && options.signal) {
-    if (options.signal.aborted) {
+  if (!ownsPool) {
+    if (signal.aborted) {
       pool.terminateAll();
     } else {
-      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+      signal.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
 
@@ -539,10 +526,43 @@ async function executeSfmPipeline(
     };
 
     const detectWorkerCount = Math.max(1, pool.concurrency);
+    const maxDetectQueueDepth = Math.max(8, 2 * detectWorkerCount);
+    const detectQueueWaiters: Array<() => void> = [];
+    const wakeDetectQueueWaiters = () => {
+      while (detectQueueWaiters.length > 0) {
+        detectQueueWaiters.shift()?.();
+      }
+    };
+    const waitForDetectBackpressure = async (): Promise<void> => {
+      while (
+        detectQueue.length >= maxDetectQueueDepth &&
+        !detectError &&
+        !signal.aborted
+      ) {
+        let onAbort: (() => void) | undefined;
+        try {
+          await new Promise<void>((resolve) => {
+            onAbort = () => {
+              const idx = detectQueueWaiters.indexOf(resolve);
+              if (idx >= 0) detectQueueWaiters.splice(idx, 1);
+              resolve();
+            };
+            detectQueueWaiters.push(resolve);
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
+        } finally {
+          if (onAbort) signal.removeEventListener('abort', onAbort);
+        }
+      }
+    };
+
     const detectWorkers = Array.from({ length: detectWorkerCount }, async () => {
       for (;;) {
         if (detectError || signal.aborted) return;
         const next = detectQueue.shift();
+        if (next && detectQueue.length < maxDetectQueueDepth) {
+          wakeDetectQueueWaiters();
+        }
         if (!next) {
           if (stage1Done) return;
           await new Promise<void>((resolve) => {
@@ -557,6 +577,7 @@ async function executeSfmPipeline(
             detectError = err;
             detectQueue.length = 0;
             wakeDetectWorkers();
+            wakeDetectQueueWaiters();
             runController.abort(err);
           }
           return;
@@ -577,7 +598,8 @@ async function executeSfmPipeline(
           createUuid: (entry) => baseSession?.pathToUuid.get(entry.path) ?? deterministicPhotoUuid(entry),
           seedSensorIds: baseSession?.sensorIdByGroupKey,
           ...(blobHandoff ? { blobHandoff } : {}),
-          onPhotoPrepared: (photo, _index, blob) => {
+          onPhotoPrepared: async (photo, _index, blob) => {
+            await waitForDetectBackpressure();
             enqueueDetectPhoto(photo, blob);
           },
         },
@@ -586,6 +608,7 @@ async function executeSfmPipeline(
       stage1Done = true;
       detectQueue.length = 0;
       wakeDetectWorkers();
+      wakeDetectQueueWaiters();
       await Promise.allSettled(detectWorkers);
       throw err;
     }
@@ -652,6 +675,8 @@ async function executeSfmPipeline(
       pairs: allCandidatePairs,
       vladVectors,
       vladVecLen,
+      simTopIndex,
+      simTopK,
     } = await selectPairs(
       preparedPhotos,
       strategy,
@@ -682,6 +707,8 @@ async function executeSfmPipeline(
       vladVectors,
       vladVecLen,
       sequentialOrderHint,
+      simTopIndex,
+      simTopK,
     );
     const bridgePairs = extendClass
       ? filterExtendPairs(rawBridgePairs, extendClass.existingRegisteredUuids)
@@ -804,7 +831,7 @@ async function executeSfmPipeline(
     };
   } finally {
     await coordinator?.closeSessionSafe();
-    options.signal?.removeEventListener('abort', onExternalAbort);
+    signal.removeEventListener('abort', onExternalAbort);
     blobHandoff?.clear();
     clearSfmPreview();
     runController.abort();

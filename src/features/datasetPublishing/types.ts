@@ -1,9 +1,22 @@
-import type { PublishedViewerState } from '../../config/publishedViewerState';
+import type { PublishedViewerState } from '../../types/viewerConfig';
+import type {
+  PublicationFormat,
+  PublicationImageFormat,
+  PublicationPhase,
+  PublicationVisibility,
+} from '../../types/publication';
 
-// COLMAP, splats and ZIPs use native Blob transfers rather than the buffered media path.
-export const MAX_BUFFERED_PUBLICATION_FILE_BYTES = 128 * 1024 * 1024;
-export const MAX_PUBLICATION_BATCH_BYTES = 128 * 1024 * 1024;
-export const MAX_PUBLICATION_BATCH_FILES = 49; // Plus one atomic batch receipt.
+export {
+  MAX_BUFFERED_PUBLICATION_FILE_BYTES,
+  MAX_PUBLICATION_BATCH_BYTES,
+  MAX_PUBLICATION_BATCH_FILES,
+  PUBLICATION_JPEG_QUALITY,
+  type PublicationVisibility,
+  type PublicationFormat,
+  type PublicationImageFormat,
+  type PublicationPhase,
+} from '../../types/publication';
+
 export interface PublishAsset {
   path: string;
   kind: 'colmap' | 'image' | 'mask' | 'splat' | 'viewer-state' | 'preview' | 'archive';
@@ -15,10 +28,6 @@ export interface PublishAsset {
   /** Drop buffers and storage leases once consumed or when the job is abandoned. */
   release?: () => void | Promise<void>;
 }
-export type PublicationVisibility = 'private' | 'public';
-export type PublicationFormat = 'folder' | 'zip';
-export type PublicationImageFormat = 'original' | 'jpeg';
-export const PUBLICATION_JPEG_QUALITY = 0.85;
 export interface PublicationAssetSummary {
   format: PublicationFormat;
   imageFormat: PublicationImageFormat;
@@ -61,8 +70,6 @@ export interface PublicationReceipt {
   visibility: PublicationVisibility;
   assets?: PublicationAssetSummary;
 }
-export type PublicationPhase = 'idle' | 'preparing' | 'creating-repo' | 'uploading'
-  | 'publishing-metadata' | 'verifying' | 'reconciling' | 'cancelling' | 'cancelled' | 'failed' | 'completed';
 export interface PublicationState {
   phase: PublicationPhase;
   message: string;

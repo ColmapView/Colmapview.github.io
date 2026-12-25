@@ -1,7 +1,7 @@
-import type { UrlLoadError, UrlLoadErrorType } from '../../types/manifest';
+import type { StorageAccessRequest, UrlLoadError, UrlLoadErrorType } from '../../types/manifest';
 import { appLogger } from '../../utils/logger';
 import { classifyFetchErrorWithCloudContext } from '../../utils/urlUtils';
-import { canRecoverStorageAccess, getStorageAccessRequest } from '../../features/storageAccess';
+import { getStorageAccessRequest } from '../../utils/storageAccessRuntime';
 
 type ClassifyUrlLoadError = (error: unknown, url?: string) => UrlLoadError;
 type ClearCaches = () => void;
@@ -10,6 +10,7 @@ type SetError = (error: string | null) => void;
 type ErrorLog = (message: string, error: unknown) => void;
 
 export interface HandleUrlLoadFailureDeps {
+  canRecoverAccess?: (access: StorageAccessRequest) => boolean;
   classifyError?: ClassifyUrlLoadError;
   clearCaches: ClearCaches;
   contextUrl?: string;
@@ -75,9 +76,10 @@ export function handleUrlLoadFailure(error: unknown, deps: HandleUrlLoadFailureD
 
   deps.clearCaches();
 
+  const canRecoverAccess = deps.canRecoverAccess ?? (access => access.provider === 'bucket');
   const urlError = resolveUrlLoadError(error, deps.contextUrl, deps.classifyError);
   deps.setUrlError(urlError);
-  deps.setError(urlError.access && canRecoverStorageAccess(urlError.access) ? null : formatUrlLoadError(urlError));
+  deps.setError(urlError.access && canRecoverAccess(urlError.access) ? null : formatUrlLoadError(urlError));
 
   return urlError;
 }

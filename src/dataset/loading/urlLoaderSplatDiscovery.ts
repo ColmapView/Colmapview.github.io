@@ -6,7 +6,7 @@ import {
   getDirectoryListingLinks, getDirectoryListingRootUrl, getHuggingFaceDatasetTreeRequest,
   getHuggingFaceSplatPaths, joinManifestUrlPath, sortRemoteSplatCandidates,
 } from './urlLoaderPolicy';
-import type { RemoteSplatCandidate } from '../../splat/loadingPolicy';
+import type { RemoteSplatCandidate } from '../../utils/splatLoadingPolicy';
 
 type FetchUrl = (url: string, init?: RequestInit) => Promise<Response>;
 

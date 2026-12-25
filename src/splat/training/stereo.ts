@@ -462,7 +462,6 @@ async function runStereo(
       for (let r = 0; r < ROLES.length; r++) {
         const { layer, upload } = plan.uses[i * ROLES.length + r];
         const { view: { width, height, rgba } } = pair[ROLES[r]];
-        dirtyLayers.add(layer);
         if (!upload) continue;
         const bytes = width * height * 4;
         if (pendingBytes + bytes > pendingLimit) {
@@ -485,6 +484,9 @@ async function runStereo(
         uploads++;
       }
       encoder ??= device.createCommandEncoder({ label: 'Stereo batch' });
+      for (let r = 0; r < ROLES.length; r++) {
+        dirtyLayers.add(plan.uses[i * ROLES.length + r].layer);
+      }
       if (pendingLuma.length) {
         for (let l = 0; l < pendingLuma.length; l++) {
           const { layer, width, height } = pendingLuma[l];

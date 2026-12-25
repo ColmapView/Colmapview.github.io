@@ -1,4 +1,4 @@
-import { reconstructionAbortError } from './reconstructionService';
+import { reconstructionAbortError } from '../reconstruction/reconstructionService';
 
 let generation = 0;
 let active: AbortController | null = null;

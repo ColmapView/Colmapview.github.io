@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { withManifestAccess } from './manifestAccess';
-import { HfAccessDeniedError, HfError } from '../../features/huggingface/http';
+import { HfAccessDeniedError, HfError } from '../../utils/huggingFaceHttpError';
 import type { ColmapManifest } from '../../types/manifest';
 
 const manifest: ColmapManifest = {

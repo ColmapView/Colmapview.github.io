@@ -55,12 +55,12 @@ vi.mock('../utils/imageFileCompression', () => ({
     mockCompressAndResizeToJpeg(blob, filename),
 }));
 
-vi.mock('../utils/urlImageFiles', () => ({
+vi.mock('./urlImageFiles', () => ({
   getUrlImageCached: (name: string, base?: string | null, explicitUrl?: string) =>
     mockGetUrlImageCached(name, base, explicitUrl),
 }));
 
-vi.mock('../utils/zipImageFiles', () => ({
+vi.mock('./zipImageFiles', () => ({
   getZipImageCached: (name: string) => mockGetZipImageCached(name),
 }));
 

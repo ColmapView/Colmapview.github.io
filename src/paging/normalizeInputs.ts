@@ -1,5 +1,5 @@
 import { COLMAP_INVALID_POINT3D_ID } from '../parsers/colmapWriterUtils';
-import type { ReconstructionLoadFiles } from '../wasm/reconstructionProtocol';
+import type { ReconstructionLoadFiles } from '../types/reconstructionProtocol';
 import { ModelStorage, readWindow, WINDOW_BYTES } from './normalizationIO';
 import { normalizePly } from './plyInput';
 import { normalizeTextImages, normalizeTextPoints } from './textInput';

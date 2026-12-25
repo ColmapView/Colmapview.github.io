@@ -11,7 +11,7 @@ import {
   shouldUsePointCloudFastPath,
   type NumericRange,
   type PointCloudFilterOptions,
-} from './pointCloudDataPolicy';
+} from '../../paging/pointCloudDataPolicy';
 import { buildPointIdOrder } from './pointCloudIdIndex';
 import type { Point3DIdLookup, PointCloudGeometry } from './types';
 

@@ -1,7 +1,7 @@
 import type { LoadedFiles, Point3D, Point3DId, Reconstruction } from '../../types/colmap';
 import { parsePointCloudPlyFile } from '../../parsers';
 import { shouldPageFile } from '../../paging/policy';
-import { ReconstructionService, type ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { ReconstructionService, type ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { createEmptyReconstruction } from '../../utils/fileClassification';
 import { appLogger } from '../../utils/logger';
 

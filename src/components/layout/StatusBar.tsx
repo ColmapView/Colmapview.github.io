@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { statusBarStyles } from '../../theme';
 import { StatWithHistogram } from './StatWithHistogram';
 import { CacheStatsIndicator } from './CacheStatsIndicator';
@@ -12,7 +12,7 @@ import {
   getStatusBarContainerClassName,
   shouldShowStatusHistograms,
 } from './statusBarViewModel';
-import { getAutoHiddenChromeProps, shouldHideChromeWithButtons } from './autoHideChromePolicy';
+import { getAutoHiddenChromeProps, shouldHideChromeWithButtons } from '../../utils/autoHideChromePolicy';
 import { useStatusBarStoreFacade } from './useStatusBarStoreFacade';
 import { formatMeanPsnrValue, formatMeanSsimValue } from './statHistogramViewModel';
 import { computeMeanPsnrFromMetrics, computeMeanSsimFromMetrics } from '../../utils/histogram';

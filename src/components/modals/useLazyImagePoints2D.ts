@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { ImageId, Point2D, Reconstruction } from '../../types/colmap';
-import type { ReconstructionSource } from '../../wasm/reconstructionService';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { appLogger } from '../../utils/logger';
 import {
   applyLazyPointCacheUpdate,

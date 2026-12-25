@@ -1,4 +1,4 @@
-import { acquireOpfsLease, hasOpfsStorage, hasWebLocks } from '../vfs/mountUtils';
+import { acquireOpfsLease, hasOpfsStorage, hasWebLocks } from '../utils/opfsLocks';
 
 export const ARCHIVE_STORAGE_DIRECTORY = 'colmapview-archive-cache';
 const temporaryLeases = new Map<string, () => Promise<void>>();

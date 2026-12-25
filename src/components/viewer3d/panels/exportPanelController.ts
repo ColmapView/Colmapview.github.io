@@ -7,7 +7,7 @@ import {
   exportPointsPLY,
   exportReconstructionBinary,
   exportReconstructionText,
-} from '../../../parsers';
+} from '../../../reconstruction/export/writers';
 import type { NotificationState, ReconstructionOrigin, TransformState } from '../../../store';
 import {
   getActiveMediaEntries,
@@ -21,7 +21,7 @@ import { appLogger } from '../../../utils/logger';
 import { createSim3dFromEuler, isIdentityEuler, transformReconstruction } from '../../../utils/sim3dTransforms';
 import { assertVfsPath } from '../../../vfs/paths';
 import type { SceneVfs, VfsPath } from '../../../vfs/types';
-import type { ReconstructionSource } from '../../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../../reconstruction/reconstructionService';
 import { runImageZipExport, runMaskZipExport } from './exportPanelMediaExport';
 import { runReconstructionExport } from './exportPanelReconstructionExport';
 import type { ExportFormat } from './exportPanelViewModel';

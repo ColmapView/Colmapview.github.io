@@ -196,7 +196,7 @@ describe('binaryAbiContracts: live WGSL struct byte sizes & offsets', () => {
     const coast = computeWgslLayout(structs.get('Coast')!, structs);
     expect(coast.align).toBe(8);
     expect(coast.size).toBe(56);
-    expect(coast.offsets.rates).toBe(16);
+    expect(coast.offsets).toMatchObject({ meanStep: 12, rates: 16 });
 
     const packedGradient = computeWgslLayout(structs.get('PackedGradient')!, structs);
     expect(packedGradient.size).toBe(64);

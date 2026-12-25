@@ -6,7 +6,7 @@ import {
   isUrlLoadError,
   resolveUrlLoadError,
 } from './urlLoaderErrorHandling';
-import { HfError } from '../../features/huggingface/http';
+import { HfError } from '../../utils/huggingFaceHttpError';
 
 describe('URL loader error handling', () => {
   it('gives a local-file recovery route without asserting that an opaque fetch failure proves CORS',()=>{

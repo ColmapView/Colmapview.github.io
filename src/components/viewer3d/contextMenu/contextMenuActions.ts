@@ -1,6 +1,6 @@
 import { createElement, type ReactElement } from 'react';
 import type { ContextMenuAction } from '../../../store';
-import { HOTKEYS } from '../../../theme';
+import { HOTKEYS } from '../../../config/hotkeys';
 import {
   ResetIcon, ReloadIcon, CheckIcon, SettingsIcon, FullscreenIcon, FilterIcon, SpeedIcon, SpeedDimIcon,
   PlusCircleIcon, MinusCircleIcon, CrosshairIcon,

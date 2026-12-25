@@ -8,8 +8,8 @@ Pure Lean 4.37.1 (zero external dependencies) formalizations of:
 2. Track merge observation conservation & weighted barycenter containment.
 3. Bounded iterative refinement termination & monotonic early-stopping.
 4. Rollback safety invariant (`commitOrRollback`).
-5. 7-DoF `TWO_CAMS_FROM_WORLD` gauge uniqueness.
-6. LM trust-region descent monotonicity & Soft-L1 robust loss properties.
+5. 7-DoF `TWO_CAMS_FROM_WORLD` gauge uniqueness (full baseline & single camera-B axis).
+6. LM trust-region descent monotonicity, invalid-observation rejection, & Soft-L1 robust loss properties.
 -/
 
 namespace ColmapWebview.Keystone
@@ -306,6 +306,105 @@ theorem two_cams_gauge_unique
     simpa [Mat3.mulVec, Rat.add_zero] using this
   exact ⟨hs1, hRid, ht0⟩
 
+inductive Axis where
+  | x | y | z
+  deriving Repr, DecidableEq
+
+def Axis.coord (a : Axis) (v : Vec3) : Rat :=
+  match a with
+  | .x => v.x
+  | .y => v.y
+  | .z => v.z
+
+private theorem mat3_transpose_mul (a b : Mat3) :
+    (Mat3.mul a b).transpose = Mat3.mul b.transpose a.transpose := by
+  cases a; cases b
+  simp only [Mat3.mul, Mat3.transpose, Mat3.mk.injEq]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> grind
+
+/-- Under Sim(3) `(s, R, t)` with orthogonal `R` and `R_A`, camera B's baseline vector
+    `t_B - R_B R_A^T t_A` expressed in camera B's frame scales by `s` (translation `t`
+    and rotation `R` both cancel identically). -/
+theorem sim3_baseline_in_camB_scales
+    (s : Rat) (r ra rb : Mat3) (t ta tb : Vec3)
+    (hR : r.IsOrthogonal) (hRa : ra.IsOrthogonal) :
+    let ra' := Mat3.mul ra r.transpose
+    let ta' := Vec3.sub (Vec3.scale s ta) (Mat3.mulVec ra' t)
+    let rb' := Mat3.mul rb r.transpose
+    let tb' := Vec3.sub (Vec3.scale s tb) (Mat3.mulVec rb' t)
+    Vec3.sub tb' (Mat3.mulVec (Mat3.mul rb' ra'.transpose) ta')
+    = Vec3.scale s (Vec3.sub tb (Mat3.mulVec (Mat3.mul rb ra.transpose) ta)) := by
+  intro ra' ta' rb' tb'
+  have hrel : Mat3.mul rb' ra'.transpose = Mat3.mul rb ra.transpose := by
+    simp only [rb', ra']
+    rw [mat3_transpose_mul]
+    have hrt : r.transpose.transpose = r := by cases r; rfl
+    rw [hrt, Mat3.mul_assoc, ← Mat3.mul_assoc r.transpose r ra.transpose,
+        hR.2, Mat3.mul_id_left]
+  have hcancelT : Mat3.mul (Mat3.mul rb ra.transpose) ra' = rb' := by
+    simp only [ra', rb']
+    rw [← Mat3.mul_assoc, Mat3.mul_assoc rb ra.transpose ra, hRa.2, Mat3.mul_id_right]
+  rw [hrel]
+  simp only [tb', ta']
+  rw [Mat3.mulVec_sub, Mat3.mulVec_scale, ← Mat3.mulVec_mul, hcancelT]
+  cases tb; cases Mat3.mulVec (Mat3.mul rb ra.transpose) ta; cases Mat3.mulVec rb' t
+  simp only [Vec3.sub, Vec3.scale, Vec3.mk.injEq]
+  refine ⟨?_, ?_, ?_⟩ <;> grind
+
+/-- Fixing camera A's full pose `(R_A, t_A)` AND a single nonzero coordinate
+    `(t_B - R_B R_A^T t_A)[axis] ≠ 0` of camera B's baseline in camera B's frame
+    uniquely forces any Sim(3) gauge transformation `(s, R, t)` to be `(1, I, 0)`. -/
+theorem two_cams_single_axis_gauge_unique
+    (axis : Axis) (s : Rat) (r ra rb : Mat3) (t ta tb : Vec3)
+    (hR : r.IsOrthogonal)
+    (hRa : ra.IsOrthogonal)
+    (hRotA : Mat3.mul ra r.transpose = ra)
+    (hTransA : Vec3.sub (Vec3.scale s ta) (Mat3.mulVec (Mat3.mul ra r.transpose) t) = ta)
+    (hAxis :
+      let ra' := Mat3.mul ra r.transpose
+      let ta' := Vec3.sub (Vec3.scale s ta) (Mat3.mulVec ra' t)
+      let rb' := Mat3.mul rb r.transpose
+      let tb' := Vec3.sub (Vec3.scale s tb) (Mat3.mulVec rb' t)
+      axis.coord (Vec3.sub tb' (Mat3.mulVec (Mat3.mul rb' ra'.transpose) ta'))
+      = axis.coord (Vec3.sub tb (Mat3.mulVec (Mat3.mul rb ra.transpose) ta)))
+    (hNonzero : axis.coord (Vec3.sub tb (Mat3.mulVec (Mat3.mul rb ra.transpose) ta)) ≠ 0) :
+    s = 1 ∧ r = Mat3.id ∧ t = ⟨0, 0, 0⟩ := by
+  -- 1. Force `s = 1` from the single nonzero coordinate of camera B's baseline.
+  have hBase := sim3_baseline_in_camB_scales s r ra rb t ta tb hR hRa
+  dsimp only at hBase hAxis
+  rw [hBase] at hAxis
+  have hcoordScale :
+      ∀ (v : Vec3), axis.coord (Vec3.scale s v) = s * axis.coord v := by
+    intro v; cases axis <;> rfl
+  rw [hcoordScale] at hAxis
+  have hs1 : s = 1 := by
+    have hmul : (s - 1) * axis.coord (Vec3.sub tb (Mat3.mulVec (Mat3.mul rb ra.transpose) ta)) = 0 := by
+      grind
+    cases Rat.mul_eq_zero.mp hmul with
+    | inl h => grind
+    | inr h => exact absurd h hNonzero
+  -- 2. Force `R = I` by left-multiplying `R_A * R^T = R_A` by `R_A^T`.
+  have hRt : r.transpose = Mat3.id := by
+    have := congrArg (Mat3.mul ra.transpose) hRotA
+    rw [← Mat3.mul_assoc, hRa.2, Mat3.mul_id_left] at this
+    exact this
+  have hRid : r = Mat3.id := by
+    have := congrArg Mat3.transpose hRt
+    cases r; simp [Mat3.transpose, Mat3.id] at this ⊢; exact this
+  -- 3. Force `t = 0` from `s t_A - R_A t = t_A` with `s = 1`.
+  have ht0 : t = ⟨0, 0, 0⟩ := by
+    rw [hRotA, hs1] at hTransA
+    have hvec : Mat3.mulVec ra t = ⟨0, 0, 0⟩ := by
+      have hx : (Vec3.sub (Vec3.scale 1 ta) (Mat3.mulVec ra t)).x = ta.x := congrArg Vec3.x hTransA
+      have hy : (Vec3.sub (Vec3.scale 1 ta) (Mat3.mulVec ra t)).y = ta.y := congrArg Vec3.y hTransA
+      have hz : (Vec3.sub (Vec3.scale 1 ta) (Mat3.mulVec ra t)).z = ta.z := congrArg Vec3.z hTransA
+      simp only [Vec3.sub, Vec3.scale] at hx hy hz
+      apply Vec3.ext_eq <;> grind
+    have := congrArg (Mat3.mulVec ra.transpose) hvec
+    rw [← Mat3.mulVec_mul, hRa.2, Mat3.mulVec_id] at this
+    simpa [Mat3.mulVec, Rat.add_zero] using this
+  exact ⟨hs1, hRid, ht0⟩
+
 /-! ## 6. LM Trust-Region / Soft-L1 Descent Monotonicity -/
 
 /-- Any accepted LM step (`actualReduction = obj cur - obj cand > 0`)
@@ -314,6 +413,61 @@ theorem lm_accepted_step_strict_descent (objCur objCand : Rat)
     (hAccept : objCur - objCand > 0) :
     objCand < objCur := by
   grind
+
+/-- Total cost summed over observations currently marked valid. -/
+def validObsCost {σ α : Type} (valid : σ → α → Bool) (cost : σ → α → Rat)
+    (obs : List α) (s : σ) : Rat :=
+  match obs with
+  | [] => 0
+  | o :: rest =>
+    (if valid s o then cost s o else 0) + validObsCost valid cost rest s
+
+/-- Guarded LM acceptance predicate: rejects any candidate that drops a
+    previously-valid observation or fails to strictly decrease `validObsCost`. -/
+def lmAcceptsValidStep {σ α : Type} (valid : σ → α → Bool) (cost : σ → α → Rat)
+    (obs : List α) (cur cand : σ) : Bool :=
+  obs.all (fun o => !valid cur o || valid cand o) &&
+  decide (validObsCost valid cost obs cand < validObsCost valid cost obs cur)
+
+def lmStepWithValidity {σ α : Type} (valid : σ → α → Bool) (cost : σ → α → Rat)
+    (obs : List α) (cur cand : σ) : σ :=
+  if lmAcceptsValidStep valid cost obs cur cand then cand else cur
+
+/-- Rejecting steps where any previously-valid observation leaves the valid set
+    guarantees that dropping observations can never masquerade as objective descent. -/
+theorem lmStepWithValidity_rejects_dropped_obs {σ α : Type}
+    (valid : σ → α → Bool) (cost : σ → α → Rat)
+    (obs : List α) (cur cand : σ)
+    (hdrop : ∃ o ∈ obs, valid cur o = true ∧ valid cand o = false) :
+    lmStepWithValidity valid cost obs cur cand = cur := by
+  obtain ⟨o, hmem, hcur, hcand⟩ := hdrop
+  have hall : obs.all (fun x => !valid cur x || valid cand x) = false := by
+    rw [List.all_eq_false]
+    exact ⟨o, hmem, by simp [hcur, hcand]⟩
+  simp [lmStepWithValidity, lmAcceptsValidStep, hall]
+
+/-- Every guarded LM step either leaves the state unchanged (rejected) or preserves
+    all previously-valid observations and strictly decreases `validObsCost`. -/
+theorem lmStepWithValidity_preserves_valid_and_descends {σ α : Type}
+    (valid : σ → α → Bool) (cost : σ → α → Rat)
+    (obs : List α) (cur cand : σ) :
+    let next := lmStepWithValidity valid cost obs cur cand
+    next = cur ∨
+    ((∀ o ∈ obs, valid cur o = true → valid next o = true) ∧
+     validObsCost valid cost obs next < validObsCost valid cost obs cur) := by
+  intro next
+  dsimp only [next, lmStepWithValidity]
+  split
+  · rename_i hacc
+    right
+    simp only [lmAcceptsValidStep, Bool.and_eq_true, List.all_eq_true,
+      Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    refine ⟨?_, hacc.2⟩
+    intro o hmem hcur
+    cases hacc.1 o hmem with
+    | inl hfalse => rw [hcur] at hfalse; contradiction
+    | inr hvalid => exact hvalid
+  · left; rfl
 
 /-- Rational characterization of Soft-L1 loss `φ(r) = √(1 + r²) - 1`:
     if `φ ≥ 0` and `(φ + 1)² = 1 + r²`, then `φ > 0 ↔ r ≠ 0` and

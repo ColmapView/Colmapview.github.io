@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { Z_INDEX } from '../../theme';
 import { GOOGLE_DRIVE_ENABLED_ORIGIN } from '../../features/googleDrive/config';
 import { parseGoogleDriveFileUrl } from '../../features/googleDrive/googleDriveUrl';
-import { getGoogleDriveHandoffUrl } from '../viewer3d/googleDriveHandoff';
+import { getGoogleDriveHandoffUrl } from '../../features/googleDrive/handoff';
 
 export type UrlInputHelpIconKind = 'open' | 'closed';
 

@@ -4,7 +4,7 @@ import {
   type NotificationState,
 } from '../../store';
 import type { Reconstruction } from '../../types/colmap';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 
 type SetReconstruction = (reconstruction: Reconstruction) => void | Promise<boolean>;
 

@@ -1,5 +1,5 @@
 import type { Reconstruction } from '../../types/colmap';
-import { ReconstructionService, ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { ReconstructionService, ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { buildFile } from './colmapBuilders';
 
 /** A single visible point, independently of the scene totals supplied by the test. */

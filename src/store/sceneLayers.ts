@@ -3,8 +3,8 @@ import {
   isPrunablePackedPoints,
   prunePointsByRemovedUuids,
   type PrunableBaseSnapshot,
-} from '../sfm/pruneSnapshot';
-import type { SfmSecondaryModelSummary, SfmSettings } from '../sfm/types';
+} from '../utils/pruneSnapshot';
+import type { SfmSecondaryModelSummary, SfmSettings } from '../types/sfm';
 import type { Reconstruction } from '../types/colmap';
 import type { VfsPath } from '../vfs/types';
 

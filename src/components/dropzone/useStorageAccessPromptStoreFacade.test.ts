@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useStorageAccessPromptStoreFacade } from './useStorageAccessPromptStoreFacade';
 import { useReconstructionStore } from '../../store';
-import { offerUrlLoadRetry } from '../../appStartupRetry';
+import { offerUrlLoadRetry } from '../../features/startup/startupRetry';
 import type { UrlLoadError } from '../../types/manifest';
 
 afterEach(() => { cleanup(); useReconstructionStore.getState().setUrlError(null); });

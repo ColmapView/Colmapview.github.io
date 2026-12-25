@@ -16,9 +16,8 @@ import { useUIStore } from '../stores/uiStore.js';
 import { useCameraStore } from '../stores/cameraStore.js';
 import { useDeletionStore } from '../stores/deletionStore.js';
 import { useFloorPlaneStore } from '../stores/floorPlaneStore.js';
-import { removeZipMaskCacheEntries } from '../../utils/zipImageFiles.js';
-import { evictVfsMediaEntries } from '../../dataset/vfsMediaAdapter.js';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { notifyMediaEviction, notifyZipMaskEviction } from '../../utils/mediaEvictionRegistry';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { useNotificationStore } from '../stores/notificationStore';
 import type { Reconstruction } from '../../types/colmap';
 import type { VfsPath } from '../../vfs/types';
@@ -56,9 +55,9 @@ export function removeMediaEntryByPath(path: VfsPath): boolean {
     (name): name is string => name !== undefined,
   );
   if (targetNames.length > 0) {
-    removeZipMaskCacheEntries(targetNames);
+    notifyZipMaskEviction(targetNames);
   }
-  evictVfsMediaEntries(collectMediaEvictionTargets(entry));
+  notifyMediaEviction(collectMediaEvictionTargets(entry));
 
   if (uiStore.imageDetailId !== null) {
     const active = resolveMediaEntryForGalleryId(
@@ -118,7 +117,7 @@ export function applyDeletionsToData(): boolean | Promise<boolean> {
           evictTargets.push(path);
         }
       }
-      evictVfsMediaEntries(evictTargets);
+      notifyMediaEviction(evictTargets);
       useReconstructionStore.getState().markMediaEntriesDeleted(syntheticPaths);
     }
     if (syntheticIds.length > 0) {
@@ -186,7 +185,7 @@ function finishDeletions(reconstruction: Reconstruction, newReconstruction: Reco
   const deletedImageNames = Array.from(pendingDeletions)
     .map(id => reconstruction.images.get(id)?.name)
     .filter((name): name is string => name !== undefined);
-  removeZipMaskCacheEntries(deletedImageNames);
+  notifyZipMaskEviction(deletedImageNames);
   const evictTargets = [...deletedImageNames];
   if (reconstructionStore.mediaLayer) {
     const deletedSet = new Set(deletedImageNames);
@@ -201,7 +200,7 @@ function finishDeletions(reconstruction: Reconstruction, newReconstruction: Reco
     }
   }
   if (evictTargets.length > 0) {
-    evictVfsMediaEntries(evictTargets);
+    notifyMediaEviction(evictTargets);
   }
   reconstructionStore.markDeletedMediaPaths(deletedImageNames);
 

@@ -5,7 +5,7 @@ import {
 } from '../../types/colmap';
 import { quatToRotationRowMajor } from '../../utils/poseMath';
 import { addTransferableIfOwned } from '../../utils/transferables';
-import { packColmapParams } from './cameraModels';
+import { isSupportedColmapCameraModel, packColmapParams } from './cameraModels';
 import {
   buildCorrespondenceGraph,
   buildVerifiedPairsFromTracks,
@@ -56,6 +56,11 @@ export function buildKeystoneStateFromDataset(
 
   for (let c = 0; c < numCameras; c++) {
     const cam = camEntries[c];
+    if (!isSupportedColmapCameraModel(cam.modelId)) {
+      throw new Error(
+        `Keystone refinement does not support camera ${cam.cameraId} model ID ${String(cam.modelId)} (supported: SIMPLE_PINHOLE, PINHOLE, SIMPLE_RADIAL, RADIAL, OPENCV, FULL_OPENCV).`,
+      );
+    }
     camIdToIdx.set(cam.cameraId, c);
     cameraIds[c] = cam.cameraId;
     cameraColmapModelId[c] = cam.modelId;

@@ -20,7 +20,7 @@ import type {
 import type { UrlLoadProgress } from '../../types/manifest';
 import type { Reconstruction } from '../../types/colmap';
 import type { MediaLayer } from '../../store/sceneLayers';
-import type { ReconstructionSource } from '../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
 import { shouldHideSceneAutoHideElement } from './scene3dViewModel';
 import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/reconstructionStore';
 import { isSplatLoadingProgressForFile } from '../../utils/splatLoadingProgressPolicy';

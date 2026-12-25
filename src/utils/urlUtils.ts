@@ -5,10 +5,8 @@
 
 import type { UrlLoadError } from '../types/manifest';
 import { detectCloudProvider, getCorsInstructions, getStorageCorsOrigins } from './urlCloudStorage';
-import { readSceneFile } from '../archive/sceneFiles';
-import { fetchDatasetResource } from './fetchDatasetResource';
 import { normalizeHuggingFaceDatasetUrl } from './huggingFaceUrl';
-import { getStorageAccessRequest, storageAccessFailure } from '../features/storageAccess';
+import { getStorageAccessRequest, storageAccessFailure } from './storageAccessRuntime';
 
 /** Reports download progress as bytes arrive. totalBytes is 0 when unknown. */
 export type DownloadProgressCallback = (loadedBytes: number, totalBytes: number) => void;
@@ -95,24 +93,6 @@ export function joinManifestUrlPath(baseUrl: string, relativePath: string): stri
   return baseUrl.endsWith('/')
     ? `${baseUrl}${encodedPath}`
     : `${baseUrl}/${encodedPath}`;
-}
-
-/**
- * Fetch a splat file from a URL on demand (e.g. when switching to a lazy tile).
- * The inactivity timeout allows large downloads to continue while bytes arrive.
- * A caller signal cancels both the request and its response stream.
- */
-export async function fetchRemoteSplatFile(
-  url: string,
-  onProgress?: DownloadProgressCallback,
-  signal?: AbortSignal
-): Promise<File> {
-  const response = await fetchDatasetResource(url, undefined, { signal });
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    throw new Error(`Failed to fetch splat (${response.status})`);
-  }
-  return readSceneFile(response, getFilenameFromUrl(url), { signal, onProgress });
 }
 
 /**

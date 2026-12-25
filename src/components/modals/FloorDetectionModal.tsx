@@ -4,7 +4,7 @@
  */
 
 import { useCallback, memo, useMemo, useEffect, useRef } from 'react';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { appLogger } from '../../utils/logger';
 import { SliderRow, SelectRow } from '../viewer3d/ControlComponents';
 import { useHotkeys } from 'react-hotkeys-hook';

@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import type { Point3D, Point3DId } from '../../types/colmap';
-import type { ReconstructionSource } from '../../wasm/reconstructionService';
-import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
+import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
+import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { appLogger } from '../../utils/logger';
 import { StatHistogramTooltip } from './StatHistogramTooltip';
 import { getStatHistogramTitle } from './statHistogramViewModel';

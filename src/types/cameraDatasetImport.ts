@@ -1,4 +1,4 @@
-import type { ArchiveEntry } from '../archive/types';
+import type { ArchiveEntry } from './archive';
 
 export type CameraDatasetSchema = 'colmap' | 'nerf-blender' | 'nerfstudio' | 'instant-ngp'
   | 'opensfm' | 'openmvg' | 'bundler' | 'gaussian-splatting' | 'llff' | 'dtu';

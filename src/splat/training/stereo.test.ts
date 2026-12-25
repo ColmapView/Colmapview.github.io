@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { performance as timing } from 'node:perf_hooks';
+import { describe, expect, it, vi } from 'vitest';
 import { buildImage } from '../../test/builders/colmapBuilders';
-import { planStereoOverlap, planStereoPhotos } from './stereo';
+import { augmentSeeds, planStereoOverlap, planStereoPhotos } from './stereo';
 
 type Photo = { view: { width: number; height: number } };
 type Triplet = [Photo, Photo, Photo];
@@ -101,5 +102,153 @@ describe('stereo texture layers', () => {
   it('rejects a budget that fits the source pixels but not even one padded rig', () => {
     const pair = { anchor: photo(60, 80), partner: photo(), witness: photo() };
     expect(() => planStereoPhotos([pair], 80 * 60 * 4 * 3, 256)).toThrow(/budget/);
+  });
+});
+
+describe('runStereo multi-batch flush ordering', () => {
+  it('never calls queue.writeTexture on a layer referenced by an unsubmitted triplet before queue.submit', async ({ onTestFinished }) => {
+    const GPUBufferUsageMock = {
+      MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256,
+    };
+    const GPUTextureUsageMock = {
+      COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16,
+    };
+    vi.stubGlobal('performance', timing);
+    vi.stubGlobal('GPUBufferUsage', GPUBufferUsageMock);
+    vi.stubGlobal('GPUTextureUsage', GPUTextureUsageMock);
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUMapMode', { READ: 1, WRITE: 2 });
+    onTestFinished(() => {
+      timing.clearMeasures('colmap-gaussian-stereo');
+      vi.unstubAllGlobals();
+    });
+
+    const RIG_WORDS = 3 * 20 + 8;
+    const RIG_STRIDE_BYTES = 512; // ceil(68 * 4 / 256) * 256
+    const RIG_STRIDE_WORDS = RIG_STRIDE_BYTES / 4;
+
+    let rigWords = new Uint32Array(0);
+    let nextTriplet = 0;
+    let coveredBuffer: unknown;
+    const unsubmittedLayers = new Set<number>();
+    const violations: string[] = [];
+    let submitCount = 0;
+    let fenceCount = 0;
+    let writeTextureCount = 0;
+    let lumaPassCount = 0;
+
+    const queue = {
+      writeBuffer: vi.fn((buffer: { label?: string }, _offset: number, data: ArrayBufferLike) => {
+        if (buffer.label === 'Stereo cameras') {
+          const copy = new Uint8Array(data.byteLength);
+          copy.set(new Uint8Array(data));
+          rigWords = new Uint32Array(copy.buffer);
+        }
+      }),
+      writeTexture: vi.fn((dest: { origin?: number[] }) => {
+        const layer = dest.origin?.[2] ?? -1;
+        writeTextureCount++;
+        if (unsubmittedLayers.has(layer)) {
+          violations.push(`writeTexture #${writeTextureCount} overwrote unsubmitted layer ${layer} before submit #${submitCount + 1}`);
+        }
+      }),
+      submit: vi.fn(() => {
+        submitCount++;
+        unsubmittedLayers.clear();
+      }),
+      onSubmittedWorkDone: vi.fn(() => {
+        fenceCount++;
+        return Promise.resolve(undefined);
+      }),
+    };
+
+    const device = {
+      limits: {
+        maxTextureArrayLayers: 4,
+        minUniformBufferOffsetAlignment: 256,
+      },
+      queue,
+      createBuffer: vi.fn((desc: { label?: string; size: number }) => {
+        const backing = new ArrayBuffer(desc.size);
+        const buf = {
+          label: desc.label,
+          size: desc.size,
+          destroy: vi.fn(),
+          mapAsync: vi.fn(() => Promise.resolve()),
+          getMappedRange: vi.fn(() => backing),
+        };
+        if (desc.label === 'Sparse coverage') coveredBuffer = buf;
+        return buf;
+      }),
+      createTexture: vi.fn(() => ({
+        createView: vi.fn(() => ({})),
+        destroy: vi.fn(),
+      })),
+      createSampler: vi.fn(() => ({})),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(async () => ({})),
+      createComputePipelineAsync: vi.fn(async () => ({})),
+      createCommandEncoder: vi.fn(() => ({
+        beginRenderPass: vi.fn(() => {
+          lumaPassCount++;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            setViewport: vi.fn(),
+            setScissorRect: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(),
+          };
+        }),
+        clearBuffer: vi.fn((target: unknown) => {
+          if (target === coveredBuffer) {
+            const base = nextTriplet * RIG_STRIDE_WORDS;
+            for (let r = 0; r < 3; r++) {
+              unsubmittedLayers.add(rigWords[base + r * 20 + 18]);
+            }
+            nextTriplet++;
+          }
+        }),
+        beginComputePass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          dispatchWorkgroups: vi.fn(),
+          dispatchWorkgroupsIndirect: vi.fn(),
+          end: vi.fn(),
+        })),
+        copyBufferToBuffer: vi.fn(),
+        finish: vi.fn(() => ({})),
+      })),
+    } as unknown as GPUDevice;
+
+    // 16 views along a baseline with maxTextureArrayLayers=4 guarantees repeated
+    // layer reuse and forces pendingBytes > pendingLimit (12 * layerBytes) flushes.
+    const views = Array.from({ length: 16 }, (_, i) => ({
+      width: 8,
+      height: 8,
+      rgba: new Uint8Array(8 * 8 * 4).fill(i),
+      camera: new Float32Array([
+        1, 0, 0, -i * 0.1,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        8, 8, 4, 4,
+      ]),
+    }));
+    expect(RIG_WORDS).toBe(68);
+    await augmentSeeds(
+      device,
+      { views, seeds: new Float32Array([0, 0, 10, 1, 1, 1]), extent: 2 },
+      new AbortController().signal,
+    );
+
+    expect(nextTriplet).toBeGreaterThanOrEqual(12);
+    expect(fenceCount).toBeGreaterThan(0);
+    expect(submitCount).toBeGreaterThan(1);
+    expect(writeTextureCount).toBeGreaterThan(12);
+    expect(lumaPassCount).toBe(writeTextureCount);
+    expect(violations).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import type { Image, Point3D, ImageStats, ConnectedImagesIndex, GlobalStats, Point3DId, ImageId } from '../types/colmap';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { WasmReconstructionLike } from '../types/wasmReconstruction';
 import { denseTrackConnections } from './denseTrackConnections';
 
 interface InternalImageStats {
@@ -193,7 +193,7 @@ export function computeImageStats(
  */
 export function computeImageStatsFromWasm(
   images: Map<number, Image>,
-  wasm: WasmReconstructionWrapper,
+  wasm: Pick<WasmReconstructionLike, 'pointCount' | 'getErrors' | 'getTrackOffsets' | 'getTrackImageIds' | 'getPoint3DIds'>,
   options: ImageStatsOptions = {},
 ): ImageStatsResult {
   // Get WASM arrays

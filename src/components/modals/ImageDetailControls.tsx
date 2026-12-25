@@ -1,4 +1,4 @@
-import type { KeyboardEvent, RefObject, WheelEvent } from 'react';
+import type { KeyboardEvent, ReactNode, RefObject, WheelEvent } from 'react';
 import type { ImageId } from '../../types/colmap';
 import { ImageDetailMatchSelect } from './ImageDetailMatchSelect';
 import { ImageDetailMatchOpacityControl } from './ImageDetailMatchOpacityControl';
@@ -133,24 +133,16 @@ export function TouchImageControls({
 }
 
 interface DesktopImageControlsProps extends SharedControlProps {
-  hasPrev: boolean;
-  hasNext: boolean;
-  currentIndex?: number;
-  imageDetailId: ImageId | null;
-  imageCount: number;
+  navigationControls?: ReactNode;
   isEditingOpacity: boolean;
   opacityInputRef: RefObject<HTMLInputElement | null>;
   opacityInputValue: string;
   setOpacityInputValue: (value: string) => void;
-  onPrev: () => void;
-  onNext: () => void;
   onMatchedImageWheel: (event: WheelEvent<HTMLSelectElement>) => void;
   onOpacityWheel: (event: WheelEvent<HTMLDivElement>) => void;
   onOpacityDoubleClick: () => void;
   onOpacityBlur: () => void;
   onOpacityKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
-  onOpenImageId: (imageId: ImageId) => void;
-  imageExists: (imageId: ImageId) => boolean;
 }
 
 export function DesktopImageControls({
@@ -165,11 +157,7 @@ export function DesktopImageControls({
   numPoints2D,
   numPoints3D,
   matchLineOpacity,
-  hasPrev,
-  hasNext,
-  currentIndex = 0,
-  imageDetailId,
-  imageCount,
+  navigationControls,
   isEditingOpacity,
   opacityInputRef,
   opacityInputValue,
@@ -179,15 +167,11 @@ export function DesktopImageControls({
   setShowMatchesInModal,
   setMatchedImageId,
   setMatchLineOpacity,
-  onPrev,
-  onNext,
   onMatchedImageWheel,
   onOpacityWheel,
   onOpacityDoubleClick,
   onOpacityBlur,
   onOpacityKeyDown,
-  onOpenImageId,
-  imageExists,
 }: DesktopImageControlsProps) {
   const visibility = getImageDetailControlVisibilityState({
     variant: 'desktop',
@@ -255,32 +239,7 @@ export function DesktopImageControls({
         )}
       </div>
 
-      {visibility.showNavigation && (
-        isUnposed ? (
-          <ImageDetailNavigationControls
-            variant="desktop"
-            showJumpInput={false}
-            hasPrev={hasPrev}
-            hasNext={hasNext}
-            currentIndex={currentIndex}
-            imageCount={imageCount}
-            onPrev={onPrev}
-            onNext={onNext}
-          />
-        ) : (
-          <ImageDetailNavigationControls
-            variant="desktop"
-            hasPrev={hasPrev}
-            hasNext={hasNext}
-            imageDetailId={imageDetailId}
-            imageCount={imageCount}
-            onPrev={onPrev}
-            onNext={onNext}
-            onOpenImageId={onOpenImageId}
-            imageExists={imageExists}
-          />
-        )
-      )}
+      {visibility.showNavigation && navigationControls}
     </div>
   );
 }

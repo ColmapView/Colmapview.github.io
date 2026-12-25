@@ -2,10 +2,10 @@ import { writeCamerasBinary, writeFramesBinary, writeRigsBinary } from '../parse
 import { writePlyHeader } from '../parsers/colmapPlyWriter';
 import { pointsTextHeader, writeCamerasText, writeFramesText, writeRigsText } from '../parsers/colmapTextWriters';
 import { formatDouble } from '../parsers/colmapWriterUtils';
-import { discardExportFiles, stageExport } from '../parsers/exportStorage';
+import { discardExportFiles, stageExport } from '../archive/exportStorage';
 import { assertObservationIntegrity, unavailableObservationIntegrity } from '../parsers/observationIntegrity';
 import { createSim3dFromEuler, transformReconstruction } from '../utils/sim3dTransforms';
-import type { ReconstructionExportFiles, ReconstructionExportPayload } from '../wasm/reconstructionProtocol';
+import type { ReconstructionExportFiles, ReconstructionExportPayload } from '../types/reconstructionProtocol';
 import { imageChunks } from './imageExport';
 import { metadataOutput } from './metadataExport';
 import { isNormalizedInput } from './normalizeInputs';

@@ -6,7 +6,7 @@ import type * as THREE from 'three';
 import type { Reconstruction } from '../../types/colmap';
 import type { ColorMode } from '../../store/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
-import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
+import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 
 /**
  * Parameters for computing point cloud data (positions and colors).

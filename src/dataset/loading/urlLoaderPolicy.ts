@@ -1,4 +1,4 @@
-import type { RemoteSplatCandidate } from '../../splat/loadingPolicy';
+import type { RemoteSplatCandidate } from '../../utils/splatLoadingPolicy';
 import type { ColmapManifest } from '../../types/manifest';
 import { isSplatFilePath, sortSplatCandidatesByPreference } from '../../utils/splatFilePolicy';
 import { resolveColmapPaths, resolveImagesDir } from '../../utils/colmapPathResolver';

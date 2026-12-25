@@ -7,7 +7,7 @@ import { checkReconstructionObservations } from '../parsers/observationIntegrity
 import { PHOTOMETRIC_COLMAP_WARNING } from '../parsers/photometricColmap';
 import { parsePoints3DBinary } from '../parsers/points3d';
 import { buildImage, buildPoint2D } from '../test/builders/colmapBuilders';
-import type { ReconstructionLoadFiles } from '../wasm/reconstructionProtocol';
+import type { ReconstructionLoadFiles } from '../types/reconstructionProtocol';
 import { WINDOW_BYTES } from './normalizationIO';
 import { isNormalizedInput, normalizePagedInputs } from './normalizeInputs';
 

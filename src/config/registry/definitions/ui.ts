@@ -6,7 +6,7 @@ import {
   MATCHES_DISPLAY_MODES,
   AXES_COORDINATE_SYSTEMS,
   AXIS_LABEL_MODES,
-} from '../../../store/types';
+} from '../../../types/viewerSettings';
 import {
   DEFAULT_GALLERY_COLUMNS,
   GALLERY_BORDER_COLOR_MODE_SETTINGS,
@@ -18,7 +18,7 @@ import {
 import { OPACITY } from '../../../theme/opacity';
 import { LINE_WIDTH } from '../../../theme/opacity';
 import { CANVAS_COLORS, VIZ_COLORS } from '../../../theme/colors';
-import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../utils/hexColor';
+import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../theme/hexColor';
 
 export const uiSection = defineSection({
   key: 'ui',

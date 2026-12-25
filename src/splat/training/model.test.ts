@@ -215,4 +215,80 @@ describe('trained Gaussian PLY', () => {
     expect(params).toHaveLength(40 * CORE_FLOATS);
     expect(Number.isFinite(params[4])).toBe(true);
   });
+
+  it.each([
+    [0, 56, 0, 'interleaved'],
+    [0, 56, 0, 'planar'],
+    [1, 92, 9, 'interleaved'],
+    [1, 92, 9, 'planar'],
+    [2, 152, 24, 'interleaved'],
+    [2, 152, 24, 'planar'],
+  ] as const)('writes valid headers, exact %i-degree stride (%i B/splat), SH packing and round-trip (%s)', async (shDegree, expectedStride, shFloats, order) => {
+    const core = seedGaussians(line(-2, 5), 100);
+    core.set([Math.log(3), Math.log(0.25), Math.log(0.5), Math.log(2)], 3);
+    core.set([1, -2, 3, -4].map(x => x / Math.sqrt(30)), 8);
+    core.set([-0.25, 0.375, 1.25], 12);
+
+    const bands = new Float32Array(2 * SH_FLOATS);
+    // Pack distinct values per (coefficient, channel) so channel transposition errors fail immediately.
+    const coeffs = shDegree === 0 ? 0 : (shDegree + 1) ** 2 - 1;
+    for (let k = 0; k < coeffs; k++) {
+      bands[k * 3] = 10 + k;
+      bands[k * 3 + 1] = 20 + k;
+      bands[k * 3 + 2] = 30 + k;
+      bands[SH_FLOATS + k * 3] = -(1 + k) * 0.5;
+      bands[SH_FLOATS + k * 3 + 1] = -(2 + k) * 0.5;
+      bands[SH_FLOATS + k * 3 + 2] = -(3 + k) * 0.5;
+    }
+
+    let input: Float32Array;
+    if (order === 'interleaved') {
+      input = interleaveGaussians(core, bands);
+    } else if (shDegree === 0) {
+      // Compact planar SH0 input omits the unused bands plane.
+      input = core;
+    } else {
+      input = new Float32Array(2 * GAUSSIAN_FLOATS);
+      input.set(core, 0);
+      input.set(bands, 2 * CORE_FLOATS);
+    }
+
+    const writer = createGaussianPlyWriter(order, shDegree);
+    const file = writer.finish(input);
+    const buffer = await readBlobAsArrayBuffer(file);
+    const { vertex } = await readGaussianPlyHeader(file);
+
+    expect(vertex.count).toBe(2);
+    expect(vertex.stride).toBe(expectedStride);
+    expect(buffer.byteLength - vertex.offset).toBe(2 * expectedStride);
+
+    // Verify exact channel-grouped f_rest_* bytes in the raw binary PLY payload.
+    const view = new DataView(buffer, vertex.offset, expectedStride);
+    if (shFloats > 0) {
+      const restOffset = field(vertex, 'f_rest_0').offset;
+      for (let c = 0; c < 3; c++) {
+        for (let k = 0; k < coeffs; k++) {
+          const expected = (c + 1) * 10 + k;
+          expect(view.getFloat32(restOffset + (c * coeffs + k) * 4, true)).toBe(expected);
+        }
+      }
+    }
+
+    const cloud = loadPLYFromBuffer(buffer);
+    expect([...cloud.positions]).toEqual([-2, 0, 0, 5, 0, 0]);
+    expect(cloud.opacities[0]).toBeCloseTo(0.75, 6);
+    [0.25, 0.5, 2].forEach((scale, i) => expect(cloud.scales[i]).toBeCloseTo(scale, 6));
+    for (let i = 0; i < 4; i++) expect(cloud.rotations[i]).toBeCloseTo(core[8 + i], 6);
+    [-0.25, 0.375, 1.25, 0.25, 0.5, 1].forEach((rgb, i) => {
+      expect(cloud.sh0[i] * SH_C0 + 0.5).toBeCloseTo(rgb, 6);
+    });
+    expect(cloud.shDegree).toBe(shDegree);
+    if (shDegree === 0) {
+      expect(cloud.shN).toBeUndefined();
+    } else {
+      const expectedFirst = Array.from(bands.subarray(0, shFloats));
+      const expectedSecond = Array.from(bands.subarray(SH_FLOATS, SH_FLOATS + shFloats));
+      expect([...cloud.shN!]).toEqual([...expectedFirst, ...expectedSecond]);
+    }
+  });
 });

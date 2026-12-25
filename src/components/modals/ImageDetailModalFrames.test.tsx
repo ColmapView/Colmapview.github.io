@@ -6,6 +6,7 @@ import {
   DesktopImageDetailFrame,
   TouchImageDetailFrame,
 } from './ImageDetailModalFrames';
+import { ImageDetailNavigationControls } from './ImageDetailNavigationControls';
 import type { MatchViewLayout, SingleImageLayout, Size2D } from './imageDetailLayoutViewModel';
 
 const IMAGE_SRC = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
@@ -113,13 +114,9 @@ describe('ImageDetailModalFrames', () => {
         handleToggleCamera={vi.fn()}
         handleToggleFrame={vi.fn()}
         hasMask
-        hasNext
-        hasPrev
         image={image}
         imageContainerRef={createRef<HTMLDivElement>()}
-        imageCount={2}
         imageDetailId={7}
-        imageExists={() => true}
         imageSrc={IMAGE_SRC}
         isEditingOpacity={false}
         isMarkedForDeletion={false}
@@ -133,6 +130,19 @@ describe('ImageDetailModalFrames', () => {
         matchedImageId={8}
         matchedImageSrc={IMAGE_SRC}
         multiCamera
+        navigationControls={
+          <ImageDetailNavigationControls
+            variant="desktop"
+            hasPrev
+            hasNext
+            imageDetailId={7}
+            imageCount={2}
+            onPrev={vi.fn()}
+            onNext={vi.fn()}
+            onOpenImageId={onOpenImageId}
+            imageExists={() => true}
+          />
+        }
         numPoints2D={3}
         numPoints3D={2}
         opacityInputRef={createRef<HTMLInputElement>()}
@@ -151,10 +161,7 @@ describe('ImageDetailModalFrames', () => {
         singleImageLayout={buildSingleImageLayout()}
         size={{ width: 640, height: 480 }}
         splitX={0.5}
-        onNext={vi.fn()}
-        onOpenImageId={onOpenImageId}
         onOpacityBlur={vi.fn()}
-        onPrev={vi.fn()}
       />
     );
 

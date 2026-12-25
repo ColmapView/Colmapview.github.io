@@ -3,7 +3,7 @@ import { useNotificationStore } from '../store/stores/notificationStore';
 import type { ImageId, Reconstruction } from '../types/colmap';
 import { buildMatchedImageIds } from '../utils/imageNavigationPolicy';
 import { appLogger } from '../utils/logger';
-import type { ReconstructionSnapshot } from '../wasm/reconstructionService';
+import type { ReconstructionSnapshot } from '../reconstruction/reconstructionService';
 
 interface ConnectionResult {
   loading: boolean;

@@ -5,7 +5,7 @@ import type { Sim3dEuler } from '../../types/sim3d';
 import { appLogger } from '../../utils/logger';
 import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
 import type { LoadedGaussianCloud } from '../gaussianCloud';
-import { getTrainedScene } from '../training/resident';
+import { acquireTrainedScene, getTrainedScene } from '../training/resident';
 import type { GpuGaussianSceneRef } from '../webgpu/gaussianSceneResourceManager';
 import {
   createVisibleWebGpuSplatSceneId,
@@ -50,8 +50,17 @@ export interface SplatPsnrEvaluatorSnapshot<TDatasetIdentity extends DatasetStat
 
 interface SplatPsnrRenderSessionCache {
   dataIdentity: SplatPsnrDataIdentity;
-  trainedScene: GpuGaussianSceneRef | undefined;
+  trainedSceneId: string | undefined;
+  trainedSceneBuffer: GpuGaussianSceneRef['gaussianBuffer'] | undefined;
+  releaseBorrowed?: () => void;
   renderSession: SplatPsnrRenderSession;
+}
+
+function matchesTrainedScene(
+  cached: Pick<SplatPsnrRenderSessionCache, 'trainedSceneId' | 'trainedSceneBuffer'>,
+  current: GpuGaussianSceneRef | undefined,
+): boolean {
+  return cached.trainedSceneId === current?.sceneId && cached.trainedSceneBuffer === current?.gaussianBuffer;
 }
 
 const PSNR_IDLE_POOL_TRIM_DELAY_MS = 10_000;
@@ -74,10 +83,28 @@ async function createSplatPsnrRenderSession(task: SplatPsnrTaskControl): Promise
   const { createWebGpuSplatPsnrSession } = await import('../webgpu/psnrSplatSession');
   signal.throwIfAborted();
   // The viewer may have fallen back to the file while the renderer loaded.
-  const trainedScene = getTrainedScene(splatFile);
+  const trainedScene = acquireTrainedScene(splatFile);
   if (trainedScene) {
-    const renderSession = await createWebGpuSplatPsnrSession({ splatFile, borrowedScene: trainedScene });
-    return { dataIdentity, trainedScene, renderSession };
+    let released = false;
+    const releaseBorrowed = () => {
+      if (released) return;
+      released = true;
+      trainedScene.release();
+    };
+    try {
+      signal.throwIfAborted();
+      const renderSession = await createWebGpuSplatPsnrSession({ splatFile, borrowedScene: trainedScene });
+      return {
+        dataIdentity,
+        trainedSceneId: trainedScene.sceneId,
+        trainedSceneBuffer: trainedScene.gaussianBuffer,
+        releaseBorrowed,
+        renderSession,
+      };
+    } catch (error) {
+      releaseBorrowed();
+      throw error;
+    }
   }
 
   async function createForCloud(loadedCloud: LoadedGaussianCloud) {
@@ -121,7 +148,7 @@ async function createSplatPsnrRenderSession(task: SplatPsnrTaskControl): Promise
     );
     renderSession = await createForCloud(fallbackLoadedCloud);
   }
-  return { dataIdentity, trainedScene, renderSession };
+  return { dataIdentity, trainedSceneId: undefined, trainedSceneBuffer: undefined, renderSession };
 }
 
 export class SplatPsnrEvaluatorController {
@@ -154,8 +181,12 @@ export class SplatPsnrEvaluatorController {
     this.clearIdlePoolTrimTimer();
     const cached = this.cachedRenderSession;
     if (cached && (!renderSession || cached.renderSession === renderSession)) {
-      cached.renderSession.dispose();
       this.cachedRenderSession = null;
+      try {
+        cached.renderSession.dispose();
+      } finally {
+        cached.releaseBorrowed?.();
+      }
       return;
     }
 
@@ -185,7 +216,7 @@ export class SplatPsnrEvaluatorController {
     const cached = this.cachedRenderSession;
     if (
       cached &&
-      cached.trainedScene === getTrainedScene(file) &&
+      matchesTrainedScene(cached, getTrainedScene(file)) &&
       hasSameSplatPsnrDataIdentity(cached.dataIdentity, dataIdentity)
     ) {
       return cached.renderSession;
@@ -194,7 +225,15 @@ export class SplatPsnrEvaluatorController {
     this.releaseCachedRenderSession();
     const next = await createSplatPsnrRenderSession(task);
     // A cancelled task releases its late session without replacing the new task's cache.
-    if (!task.cancelled) this.cachedRenderSession = next;
+    if (!task.cancelled) {
+      this.cachedRenderSession = next;
+    } else {
+      try {
+        next.renderSession.dispose();
+      } finally {
+        next.releaseBorrowed?.();
+      }
+    }
     return next.renderSession;
   }
 
@@ -247,7 +286,7 @@ export class SplatPsnrEvaluatorController {
     const cached = this.cachedRenderSession;
     const mismatchReason =
       getSplatPsnrDataIdentityMismatchReason(task.dataIdentity, nextIdentity) ??
-      (cached && cached.trainedScene !== trainedScene ? 'splat scene changed' : null);
+      (cached && !matchesTrainedScene(cached, trainedScene) ? 'splat scene changed' : null);
     if (mismatchReason) {
       cancelSplatPsnrTask(task, snapshot.actions, true, this.releaseCachedRenderSession, {
         addNotification: snapshot.addNotification,
@@ -269,7 +308,7 @@ export class SplatPsnrEvaluatorController {
     if (!cached) return;
 
     const { reconstruction, datasetIdentity, splatFile, splatTransformKey, gpuPsnrAvailable, trainedScene } = params;
-    if (!reconstruction || !splatFile || !gpuPsnrAvailable || cached.trainedScene !== trainedScene) {
+    if (!reconstruction || !splatFile || !gpuPsnrAvailable || !matchesTrainedScene(cached, trainedScene)) {
       this.releaseCachedRenderSession();
       return;
     }

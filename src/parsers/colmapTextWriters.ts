@@ -9,7 +9,7 @@ import type {
 } from '../types/colmap';
 import { UNMATCHED_POINT3D_ID } from '../types/colmap';
 import { SensorType, type Frame, type FrameId, type Rig, type RigId } from '../types/rig';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { WasmReconstructionLike } from '../types/wasmReconstruction';
 import { CAMERA_MODEL_COLMAP_NAMES as CAMERA_MODEL_NAMES } from '../utils/cameraModelNames';
 import { formatDouble, sortedKeys, toTextPoint3DId, type MetadataBlock } from './colmapWriterUtils';
 
@@ -59,7 +59,7 @@ export function imagePoseText(image: Image, name = image.name): string {
 
 export function writeImagesText(
   images: Map<ImageId, Image>,
-  wasmReconstruction?: WasmReconstructionWrapper | null
+  wasmReconstruction?: Pick<WasmReconstructionLike, 'getImagePoints2DArray'> | null
 ): string {
   const lines: string[] = [];
 

@@ -1,4 +1,4 @@
-import { getPoint3DIdForIndex } from './pointCloudDataPolicy';
+import { getPoint3DIdForIndex } from '../../paging/pointCloudDataPolicy';
 import type { Point3DIdLookup } from './types';
 
 export interface SelectedPointOverlayOptions {

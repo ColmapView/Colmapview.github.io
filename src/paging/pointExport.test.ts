@@ -5,9 +5,9 @@ import { downloadBlob } from '../utils/download';
 import { readSceneFile, releaseUninstalledSceneFile } from '../archive/sceneFiles';
 import {
   adoptExportFiles, discardExportFiles, disposeExport, downloadExport, releaseTemporaryExports, retainExportOriginal, temporaryExportsFor,
-} from '../parsers/exportStorage';
-import { exportReconstructionSnapshot } from '../parsers/reconstructionSnapshotExport';
-import { writeCameraDatasetPackage } from '../parsers/cameraDatasetPackageExport';
+} from '../archive/exportStorage';
+import { exportReconstructionSnapshot } from '../reconstruction/export/reconstructionSnapshotExport';
+import { writeCameraDatasetPackage } from '../dataset/cameraDatasetPackageExport';
 import { checkPagedObservations } from './pointIntegrity';
 import { parseCamerasBinary, parseCamerasText } from '../parsers/cameras';
 import { writeImagesBinary, writePoints3DBinary } from '../parsers/colmapBinaryWriters';
@@ -16,13 +16,13 @@ import { parseImagesBinary, parseImagesText } from '../parsers/images';
 import { indexImageFile } from '../parsers/lazyImageFile';
 import { checkReconstructionObservations } from '../parsers/observationIntegrity';
 import { parsePoints3DBinary, parsePoints3DText } from '../parsers/points3d';
-import { prepareReconstructionFiles } from '../parsers/prepareReconstructionFiles';
+import { prepareReconstructionFiles } from '../reconstruction/export/prepareReconstructionFiles';
 import { parseRigsBinary, parseRigsText } from '../parsers/rigs';
 import { buildCamera, buildFrame, buildImage, buildPoint2D, buildPoint3D, buildReconstruction, buildRig, buildRigData } from '../test/builders/colmapBuilders';
 import { filterReconstructionByImageIds } from '../utils/filterReconstruction';
 import { createIdentityEuler, createSim3dFromEuler, transformReconstruction } from '../utils/sim3dTransforms';
-import type { ReconstructionExportPayload, ReconstructionSnapshotData } from '../wasm/reconstructionProtocol';
-import { ReconstructionSnapshot, type ReconstructionService } from '../wasm/reconstructionService';
+import type { ReconstructionExportPayload, ReconstructionSnapshotData } from '../reconstruction/reconstructionProtocol';
+import { ReconstructionSnapshot, type ReconstructionService } from '../reconstruction/reconstructionService';
 import type { PagedModel } from './pagedReconstruction';
 import { exportPagedModel } from './pointExport';
 

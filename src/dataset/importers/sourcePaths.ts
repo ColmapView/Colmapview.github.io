@@ -1,6 +1,8 @@
 import { IMAGE_EXTENSIONS } from '../../utils/imageFileLookupPolicy';
-import { encodeUrlPath } from '../../utils/urlUtils';
+import { imageResourceUrl, isAbsoluteResourceUrl } from '../../utils/remoteMediaPrimitives';
 import { importError } from './types';
+
+export { imageResourceUrl, isAbsoluteResourceUrl };
 
 // Camera-dataset importers intentionally exclude .gif.
 export const CAMERA_IMAGE_EXTENSIONS: readonly string[] = IMAGE_EXTENSIONS.filter(ext => ext !== '.gif');
@@ -8,7 +10,6 @@ export const parentPath = (path: string) => path.includes('/') ? path.slice(0,pa
 export const leafPath = (path: string) => path.slice(path.lastIndexOf('/')+1);
 export const isCameraMetadataPath = (path: string) => /(?:^|\/)(?:transforms(?:_[^/]*)?\.json|reconstruction(?:_example)?\.json|sfm_data\.json|cameras\.json|poses_bounds\.npy|cameras(?:_sphere|_normalized)?\.npz|bundle\.out)$/i.test(path);
 export const isCameraImagePath = (path: string) => CAMERA_IMAGE_EXTENSIONS.some(ext => path.toLowerCase().endsWith(ext));
-export const isAbsoluteResourceUrl = (path: string) => /^https?:\/\//i.test(path);
 const metadataDirectory = /^(?:calibration|metadata|cameras|poses)$/i;
 export function cameraMetadataSceneRoot(path: string): string {
   let root=parentPath(path);
@@ -93,10 +94,6 @@ export function canonicalImageName(path: string, sceneRoot: string, baseUrl?: st
   const name = normalizeSourcePath(relative.replace(/^images\//,''));
   if (!name || !isCameraImagePath(name)) return importError('INVALID_IMAGE_PATH',`Unsupported image filename: ${name}`);
   return name;
-}
-
-export function imageResourceUrl(baseUrl: string, path: string): string {
-  return isAbsoluteResourceUrl(path) ? path : new URL(encodeUrlPath(path),baseUrl).href;
 }
 
 export function indexExtensionlessImages(paths: Iterable<string>): ReadonlyMap<string,readonly string[]> {

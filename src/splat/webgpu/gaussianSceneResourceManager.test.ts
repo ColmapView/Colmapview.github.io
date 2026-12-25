@@ -1,5 +1,6 @@
-import { describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { GaussianCloud } from '../gaussianCloud';
+import * as gaussianSceneResources from './gaussianSceneResources';
 import type {
   WebGpuGaussianBufferUploader,
   WebGpuGaussianSceneResources,
@@ -208,5 +209,74 @@ describe('GaussianSceneResourceManager', () => {
     expect(() => manager.acquire(device, { sceneId: '   ', cloud: makeCloud() }))
       .toThrow('Gaussian scene resource requires a non-empty sceneId');
     expect(uploadResources).not.toHaveBeenCalled();
+  });
+
+  describe('acquireWithUploadAsync cancellation races', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('disposes uploaded resources and caches no zombie entry when sole caller aborts before upload resolves', async () => {
+      const device = makeDevice('gpu-a');
+      const cloud = makeCloud();
+      const firstResources = createFakeResources('race-first');
+      const retryResources = createFakeResources('race-retry');
+      const uploadDeferred = Promise.withResolvers<WebGpuGaussianSceneResources>();
+      const uploadSpy = vi.spyOn(gaussianSceneResources, 'uploadWebGpuGaussianSceneResourcesAsync')
+        .mockReturnValueOnce(uploadDeferred.promise)
+        .mockResolvedValueOnce(retryResources);
+      const manager = new GaussianSceneResourceManager({
+        createBufferUploader: vi.fn(() => ({} as WebGpuGaussianBufferUploader)),
+      });
+
+      const ac = new AbortController();
+      const acquirePromise = manager.acquireAsync(device, { sceneId: 'race', cloud }, { signal: ac.signal });
+
+      ac.abort();
+      uploadDeferred.resolve(firstResources);
+
+      await expect(acquirePromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(firstResources.dispose).toHaveBeenCalledTimes(1);
+      expect(manager.getRefCount(device, 'race')).toBe(0);
+
+      // A subsequent acquire must upload fresh rather than returning a cached zombie.
+      const retryRef = await manager.acquireAsync(device, { sceneId: 'race', cloud });
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(retryRef.gaussianBuffer).toBe(retryResources.gaussianBuffer);
+      expect(manager.getRefCount(device, 'race')).toBe(1);
+      retryRef.release();
+    });
+
+    it('disposes uploaded resources and caches no zombie refCount:0 entry when sole caller aborts right as upload resolves', async () => {
+      const device = makeDevice('gpu-a');
+      const cloud = makeCloud();
+      const firstResources = createFakeResources('race-resolve-first');
+      const retryResources = createFakeResources('race-resolve-retry');
+      const uploadDeferred = Promise.withResolvers<WebGpuGaussianSceneResources>();
+      const uploadSpy = vi.spyOn(gaussianSceneResources, 'uploadWebGpuGaussianSceneResourcesAsync')
+        .mockReturnValueOnce(uploadDeferred.promise)
+        .mockResolvedValueOnce(retryResources);
+      const manager = new GaussianSceneResourceManager({
+        createBufferUploader: vi.fn(() => ({} as WebGpuGaussianBufferUploader)),
+      });
+
+      const ac = new AbortController();
+      const acquirePromise = manager.acquireAsync(device, { sceneId: 'race-resolve', cloud }, { signal: ac.signal });
+
+      // Resolve upload first so its .then runs before ac.abort() in the very next microtask.
+      uploadDeferred.resolve(firstResources);
+      Promise.resolve().then(() => ac.abort());
+
+      await expect(acquirePromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(firstResources.dispose).toHaveBeenCalledTimes(1);
+      expect(manager.getRefCount(device, 'race-resolve')).toBe(0);
+
+      // A subsequent acquire must NOT hit a cached refCount: 0 zombie entry.
+      const retryRef = await manager.acquireAsync(device, { sceneId: 'race-resolve', cloud });
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(retryRef.gaussianBuffer).toBe(retryResources.gaussianBuffer);
+      expect(manager.getRefCount(device, 'race-resolve')).toBe(1);
+      retryRef.release();
+    });
   });
 });

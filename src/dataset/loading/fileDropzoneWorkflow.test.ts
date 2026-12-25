@@ -7,7 +7,7 @@ import type { LoadedFiles, Reconstruction } from '../../types/colmap';
 import { noopLogger, type AppLogger } from '../../utils/logger';
 import type { FileDropzoneWorkflowDeps } from './fileDropzoneWorkflow';
 import { processFileDropzoneFiles } from './fileDropzoneWorkflow';
-import { ReconstructionService, ReconstructionSnapshot } from '../../wasm/reconstructionService';
+import { ReconstructionService, ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { cancelPendingReconstructionLoad } from '../../wasm/reconstructionLoadLifecycle';
 import {
   applyDeletionsToData, applyTransformToData, confirmReload, hasUnsavedReloadState,

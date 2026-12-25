@@ -2,7 +2,8 @@ import { memo } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { useFileDropzone } from '../../../hooks/useFileDropzone';
 import { TransformIcon } from '../../../icons';
-import { controlPanelStyles, HOTKEYS } from '../../../theme';
+import { controlPanelStyles } from '../../../theme';
+import { HOTKEYS } from '../../../config/hotkeys';
 import {
   ControlButton,
   SliderRow,

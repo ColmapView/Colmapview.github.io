@@ -55,14 +55,9 @@ interface DesktopImageDetailFrameProps {
   handleToggleCamera: () => void;
   handleToggleFrame: () => void;
   hasMask: boolean;
-  hasNext: boolean;
-  hasPrev: boolean;
   image: Image;
   imageContainerRef: RefObject<HTMLDivElement | null>;
-  imageCount: number;
-  currentIndex?: number;
   imageDetailId: ImageId;
-  imageExists: (imageId: ImageId) => boolean;
   imageSrc: string | null;
   isEditingOpacity: boolean;
   isMarkedForDeletion: boolean;
@@ -79,6 +74,7 @@ interface DesktopImageDetailFrameProps {
   matchedImageId: ImageId | null;
   matchedImageSrc: string | null;
   multiCamera: boolean;
+  navigationControls: ReactNode;
   numPoints2D: number;
   numPoints3D: number;
   opacityInputRef: RefObject<HTMLInputElement | null>;
@@ -97,10 +93,7 @@ interface DesktopImageDetailFrameProps {
   singleImageLayout: SingleImageLayout;
   size: { width: number; height: number };
   splitX: number;
-  onNext: () => void;
-  onOpenImageId: (imageId: ImageId) => void;
   onOpacityBlur: () => void;
-  onPrev: () => void;
   onRemovePhoto?: () => void;
   onNaturalDimensions?: (width: number, height: number) => void;
 }
@@ -132,14 +125,9 @@ export function DesktopImageDetailFrame({
   handleToggleCamera,
   handleToggleFrame,
   hasMask,
-  hasNext,
-  hasPrev,
   image,
   imageContainerRef,
-  imageCount,
-  currentIndex = 0,
   imageDetailId,
-  imageExists,
   imageSrc,
   isEditingOpacity,
   isMarkedForDeletion,
@@ -156,6 +144,7 @@ export function DesktopImageDetailFrame({
   matchedImageId,
   matchedImageSrc,
   multiCamera,
+  navigationControls,
   numPoints2D,
   numPoints3D,
   opacityInputRef,
@@ -174,10 +163,7 @@ export function DesktopImageDetailFrame({
   singleImageLayout,
   size,
   splitX,
-  onNext,
-  onOpenImageId,
   onOpacityBlur,
-  onPrev,
   onRemovePhoto,
   onNaturalDimensions,
 }: DesktopImageDetailFrameProps) {
@@ -309,11 +295,7 @@ export function DesktopImageDetailFrame({
                 numPoints2D={numPoints2D}
                 numPoints3D={numPoints3D}
                 matchLineOpacity={matchLineOpacity}
-                hasPrev={hasPrev}
-                hasNext={hasNext}
-                currentIndex={currentIndex}
-                imageDetailId={imageDetailId}
-                imageCount={imageCount}
+                navigationControls={navigationControls}
                 isEditingOpacity={isEditingOpacity}
                 opacityInputRef={opacityInputRef}
                 opacityInputValue={opacityInputValue}
@@ -323,15 +305,11 @@ export function DesktopImageDetailFrame({
                 setMatchedImageId={setMatchedImageId}
                 setMatchLineOpacity={setMatchLineOpacity}
                 setOpacityInputValue={setOpacityInputValue}
-                onPrev={onPrev}
-                onNext={onNext}
                 onMatchedImageWheel={handleMatchedImageWheel}
                 onOpacityWheel={handleOpacityWheel}
                 onOpacityDoubleClick={handleOpacityDoubleClick}
                 onOpacityBlur={onOpacityBlur}
                 onOpacityKeyDown={handleOpacityKeyDown}
-                onOpenImageId={onOpenImageId}
-                imageExists={imageExists}
               />
             </div>
           </div>

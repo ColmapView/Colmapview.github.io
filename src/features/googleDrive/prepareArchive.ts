@@ -6,7 +6,7 @@ import { releasePublicationAssets } from '../datasetPublishing/publicationAssets
 import type { PreparedPublication, PublicationAssetSummary, PublicationImageFormat } from '../datasetPublishing/types';
 import { summarizePublicationAssets } from '../datasetPublishing/publicationSummary';
 import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
-import { disposeExport } from '../../parsers/exportStorage';
+import { disposeExport } from '../../archive/exportStorage';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { HfError } from '../huggingface/http';
 import { GoogleDrivePublishError } from './upload';

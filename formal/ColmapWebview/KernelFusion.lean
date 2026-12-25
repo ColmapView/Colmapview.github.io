@@ -523,7 +523,7 @@ theorem adamRates_size_40 : adamRatesLayout.structSize = 40 := by decide
 theorem adamRates_align_8 : adamRatesLayout.structAlign = 8 := by decide
 
 def coastLayout : StructLayout := computeLayout [
-  f32F "decayM", f32F "decayV", f32F "floorFactor", f32F "pad",
+  f32F "decayM", f32F "decayV", f32F "floorFactor", f32F "meanStep",
   subF "rates" adamRatesLayout
 ]
 
@@ -531,7 +531,7 @@ theorem coast_size_56 : coastLayout.structSize = 56 := by decide
 theorem coast_align_8 : coastLayout.structAlign = 8 := by decide
 theorem coast_offsets :
     coastLayout.offsets =
-      [("decayM", 0), ("decayV", 4), ("floorFactor", 8), ("pad", 12), ("rates", 16)] := by
+      [("decayM", 0), ("decayV", 4), ("floorFactor", 8), ("meanStep", 12), ("rates", 16)] := by
   decide
 theorem coast_exact_host_stride : coastLayout.structSize = 56 := by decide
 

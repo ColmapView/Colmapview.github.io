@@ -33,7 +33,7 @@ import { TOUCH_BREAKPOINTS } from './theme/sizing';
 import { appLogger } from './utils/logger';
 import { getViewerStartupUrl, readHubViewerUrl } from './utils/hubViewerLaunch';
 import { CameraDatasetSelectionHost } from './components/CameraDatasetSelectionHost';
-import { runStartupLoadPlan } from './appStartupLoad';
+import { runStartupLoadPlan } from './features/startup/startupLoad';
 import { isGoogleDriveOpenWithSearch } from './features/googleDrive/openWith';
 import { cleanupAbandonedSessionOverlays } from './vfs/opfsOverlayMount';
 import {
@@ -42,7 +42,7 @@ import {
   getTouchModeAutoAction,
   getTouchModeUrlActionFromSearch,
   shouldEnableEmbedModeFromSearch,
-} from './appStartupPolicy';
+} from './features/startup/startupPolicy';
 
 function rehydrateLegacyMigratedStores(): void {
   void usePointCloudStore.persist.rehydrate();

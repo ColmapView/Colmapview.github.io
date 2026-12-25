@@ -1,14 +1,13 @@
+import type { CacheDimensionBounds } from '../types/archive';
+
+export type { CacheDimensionBounds };
+
 export const URL_IMAGE_JPEG_QUALITY = 0.75;
 export const URL_IMAGE_MAX_DIMENSION = 2048;
 
 export interface ImageDimensions {
   width: number;
   height: number;
-}
-
-export interface CacheDimensionBounds {
-  maxWidth: number;
-  maxHeight: number;
 }
 
 export interface CacheDimensionInput {

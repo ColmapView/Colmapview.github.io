@@ -8,13 +8,13 @@ vi.mock('../utils/imageFileUtils', () => ({
   getLocalImageStats: vi.fn(),
 }));
 
-vi.mock('../utils/urlImageFiles', () => ({
+vi.mock('./urlImageFiles', () => ({
   getUrlFileRetentionStats: vi.fn(() => ({ budgetBytes: 128 * 1024 * 1024, retainedBytes: 0, count: 0, evictions: 0, oversizedBypasses: 0 })),
   getUrlImageCacheStats: vi.fn(),
   getUrlMaskCacheStats: vi.fn(),
 }));
 
-vi.mock('../utils/zipImageFiles', () => ({
+vi.mock('./zipImageFiles', () => ({
   getZipImageCacheStats: vi.fn(),
   getZipMaskCacheStats: vi.fn(),
 }));
@@ -30,8 +30,8 @@ vi.mock('./vfsMediaAdapter', () => ({
 }));
 
 import { getLocalImageStats } from '../utils/imageFileUtils';
-import { getUrlImageCacheStats, getUrlMaskCacheStats } from '../utils/urlImageFiles';
-import { getZipImageCacheStats, getZipMaskCacheStats } from '../utils/zipImageFiles';
+import { getUrlImageCacheStats, getUrlMaskCacheStats } from './urlImageFiles';
+import { getZipImageCacheStats, getZipMaskCacheStats } from './zipImageFiles';
 import { getVfsMediaCacheStats, vfsMediaAdapter } from './vfsMediaAdapter';
 
 /** Frustum texture cache stats with `cached` decoded bitmaps. */

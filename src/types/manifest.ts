@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_GEOMETRY_MEMBER_BYTES, MAX_GEOMETRY_PREFIX_BYTES } from '../archive/geometryLimits';
+import { MAX_GEOMETRY_MEMBER_BYTES, MAX_GEOMETRY_PREFIX_BYTES } from './geometryLimits';
 
 /**
  * COLMAP manifest file format for loading reconstructions from URLs.

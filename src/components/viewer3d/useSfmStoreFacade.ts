@@ -9,7 +9,7 @@ import {
   type SfmJob,
   type SfmJobCommitRequest,
   type SfmRunOptions,
-} from '../../sfm/sfmJobController';
+} from '../../sfm/controller/sfmJobController';
 import type { SfmSettings } from '../../sfm/types';
 import { useNotificationStore, useReconstructionStore, useUIStore } from '../../store';
 import { isDatasetSceneReplacementPending } from '../../store/reconstructionStore';

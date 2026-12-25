@@ -1,7 +1,6 @@
-import { MAX_CAMERA_MEDIA_BYTES, readBoundedResponseBytes } from '../dataset/importers/sourceAccess';
-import { imageResourceUrl, isAbsoluteResourceUrl } from '../dataset/importers/sourcePaths';
-import type { DatasetAccessError } from '../dataset/types';
-import { urlMediaScheduler, type UrlMediaScheduler } from '../dataset/urlMediaScheduler';
+import { MAX_CAMERA_MEDIA_BYTES, imageResourceUrl, isAbsoluteResourceUrl, readBoundedResponseBytes } from '../utils/remoteMediaPrimitives';
+import type { DatasetAccessError } from '../types/datasetAccess';
+import { urlMediaScheduler, type UrlMediaScheduler } from '../utils/urlMediaScheduler';
 import { isAuxiliaryImagePath, isImageFile } from '../utils/imageFileLookupPolicy';
 import { readSceneFile } from '../archive/sceneFiles';
 import {

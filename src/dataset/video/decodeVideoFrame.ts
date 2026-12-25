@@ -3,7 +3,7 @@ import { anySignal, timeoutSignal } from '../../utils/abortSignals';
 import { readImageDimensions } from '../../utils/imageDimensions';
 import type { ResolvedVideoImageBinding } from './types';
 import { createVideoInput, readVideoTrack } from './videoInput';
-import { createVideoFrameFile } from './videoFrameFile';
+import { createVideoFrameFile } from '../../utils/videoFrameFile';
 
 export const VIDEO_DECODE_TIMEOUT_MS = 90_000;
 export const MAX_VIDEO_FRAME_BYTES = 64 * 1024 * 1024;

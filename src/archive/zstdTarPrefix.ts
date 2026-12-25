@@ -1,7 +1,7 @@
 import { Decompress } from 'fzstd';
 import { createArchiveByteSource } from './byteSource';
 import { IndexedTarBackend } from './indexedTar';
-import { MAX_GEOMETRY_MEMBER_BYTES, MAX_GEOMETRY_PREFIX_BYTES, MAX_TAR_PREFIX_METADATA_BYTES, MAX_ZSTD_WINDOW_BYTES } from './geometryLimits';
+import { MAX_GEOMETRY_MEMBER_BYTES, MAX_GEOMETRY_PREFIX_BYTES, MAX_TAR_PREFIX_METADATA_BYTES, MAX_ZSTD_WINDOW_BYTES } from '../types/geometryLimits';
 
 function checkFrameWindow(bytes: Uint8Array): void {
   if (bytes.length < 18 || bytes[0] !== 0x28 || bytes[1] !== 0xb5 || bytes[2] !== 0x2f || bytes[3] !== 0xfd || bytes[4] & 8) {

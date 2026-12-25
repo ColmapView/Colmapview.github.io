@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { sections, getPersistedProperties, getStoreKey } from './registry';
 import { generatePropertySchema } from './registry/generators/schema';
-import type { ShareConfig } from '../utils/shareDataCodec';
+import type { PublishedViewerState, ShareConfig } from '../types/viewerConfig';
+export type { PublishedViewerState };
 
 export const MAX_VIEWER_STATE_BYTES = 256 * 1024;
 export const Sim3dEulerSchema = z.object({
@@ -46,8 +47,6 @@ export const PublishedViewerStateSchema = z.object({
   }).nullable(),
   config: SharedConfigSchema,
 });
-
-export type PublishedViewerState = Omit<z.infer<typeof PublishedViewerStateSchema>, 'config'> & { config: ShareConfig };
 
 const PublishedDocumentSchema = PublishedViewerStateSchema.extend({ config: z.record(z.string(), z.unknown()) });
 const AlignmentSchema = z.object({

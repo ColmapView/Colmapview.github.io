@@ -4,7 +4,7 @@
 import { defineSection } from '../types';
 import { VIZ_COLORS } from '../../../theme/colors';
 import { LINE_WIDTH } from '../../../theme/opacity';
-import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../utils/hexColor';
+import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../theme/hexColor';
 import {
   CAMERA_DISPLAY_MODES,
   FRUSTUM_COLOR_MODES,
@@ -15,7 +15,7 @@ import {
   HORIZON_LOCK_MODES,
   SELECTION_COLOR_MODES,
   UNDISTORTION_MODES,
-} from '../../../store/types';
+} from '../../../types/viewerSettings';
 
 export const cameraSection = defineSection({
   key: 'camera',

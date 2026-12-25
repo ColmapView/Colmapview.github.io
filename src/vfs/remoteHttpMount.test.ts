@@ -1,6 +1,6 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MediaTransferOutcome, UrlMediaScheduler } from '../dataset/urlMediaScheduler';
+import type { MediaTransferOutcome, UrlMediaScheduler } from '../utils/urlMediaScheduler';
 import { assertVfsPath } from './paths';
 import { createRemoteHttpMount, discoverRemotePhotoPaths } from './remoteHttpMount';
 

@@ -1,8 +1,8 @@
 import type { Point3D, Point3DId, Reconstruction } from '../types/colmap';
 import { appLogger } from '../utils/logger';
-import type { WasmReconstructionWrapper } from '../wasm/reconstruction';
+import type { WasmReconstructionLike } from '../types/wasmReconstruction';
 
-export type ExportPointSource = Pick<WasmReconstructionWrapper, 'buildPoints3DMap' | 'hasPoints'>;
+export type ExportPointSource = Pick<WasmReconstructionLike, 'buildPoints3DMap' | 'hasPoints'>;
 
 /**
  * Get points3D for export, building them on demand from WASM when JS memory

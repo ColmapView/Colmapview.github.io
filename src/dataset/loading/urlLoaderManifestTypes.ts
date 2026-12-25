@@ -1,4 +1,4 @@
-import type { RemoteSplatCandidate } from '../../splat/loadingPolicy';
+import type { RemoteSplatCandidate } from '../../utils/splatLoadingPolicy';
 import type { ColmapManifest, UrlLoadProgress } from '../../types/manifest';
 import type { PublishedViewerState } from '../../config/publishedViewerState';
 import type { setActiveZipArchive } from '../../archive/zipArchiveState';

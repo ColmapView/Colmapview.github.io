@@ -1,7 +1,7 @@
 import { File as NativeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractZstdTarPrefix } from './zstdTarPrefix';
-import { MAX_GEOMETRY_MEMBER_BYTES, MAX_GEOMETRY_PREFIX_BYTES } from './geometryLimits';
+import { MAX_GEOMETRY_MEMBER_BYTES, MAX_GEOMETRY_PREFIX_BYTES } from '../types/geometryLimits';
 
 // Python zstandard: a flushed block containing a directory and one TAR file, without closing the archive/frame.
 const prefixBase64 = "KLUv/QBYFAYAEsshHYC1zQFowjapbev3Mba0vzMD04OBm0jJB46TVuo76Jk+pv90KpyFsUBPfvro5DSi1WPpIeBQFGnDBBTVHTh0vetgaApewm4tDPFzq23ZhtIJdasEdoomyhTdQCMQBmbZrWQXBD3W7qMKiKieHmvG+c8uxzSH4KMIqfCf/0oB/P8ZMJqsRQZGFgBWQAECKUQKcSK1OQJW+8B2AGFGE9lgQI1AdoDbB4gUCAEDRAHmgDoApIMVPx/ACgCOlcvcBJA=";

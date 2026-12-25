@@ -76,7 +76,8 @@ export function computeGpuTileSize(effectiveBudgetBytes: number, avgBytesPerImag
 
 export function approxGpuEntryBytes(desc: Uint8Array | Float32Array, dim: number): number {
   const n = Math.floor(desc.length / dim);
-  const descBytes = Math.max(GPU_MIN_BUFFER_BYTES, n * dim * 4);
+  const bpe = desc instanceof Uint8Array && (desc.byteLength & 3) === 0 && (dim & 3) === 0 ? 1 : 4;
+  const descBytes = Math.max(GPU_MIN_BUFFER_BYTES, n * dim * bpe);
   const normBytes = Math.max(GPU_MIN_BUFFER_BYTES, n * 4);
   return descBytes + normBytes;
 }
@@ -166,7 +167,6 @@ export function createMatchSession(
   const runId = deps.allocGpuRunId();
 
   const drainWaiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
-  const wakeWaiters: Array<() => void> = [];
 
   const finishPair = (item: QueuedPair, out: RawPairMatchResult, viaGpu: boolean) => {
     completed++;
@@ -186,7 +186,6 @@ export function createMatchSession(
     activeCpuCount === 0;
 
   const notifyWaiters = () => {
-    while (wakeWaiters.length > 0) wakeWaiters.shift()?.();
     if (fatalError || closed || isTerminated() || signal?.aborted) {
       const err = fatalError ?? createAbortError();
       while (drainWaiters.length > 0) {
@@ -472,6 +471,12 @@ export function createMatchSession(
             if (closed || fatalError || isTerminated() || signal?.aborted) {
               return;
             }
+            if (gpuFailed) {
+              pendingCpu.push(item);
+              if (allowCpuFallback) startCpuFallbackWorkers();
+              kickPump();
+              break;
+            }
 
             const missingA = needA && !preloadA;
             const missingB = sameSide ? missingA : needB && !preloadB;
@@ -565,6 +570,8 @@ export function createMatchSession(
                   pendingCpu.push(item);
                 }
                 failGpu(toErrorMessage(err));
+                if (allowCpuFallback) startCpuFallbackWorkers();
+                kickPump();
               } finally {
                 gpuLru.unpin(item.idA);
                 if (!sameSide) gpuLru.unpin(item.idB);

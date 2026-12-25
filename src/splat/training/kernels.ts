@@ -11,6 +11,8 @@ export type KernelContext = {
   destroyScratch: () => void;
   capacity: number;
   maxTiles: number;
+  shDegree: 0 | 1 | 2;
+  ssimWeight: number;
   frame: GPUBuffer;
   params: GPUBuffer;
   bands: GPUBuffer;
@@ -24,18 +26,11 @@ export const DENSIFY_FROM = 100;
 export const DENSIFY_TO = 1600;
 export const DENSIFY_EVERY = 100;
 export const RESET_EVERY = 1200;
-const STRUCTURE_EVERY = 500;
-const BLEND_PRUNE_FROM = 700;
 const GRADIENT_WORDS = 16; // 12 signed low words, then four triples of signed carries
 const PROJECTION_GROUP = 128;
 
 export const COMMON = /* wgsl */ `
-const DENSIFY_FROM = ${DENSIFY_FROM}u;
-const DENSIFY_TO = ${DENSIFY_TO}u;
 const DENSIFY_EVERY = ${DENSIFY_EVERY}u;
-const RESET_EVERY = ${RESET_EVERY}u;
-const STRUCTURE_EVERY = ${STRUCTURE_EVERY}u;
-const BLEND_PRUNE_FROM = ${BLEND_PRUNE_FROM}u;
 const PROJECTION_GROUP = ${PROJECTION_GROUP}u;
 
 struct Frame {
@@ -244,17 +239,19 @@ export function createKernelContext(
     photoBytes = Math.max(photoBytes, rgba.byteLength);
     pixels += width * height;
   }
-  // SSIM derivatives are the largest per-pixel storage binding. The normal
-  // decoder fits the WebGPU defaults; direct optimization can pass larger views.
-  const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
-  if (photoBytes / 4 * 36 > bindingLimit || maxTiles * 64 * 32 > bindingLimit) {
-    throw new Error('Training photos exceed this GPU’s raster buffer limit. Downsample them without cropping.');
-  }
   // Reserve for the images' detail, not a fixed multiple of sparse points.
   // Tiny captures and runs ending before the first split need much less space.
   const normalized = normalizeTrainingSettings(settings ? { ...settings, steps } : { steps });
   const schedule = computeTrainingSchedule(steps, normalized);
-  const requested = steps < schedule.densifyFrom + schedule.densifyEvery ? count : count + 2 * pixels;
+  // SSIM derivatives are the largest per-pixel storage binding. The normal
+  // decoder fits the WebGPU defaults; direct optimization can pass larger views.
+  const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+  if ((schedule.ssimWeight > 0 && photoBytes / 4 * 36 > bindingLimit) || maxTiles * 64 * 32 > bindingLimit) {
+    throw new Error('Training photos exceed this GPU’s raster buffer limit. Downsample them without cropping.');
+  }
+  const requested = Math.min(steps, schedule.densifyTo) < schedule.densifyFrom + schedule.densifyEvery
+    ? count
+    : count + 2 * pixels;
   const maxAllowed = normalized.maxGaussians > 0 ? Math.min(MAX_GAUSSIANS, normalized.maxGaussians) : MAX_GAUSSIANS;
   // Budget both arrays together; raw optimization still reads back a full model.
   const bytes = Math.min(modelBudget(), bindingLimit);
@@ -270,8 +267,9 @@ export function createKernelContext(
   }
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const storage = (label: string, size: number) => createBuffer({ label, size, usage });
+  const bandsBytes = normalized.shDegree === 0 ? SH_BYTES : capacity * SH_BYTES;
   return {
-    device, capacity, maxTiles, createBuffer,
+    device, capacity, maxTiles, shDegree: normalized.shDegree, ssimWeight: schedule.ssimWeight, createBuffer,
     destroyScratch() {
       for (const buffer of scratch) buffer.destroy();
       scratch.length = 0;
@@ -280,7 +278,11 @@ export function createKernelContext(
       label: 'Training frame', size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     }),
     params: device.createBuffer({ label: 'Training Gaussians', size: capacity * CORE_BYTES, usage }),
-    bands: device.createBuffer({ label: 'Training SH2', size: capacity * SH_BYTES, usage }),
+    bands: device.createBuffer({
+      label: normalized.shDegree === 0 ? 'Training SH (unused)' : 'Training SH2',
+      size: bandsBytes,
+      usage,
+    }),
     projected: storage('Projected Gaussians', capacity * 48),
     gradients: storage('Screen gradients', capacity * GRADIENT_BYTES),
     target: storage('Training target', photoBytes),

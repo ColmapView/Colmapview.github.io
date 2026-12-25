@@ -1,5 +1,5 @@
 import { HfError } from '../huggingface/http';
-import { disposeExport } from '../../parsers/exportStorage';
+import { disposeExport } from '../../archive/exportStorage';
 import { normalizeDriveArchiveName } from './archivePolicy';
 import type { DriveArchive, DriveArchiveProgress } from './prepareArchive';
 import { DRIVE_OPERATION_KEY, DRIVE_UPLOAD_CHUNK_BYTES, driveSharingUrl, GoogleDrivePublishError, type DrivePublishedFile, type DriveUploadClient } from './upload';

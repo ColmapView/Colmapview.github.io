@@ -1,11 +1,11 @@
 import { useId } from 'react';
 import { controlPanelStyles } from '../../theme';
-import { parseUITheme, useUITheme } from '../../theme/uiTheme';
+import { parseUITheme, useSetUITheme, useUIThemeValue } from '../../store/selectors/uiThemeSelectors';
 
 export function ThemeSelect() {
   const id = useId();
-  const theme = useUITheme(state => state.theme);
-  const setTheme = useUITheme(state => state.setTheme);
+  const theme = useUIThemeValue();
+  const setTheme = useSetUITheme();
   return (
     <div className={controlPanelStyles.row}>
       <label htmlFor={id} className={controlPanelStyles.label}>Theme</label>

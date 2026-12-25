@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SceneVfs, SourceProvenance, VfsPath } from '../vfs/types';
 import type { SfmCommitResult } from '../sfm/types';
-import type { ReconstructionSource } from '../wasm/reconstructionService';
+import type { ReconstructionSource } from '../reconstruction/reconstructionService';
 import { buildImage, buildLoadedFiles, buildReconstruction } from '../test/builders';
 import { useReconstructionStore, isTrainedSplatFile } from './reconstructionStore';
 import { useTransformStore } from './stores/transformStore';

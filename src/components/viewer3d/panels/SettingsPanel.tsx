@@ -6,7 +6,7 @@ import { SettingsIcon } from '../../../icons';
 import { controlPanelStyles } from '../../../theme';
 import { requestConfirmation } from '../../../utils/confirmation';
 import { downloadBlob } from '../../../utils/download';
-import { ProfileSelector } from '../../dropzone/ProfileSelector';
+import { ProfileSelector } from '../../ui/ProfileSelector';
 import {
   ControlButton,
   SliderRow,

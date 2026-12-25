@@ -1,6 +1,6 @@
 import { parseSafeIntegerString } from '../utils/numberParsing';
 import { anySignal } from '../utils/abortSignals';
-import { HfError } from '../features/huggingface/http';
+import { HfError } from '../utils/huggingFaceHttpError';
 import { isIndexedArchive } from './protocol';
 import { hasArchiveStorage } from './temporaryStorage';
 import { getFilenameFromUrl } from '../utils/urlUtils';

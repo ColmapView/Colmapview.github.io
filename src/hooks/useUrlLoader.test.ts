@@ -27,7 +27,7 @@ import { SPLAT_DISCOVERY_TIMEOUT_MS } from '../dataset/loading/urlLoaderManifest
 import { URL_LOAD_GUARD_MESSAGE } from '../dataset/loading/urlLoaderLoadGuard';
 import { isReconstructionLoadPending } from '../wasm/reconstructionLoadLifecycle';
 import { getSplatLoadingProgress } from '../utils/splatLoadingProgressPolicy';
-import { startupLinkRetry } from '../appStartupRetry';
+import { startupLinkRetry } from '../features/startup/startupRetry';
 import { bucketConnection } from '../features/bucketStorage/connection';
 import { webcrypto } from 'node:crypto';
 

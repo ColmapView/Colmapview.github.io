@@ -7,7 +7,7 @@ import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { filterReconstructionByImageIds } from '../utils/filterReconstruction';
 import { appLogger } from '../utils/logger';
 import { createSim3dFromEuler, transformReconstruction } from '../utils/sim3dTransforms';
-import { MAX_OBSERVATION_PAGE, type ReconstructionLoadFiles, type ReconstructionRequest } from '../wasm/reconstructionProtocol';
+import { MAX_OBSERVATION_PAGE, type ReconstructionLoadFiles, type ReconstructionRequest } from '../types/reconstructionProtocol';
 import type { BoundingBox } from '../wasm/types';
 import { normalizePagedInputs } from './normalizeInputs';
 import { observationBatches, pointFileCount } from './pointFile';

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GoogleDriveOpenWith } from './GoogleDriveOpenWith';
 import { googleDriveAuth, loadGoogleOAuthSdk, type GoogleOAuthSdk, type GoogleTokenResponse } from '../../features/googleDrive/auth';
-import { runStartupLoadPlan } from '../../appStartupLoad';
+import { runStartupLoadPlan } from '../../features/startup/startupLoad';
 import { chooseGoogleDriveArchive } from '../../features/googleDrive/picker';
 
 vi.mock('../../features/googleDrive/auth', async original => ({
@@ -12,7 +12,7 @@ vi.mock('../../features/googleDrive/auth', async original => ({
 vi.mock('../../features/googleDrive/picker', async original => ({
   ...await original<typeof import('../../features/googleDrive/picker')>(), chooseGoogleDriveArchive: vi.fn(),
 }));
-vi.mock('../../appStartupLoad', () => ({ runStartupLoadPlan: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../../features/startup/startupLoad', () => ({ runStartupLoadPlan: vi.fn().mockResolvedValue(undefined) }));
 
 const launch = '?drive=open&state=' + encodeURIComponent(JSON.stringify({
   action: 'open', ids: ['selected-file'], resourceKeys: { 'selected-file': 'resource-key' }, userId: '123456789',

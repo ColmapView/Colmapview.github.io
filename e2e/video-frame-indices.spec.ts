@@ -28,11 +28,11 @@ for (const software of [false, true]) {
     await expect.poll(async () => (await frame.evaluate(videoPixel))[1]).toBeGreaterThan(90);
     const exported = await page.evaluate(async () => {
       const datasetModule = '/src/dataset/index.ts', storeModule = '/src/store/reconstructionStore.ts';
-      const packageModule = '/src/parsers/cameraDatasetPackageExport.ts', publicationModule = '/src/features/datasetPublishing/preparePublication.ts';
+      const packageModule = '/src/dataset/cameraDatasetPackageExport.ts', publicationModule = '/src/features/datasetPublishing/preparePublication.ts';
       const transformModule = '/src/utils/sim3dTransforms.ts';
       const { getDatasetManager } = await import(datasetModule) as typeof import('../src/dataset');
       const { useReconstructionStore } = await import(storeModule) as typeof import('../src/store/reconstructionStore');
-      const { writeCameraDatasetPackage } = await import(packageModule) as typeof import('../src/parsers/cameraDatasetPackageExport');
+      const { writeCameraDatasetPackage } = await import(packageModule) as typeof import('../src/dataset/cameraDatasetPackageExport');
       const { preparePublication } = await import(publicationModule) as typeof import('../src/features/datasetPublishing/preparePublication');
       const { createIdentityEuler } = await import(transformModule) as typeof import('../src/utils/sim3dTransforms');
       const manager = getDatasetManager(), state = useReconstructionStore.getState(), signal = new AbortController().signal;

@@ -7,7 +7,7 @@ import {
   type MediaLayer,
   type MediaMaskBinding,
 } from '../store/sceneLayers';
-import { anySignal, timeoutSignal } from '../utils/abortSignals';
+import { anySignal, createAbortError as createSharedAbortError, timeoutSignal } from '../utils/abortSignals';
 import { formatMiB } from '../utils/formatBytes';
 import { isTiffBytes, readPhotoMetadata } from '../utils/imageDimensions';
 import {
@@ -158,7 +158,11 @@ export interface PrepareSfmMediaMetadataOptions {
    * feature extraction can overlap with remaining Stage 1 reads. `sensorId` is 0
    * until deterministic assignment finishes at the end of `prepareSfmMediaMetadata`.
    */
-  readonly onPhotoPrepared?: (photo: PreparedSfmPhoto, index: number, blob: Blob | null) => void;
+  readonly onPhotoPrepared?: (
+    photo: PreparedSfmPhoto,
+    index: number,
+    blob: Blob | null,
+  ) => void | Promise<void>;
 }
 
 interface RawPreparedPhoto {
@@ -202,8 +206,7 @@ function defaultCreateUuid(): string {
   return `sfm-photo-${Date.now().toString(36)}-${defaultUuidCounter.toString(36)}`;
 }
 
-function makeHashKey(path: VfsPath, file: File, orientation: number): string {
-  const input = `${path}|${file.size}|${file.lastModified}|${orientation}`;
+export function hashStableString(input: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < input.length; i++) {
@@ -214,6 +217,10 @@ function makeHashKey(path: VfsPath, file: File, orientation: number): string {
     h2 = Math.imul(h2, 0x85ebca6b);
   }
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function makeHashKey(path: VfsPath, file: File, orientation: number): string {
+  return hashStableString(`${path}|${file.size}|${file.lastModified}|${orientation}`);
 }
 
 function extractSensorGroupKey(raw: unknown): string | null {
@@ -230,9 +237,9 @@ function extractSensorGroupKey(raw: unknown): string | null {
 function createAbortError(signal: AbortSignal): Error {
   if (signal.reason instanceof Error) return signal.reason;
   if (typeof signal.reason === 'string' && signal.reason.length > 0) {
-    return new DOMException(signal.reason, 'AbortError');
+    return createSharedAbortError(signal.reason);
   }
-  return new DOMException('The operation was aborted.', 'AbortError');
+  return createSharedAbortError('The operation was aborted.');
 }
 
 function defaultBakePhoto(
@@ -505,7 +512,7 @@ export async function prepareSfmMediaMetadata(
       };
       rawResults[index] = rawPrepared;
       if (onPhotoPrepared) {
-        onPhotoPrepared({ ...rawPrepared, sensorId: 0 }, index, preparedBlob ?? handoffFile ?? file);
+        await onPhotoPrepared({ ...rawPrepared, sensorId: 0 }, index, preparedBlob ?? handoffFile ?? file);
       }
     } finally {
       // Immediately drop raw File references so GC can reclaim them before the next photo loads.
