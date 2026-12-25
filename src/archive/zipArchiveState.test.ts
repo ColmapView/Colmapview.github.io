@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildArchiveEntry, buildArchiveReader } from '../test/builders';
-import type { ArchiveEntry } from '../archive/types';
+import type { ArchiveEntry } from './types';
 import {
   clearActiveZipArchive,
   closeZipArchive,
@@ -11,7 +11,7 @@ import {
   hasActiveZipArchive,
   setActiveZipArchive,
 } from './zipArchiveState';
-import { buildArchiveImageIndex } from './zipLoaderPolicy';
+import { buildArchiveImageIndex } from '../utils/zipLoaderPolicy';
 
 function makeEntry(name: string, file = new File([new Uint8Array([1, 2, 3])], name)): ArchiveEntry {
   return buildArchiveEntry({

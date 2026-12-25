@@ -1,22 +1,24 @@
-import type { ColmapManifest, UrlLoadProgress } from '../../types/manifest';
+import type { ColmapManifest } from '../../types/manifest';
 import { findSplatFileSources } from '../../utils/fileClassification';
 import { appLogger } from '../../utils/logger';
 import { getManifestLoadSourceInfo, type ManifestLoadSource } from './urlLoaderPolicy';
 import { getSplatAutoLoadDecision, type RemoteSplatCandidate } from '../../splat/loadingPolicy';
 import { discoverManifestSplatCatalog, fetchManifestColmapFiles } from './urlLoaderManifestFetch';
 import { fetchPublishedViewerState, startOptionalDatasetViewerSettings } from './urlLoaderViewerState';
-import type { PublishedViewerState } from '../../utils/publishedViewerState';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { FETCH_TIMEOUT } from '../../utils/fetchWithTimeout';
 import { detectTouchDevice } from '../../hooks/touchDevicePolicy';
 import { anySignal } from '../../utils/abortSignals';
 import { getManifestMediaArchives, type ManifestMediaArchives } from './urlLoaderMediaArchives';
 import { isUnposedManifest, loadUnposedManifestSource } from './urlLoaderUnposedManifest';
-import { closeZipArchive, setActiveZipArchive } from '../../utils/zipArchiveState';
-import { withManifestAccess } from '../../utils/manifestAccess';
-import { releaseUninstalledSceneFile } from '../../utils/sceneFiles';
+import type { PublishedViewerState } from '../../config/publishedViewerState';
+import { closeZipArchive, setActiveZipArchive } from '../../archive/zipArchiveState';
+import { withManifestAccess } from './manifestAccess';
+import { releaseUninstalledSceneFile } from '../../archive/sceneFiles';
+import type { LoadManifestSourceDeps } from './urlLoaderManifestTypes';
 
 export { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MS } from './urlLoaderViewerState';
+export type { LoadManifestSourceDeps };
 
 /**
  * How long the parsed scene waits on a splat listing that has stopped answering: one stalled request.
@@ -32,51 +34,6 @@ export const SPLAT_DISCOVERY_TIMEOUT_MS = FETCH_TIMEOUT;
 export const SPLAT_DISCOVERY_LIMIT_MS = 120_000;
 
 const RESTORE_INPUTS_PROGRESS = { percent: 90, message: 'Looking for splats and saved settings...' };
-
-type ProcessFiles = (
-  files: Map<string, File>,
-  progressRange?: { start: number; end: number },
-  options?: { throwOnError?: boolean; signal?: AbortSignal; onSceneReplaced?: () => void;
-    beforeSceneCommit?: () => Promise<void> }
-) => Promise<void | boolean>;
-type FetchColmapFiles = (manifest: ColmapManifest) => Promise<Map<string, File>>;
-type SetSourceInfo = (
-  type: ManifestLoadSource['type'],
-  url?: string | null,
-  imageUrlBase?: string | null,
-  maskUrlBase?: string | null,
-  manifest?: ColmapManifest | null,
-  imageNameToUrl?: Record<string, string> | null,
-  sourceName?: string | null
-) => void;
-type SetUrlProgress = (progress: UrlLoadProgress | null) => void;
-type Log = (...args: unknown[]) => void;
-
-export interface LoadManifestSourceDeps {
-  signal?: AbortSignal;
-  assertCurrent?: () => void;
-  isTouchDevice?: boolean;
-  onViewerState?: (state: PublishedViewerState) => void | Promise<void>;
-  /** Optional dataset settings did not arrive in time; defaults stay in effect. */
-  onOptionalSettingsTimeout?: () => void;
-  /** The splat listing stopped answering, or outlasted SPLAT_DISCOVERY_LIMIT_MS; the scene appears without its splats. */
-  onSplatListTimeout?: () => void;
-  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
-  /** Archive transport belongs to the installed scene, not the initial URL load claim. */
-  mediaFetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
-  fetchColmapFiles?: FetchColmapFiles;
-  setActiveArchive?: typeof setActiveZipArchive;
-  discoverSplatCatalog?: (manifest: ColmapManifest) => Promise<RemoteSplatCandidate[]>;
-  log?: Log;
-  processFiles: ProcessFiles;
-  /** Also records the manifest's name for upload defaults: URL manifests are not stored, so their name would be lost. */
-  setSourceInfo: SetSourceInfo;
-  setUrlProgress: SetUrlProgress;
-  /** Installs discovered sources after parsing, before restoring viewer settings. */
-  onRemoteSplatCatalog?: (catalog: RemoteSplatCandidate[]) => void;
-  /** Legacy single-tile autoload is decided only after saved/shared settings are known. */
-  onAutoSplatSource?: (sourceId: string) => void;
-}
 
 /**
  * Waits for work already running while it keeps answering: until `idleMs` pass without an answer (counted

@@ -1,4 +1,4 @@
-import type { VfsPath } from '../vfs/types';
+import type { VfsPath } from '../../vfs/types';
 
 export interface VideoExtractRequest {
   readonly id: string;

@@ -1,5 +1,4 @@
 import type { UrlLoadProgress } from '../types/manifest';
-import { shouldPageSplat } from '../splat/pagedSplat';
 import { PAGED_SPLAT_METRIC_REASON } from './splatBackendPolicy';
 import { isSogSplatPath } from './splatFilePolicy';
 
@@ -135,8 +134,8 @@ export function getSplatSourceFailureNotice(file: File, error: unknown): string 
     : `Failed to page ${file.name}: ${reason}`;
 }
 
-export function getSplatLoadedNotice(file: File): [message: string, duration: number] {
-  return shouldPageSplat(file)
+export function getSplatLoadedNotice(file: File, paged = false): [message: string, duration: number] {
+  return paged
     ? [`Viewing ${file.name} in pages. ${PAGED_SPLAT_METRIC_REASON}`, 8000]
     : [`Loaded splat: ${file.name}`, 3000];
 }

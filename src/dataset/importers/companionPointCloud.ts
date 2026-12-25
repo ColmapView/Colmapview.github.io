@@ -2,7 +2,7 @@ import { parsePointCloudPlyFile, parsePointCloudPlyHeader, PLY_HEADER_READ_LIMIT
 import type { ExplicitCameraPointCloud } from '../../types/cameraDatasetManifest';
 import { numpyPointCloud } from './numpyPointCloud';
 import { validateCloudTransform, xyzRgbPly } from './pointCloudFile';
-import { releaseUninstalledSceneFile } from '../../utils/sceneFiles';
+import { releaseUninstalledSceneFile } from '../../archive/sceneFiles';
 import { shouldPageFile } from '../../paging/policy';
 import { readCameraPlyFile, readCameraSourceFile } from './sourceAccess';
 import { imageResourceUrl, leafPath, parentPath, resolveSourcePath } from './sourcePaths';

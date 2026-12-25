@@ -37,8 +37,8 @@ import {
 
 export { ADD_MEDIA_ACCEPT };
 import { isSplatFilePath } from '../utils/splatFilePolicy';
-import { requestVideoExtraction } from '../utils/videoExtractRequest';
-import { getActiveZipArchive } from '../utils/zipArchiveState';
+import { requestVideoExtraction } from './video/videoExtractRequest';
+import { getActiveZipArchive } from '../archive/zipArchiveState';
 import {
   VFS_ROOT,
   assertVfsPath,

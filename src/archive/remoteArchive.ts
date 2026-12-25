@@ -1,6 +1,6 @@
 import { fetchDatasetResource } from '../utils/fetchDatasetResource';
 import { anySignal, timeoutSignal } from '../utils/abortSignals';
-import type { ZipDownloadOptions } from '../utils/zipDownload';
+import type { ZipDownloadOptions } from './zipDownload';
 import { validateByteRange } from './byteSource';
 import { archiveError } from './protocol';
 import { assertStorageReadAccess } from '../features/storageAccess';

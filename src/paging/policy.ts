@@ -1,5 +1,11 @@
 import { getTouchMediaState, shouldUseTouchMode } from '../hooks/touchDevicePolicy';
-import type { ReconstructionLoadFiles } from '../wasm/reconstructionProtocol';
+
+export interface PageableReconstructionFiles {
+  readonly camerasFile?: File;
+  readonly imagesFile: File;
+  readonly points3DFile: File;
+  readonly plyTransform?: readonly number[];
+}
 
 const MIB = 1024 * 1024;
 export const PAGED_POINT_BYTES = 128 * MIB;
@@ -42,6 +48,6 @@ export function shouldPageFile(file: File): boolean {
   return file.size >= (file.name.toLowerCase().endsWith('.bin') ? PAGED_POINT_BYTES : PAGED_POINT_BYTES / 2);
 }
 
-export function shouldPageReconstruction(files: ReconstructionLoadFiles): boolean {
+export function shouldPageReconstruction(files: PageableReconstructionFiles): boolean {
   return files.plyTransform !== undefined || shouldPageFile(files.imagesFile) || shouldPageFile(files.points3DFile);
 }

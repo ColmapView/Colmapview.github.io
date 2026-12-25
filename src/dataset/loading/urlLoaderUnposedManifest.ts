@@ -5,9 +5,9 @@ import { urlMediaScheduler } from '../urlMediaScheduler';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { isDatasetMaskImagePath, isMaskImagePath } from '../../utils/imageFileLookupPolicy';
 import { appLogger } from '../../utils/logger';
-import { withManifestAccess } from '../../utils/manifestAccess';
+import { withManifestAccess } from './manifestAccess';
 import { joinManifestUrlPath } from '../../utils/urlUtils';
-import { closeZipArchive } from '../../utils/zipArchiveState';
+import { closeZipArchive } from '../../archive/zipArchiveState';
 import {
   VFS_ROOT,
   createArchiveMount,
@@ -20,7 +20,7 @@ import {
 } from '../../vfs';
 import { basenameVfsPath } from '../../vfs/paths';
 import { openManifestMediaArchives, type ManifestMediaArchives } from './urlLoaderMediaArchives';
-import type { LoadManifestSourceDeps } from './urlLoaderManifestSource';
+import type { LoadManifestSourceDeps } from './urlLoaderManifestTypes';
 import type { ManifestLoadSource } from './urlLoaderPolicy';
 
 export interface ResolvedManifestMediaEntry {

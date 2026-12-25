@@ -7,7 +7,10 @@ import {
     requestWebGpuSplatDevice
 } from '../webgpu/webGpuSplatDevice';
 import { createBatchSizer, createBatchTimer } from './batchTiming';
-import { prepareTraining, type TrainingData } from './inputs';
+import { prepareTraining } from './inputs';
+import type { TrainingData, TrainingProgress } from './types';
+
+export type { TrainingProgress };
 import {
     createFrameBatch, createKernelContext, FRAME_COUNT_OFFSET, GAUSSIAN_BYTES, type KernelContext,
     type Population, STATS_BYTES, trainingDeviceDescriptor,
@@ -27,14 +30,6 @@ import { CORE_FLOATS, interleaveGaussians, SH_DEGREE } from './seed';
 import { DEFAULT_TRAINING_SETTINGS, normalizeTrainingSettings, type TrainingSettings } from './settings';
 import { createStructure } from './structure';
 import type { WebGpuGaussianCloudBounds } from '../webgpu/gaussianCloudPacking';
-
-export type TrainingProgress = {
-  stage: string;
-  completed: number;
-  total: number;
-  loss?: number;
-  splats?: number;
-};
 
 type Report = (progress: TrainingProgress) => void;
 

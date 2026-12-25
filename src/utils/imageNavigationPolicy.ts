@@ -1,4 +1,4 @@
-import type { NavigationHistoryEntry } from '../store/types';
+import type { NavigationHistoryEntry } from '../types/viewerSettings';
 import type { ImageId, Reconstruction } from '../types/colmap';
 
 export function buildMatchedImageIds(

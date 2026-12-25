@@ -16,7 +16,7 @@ import {
 import { appLogger } from '../utils/logger';
 import { getViewerStartupUrl, readHubViewerUrl } from '../utils/hubViewerLaunch';
 import { findSplatSourceById, getShareActiveSplatSourceId } from '../utils/splatFileSourcePolicy';
-import { SHARED_CONFIG_SECTIONS, sanitizeShareConfig, type PublishedViewerState } from '../utils/publishedViewerState';
+import { SHARED_CONFIG_SECTIONS, sanitizeShareConfig, type PublishedViewerState } from '../config/publishedViewerState';
 import { decodeShareData } from '../utils/shareDataCodec';
 import { getSplatAutoLoadDecision } from '../splat/loadingPolicy';
 import { detectTouchDevice } from './useIsTouchDevice';

@@ -1,6 +1,6 @@
 import type { ColmapManifest } from '../../types/manifest';
-import { DATASET_VIEWER_SETTINGS_FILE } from '../../utils/datasetViewerSettings';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { DATASET_VIEWER_SETTINGS_FILE } from '../../config/datasetViewerSettings';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 import type { PreparedPublication, PublicationAssetSummary } from '../datasetPublishing/types';
 import { publicationAssetSummary } from '../datasetPublishing/publicationSummary';
 import { publicationModelFiles, releasePublicationAsset, releasePublicationAssets } from '../datasetPublishing/publicationAssets';

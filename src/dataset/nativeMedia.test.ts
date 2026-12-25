@@ -8,7 +8,7 @@ import { collectImageFiles } from '../utils/imageFileUtils';
 import { prepareNativeMedia, rememberNativeMediaSource } from './nativeMedia';
 import type { CameraDatasetSource } from './importers/types';
 import type { SelectCameraDataset } from './importers/selection';
-import { setActiveZipArchive, clearActiveZipArchive } from '../utils/zipArchiveState';
+import { setActiveZipArchive, clearActiveZipArchive } from '../archive/zipArchiveState';
 
 beforeEach(() => vi.stubGlobal('File', NodeFile));
 afterEach(() => { clearActiveZipArchive(); vi.unstubAllGlobals(); });

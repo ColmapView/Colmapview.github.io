@@ -23,7 +23,7 @@ import {
   mergeRemoteSplatCatalog as mergeRemoteSplatCatalogIntoLoadedFiles,
 } from '../utils/splatFileSourcePolicy';
 import { fetchRemoteSplatFile } from '../utils/urlUtils';
-import { releaseUninstalledSceneFile } from '../utils/sceneFiles';
+import { releaseUninstalledSceneFile } from '../archive/sceneFiles';
 import { classifyPagedSplat } from '../splat/pagedSplat';
 import { getSplatDownloadProgress, isSplatLoadingProgressForFile } from '../utils/splatLoadingProgressPolicy';
 import { clearUrlLoadRequestFromLocation } from './urlLoadSlice';

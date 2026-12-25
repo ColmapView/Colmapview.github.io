@@ -5,7 +5,7 @@
 
 import type { UrlLoadError } from '../types/manifest';
 import { detectCloudProvider, getCorsInstructions, getStorageCorsOrigins } from './urlCloudStorage';
-import { readSceneFile } from './sceneFiles';
+import { readSceneFile } from '../archive/sceneFiles';
 import { fetchDatasetResource } from './fetchDatasetResource';
 import { normalizeHuggingFaceDatasetUrl } from './huggingFaceUrl';
 import { getStorageAccessRequest, storageAccessFailure } from '../features/storageAccess';

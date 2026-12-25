@@ -3,7 +3,7 @@ import { imageResourceUrl, isAbsoluteResourceUrl } from '../dataset/importers/so
 import type { DatasetAccessError } from '../dataset/types';
 import { urlMediaScheduler, type UrlMediaScheduler } from '../dataset/urlMediaScheduler';
 import { isAuxiliaryImagePath, isImageFile } from '../utils/imageFileLookupPolicy';
-import { readSceneFile } from '../utils/sceneFiles';
+import { readSceneFile } from '../archive/sceneFiles';
 import {
   assertValidRangeBounds,
   compareVfsPaths,

@@ -1,4 +1,4 @@
-import type { CameraScaleFactor } from '../store/types';
+import type { CameraScaleFactor } from '../types/viewerSettings';
 import { CAMERA } from '../theme/timing';
 
 type Point = readonly [number, number, number];

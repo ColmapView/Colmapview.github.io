@@ -7,8 +7,8 @@ import { useFileDropzone } from './useFileDropzone';
 import { executeTransformGizmoContextMenuAction } from '../components/viewer3d/transformGizmoContextMenuExecutor';
 import { applySavedViewerState } from './useUrlState';
 import { buildTextFile, buildFile, buildReconstruction } from '../test/builders';
-import { serializeDatasetViewerSettings } from '../utils/datasetViewerSettings';
-import type { PublishedViewerState } from '../utils/publishedViewerState';
+import { serializeDatasetViewerSettings } from '../config/datasetViewerSettings';
+import type { PublishedViewerState } from '../config/publishedViewerState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 
 const { processFileDropzoneFilesMock } = vi.hoisted(() => ({

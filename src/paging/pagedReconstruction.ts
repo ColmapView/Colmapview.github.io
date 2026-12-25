@@ -1,6 +1,7 @@
-import { indexImageFile, type ObservationRange } from '../parsers/lazyImageFile';
+import type { PagedModel } from './pagedModelTypes';
+
+export type { PagedModel };
 import type { Point2D, Reconstruction } from '../types/colmap';
-import type { Sim3dEuler } from '../types/sim3d';
 import { anySignal } from '../utils/abortSignals';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { filterReconstructionByImageIds } from '../utils/filterReconstruction';
@@ -13,19 +14,7 @@ import { observationBatches, pointFileCount } from './pointFile';
 import { resolveObservationPage } from './pointStats';
 import { PointViewIndex, type PointViewRequest } from './pointView';
 
-export interface PagedModel {
-  file: File;
-  imagesFile: File;
-  ranges: Map<number, ObservationRange>;
-  data: Reconstruction;
-  deleted: Set<number>;
-  transforms: Sim3dEuler[];
-  count: number;
-  signal: AbortSignal;
-  cameraOnly?: boolean;
-  /** At least one otherwise valid track claims a feature with an unassigned ID. */
-  completeTracks?: boolean;
-}
+import { indexImageFile } from '../parsers/lazyImageFile';
 
 type Edit = Extract<ReconstructionRequest, { operation: 'updateCameras' | 'transform' | 'deleteImages' }>;
 

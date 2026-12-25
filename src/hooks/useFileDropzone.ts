@@ -8,7 +8,7 @@ import {
   useUIStore,
 } from '../store';
 import { clearAllCaches } from '../cache';
-import { isArchiveFile, loadZipFromFile, setActiveZipArchive } from '../utils/zipLoader';
+import { isArchiveFile, loadZipFromFile, setActiveZipArchive } from '../dataset/loading/zipLoader';
 import { scanDirectoryHandle, scanEntry } from '../utils/fileScanning';
 import { appLogger } from '../utils/logger';
 import { shouldStartSparkSplatRuntimePreload } from '../utils/splatBackendPolicy';
@@ -28,7 +28,7 @@ import {
   queuePendingVideosInCurrentScene,
 } from '../dataset/sceneMediaActions';
 import { requestDropRoutingChoice } from '../utils/dropRoutingChoice';
-import { requestVideoExtraction } from '../utils/videoExtractRequest';
+import { requestVideoExtraction } from '../dataset/video/videoExtractRequest';
 
 const smartMediaRouting: SmartMediaRoutingDeps = {
   hasActiveScene: () => {

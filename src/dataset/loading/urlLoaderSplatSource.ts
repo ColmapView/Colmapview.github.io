@@ -8,7 +8,7 @@ import {
 } from '../../utils/urlUtils';
 import { isUrlLoadError } from './urlLoaderErrorHandling';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
-import { readSceneFile, releaseUninstalledSceneFile } from '../../utils/sceneFiles';
+import { readSceneFile, releaseUninstalledSceneFile } from '../../archive/sceneFiles';
 import { assertStorageReadAccess } from '../../features/storageAccess';
 
 type FetchUrl = (url: string, init?: RequestInit) => Promise<Response>;

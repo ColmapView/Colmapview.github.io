@@ -2,7 +2,7 @@ import { HfError, boundedFetch } from '../huggingface/http';
 import { fetchDatasetRequest } from '../../utils/fetchDatasetResource';
 import { createTransferTimeout } from '../huggingface/transferTimeout';
 import { disposeExport, MEMORY_EXPORT_LIMIT, registerStagedExport } from '../../parsers/exportStorage';
-import { readDownloadedBlob } from '../../utils/sceneFiles';
+import { readDownloadedBlob } from '../../archive/sceneFiles';
 
 /** Only a stalled transfer times out. The publication owns the result until disposeExport. */
 export async function downloadRemoteFile(url: string, path: string, signal: AbortSignal, maxBytes = Infinity): Promise<Blob> {

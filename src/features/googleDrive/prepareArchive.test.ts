@@ -7,9 +7,9 @@ import type { PreparedPublication, PublishAsset } from '../datasetPublishing/typ
 import { buildImage, buildPoint3D, buildReconstruction, buildCamera, buildDatasetState, buildLoadedFiles } from '../../test/builders';
 import { preparePublication } from '../datasetPublishing/preparePublication';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
-import { parseDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { parseDatasetViewerSettings } from '../../config/datasetViewerSettings';
 import { hfAuth } from '../huggingface/auth';
-import { ARCHIVE_SIZE_LIMIT } from '../../utils/zipValidation';
+import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { appLogger } from '../../utils/logger';
 // prepareDriveArchive imports the Hub SDK lazily; load it with the file so the first test's budget
 // does not absorb a cold module load under parallel runs.

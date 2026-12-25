@@ -1,6 +1,6 @@
-import type { ArchiveEntry, ArchiveReader, ArchiveExtractOptions } from '../archive/types';
-import { appLogger } from './logger';
-import { getZipEntryLookupCandidates } from './zipLoaderPolicy';
+import type { ArchiveEntry, ArchiveReader, ArchiveExtractOptions } from './types';
+import { appLogger } from '../utils/logger';
+import { getZipEntryLookupCandidates } from '../utils/zipLoaderPolicy';
 
 /** Currently active ZIP archive for lazy image extraction. */
 let activeArchive: ArchiveReader | null = null;

@@ -2,7 +2,7 @@ import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import type { Image } from '../../types/colmap';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import type { TrainingData, TrainingView } from './inputs';
+import type { TrainingData, TrainingView } from './types';
 import { trainingPhotoBytes } from './photoBudget';
 import stereo from './stereo.wgsl?raw';
 import { cameraCenter, estimateTrainingExtent } from './trainingPoints';

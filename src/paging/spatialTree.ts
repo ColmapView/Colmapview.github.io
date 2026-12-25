@@ -1,5 +1,5 @@
 import type { BoundingBox } from '../wasm/types';
-import type { SpatialBatch } from './spatial';
+import type { SpatialBatch } from './spatialTypes';
 import { SpatialPages, type SpatialPage } from './spatialPages';
 
 // Bound subdivision even for nearly coincident coordinates and extreme outliers.

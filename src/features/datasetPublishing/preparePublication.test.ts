@@ -2,7 +2,7 @@ import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildCamera, buildImage, buildPoint3D, buildReconstruction, buildLoadedFiles, buildDatasetState, buildRigData,
   buildArchiveEntry, buildArchiveReader } from '../../test/builders';
-import { setActiveZipArchive } from '../../utils/zipArchiveState';
+import { setActiveZipArchive } from '../../archive/zipArchiveState';
 import { clearZipCache } from '../../utils/zipImageFiles';
 import { createIdentityEuler, createSim3dFromEuler, transformPoint } from '../../utils/sim3dTransforms';
 import { parsePoints3DBinary } from '../../parsers/points3d';
@@ -13,7 +13,7 @@ import { publicationManifest, publicationMetadata } from './publicationMetadata'
 import { publicationPath } from './publicationPaths';
 import { createPublicationController } from './publishDataset';
 import type { HubClient } from '../huggingface/hubClient';
-import { parseDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { parseDatasetViewerSettings } from '../../config/datasetViewerSettings';
 import { getManifestLoadSourceInfo } from '../../dataset/loading/urlLoaderPolicy';
 import { buildImageUrl, buildMaskUrlCandidates } from '../../utils/imageFileLookupPolicy';
 import { appLogger } from '../../utils/logger';
@@ -22,7 +22,7 @@ import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import { stubStreamStorage } from '../../test/streamStorage';
 import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
 import { stageExport } from '../../parsers/exportStorage';
-import { readSceneFile, syncSceneFiles } from '../../utils/sceneFiles';
+import { readSceneFile, syncSceneFiles } from '../../archive/sceneFiles';
 import { packageZipPublication } from './packagePublicationZip';
 import { releasePublicationAssets } from './publicationAssets';
 

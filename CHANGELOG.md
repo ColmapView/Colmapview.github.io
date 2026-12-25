@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.5] - 2026-12-24
+
+### Changed
+
+- Eliminate all 8 runtime file SCCs across `src/` (down to `0` SCCs and `0` ontological contradictions in `umlxx`) by extracting leaf type modules (`types/cameraDatasetImport.ts`, `types/datasetAccess.ts`, `types/observationIntegrity.ts`, `types/viewerSettings.ts`, `types/boundingBox.ts`, `splat/training/types.ts`, `paging/{pagedModelTypes,pointViewTypes,spatialTypes}.ts`, `dataset/loading/urlLoaderManifestTypes.ts`, `sfm/matchTypes.ts`) and decoupling `src/store/types.ts` and `src/hooks/pointCloud/types.ts`.
+- Cut upward `src/utils/` cross-layer imports from 52 to 13 (`-75%`, eliminating all `utils -> {store, wasm, vfs, config, splat}` imports) by extracting `src/utils/readBlobArrayBuffer.ts`, decoupling `floorPlaneAlignment.ts`/`sim3dTransforms.ts`/`splatLoadingProgressPolicy.ts`, and relocating 11 domain-coupled modules to `src/wasm/`, `src/dataset/video/`, `src/config/`, `src/archive/`, `src/dataset/loading/`, and `src/features/googleDrive/`.
+- Add formally modeled, Z3-verified `docs/viewer_user_journeys.journey.json` covering 5 core end-to-end workflows (51 named entrypoints, `0` unbacked steps).
+
+### Fixed
+
+- Replace undefined `--bg-surface` CSS custom property on checkbox/radio hover in `src/index.css` with `--bg-hover`.
+
 ## [0.27.4] - 2026-12-24
 
 ### Fixed

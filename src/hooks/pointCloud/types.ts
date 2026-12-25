@@ -7,7 +7,6 @@ import type { Reconstruction } from '../../types/colmap';
 import type { ColorMode } from '../../store/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import type { ReconstructionPointSource } from '../../wasm/reconstructionProtocol';
-import type { PointCloudGeometry } from './pointCloudKernel';
 
 /**
  * Parameters for computing point cloud data (positions and colors).
@@ -37,6 +36,14 @@ export interface Point3DIdLookup {
 /**
  * Result from point cloud data computation.
  */
+export interface PointCloudGeometry {
+  positions: Float32Array;
+  precisePositions?: Float64Array;
+  point3DIds: BigUint64Array | null;
+  order: Uint32Array | null | 'duplicates';
+  sphere: { x: number; y: number; z: number; radius: number };
+}
+
 export interface PointCloudDataResult {
   positions: Float32Array | null;
   colors: Float32Array | null;

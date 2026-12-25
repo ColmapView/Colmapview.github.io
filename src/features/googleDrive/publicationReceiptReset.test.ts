@@ -5,7 +5,7 @@ import { useDeletionStore, useReconstructionStore } from '../../store';
 import { buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
 import { stubStreamStorage } from '../../test/streamStorage';
 import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
-import { readSceneFile } from '../../utils/sceneFiles';
+import { readSceneFile } from '../../archive/sceneFiles';
 import { clearActiveSplatFile } from '../../utils/splatFileSourcePolicy';
 import { assertPublicationInputCurrent, capturePublicationInput } from '../datasetPublishing/publicationSnapshot';
 import { GoogleDrivePublishError } from './upload';

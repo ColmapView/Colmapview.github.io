@@ -1,0 +1,501 @@
+{
+  "title": "ColmapView Viewer User Journeys",
+  "journeys": [
+    {
+      "id": "viewer-load-and-inspect",
+      "title": "Load a local, URL, or bucket scene and inspect 3D and gallery views",
+      "stage": "Load & Inspect",
+      "persona": "3D Scene Reviewer",
+      "precondition": "Viewer app is loaded in a modern desktop or mobile browser",
+      "outcome": "Scene cameras, points, optional splats, and photos are visible and browsable",
+      "state_vars": [
+        { "name": "source_selected", "kind": "bool", "initial": false },
+        { "name": "scene_committed", "kind": "bool", "initial": false }
+      ],
+      "invariants": [
+        {
+          "id": "inspect_requires_committed_scene",
+          "kind": "safety",
+          "expr": "outcome_reached == false or scene_committed == true"
+        }
+      ],
+      "steps": [
+        {
+          "id": "choose-source",
+          "label": "Choose URL, bucket, or local dataset source",
+          "stage": "Load & Inspect",
+          "touchpoint": "Load URL",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "effects": "source_selected = true",
+          "substeps": [
+            {
+              "id": "bucket-source",
+              "label": "Open S3 bucket browser",
+              "stage": "Load & Inspect",
+              "touchpoint": "Bucket storage",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "public-url-source",
+              "label": "Switch to public URL tab",
+              "stage": "Load & Inspect",
+              "touchpoint": "Public URL",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "supported-formats",
+              "label": "Inspect supported files and folder structure",
+              "stage": "Load & Inspect",
+              "touchpoint": "Supported files and folder structure",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "id": "commit-scene",
+          "label": "Parse and atomically commit scene",
+          "stage": "Load & Inspect",
+          "touchpoint": "Retry",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "guard": "source_selected == true",
+          "mutates_state": true,
+          "effects": "scene_committed = true",
+          "branches": [
+            {
+              "to": "inspect-gallery",
+              "label": "Scene committed",
+              "branch_kind": "happy_path"
+            },
+            {
+              "to": "cancel-load",
+              "label": "User cancels active load",
+              "branch_kind": "drop_off"
+            }
+          ]
+        },
+        {
+          "id": "cancel-load",
+          "label": "Cancel loading or dismiss load error",
+          "stage": "Load & Inspect",
+          "touchpoint": "Cancel loading",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "branches": [
+            {
+              "to": "choose-source",
+              "label": "Return to DropZone",
+              "branch_kind": "retry"
+            }
+          ]
+        },
+        {
+          "id": "inspect-gallery",
+          "label": "Filter, sort, and browse image gallery",
+          "stage": "Load & Inspect",
+          "touchpoint": "Grid view",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "guard": "scene_committed == true",
+          "substeps": [
+            {
+              "id": "list-view",
+              "label": "Switch to gallery list view",
+              "stage": "Load & Inspect",
+              "touchpoint": "List view",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "camera-filter",
+              "label": "Filter gallery by camera",
+              "stage": "Load & Inspect",
+              "touchpoint": "Camera filter",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "sort-field",
+              "label": "Change gallery sort field",
+              "stage": "Load & Inspect",
+              "touchpoint": "Sort field",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ],
+          "outcome": "Committed scene is browsable across 3D viewport and gallery"
+        }
+      ]
+    },
+    {
+      "id": "viewer-reconstruct-and-train-3dgs",
+      "title": "Extract video frames, run SfM with Keystone refinement, and train 3DGS",
+      "stage": "Reconstruction & 3DGS",
+      "persona": "3D Reconstruction User",
+      "precondition": "Unposed photos or videos are loaded into the scene VFS",
+      "outcome": "Refined camera poses and trained 3D Gaussian Splats are active",
+      "state_vars": [
+        { "name": "media_ready", "kind": "bool", "initial": false },
+        { "name": "poses_ready", "kind": "bool", "initial": false },
+        { "name": "training_started", "kind": "bool", "initial": false }
+      ],
+      "invariants": [
+        {
+          "id": "training_requires_poses",
+          "kind": "safety",
+          "expr": "training_started == false or poses_ready == true"
+        }
+      ],
+      "steps": [
+        {
+          "id": "prepare-media",
+          "label": "Add photos or extract video frames",
+          "stage": "Reconstruction & 3DGS",
+          "touchpoint": "Extract frames",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "mutates_state": true,
+          "effects": "media_ready = true",
+          "substeps": [
+            {
+              "id": "add-media",
+              "label": "Add extra photos or video",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Add media",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "target-frames",
+              "label": "Configure target frame count",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Target frames",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "fps-control",
+              "label": "Configure extraction FPS",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "FPS",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "id": "run-sfm",
+          "label": "Run in-browser SfM and pose refinement",
+          "stage": "Reconstruction & 3DGS",
+          "touchpoint": "SfM & Poses",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "guard": "media_ready == true",
+          "mutates_state": true,
+          "effects": "poses_ready = true",
+          "substeps": [
+            {
+              "id": "lens-model",
+              "label": "Select camera lens model",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Lens model",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "pairing-mode",
+              "label": "Select image pairing strategy",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Pairing",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "keystone-refine",
+              "label": "Refine poses with Keystone",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Refine poses (Keystone)",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "cancel-sfm",
+              "label": "Cancel active reconstruction",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Cancel reconstruction",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "id": "train-3dgs",
+          "label": "Train WebGPU 3D Gaussian Splats",
+          "stage": "Reconstruction & 3DGS",
+          "touchpoint": "3DGS Splats",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "guard": "poses_ready == true",
+          "mutates_state": true,
+          "effects": "training_started = true",
+          "substeps": [
+            {
+              "id": "iterations",
+              "label": "Adjust training iterations",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Iterations",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "sh-degree",
+              "label": "Adjust spherical harmonics degree",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "SH degree",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "max-splats",
+              "label": "Adjust max splat budget",
+              "stage": "Reconstruction & 3DGS",
+              "touchpoint": "Max splats",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ],
+          "outcome": "Live 3D Gaussian Splats render in the viewport"
+        }
+      ]
+    },
+    {
+      "id": "viewer-edit-align-and-delete",
+      "title": "Align coordinate frame, detect floor plane, and delete selected images",
+      "stage": "Edit & Curate",
+      "persona": "3D Scene Editor",
+      "precondition": "A posed reconstruction is committed",
+      "outcome": "Aligned world frame and confirmed image deletions persist cleanly",
+      "state_vars": [
+        { "name": "aligned", "kind": "bool", "initial": false },
+        { "name": "confirmed", "kind": "bool", "initial": false },
+        { "name": "deleted", "kind": "bool", "initial": false }
+      ],
+      "invariants": [
+        {
+          "id": "delete_requires_confirmation",
+          "kind": "safety",
+          "expr": "deleted == false or confirmed == true"
+        }
+      ],
+      "steps": [
+        {
+          "id": "align-floor",
+          "label": "Tune floor detection and apply alignment",
+          "stage": "Edit & Curate",
+          "touchpoint": "Apply",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "mutates_state": true,
+          "effects": "aligned = true",
+          "substeps": [
+            {
+              "id": "floor-threshold",
+              "label": "Adjust RANSAC distance threshold",
+              "stage": "Edit & Curate",
+              "touchpoint": "Threshold",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "floor-axis",
+              "label": "Select target alignment axis",
+              "stage": "Edit & Curate",
+              "touchpoint": "Change target alignment axis",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "floor-flip",
+              "label": "Flip detected floor normal",
+              "stage": "Edit & Curate",
+              "touchpoint": "Flip the detected plane normal direction",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "id": "select-deletions",
+          "label": "Stage images for deletion and confirm",
+          "stage": "Edit & Curate",
+          "touchpoint": "Select by camera:",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "mutates_state": true,
+          "effects": "confirmed = true",
+          "substeps": [
+            {
+              "id": "restore-all",
+              "label": "Restore all staged deletions",
+              "stage": "Edit & Curate",
+              "touchpoint": "Restore All",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "id": "apply-deletions",
+          "label": "Commit staged deletions",
+          "stage": "Edit & Curate",
+          "touchpoint": "Apply deletions and continue",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "guard": "confirmed == true",
+          "mutates_state": true,
+          "effects": "deleted = true",
+          "outcome": "Scene updates with aligned poses and removed images"
+        }
+      ]
+    },
+    {
+      "id": "viewer-export-and-publish",
+      "title": "Export dataset files or publish to Google Drive, Hugging Face, or S3",
+      "stage": "Export & Publish",
+      "persona": "Dataset Publisher",
+      "precondition": "A scene is loaded and observation integrity status is known",
+      "outcome": "Dataset exported or uploaded with verified metadata",
+      "state_vars": [
+        { "name": "integrity_valid", "kind": "bool", "initial": false },
+        { "name": "colmap_exported", "kind": "bool", "initial": false },
+        { "name": "published", "kind": "bool", "initial": false }
+      ],
+      "invariants": [
+        {
+          "id": "colmap_export_requires_valid_integrity",
+          "kind": "safety",
+          "expr": "colmap_exported == false or integrity_valid == true"
+        }
+      ],
+      "steps": [
+        {
+          "id": "export-local",
+          "label": "Verify observation integrity and export COLMAP or PLY",
+          "stage": "Export & Publish",
+          "touchpoint": "Choose a file to save directly, without using browser storage qu",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "mutates_state": true,
+          "effects": "integrity_valid = true; colmap_exported = true"
+        },
+        {
+          "id": "publish-provider",
+          "label": "Authenticate and upload dataset package",
+          "stage": "Export & Publish",
+          "touchpoint": "Upload dataset",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "external_call": true,
+          "effects": "published = true",
+          "substeps": [
+            {
+              "id": "hf-signin",
+              "label": "Sign in with Hugging Face",
+              "stage": "Export & Publish",
+              "touchpoint": "Sign in with Hugging Face",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "gdrive-signin",
+              "label": "Sign in with Google",
+              "stage": "Export & Publish",
+              "touchpoint": "Sign in with Google",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            },
+            {
+              "id": "new-pub",
+              "label": "Start a new publication",
+              "stage": "Export & Publish",
+              "touchpoint": "Start a new publication",
+              "channel": "web_ui",
+              "visibility": "frontstage",
+              "optional": true
+            }
+          ],
+          "outcome": "Dataset receipt and shareable URL are returned"
+        }
+      ]
+    },
+    {
+      "id": "viewer-share-on-hub",
+      "title": "Submit a public scene link to Spatial Hub",
+      "stage": "Share",
+      "persona": "Dataset Publisher",
+      "precondition": "A public HTTPS dataset or manifest URL is available",
+      "outcome": "Short Hub share link is created after consent and verification",
+      "state_vars": [
+        { "name": "consent_granted", "kind": "bool", "initial": false },
+        { "name": "turnstile_verified", "kind": "bool", "initial": false },
+        { "name": "submitted", "kind": "bool", "initial": false }
+      ],
+      "invariants": [
+        {
+          "id": "hub_submit_requires_consent_and_turnstile",
+          "kind": "safety",
+          "expr": "submitted == false or (consent_granted == true and turnstile_verified == true)"
+        }
+      ],
+      "steps": [
+        {
+          "id": "open-hub-modal",
+          "label": "Open Share on Hub modal",
+          "stage": "Share",
+          "touchpoint": "Share on Hub",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "effects": "consent_granted = true; turnstile_verified = true"
+        },
+        {
+          "id": "submit-hub-share",
+          "label": "Submit share link and handle retry",
+          "stage": "Share",
+          "touchpoint": "Retry Hub link",
+          "channel": "web_ui",
+          "visibility": "frontstage",
+          "external_call": true,
+          "guard": "consent_granted == true and turnstile_verified == true",
+          "effects": "submitted = true",
+          "outcome": "Hub returns verified short share URL"
+        }
+      ]
+    }
+  ]
+}

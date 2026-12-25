@@ -6,8 +6,8 @@ import { useReconstructionStore } from '../reconstructionStore';
 import { applyDeletionsToData } from './deletionActions';
 import { buildTextFile, buildImage, buildLoadedFiles, buildReconstruction } from '../../test/builders';
 import { applySavedViewerState, type SharedViewerOverrides } from '../../hooks/useUrlState';
-import { serializeDatasetViewerSettings } from '../../utils/datasetViewerSettings';
-import { MAX_VIEWER_STATE_BYTES, type PublishedViewerState } from '../../utils/publishedViewerState';
+import { serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
+import { MAX_VIEWER_STATE_BYTES, type PublishedViewerState } from '../../config/publishedViewerState';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 
 describe('reload confirmation gating', () => {

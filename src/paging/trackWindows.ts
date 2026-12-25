@@ -1,5 +1,5 @@
 import { openSpatialFile, SpatialStorageError, type SpatialFile } from './spatialFile';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { pointBatches, type PointBatch } from './pointFile';
 
 // One resident observation window takes at most 18 MiB (two ID words + flags).

@@ -2,7 +2,7 @@ import type { Vec3Tuple, WebGpuGaussianCloudBounds } from '../webgpu/gaussianClo
 import {
   assertWebGpuDeviceMeetsSplatRequiredLimits, getWebGpuSplatBufferRequirementsForCloudShape,
 } from '../webgpu/webGpuSplatLimits';
-import type { TrainingData } from './inputs';
+import type { TrainingData } from './types';
 import { COMMON, CORE_BYTES, type KernelContext, SH_BYTES } from './kernels';
 import preview from './preview.wgsl?raw';
 import { GaussianSceneHandle } from './resident';

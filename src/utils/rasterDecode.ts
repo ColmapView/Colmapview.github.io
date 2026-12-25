@@ -1,4 +1,4 @@
-import { readBlobArrayBuffer } from '../vfs/opfsIo';
+import { readBlobArrayBuffer } from './readBlobArrayBuffer';
 import { createCanvas2D, encodeCanvasToBlob, releaseCanvas2D, type Canvas2DLike } from './canvas2d';
 import { isTiffBytes } from './imageDimensions';
 

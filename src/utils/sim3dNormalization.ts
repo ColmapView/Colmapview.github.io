@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Sim3d } from '../types/sim3d';
 import type { Reconstruction } from '../types/colmap';
-import type { BoundingBox } from '../wasm/types';
+import type { BoundingBox } from '../types/boundingBox';
 import { getImageWorldPosition } from './colmapTransforms';
 import { median } from './mathUtils';
 

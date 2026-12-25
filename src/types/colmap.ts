@@ -1,6 +1,6 @@
 import type { RigData } from './rig';
-import type { CameraDatasetImportContext } from '../dataset/importers/types';
-import type { ObservationIntegrity } from '../parsers/observationIntegrity';
+import type { CameraDatasetImportContext } from './cameraDatasetImport';
+import type { ObservationIntegrity } from './observationIntegrity';
 
 // Type aliases for COLMAP IDs
 // These add semantic meaning and make code more self-documenting

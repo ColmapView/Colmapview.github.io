@@ -9,7 +9,7 @@ import type {
   MatchPairsOptions,
   MatchPairsSummary,
   RawPairMatchResult,
-} from './workerPool';
+} from './matchTypes';
 import { toErrorMessage } from './workerUtils';
 
 export { addTransferableIfOwned };

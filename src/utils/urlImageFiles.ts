@@ -1,7 +1,7 @@
 import { buildImageUrl, buildMaskUrlCandidates, URL_MASK_ABSENCE_THRESHOLD } from './imageFileLookupPolicy';
 import { compressAndResizeToJpeg } from './imageFileCompression';
 import { createCoalescedRequestState, createImageFileRequestState } from './imageFileRequestState';
-import type { DatasetAccessError, DatasetAccessOptions } from '../dataset/types';
+import type { DatasetAccessError, DatasetAccessOptions } from '../types/datasetAccess';
 import { createUrlFileCache, URL_FILE_CACHE_BUDGET_BYTES } from '../dataset/urlFileCache';
 import { urlMediaScheduler, type MediaTransferOutcome } from '../dataset/urlMediaScheduler';
 import { getFilenameFromUrl } from './urlUtils';

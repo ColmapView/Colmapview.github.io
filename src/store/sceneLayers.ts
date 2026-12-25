@@ -1,4 +1,4 @@
-import type { MaskRole } from '../dataset/importers/types';
+import type { MaskRole } from '../types/cameraDatasetImport';
 import {
   isPrunablePackedPoints,
   prunePointsByRemovedUuids,

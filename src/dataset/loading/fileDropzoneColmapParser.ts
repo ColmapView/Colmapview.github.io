@@ -11,7 +11,7 @@ import type {
 import type { SkippedCameraRecord } from '../../parsers';
 import type { Camera, Image as ColmapImage, Point3D } from '../../types/colmap';
 import { appLogger } from '../../utils/logger';
-import { getModelPointCount } from '../../utils/modelPointCount';
+import { getModelPointCount } from '../../wasm/modelPointCount';
 import type { RigData } from '../../types/rig';
 import { ReconstructionService, type ReconstructionSnapshot, type ReconstructionSource } from '../../wasm/reconstructionService';
 import type { ReconstructionPhase } from '../../wasm/reconstructionProtocol';

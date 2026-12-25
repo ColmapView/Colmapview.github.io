@@ -19,18 +19,11 @@ import {
 } from './photoPrewarm';
 import { DEFAULT_TRAINING_SETTINGS } from './settings';
 import { type Augmented, augmentSeeds, isStereoView, planStereoOverlap } from './stereo';
-import type { TrainingProgress } from './train';
 import { packCamera, type PhotoPlan, planPhoto, rectifyPhoto } from './trainingCamera';
-import type { PhotoRequest, PhotoResponse } from './trainingPhoto.worker';
 import { trainingExtent, trainingSeeds } from './trainingPoints';
+import type { PhotoRequest, PhotoResponse, TrainingData, TrainingProgress, TrainingView } from './types';
 
-export type TrainingView = { width: number; height: number; camera: Float32Array; rgba: Uint8Array };
-export type TrainingData = {
-  seeds: Float32Array;
-  stereoRadii?: Float32Array;
-  extent: number;
-  views: TrainingView[];
-};
+export type { TrainingData, TrainingView };
 
 const PHOTO_MEASURE = 'colmap-gaussian-photos';
 const MISSING_PHOTOS = 'Load the registered photos with the reconstruction or provide an image mapping.';

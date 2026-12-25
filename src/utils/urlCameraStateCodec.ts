@@ -1,4 +1,4 @@
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../types/viewerSettings';
 import { parseFiniteNumberString } from './numberParsing';
 import { bytesToBase64 } from './base64';
 

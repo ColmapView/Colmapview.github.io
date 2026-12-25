@@ -1,3 +1,4 @@
+import { readBlobArrayBuffer } from '../utils/readBlobArrayBuffer';
 import { joinVfsPath, normalizeVfsPath, VFS_ROOT, VfsPathError } from './paths';
 import {
   compareVfsStats,
@@ -11,7 +12,7 @@ import type { VfsPath, VfsStat } from './types';
 
 export const DOWNLOAD_RETAIN_MARKER = '.download-retain.json';
 export const SESSION_CREATED_MARKER = '.session-created';
-export { hasErrorName, isReadableStream, throwIfAborted };
+export { hasErrorName, isReadableStream, readBlobArrayBuffer, throwIfAborted };
 
 interface SyncAccessHandleLike {
   write(buffer: AllowSharedBufferSource, options?: { at?: number }): number;
@@ -209,30 +210,6 @@ export function isBlob(
       !ArrayBuffer.isView(data) &&
       typeof (data as Blob).arrayBuffer === 'function')
   );
-}
-
-export function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return blob.arrayBuffer();
-  }
-  return new Promise<ArrayBuffer>((resolve, reject) => {
-    if (typeof FileReader !== 'function') {
-      reject(new Error('Blob.arrayBuffer and FileReader are unavailable.'));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (reader.result instanceof ArrayBuffer) {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Unexpected FileReader result type.'));
-      }
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error('Failed to read Blob as ArrayBuffer.'));
-    };
-    reader.readAsArrayBuffer(blob);
-  });
 }
 
 export function readBlobText(blob: Blob): Promise<string> {

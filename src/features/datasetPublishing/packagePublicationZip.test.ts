@@ -4,7 +4,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { packagePublicationZip, packageZipPublication } from './packagePublicationZip';
 import type { PreparedPublication, PublishAsset } from './types';
-import { parseDatasetViewerSettings, serializeDatasetViewerSettings } from '../../utils/datasetViewerSettings';
+import { parseDatasetViewerSettings, serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
 
 beforeEach(() => { vi.stubGlobal('Blob', NodeBlob); vi.stubGlobal('File', NodeFile); });
 afterEach(() => vi.unstubAllGlobals());

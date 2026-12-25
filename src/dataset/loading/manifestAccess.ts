@@ -1,6 +1,6 @@
-import type { ColmapManifest } from '../types/manifest';
-import { HfAccessDeniedError, HfError } from '../features/huggingface/http';
-import { huggingFaceDatasetReadRepoId } from './huggingFaceUrl';
+import type { ColmapManifest } from '../../types/manifest';
+import { HfAccessDeniedError, HfError } from '../../features/huggingface/http';
+import { huggingFaceDatasetReadRepoId } from '../../utils/huggingFaceUrl';
 
 type FetchResource = (url: string, init?: RequestInit) => Promise<Response>;
 

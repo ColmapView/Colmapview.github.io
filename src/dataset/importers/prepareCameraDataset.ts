@@ -1,6 +1,6 @@
 import { writeCamerasBinary,writeImagesBinary,writePoints3DBinary } from '../../parsers/colmapBinaryWriters';
 import { readImageDimensions, readImageOrientation } from '../../utils/imageDimensions';
-import { MAX_VIEWER_STATE_BYTES } from '../../utils/publishedViewerState';
+import { MAX_VIEWER_STATE_BYTES } from '../../config/publishedViewerState';
 import { findColmapCameraImageFiles } from '../../utils/fileClassification';
 import { normalizeNerfTransforms,isNerfTransforms,nerfTransformsSchema, type ResolveCameraFrame } from './nerfTransforms';
 import { normalizeOpenSfm,normalizeOpenMvg,normalizeBundler,isOpenSfm,isOpenMvg,bundlerImageList } from './sfmFormats';

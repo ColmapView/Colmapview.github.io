@@ -9,7 +9,7 @@ import type { ReconstructionExportFiles, ReconstructionExportPayload } from '../
 import { imageChunks } from './imageExport';
 import { metadataOutput } from './metadataExport';
 import { isNormalizedInput } from './normalizeInputs';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { pointBatches, type PointBatch } from './pointFile';
 import { createPointTransform } from './pointTransform';
 

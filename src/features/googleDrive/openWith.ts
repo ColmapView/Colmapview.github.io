@@ -1,4 +1,4 @@
-import { parseGoogleDriveFileUrl, type GoogleDriveFileReference } from '../../utils/googleDriveUrl';
+import { parseGoogleDriveFileUrl, type GoogleDriveFileReference } from './googleDriveUrl';
 import { GOOGLE_DRIVE_ENABLED_ORIGIN } from './config';
 
 export interface GoogleDriveOpenFile extends GoogleDriveFileReference {

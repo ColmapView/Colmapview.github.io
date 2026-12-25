@@ -1,7 +1,7 @@
 import { prepareCameraDataset } from '../importers/prepareCameraDataset';
 import { readCameraSourceFile } from '../importers/sourceAccess';
 import { CAMERA_POINT_CLOUD_PATH, MAX_CAMERA_METADATA_BYTES } from '../importers/types';
-import { releaseUninstalledSceneFile } from '../../utils/sceneFiles';
+import { releaseUninstalledSceneFile } from '../../archive/sceneFiles';
 import type { LoadZipUrlSourceDeps } from './urlLoaderZipSource';
 import { getHuggingFaceUrlFilePaths } from './urlLoaderHuggingFaceListing';
 import type { CameraDatasetManifest } from '../../types/cameraDatasetManifest';

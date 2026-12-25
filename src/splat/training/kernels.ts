@@ -1,5 +1,5 @@
 import { sceneBudget } from '../../paging/policy';
-import type { TrainingData, TrainingView } from './inputs';
+import type { TrainingData, TrainingView } from './types';
 import { trainingPhotoBytes } from './photoBudget';
 import { computeTrainingSchedule, type TrainingSchedule } from './schedule';
 import { CORE_FLOATS, GAUSSIAN_FLOATS, SH_FLOATS } from './seed';

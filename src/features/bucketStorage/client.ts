@@ -1,5 +1,5 @@
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
-import { readBoundedResponse } from '../../utils/publishedViewerState';
+import { readBoundedResponse } from '../../config/publishedViewerState';
 import { bucketObjectUrl, validateBucketKey } from './paths';
 import { BucketError, type BucketPage, type BucketSession } from './types';
 

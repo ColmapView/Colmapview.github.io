@@ -1,9 +1,9 @@
 import {
   ArchiveStorageUnavailableError, canUseArchiveStorage, removeArchiveTemporaryFile, storeArchiveStream,
-} from '../archive/temporaryStorage';
+} from './temporaryStorage';
 import type { LoadedFiles } from '../types/colmap';
-import { appLogger } from './logger';
-import { parseSafeIntegerString } from './numberParsing';
+import { appLogger } from '../utils/logger';
+import { parseSafeIntegerString } from '../utils/numberParsing';
 
 // Never grow a renderer-side collection to the full size of a large asset, even
 // if Content-Length describes the compressed transfer or is simply wrong.

@@ -1,5 +1,5 @@
 import { unavailableObservationIntegrity, type ObservationIntegrity } from '../parsers/observationIntegrity';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { observationBatches, pointBatches, type PointBatch } from './pointFile';
 import { FEATURES_PER_WINDOW, pointIdWords, TrackWindows } from './trackWindows';
 

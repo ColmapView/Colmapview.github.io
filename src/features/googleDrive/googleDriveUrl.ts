@@ -1,4 +1,4 @@
-import { getGoogleDrivePickerConfig } from '../features/googleDrive/picker';
+import { getGoogleDrivePickerConfig } from './picker';
 
 export interface GoogleDriveFileReference {
   fileId: string;

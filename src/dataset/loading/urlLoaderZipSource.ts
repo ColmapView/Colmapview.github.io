@@ -10,8 +10,8 @@ import {
   type ZipLoadResult,
   type ZipProgress,
   type ZipUrlLoadOptions,
-} from '../../utils/zipLoader';
-import { closeZipArchive } from '../../utils/zipArchiveState';
+} from './zipLoader';
+import { closeZipArchive } from '../../archive/zipArchiveState';
 import { stripArchiveExtension } from '../../utils/zipLoaderPolicy';
 import { getFilenameFromUrl } from '../../utils/urlUtils';
 import {

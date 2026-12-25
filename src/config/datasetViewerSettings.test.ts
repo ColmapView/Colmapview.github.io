@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseConfigYaml } from '../config/configuration/serializer';
+import { parseConfigYaml } from './configuration/serializer';
 import {
   findDatasetViewerSettingsEntry, parseDatasetViewerSettings, resolveDatasetSplatSourceId, resolveDatasetViewerSettings,
   serializeDatasetViewerSettings,
 } from './datasetViewerSettings';
-import { createIdentityEuler } from './sim3dTransforms';
+import { createIdentityEuler } from '../utils/sim3dTransforms';
 import { MAX_VIEWER_STATE_BYTES, type PublishedViewerState } from './publishedViewerState';
 
 const state: PublishedViewerState = { version: 1, viewerVersion: 'test',

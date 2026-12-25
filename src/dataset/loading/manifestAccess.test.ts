@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { withManifestAccess } from './manifestAccess';
-import { HfAccessDeniedError, HfError } from '../features/huggingface/http';
-import type { ColmapManifest } from '../types/manifest';
+import { HfAccessDeniedError, HfError } from '../../features/huggingface/http';
+import type { ColmapManifest } from '../../types/manifest';
 
 const manifest: ColmapManifest = {
   version: 1, baseUrl: 'https://huggingface.co/datasets/owner/data/resolve/main/',

@@ -16,7 +16,7 @@ import type { MediaLayer } from '../store/sceneLayers';
 import {
   dismissVideoExtractRequest,
   getActiveVideoExtractRequest,
-} from '../utils/videoExtractRequest';
+} from './video/videoExtractRequest';
 import {
   VFS_ROOT,
   createDroppedFilesMount,

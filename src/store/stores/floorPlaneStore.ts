@@ -1,11 +1,8 @@
 import { create } from 'zustand';
 import type { Plane } from '../../utils/ransac';
+import type { FloorColorMode, FloorTargetAxis } from '../types';
 
-/** Floor plane color display modes */
-export type FloorColorMode = 'off' | 'binary' | 'distance';
-
-/** Target axis for floor alignment */
-export type FloorTargetAxis = 'X' | 'Y' | 'Z';
+export type { FloorColorMode, FloorTargetAxis };
 
 const DEFAULT_FLOOR_TARGET_AXIS: FloorTargetAxis = 'Y';
 const DEFAULT_FLOOR_COLOR_MODE: FloorColorMode = 'off';

@@ -1,5 +1,5 @@
 import { imagePointBatches } from './imagePointBatches';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { observationBatches, pointRangeBatches, type PointBatch, type PointRange } from './pointFile';
 import { openSpatialFile, SpatialStorageError, type SpatialFile } from './spatialFile';
 

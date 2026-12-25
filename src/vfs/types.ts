@@ -1,6 +1,6 @@
-import type { DatasetAccessError, MediaPriority } from '../dataset/types';
+import type { DatasetAccessError, MediaPriority } from '../types/datasetAccess';
 import type { ColmapManifest } from '../types/manifest';
-import type { PublishedViewerState } from '../utils/publishedViewerState';
+import type { PublishedViewerState } from '../config/publishedViewerState';
 
 /**
  * Canonical POSIX path relative to a mount's owning scene root:

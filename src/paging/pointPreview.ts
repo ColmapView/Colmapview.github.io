@@ -1,4 +1,4 @@
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import type { PointBatch } from './pointFile';
 import { MAX_PREVIEW_POINTS } from './policy';
 import { previewOrdinal } from './previewOrdinal';

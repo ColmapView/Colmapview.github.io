@@ -1,7 +1,7 @@
 import { File as NodeFile } from 'node:buffer';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { pngHeader,jpegExifHeader } from '../../test/imageHeaders';
-import { MAX_VIEWER_STATE_BYTES } from '../../utils/publishedViewerState';
+import { MAX_VIEWER_STATE_BYTES } from '../../config/publishedViewerState';
 import { parseCamerasBinary } from '../../parsers/cameras';
 import { parseImagesBinary } from '../../parsers/images';
 import { parsePoints3DBinary } from '../../parsers/points3d';

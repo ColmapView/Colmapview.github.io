@@ -4,12 +4,12 @@ import type { ArchiveEntry, ArchiveReader } from '../../archive/types';
 import type { UrlLoadProgress } from '../../types/manifest';
 import { appLogger } from '../../utils/logger';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import { closeZipArchive } from '../../utils/zipArchiveState';
+import { closeZipArchive } from '../../archive/zipArchiveState';
 import { stripArchiveExtension } from '../../utils/zipLoaderPolicy';
 import { beginReconstructionLoad, getReconstructionLoadGeneration } from '../../wasm/reconstructionLoadLifecycle';
-import type { ZipLoadResult, ZipProgress } from '../../utils/zipLoader';
+import type { ZipLoadResult, ZipProgress } from './zipLoader';
 import type { DropRoutingAction, DropRoutingRequest } from '../../utils/dropRoutingChoice';
-import type { VideoExtractRequest } from '../../utils/videoExtractRequest';
+import type { VideoExtractRequest } from '../video/videoExtractRequest';
 import { getPreparedCameraContext } from '../importers/prepareCameraDataset';
 import { hasColmapFiles } from '../../utils/fileClassification';
 import {

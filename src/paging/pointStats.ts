@@ -5,7 +5,7 @@ import {
 } from '../utils/histogram';
 import type { BoundingBox } from '../wasm/types';
 import { imagePointBatches } from './imagePointBatches';
-import type { PagedModel } from './pagedReconstruction';
+import type { PagedModel } from './pagedModelTypes';
 import { pointBatches, type PointBatch } from './pointFile';
 import { checkPagedObservations } from './pointIntegrity';
 import { PointPreview } from './pointPreview';

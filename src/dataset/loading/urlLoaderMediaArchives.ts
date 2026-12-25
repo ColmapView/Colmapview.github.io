@@ -2,7 +2,7 @@ import type { ColmapManifest } from '../../types/manifest';
 import type { ArchiveEntry, ArchiveReader } from '../../archive/types';
 import { openArchiveReader, type ArchiveServiceOptions } from '../../archive/archiveService';
 import { createRemoteArchiveRead } from '../../archive/remoteArchive';
-import { closeZipArchive } from '../../utils/zipArchiveState';
+import { closeZipArchive } from '../../archive/zipArchiveState';
 import { imageResourceUrl } from '../importers/sourcePaths';
 import { isAuxiliaryImagePath, isDatasetMaskImagePath } from '../../utils/imageFileLookupPolicy';
 

@@ -1,6 +1,6 @@
-import { fetchDatasetResource } from './fetchDatasetResource';
+import { fetchDatasetResource } from '../utils/fetchDatasetResource';
 import { ARCHIVE_SIZE_LIMIT } from './zipValidation';
-import { removeArchiveTemporaryFile } from '../archive/temporaryStorage';
+import { removeArchiveTemporaryFile } from './temporaryStorage';
 import { readDownloadedBlob } from './sceneFiles';
 import { assertStorageReadAccess } from '../features/storageAccess';
 
