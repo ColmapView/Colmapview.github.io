@@ -6,10 +6,7 @@
  *
  * Usage:
  * ```typescript
- * import { deselectAll, applyTransformPreset, resetSession } from './store/actions';
- *
- * // Clear the current selection
- * deselectAll();
+ * import { applyTransformPreset, resetSession } from './store/actions';
  *
  * // Apply transform preset
  * applyTransformPreset('centerAtOrigin');
@@ -23,17 +20,11 @@
 export {
   applyTransformPreset,
   applyTransformToData,
-  resetTransformWithCleanup,
-  getCurrentTransform,
 } from './transformActions.js';
 
 // Session actions
 export {
   resetSession,
-  resetViewToDefault,
-  deselectAll,
-  clearTransientState,
-  closeAllModals,
   confirmReload,
   confirmCloseScene,
   hasUnsavedReloadState,
@@ -43,7 +34,4 @@ export {
 export {
   applyDeletionsToData,
   resetDeletionsWithCleanup,
-  hasPendingDeletions,
-  getPendingDeletionCount,
-  getPendingDeletions,
 } from './deletionActions.js';

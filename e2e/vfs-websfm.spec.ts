@@ -355,7 +355,7 @@ async function readSceneSnapshot(page: Page) {
       cameraCount: s.reconstruction?.cameras.size ?? 0,
       imageCount: s.reconstruction?.images.size ?? 0,
       pointCount: s.wasmReconstruction?.pointCount ?? s.reconstruction?.points3D?.size ?? 0,
-      sparseOrigin: s.sparseLayer?.origin ?? null,
+      sparseOrigin: s.reconstructionOrigin,
       hasSfmSession: s.sfmSessionLayer !== null,
       sfmExtendable: s.sfmSessionLayer?.extendable ?? false,
       sfmUuidCount: s.sfmSessionLayer?.uuidToPath.size ?? 0,

@@ -13,6 +13,9 @@ export class GaussianSceneHandle {
   private packed?: PackedBuffers | GpuGaussianSceneRef;
   // The trainer owns the device until a real export takes over. Never pin the file via device.lost.
   private owner?: AbortSignal | WeakRef<File>;
+  private borrowerCount = 0;
+  private pendingDispose = false;
+  private pendingDestroyDevice = false;
 
   constructor(buffers: PackedBuffers, signal: AbortSignal);
   constructor(scene: GpuGaussianSceneRef);
@@ -23,7 +26,26 @@ export class GaussianSceneHandle {
   }
 
   get scene(): GpuGaussianSceneRef | undefined {
-    return this.packed && 'count' in this.packed ? this.packed : undefined;
+    return this.packed && 'count' in this.packed && !this.pendingDispose ? this.packed : undefined;
+  }
+
+  /**
+   * Acquire a refcounted borrow of the resident scene. Disposal defers buffer and
+   * device destruction until all active borrowers call `release()`.
+   */
+  acquireBorrowed(): GpuGaussianSceneRef | undefined {
+    const scene = this.scene;
+    if (!scene) return undefined;
+    this.borrowerCount += 1;
+    let released = false;
+    return {
+      ...scene,
+      release: () => {
+        if (released) return;
+        released = true;
+        this.releaseBorrower();
+      },
+    };
   }
 
   publish(count: number, step: number): void {
@@ -31,7 +53,7 @@ export class GaussianSceneHandle {
     const buffers = this.packed;
     if (!buffers || this.owner instanceof WeakRef) throw new Error('Cannot update a retired training scene.');
     // Keep the view stable between population changes, including the final handoff.
-    let scene = this.scene;
+    let scene = this.packed && 'count' in this.packed ? this.packed : undefined;
     if (scene?.count !== count) {
       const live = getWebGpuSplatBufferRequirementsForCloudShape({ count, shDegree: buffers.shDegree });
       scene = {
@@ -70,6 +92,8 @@ export class GaussianSceneHandle {
     const packed = this.packed;
     if (!owner || !packed) return;
     this.owner = undefined;
+    this.pendingDispose = true;
+    this.pendingDestroyDevice = owner instanceof WeakRef;
     if (owner instanceof WeakRef) {
       const file = owner.deref();
       if (file && residents.get(file) === this) residents.delete(file);
@@ -78,12 +102,29 @@ export class GaussianSceneHandle {
     }
     // Aborting the preview can synchronously release a renderer borrowing these buffers.
     this.finishPreview();
-    this.release();
-    if (owner instanceof WeakRef) packed.device.destroy();
+    if (this.borrowerCount === 0) {
+      this.finalizeDispose();
+    }
   };
 
+  private releaseBorrower(): void {
+    this.borrowerCount = Math.max(0, this.borrowerCount - 1);
+    if (this.borrowerCount === 0 && this.pendingDispose) {
+      this.finalizeDispose();
+    }
+  }
+
+  private finalizeDispose(): void {
+    const packed = this.packed;
+    if (!packed) return;
+    const shouldDestroyDevice = this.pendingDestroyDevice;
+    this.pendingDestroyDevice = false;
+    this.release();
+    if (shouldDestroyDevice) packed.device.destroy();
+  }
+
   private readonly release = () => {
-    if (this.owner || !this.packed) return;
+    if (this.owner || !this.packed || this.borrowerCount > 0) return;
     const { gaussianBuffer, shBuffer } = this.packed;
     this.packed = undefined;
     gaussianBuffer.destroy();
@@ -98,6 +139,10 @@ export function retainTrainedScene(file: File, scene: GpuGaussianSceneRef, finis
 
 export function getTrainedScene(file: File | undefined): GpuGaussianSceneRef | undefined {
   return file && residents.get(file)?.scene;
+}
+
+export function acquireTrainedScene(file: File | undefined): GpuGaussianSceneRef | undefined {
+  return file ? residents.get(file)?.acquireBorrowed() : undefined;
 }
 
 export function finishTrainingPreview(file: File): void {

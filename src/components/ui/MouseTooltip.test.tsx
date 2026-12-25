@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MouseTooltip } from './MouseTooltip';
-vi.mock('./useMouseTooltipStoreFacade', () => ({ useMouseTooltipStoreFacade: () => ({ touchMode: false }) }));
+vi.mock('../../store/selectors/uiSelectors', () => ({ useTouchMode: () => false }));
 afterEach(cleanup);
 it('describes a focused control and clears on Escape without removing existing descriptions', () => {
   render(<><button data-tooltip="Helpful detail" aria-describedby="existing">Action</button><MouseTooltip /></>);

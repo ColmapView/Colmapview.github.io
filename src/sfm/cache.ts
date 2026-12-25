@@ -152,10 +152,6 @@ export function featureCachePath(key: string): VfsPath {
   return assertVfsPath(`sfm/features/${sanitizeCacheSegment(key)}.bin`);
 }
 
-export function matchCachePath(pairKey: string): VfsPath {
-  return assertVfsPath(`sfm/matches/${sanitizeCacheSegment(pairKey)}.bin`);
-}
-
 /**
  * Canonical sorted pair key (locale-independent UTF-16 code unit ordering).
  */
@@ -446,16 +442,12 @@ export function decodeMatchRecord(input: Uint8Array): SfmPairMatchRecord {
 export interface SfmCache {
   readFeatures(key: string, signal?: AbortSignal): Promise<SfmFeatureRecord | null>;
   writeFeatures(key: string, record: SfmFeatureRecord, signal?: AbortSignal): Promise<void>;
-  readMatches(idA: string, idB: string, signal?: AbortSignal): Promise<SfmPairMatchRecord | null>;
-  writeMatches(record: SfmPairMatchRecord, signal?: AbortSignal): Promise<void>;
   readMatchBatch(batchKey: string, signal?: AbortSignal): Promise<Map<string, SfmPairMatchRecord>>;
   writeMatchBatch(
     batchKey: string,
     records: Iterable<SfmPairMatchRecord>,
     signal?: AbortSignal,
   ): Promise<void>;
-  clearMatches(signal?: AbortSignal): Promise<void>;
-  clearAll(signal?: AbortSignal): Promise<void>;
 }
 
 const MATCH_BATCH_MAGIC = [0x53, 0x46, 0x4d, 0x42] as const; // 'SFMB'
@@ -535,22 +527,6 @@ export function createSfmCache(overlay: WritableVfsOverlay): SfmCache {
       await overlay.write(featureCachePath(key), bytes, signal);
     },
 
-    async readMatches(idA, idB, signal) {
-      throwIfAborted(signal);
-      const file = await overlay.readFile(matchCachePath(pairCacheKey(idA, idB)), { signal });
-      if (!file) return null;
-      throwIfAborted(signal);
-      const buffer = await readBlobArrayBuffer(file);
-      throwIfAborted(signal);
-      return decodeMatchRecord(new Uint8Array(buffer));
-    },
-
-    async writeMatches(record, signal) {
-      throwIfAborted(signal);
-      const bytes = encodeMatchRecord(record);
-      await overlay.write(matchCachePath(pairCacheKey(record.idA, record.idB)), bytes, signal);
-    },
-
     async readMatchBatch(batchKey, signal) {
       throwIfAborted(signal);
       const file = await overlay.readFile(matchBatchPath(batchKey), { signal });
@@ -565,16 +541,6 @@ export function createSfmCache(overlay: WritableVfsOverlay): SfmCache {
       throwIfAborted(signal);
       const bytes = encodeMatchBatch(records);
       await overlay.write(matchBatchPath(batchKey), bytes, signal);
-    },
-
-    async clearMatches(signal) {
-      throwIfAborted(signal);
-      await overlay.removePrefix(SFM_MATCHES_PREFIX, signal);
-    },
-
-    async clearAll(signal) {
-      throwIfAborted(signal);
-      await overlay.removePrefix(SFM_CACHE_PREFIX, signal);
     },
   };
 }

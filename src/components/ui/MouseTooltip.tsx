@@ -10,7 +10,7 @@ import {
   shouldUpdateMouseTooltipTarget,
 } from './mouseTooltipPolicy';
 import type { MouseTooltipIconMarker } from './mouseTooltipPolicy';
-import { useMouseTooltipStoreFacade } from './useMouseTooltipStoreFacade';
+import { useTouchMode } from '../../store/selectors/uiSelectors';
 
 function renderMouseTooltipIcon(marker: MouseTooltipIconMarker, key: string): ReactNode {
   const className = `${ICON_SIZES.hoverCard} inline-block align-text-bottom`;
@@ -51,7 +51,7 @@ export function MouseTooltip() {
   const dismissedTarget = useRef<HTMLElement | null>(null);
   const [position, setPosition] = useState({ left: 8, top: 8 });
   const [focusHint, setFocusHint] = useState<{ text: string; x: number; y: number } | null>(null);
-  const { touchMode } = useMouseTooltipStoreFacade();
+  const touchMode = useTouchMode();
   const [tooltip, setTooltip] = useState<string | null>(null);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const currentElementRef = useRef<HTMLElement | null>(null);

@@ -17,16 +17,21 @@ import {
 } from '../store/sceneLayers';
 import { useNotificationStore } from '../store/stores/notificationStore';
 import { useUIStore } from '../store/stores/uiStore';
-import type { LoadedFiles } from '../types/colmap';
+import type { LoadedFiles, Reconstruction } from '../types/colmap';
 import { fetchDatasetResource } from '../utils/fetchDatasetResource';
+import { collectImageFiles, getImageFile, getMaskFile } from '../utils/imageFileUtils';
+import { classifyPlyFile } from '../parsers';
+import { findSplatFileSources } from '../utils/fileClassification';
 import {
   ADD_MEDIA_ACCEPT,
   buildImageUrl,
   isAuxiliaryImagePath,
+  isCoreColmapPath,
   isDatasetMaskImagePath,
   isImageFile,
   isMaskImagePath,
   isRawVideoPath,
+  isYamlConfigPath,
   stripVideoExtension,
 } from '../utils/imageFileLookupPolicy';
 
@@ -41,14 +46,19 @@ import {
   createArchiveMount,
   createDroppedFilesMount,
   createUrlTableMount,
+  detectNormalizedCollisions,
   normalizeVfsPath,
+  openReadOnlySceneVfs,
   openSceneVfs,
   type ExternalUrlBinding,
   type SceneVfs,
+  type SourceProvenance,
   type SourceProvenanceKind,
   type VfsMount,
   type VfsPath,
+  type WritableVfsOverlay,
 } from '../vfs';
+import { compareVfsPaths } from '../vfs/mountUtils';
 import type { RawVideoExtractProgress, VideoSamplingPlan } from './video/rawVideoExtract';
 import { evictVfsMediaEntries } from './vfsMediaAdapter';
 
@@ -71,9 +81,6 @@ export interface OpenUnposedMediaOptions {
   /** Runs after building the MediaLayer and immediately before committing the new scene to the store. */
   readonly onBeforeInstall?: () => void;
 }
-
-const COLMAP_MODEL_FILE_RE = /(?:^|\/)(?:cameras|images|points3d)\.(?:bin|txt)$/i;
-const YAML_CONFIG_FILE_RE = /\.ya?ml$/i;
 
 let mountSequence = 0;
 
@@ -264,6 +271,150 @@ async function mountExistingSourceOntoVfs(
   return false;
 }
 
+export interface CreateReadOnlyLocalSceneVfsOptions {
+  readonly droppedFiles?: ReadonlyMap<string, File> | null;
+  readonly imageFiles?: ReadonlyMap<string, File> | null;
+  readonly provenance: SourceProvenance;
+  readonly reconstruction?: Reconstruction | null;
+}
+
+function buildFileToVfsPathMap(
+  files: ReadonlyMap<string, File>,
+  preferLongest: boolean,
+): Map<File, VfsPath> {
+  const { normalized } = detectNormalizedCollisions(files.keys());
+  const fileToPath = new Map<File, VfsPath>();
+  for (const [canonical, rawPath] of normalized) {
+    const file = files.get(rawPath);
+    if (!file) continue;
+    const existing = fileToPath.get(file);
+    if (!existing || (preferLongest && canonical.length > existing.length)) {
+      fileToPath.set(file, canonical);
+    }
+  }
+  return fileToPath;
+}
+
+function maskRoleForPath(maskPath: VfsPath): 'validity' | 'unknown' {
+  return maskPath.toLowerCase().split('/').includes('masks') ? 'validity' : 'unknown';
+}
+
+/**
+ * Synchronously attach a zero-OPFS read-only SceneVfs and matching MediaLayer
+ * for local/dropped scenes. The writable OPFS overlay is materialized lazily
+ * only on the first write/mutation (`ensureWritableOverlay()` / `writeOverlay()`).
+ */
+export function createReadOnlyLocalSceneVfs(
+  options: CreateReadOnlyLocalSceneVfsOptions,
+): { vfs: SceneVfs; mediaLayer: MediaLayer } | null {
+  const { droppedFiles, imageFiles, provenance, reconstruction } = options;
+  const hasDroppedFiles = Boolean(droppedFiles && droppedFiles.size > 0);
+  const hasImageFiles = Boolean(imageFiles && imageFiles.size > 0);
+  const sourceFiles = hasDroppedFiles
+    ? droppedFiles!
+    : hasImageFiles
+      ? imageFiles!
+      : null;
+  if (!sourceFiles) return null;
+
+  if (!hasImageFiles) {
+    let foundImage = false;
+    for (const key of sourceFiles.keys()) {
+      if (isImageFile(key)) {
+        foundImage = true;
+        break;
+      }
+    }
+    if (!foundImage) return null;
+  }
+
+  const mount = createDroppedFilesMount(sourceFiles, { id: nextDroppedMountId('local-readonly') });
+  const vfs = openReadOnlySceneVfs({
+    provenance,
+    initialMounts: [{ mount }],
+  });
+
+  const fileToVfsPath = buildFileToVfsPathMap(sourceFiles, !hasDroppedFiles);
+  const lookupMap = hasImageFiles
+    ? new Map(imageFiles!)
+    : collectImageFiles(new Map(sourceFiles));
+  const entries = new Map<VfsPath, MediaEntry>();
+  let hasMasks = false;
+
+  if (reconstruction) {
+    for (const image of reconstruction.images.values()) {
+      const imageFile = getImageFile(lookupMap, image.name);
+      if (!imageFile) continue;
+      const vfsPath = fileToVfsPath.get(imageFile);
+      if (!vfsPath || entries.has(vfsPath)) continue;
+
+      const maskFile = getMaskFile(lookupMap, image.name);
+      const maskPath = maskFile ? fileToVfsPath.get(maskFile) : undefined;
+      if (maskPath) hasMasks = true;
+      const camera = reconstruction.cameras.get(image.cameraId);
+
+      entries.set(vfsPath, {
+        path: vfsPath,
+        registeredName: image.name,
+        orientation: 1,
+        ...(camera ? { width: camera.width, height: camera.height } : {}),
+        sourceKind: 'photo',
+        registrationStatus: 'registered',
+        ...(maskPath
+          ? {
+              mask: {
+                path: maskPath,
+                kind: 'file' as const,
+                role: maskRoleForPath(maskPath),
+                invert: false,
+              },
+            }
+          : {}),
+      });
+    }
+  } else {
+    const { normalized } = detectNormalizedCollisions(sourceFiles.keys());
+    for (const [vfsPath] of normalized) {
+      if (vfsPath === VFS_ROOT) continue;
+      if (!isImageFile(vfsPath) || isAuxiliaryImagePath(vfsPath) || isMaskImagePath(vfsPath) || isDatasetMaskImagePath(vfsPath)) {
+        continue;
+      }
+      if (entries.has(vfsPath)) continue;
+      const maskFile = getMaskFile(lookupMap, vfsPath);
+      const maskPath = maskFile ? fileToVfsPath.get(maskFile) : undefined;
+      if (maskPath) hasMasks = true;
+      entries.set(vfsPath, {
+        path: vfsPath,
+        registeredName: vfsPath,
+        orientation: 1,
+        sourceKind: 'photo',
+        registrationStatus: 'unposed',
+        ...(maskPath
+          ? {
+              mask: {
+                path: maskPath,
+                kind: 'file' as const,
+                role: maskRoleForPath(maskPath),
+                invert: false,
+              },
+            }
+          : {}),
+      });
+    }
+  }
+
+  const order = [...entries.keys()].sort(compareVfsPaths);
+  return {
+    vfs,
+    mediaLayer: {
+      entries,
+      order,
+      hasMasks,
+      pendingVideos: [],
+    },
+  };
+}
+
 /**
  * Ensure an active SceneVfs exists for the current store state, mounting any
  * existing read-only source (local files, cameraImport/nativeMedia, active ZIP,
@@ -347,7 +498,7 @@ export function classifyLocalMediaPayload(paths: readonly string[]): LocalMediaP
   for (const rawPath of paths) {
     const path = normalizeSlashes(rawPath);
     if (!path) continue;
-    if (COLMAP_MODEL_FILE_RE.test(path)) {
+    if (isCoreColmapPath(path)) {
       hasColmap = true;
     }
     if (isCameraMetadataPath(path)) {
@@ -356,7 +507,7 @@ export function classifyLocalMediaPayload(paths: readonly string[]): LocalMediaP
     if (isSplatFilePath(path)) {
       hasSplat = true;
     }
-    if (YAML_CONFIG_FILE_RE.test(path)) {
+    if (isYamlConfigPath(path)) {
       hasConfig = true;
     }
     if (isRawVideoFileName(path)) {
@@ -410,6 +561,83 @@ export async function openUnposedMediaFromVfs(
   return mediaLayer;
 }
 
+export interface OpenUnposedSceneWithMountsOptions extends OpenUnposedMediaOptions {
+  readonly provenance: {
+    readonly kind: SourceProvenanceKind;
+    readonly sourceUrl?: string | null;
+    readonly sourceName?: string | null;
+  };
+  readonly initialMounts?: readonly { mountPoint?: VfsPath; mount: VfsMount }[];
+  readonly createMounts?: (
+    overlay: WritableVfsOverlay,
+    signal?: AbortSignal,
+  ) => Promise<readonly { mountPoint?: VfsPath; mount: VfsMount }[]>;
+  readonly onVfsOpened?: () => void;
+  readonly openUnposedFromVfs?: typeof openUnposedMediaFromVfs;
+}
+
+/**
+ * Open a SceneVfs with the provided mounts and install it as an unposed media scene,
+ * disposing the VFS automatically if indexing or installation fails or is aborted.
+ */
+export async function openUnposedSceneWithMounts(
+  options: OpenUnposedSceneWithMountsOptions,
+): Promise<{ vfs: SceneVfs; mediaLayer: MediaLayer }> {
+  const {
+    provenance,
+    initialMounts,
+    createMounts,
+    onVfsOpened,
+    openUnposedFromVfs = openUnposedMediaFromVfs,
+    ...openOptions
+  } = options;
+  const vfs = await openSceneVfs({
+    provenance: {
+      kind: provenance.kind,
+      sourceUrl: provenance.sourceUrl ?? null,
+      sourceName: provenance.sourceName ?? null,
+    },
+    ...(initialMounts ? { initialMounts } : {}),
+    ...(createMounts ? { createMounts } : {}),
+    signal: openOptions.signal,
+  });
+  onVfsOpened?.();
+  try {
+    const mediaLayer = await openUnposedFromVfs(vfs, openOptions);
+    return { vfs, mediaLayer };
+  } catch (error) {
+    await vfs.dispose().catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Filter candidate splat sources for an image-only drop or archive, excluding
+ * generic point-cloud PLYs so only Gaussian splat sources are attached.
+ */
+export async function resolveImageOnlySplatState(
+  files: Map<string, File>,
+  assertCurrent: () => void,
+  matchPlyBy: 'path' | 'name' = 'path',
+): Promise<Pick<LoadedFiles, 'splatFile' | 'splatFiles' | 'splatFileSources'> | undefined> {
+  const rawSplatSources = findSplatFileSources(files);
+  const splatFileSources = [];
+  for (const source of rawSplatSources) {
+    const plyTarget = matchPlyBy === 'name' ? source.file?.name : source.path;
+    if (source.file && plyTarget?.toLowerCase().endsWith('.ply')) {
+      const kind = await classifyPlyFile(source.file).catch(() => 'unknown');
+      assertCurrent();
+      if (kind === 'point-cloud') continue;
+    }
+    splatFileSources.push(source);
+  }
+  if (splatFileSources.length === 0) return undefined;
+  const splatFiles = splatFileSources
+    .map((source) => source.file)
+    .filter((file): file is File => Boolean(file));
+  return { splatFile: splatFiles[0], splatFiles, splatFileSources };
+}
+
 /** Mount `mount` into the active scene VFS (allocating a unique prefix on collision) and append media. */
 export async function appendMountToCurrentScene(
   mount: VfsMount,
@@ -456,15 +684,7 @@ export async function appendMountToCurrentScene(
     signal?.throwIfAborted();
 
     const store = useReconstructionStore.getState();
-    if (createdVfs) {
-      store.setSceneVfs(vfs);
-    }
-    store.setMediaLayer(nextLayer);
-    if (nextLayer.hasMasks && store.loadedFiles && !store.loadedFiles.hasMasks) {
-      useReconstructionStore.setState({
-        loadedFiles: { ...store.loadedFiles, hasMasks: true },
-      });
-    }
+    store.attachVfsAndMedia(createdVfs ? vfs : store.sceneVfs, nextLayer, { hasMasks: nextLayer.hasMasks });
 
     const addedCount = nextLayer.order.length - existingLayer.order.length;
     const pendingVideoCount = nextLayer.pendingVideos.length - existingLayer.pendingVideos.length;
@@ -570,15 +790,7 @@ export async function autoMergeMasksIntoCurrentScene(
     };
 
     const store = useReconstructionStore.getState();
-    if (createdVfs) {
-      store.setSceneVfs(vfs);
-    }
-    store.setMediaLayer(nextLayer);
-    if (hasMasks && store.loadedFiles && !store.loadedFiles.hasMasks) {
-      useReconstructionStore.setState({
-        loadedFiles: { ...store.loadedFiles, hasMasks: true },
-      });
-    }
+    store.attachVfsAndMedia(createdVfs ? vfs : store.sceneVfs, nextLayer, { hasMasks });
 
     if (mergedCount > 0) {
       useNotificationStore.getState().addNotification(
@@ -640,8 +852,7 @@ export async function queuePendingVideosInCurrentScene(
   const mount = createDroppedFilesMount(fileMap, { id: nextDroppedMountId('added-videos') });
   vfs.mountLayer(mount, VFS_ROOT);
   const store = useReconstructionStore.getState();
-  if (createdVfs) store.setSceneVfs(vfs);
-  store.setMediaLayer({
+  store.attachVfsAndMedia(createdVfs ? vfs : store.sceneVfs, {
     ...existingLayer,
     pendingVideos: [...existingLayer.pendingVideos, ...addedEntries],
   });
@@ -763,8 +974,9 @@ export async function extractAndCommitRawVideo(
   const { extractRawVideoFrames } = await import('./video/rawVideoExtract');
   let frames;
   try {
+    const overlay = await vfs.ensureWritableOverlay(signal);
     frames = await extractRawVideoFrames(file, {
-      overlay: vfs.overlay,
+      overlay,
       videoId,
       sampling,
       preferSharp,
@@ -793,7 +1005,7 @@ export async function extractAndCommitRawVideo(
       || latestStore.reconstruction !== initialReconstruction
       || (initialSceneVfs !== null && latestStore.sceneVfs !== initialSceneVfs);
     if (sceneChanged) {
-      await vfs.overlay.removePrefix(assertVfsPath(`media/video/${videoId}`)).catch(() => {});
+      await vfs.overlay?.removePrefix(assertVfsPath(`media/video/${videoId}`)).catch(() => {});
       if (createdFreshVfs) {
         await vfs.dispose().catch(() => {});
       }
@@ -802,7 +1014,7 @@ export async function extractAndCommitRawVideo(
   }
 
   if (frames.length === 0) {
-    await vfs.overlay.removePrefix(assertVfsPath(`media/video/${videoId}`)).catch(() => {});
+    await vfs.overlay?.removePrefix(assertVfsPath(`media/video/${videoId}`)).catch(() => {});
     if (createdFreshVfs) {
       await vfs.dispose().catch(() => {});
     }
@@ -863,15 +1075,15 @@ export async function extractAndCommitRawVideo(
     const pendingVideos = pendingVideoPath
       ? existingLayer.pendingVideos.filter((video) => video.path !== pendingVideoPath)
       : existingLayer.pendingVideos;
-    if (createdFreshVfs && !latestStore.sceneVfs) {
-      latestStore.setSceneVfs(vfs);
-    }
-    latestStore.setMediaLayer({
-      entries: mergedEntries,
-      order: mergedOrder,
-      hasMasks: existingLayer.hasMasks,
-      pendingVideos,
-    });
+    latestStore.attachVfsAndMedia(
+      createdFreshVfs && !latestStore.sceneVfs ? vfs : latestStore.sceneVfs,
+      {
+        entries: mergedEntries,
+        order: mergedOrder,
+        hasMasks: existingLayer.hasMasks,
+        pendingVideos,
+      },
+    );
   }
 
   useNotificationStore.getState().addNotification(

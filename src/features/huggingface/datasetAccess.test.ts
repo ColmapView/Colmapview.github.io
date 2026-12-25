@@ -7,7 +7,7 @@ import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { downloadZip } from '../../utils/zipDownload';
 import { UrlMediaScheduler } from '../../dataset/urlMediaScheduler';
 import { getOrLoadFrustumBitmap } from '../../hooks/frustumTextureCache';
-import { startOptionalDatasetViewerSettings } from '../../hooks/urlLoaderViewerState';
+import { startOptionalDatasetViewerSettings } from '../../dataset/loading/urlLoaderViewerState';
 import { appLogger } from '../../utils/logger';
 
 vi.mock('./auth', () => ({ hfAuth: { getReadAccessToken: vi.fn(), getSnapshot: vi.fn(), expire: vi.fn() } }));

@@ -1,5 +1,5 @@
 import type { Key, RefObject } from 'react';
-import type { SplatMetricColorScale } from '../viewer3d/splatPsnrMetric';
+import type { SplatMetricColorScale } from '../../splat/metrics/psnrFormat';
 import { GalleryItem, ListItem } from './ImageGalleryItems';
 import {
   getGalleryVirtualizerSizerStyle,

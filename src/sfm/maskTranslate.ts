@@ -1,6 +1,6 @@
 import type { MaskRole } from '../dataset/importers/types';
 import { createCanvas2D, releaseCanvas2D, type Canvas2DLike } from '../utils/canvas2d';
-import { readPhotoMetadata } from '../utils/imageDimensions';
+import { isOrientationSwapped, readPhotoMetadata } from '../utils/imageDimensions';
 import { decodeRasterBitmap, isTiffBlob, mightBeTiffBlob } from '../utils/rasterDecode';
 import { applyExifOrientationTransform } from '../vfs/exifBake';
 
@@ -135,7 +135,7 @@ export function translateMaskBitmapToWebSfmLut(
       maskOrient === 1 &&
       options.channel !== 'alpha'
     ) {
-      const isSwapped = photoOrient >= 5 && photoOrient <= 8;
+      const isSwapped = isOrientationSwapped(photoOrient);
       if (isSwapped && width !== height && bitmap.width > 0 && bitmap.height > 0) {
         const bmAspect = bitmap.width / bitmap.height;
         const uprightAspect = width / height;
@@ -149,7 +149,7 @@ export function translateMaskBitmapToWebSfmLut(
     }
 
     if (rotationToApply >= 2 && rotationToApply <= 8) {
-      const isSwapped = rotationToApply >= 5 && rotationToApply <= 8;
+      const isSwapped = isOrientationSwapped(rotationToApply);
       const drawW = isSwapped ? height : width;
       const drawH = isSwapped ? width : height;
       applyExifOrientationTransform(

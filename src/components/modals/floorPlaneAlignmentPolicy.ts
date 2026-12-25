@@ -1,6 +1,5 @@
 import type { CSSProperties } from 'react';
 import type { FloorColorMode, FloorTargetAxis } from '../../store/stores/floorPlaneStore';
-import { Z_INDEX } from '../../theme';
 import type { Plane } from '../../utils/ransac';
 
 export const FLOOR_COLOR_MODE_OPTIONS: { value: FloorColorMode; label: string }[] = [
@@ -11,8 +10,6 @@ export const FLOOR_COLOR_MODE_OPTIONS: { value: FloorColorMode; label: string }[
 
 export const FLOOR_DETECTION_MODAL_ESTIMATED_WIDTH = 280;
 export const FLOOR_DETECTION_MODAL_ESTIMATED_HEIGHT = 300;
-export const FLOOR_ALIGN_MODAL_ESTIMATED_WIDTH = 120;
-export const FLOOR_ALIGN_MODAL_ESTIMATED_HEIGHT = 40;
 
 export interface FloorPlaneControlState {
   disabled: boolean;
@@ -52,17 +49,6 @@ export function getFloorDetectionModalPanelStyle(position: FloorModalPosition): 
 
 export function getFloorDetectionButtonStyle(): CSSProperties {
   return { flex: 1 };
-}
-
-export function getFloorAlignModalPanelStyle(
-  position: FloorModalPosition,
-  zIndex: number = Z_INDEX.modalOverlay
-): CSSProperties {
-  return {
-    left: position.x,
-    top: position.y,
-    zIndex,
-  };
 }
 
 export function getFloorModalHeaderDragStyle(): CSSProperties {

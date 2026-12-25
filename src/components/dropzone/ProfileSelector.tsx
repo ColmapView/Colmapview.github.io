@@ -29,7 +29,7 @@ import {
   PROFILE_SELECTOR_SAVE_LABEL,
   PROFILE_SELECTOR_TRIGGER_CARET_CLASS,
 } from './profileSelectorViewModel';
-import { useProfileSelectorStoreFacade } from './useProfileSelectorStoreFacade';
+import { useAddNotification } from '../../store/selectors/notificationSelectors';
 
 const styles = controlPanelStyles;
 
@@ -44,7 +44,7 @@ export function ProfileSelector() {
     deleteProfile,
     suggestName,
   } = useProfiles();
-  const { addNotification } = useProfileSelectorStoreFacade();
+  const addNotification = useAddNotification();
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isCreating, setIsCreating] = useState(false);

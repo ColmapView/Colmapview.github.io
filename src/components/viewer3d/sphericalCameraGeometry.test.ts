@@ -5,7 +5,7 @@ import { getImageWorldPose } from '../../utils/colmapTransforms';
 import { CameraModelId } from '../../types/colmap';
 import { getCameraColor } from '../../theme';
 import type { CameraFrustumItem } from './cameraFrustumGeometry';
-import { SPLAT_PSNR_UNAVAILABLE_COLOR } from './splatPsnrMetric';
+import { SPLAT_PSNR_UNAVAILABLE_COLOR } from '../../splat/metrics/psnrFormat';
 import {
   buildSphereLineGeometryData,
   getSphereLineAlpha,

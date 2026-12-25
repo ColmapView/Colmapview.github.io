@@ -12,7 +12,7 @@ import {
   canExtendSfmSession,
 } from '../../../sfm/settings';
 import type { SfmProgress, SfmSettings } from '../../../sfm/types';
-import { useNotificationStore } from '../../../store/stores/notificationStore';
+import { notifyUser } from '../../../store/selectors/notificationSelectors';
 import type { PendingVideoEntry, SfmSessionLayer } from '../../../store/sceneLayers';
 import { actionButtonStyles, buttonStyles, controlPanelStyles, loadingStyles } from '../../../theme';
 import type { VfsPath } from '../../../vfs/types';
@@ -152,7 +152,7 @@ export function SfmPanel({
       await extractPendingVideoFromCurrentScene(video.path);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      useNotificationStore.getState().addNotification(
+      notifyUser(
         'warning',
         `Failed to open video ${label}: ${message}`,
         6000,

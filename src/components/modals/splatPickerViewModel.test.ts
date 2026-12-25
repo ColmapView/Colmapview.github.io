@@ -53,19 +53,19 @@ describe('getSplatPickerItems', () => {
 
   it('lists splats by size, smallest first, so the user chooses between formats', () => {
     const items = getSplatPickerItems([
-      { id: 'big.ply', path: 'big.ply', size: 300 },
-      { id: 'small.sog', path: 'small.sog', size: 20 },
-      { id: 'mid.spz', path: 'mid.spz', size: 90 },
-      { id: 'unknown.ply', path: 'unknown.ply' },
+      { id: 'big.ply', path: 'big.ply', url: 'https://example.com/big.ply', size: 300 },
+      { id: 'small.sog', path: 'small.sog', url: 'https://example.com/small.sog', size: 20 },
+      { id: 'mid.spz', path: 'mid.spz', url: 'https://example.com/mid.spz', size: 90 },
+      { id: 'unknown.ply', path: 'unknown.ply', url: 'https://example.com/unknown.ply' },
     ], { isTouchDevice: false });
     expect(items.map((item) => item.id)).toEqual(['small.sog', 'mid.spz', 'big.ply', 'unknown.ply']);
   });
 
   it('lists a zero size (a blocked HEAD on a static host) last, with the other unknown sizes', () => {
     const items = getSplatPickerItems([
-      { id: 'b-blocked.ply', path: 'b-blocked.ply', size: 0 },
-      { id: 'known.sog', path: 'known.sog', size: 20 },
-      { id: 'a-unknown.ply', path: 'a-unknown.ply' },
+      { id: 'b-blocked.ply', path: 'b-blocked.ply', url: 'https://example.com/b-blocked.ply', size: 0 },
+      { id: 'known.sog', path: 'known.sog', url: 'https://example.com/known.sog', size: 20 },
+      { id: 'a-unknown.ply', path: 'a-unknown.ply', url: 'https://example.com/a-unknown.ply' },
     ], { isTouchDevice: false });
     expect(items.map((item) => item.id)).toEqual(['known.sog', 'a-unknown.ply', 'b-blocked.ply']);
   });
@@ -79,10 +79,10 @@ describe('splat picker hints', () => {
     stubSpatialStorage();
     const { splatLimit } = sceneBudget();
     const items = getSplatPickerItems([
-      { id: 'fits', path: 'fits.sog', size: 1_000_000, splatCount: splatLimit },
-      { id: 'over', path: 'over.sog', size: 1_000_000, splatCount: splatLimit + 1 },
-      { id: 'unknown', path: 'unknown.sog', size: 1_000_000, splatCount: null },
-      { id: 'blocked', path: 'blocked.SOG', size: 0, splatCount: splatLimit + 1 },
+      { id: 'fits', path: 'fits.sog', url: 'https://example.com/fits.sog', size: 1_000_000, splatCount: splatLimit },
+      { id: 'over', path: 'over.sog', url: 'https://example.com/over.sog', size: 1_000_000, splatCount: splatLimit + 1 },
+      { id: 'unknown', path: 'unknown.sog', url: 'https://example.com/unknown.sog', size: 1_000_000, splatCount: null },
+      { id: 'blocked', path: 'blocked.SOG', url: 'https://example.com/blocked.SOG', size: 0, splatCount: splatLimit + 1 },
     ], { isTouchDevice: true });
     expect(items.map(({ id, warning }) => [id, warning])).toEqual([
       ['fits', null], ['over', 'shown in pages'], ['unknown', null], ['blocked', 'shown in pages'],

@@ -15,45 +15,80 @@ import type {
   DatasetState,
   DatasetStateReader,
 } from './types';
-import type { SceneVfs } from '../vfs/types';
+import type { MediaEntry } from '../store/sceneLayers';
+import type { ArchiveEntry } from '../archive/types';
+import type { SceneVfs, VfsPath, VfsStat } from '../vfs/types';
+import { buildImageUrl, getMaskPathVariants } from '../utils/imageFileLookupPolicy';
+import { findZipEntry, getActiveZipImageIndex } from '../utils/zipArchiveState';
 import { getDatasetSourceAdapter } from './datasetSourceAdapters';
 import { importedSourceAdapter } from './importers/importedMedia';
-import { hasVfsMediaEntry, vfsMediaAdapter } from './vfsMediaAdapter';
+import { getVfsMediaEntry, hasVfsMediaEntry, vfsMediaAdapter } from './vfsMediaAdapter';
 import type { CameraVideoSource } from './video/types';
+import { isSameDatasetIdentity } from './datasetIdentity';
 
-export function isSameDatasetIdentity(bound: DatasetState, current: DatasetState): boolean {
-  if (
-    bound.sceneGeneration !== undefined
-    && current.sceneGeneration !== undefined
-    && bound.sceneGeneration !== current.sceneGeneration
-  ) {
-    return false;
-  }
-  if (
-    bound.sourceType !== current.sourceType
-    || bound.imageUrlBase !== current.imageUrlBase
-    || bound.maskUrlBase !== current.maskUrlBase
-    || bound.imageNameToUrl !== current.imageNameToUrl
-  ) {
-    return false;
-  }
-  // Replacing an already-attached SceneVfs is a new scene; on-demand null -> vfs attachment is same-scene.
-  if (bound.sceneVfs != null && bound.sceneVfs !== current.sceneVfs) {
-    return false;
-  }
-  // Switching splat tiles (splatFile/splatFiles/splatFileSources) wraps loadedFiles without replacing media.
-  if (bound.loadedFiles !== current.loadedFiles) {
-    if (!bound.loadedFiles || !current.loadedFiles) return false;
-    if (
-      bound.loadedFiles.imageFiles !== current.loadedFiles.imageFiles
-      || bound.loadedFiles.cameraImport !== current.loadedFiles.cameraImport
-      || bound.loadedFiles.nativeMedia !== current.loadedFiles.nativeMedia
-      || bound.loadedFiles.videoFrames !== current.loadedFiles.videoFrames
-    ) {
-      return false;
+export { isSameDatasetIdentity };
+
+export type ResolvedMediaKind = 'image' | 'mask';
+
+export type ResolvedMediaAsset =
+  | {
+      readonly backend: 'vfs';
+      readonly kind: ResolvedMediaKind;
+      readonly entry: MediaEntry;
+      readonly path: VfsPath | undefined;
+      readonly hasMask: boolean;
+      readonly isRemoteOrArchive: boolean;
+      readonly stat: (signal?: AbortSignal) => Promise<VfsStat | null>;
+      readonly read: (options?: DatasetAccessOptions) => Promise<File | null>;
     }
+  | {
+      readonly backend: 'video';
+      readonly kind: 'image';
+      readonly source: CameraVideoSource | undefined;
+      readonly read: (options?: DatasetAccessOptions) => Promise<File | null>;
+    }
+  | {
+      readonly backend: 'remote';
+      readonly kind: ResolvedMediaKind;
+      readonly url: string | null;
+      readonly maskUrlBase: string | null;
+      readonly read: (options?: DatasetAccessOptions) => Promise<File | null>;
+    }
+  | {
+      readonly backend: 'zip';
+      readonly kind: ResolvedMediaKind;
+      readonly entry: ArchiveEntry | undefined;
+      readonly size: number | null;
+      readonly hasActiveIndex: boolean;
+      readonly read: (options?: DatasetAccessOptions) => Promise<File | null>;
+    }
+  | {
+      readonly backend: 'local';
+      readonly kind: ResolvedMediaKind;
+      readonly read: (options?: DatasetAccessOptions) => Promise<File | null>;
+    };
+
+export function getDatasetMediaAdapter(state: DatasetState, imageName?: string) {
+  const imported = state.loadedFiles?.cameraImport ?? state.loadedFiles?.nativeMedia;
+  if (imported) {
+    if (imageName !== undefined && !imported.bindings.has(imageName) && hasVfsMediaEntry(state, imageName)) {
+      return vfsMediaAdapter;
+    }
+    return importedSourceAdapter;
   }
-  return true;
+  if (state.sceneVfs && state.mediaLayer) return vfsMediaAdapter;
+  return getDatasetSourceAdapter(state.sourceType);
+}
+
+export function datasetHasImages(state: DatasetState): boolean {
+  return Boolean(state.loadedFiles?.videoFrames?.size)
+    || vfsMediaAdapter.hasImages(state)
+    || (getDatasetMediaAdapter(state)?.hasImages(state) ?? false);
+}
+
+export function datasetHasMasks(state: DatasetState): boolean {
+  return vfsMediaAdapter.hasMasks(state)
+    || (getDatasetMediaAdapter(state)?.hasMasks(state) ?? false);
 }
 
 export class DatasetManager {
@@ -83,15 +118,7 @@ export class DatasetManager {
   }
 
   private getSourceAdapter(state: DatasetState, imageName?: string) {
-    const imported = state.loadedFiles?.cameraImport ?? state.loadedFiles?.nativeMedia;
-    if (imported) {
-      if (imageName !== undefined && !imported.bindings.has(imageName) && hasVfsMediaEntry(state, imageName)) {
-        return vfsMediaAdapter;
-      }
-      return importedSourceAdapter;
-    }
-    if (state.sceneVfs && state.mediaLayer) return vfsMediaAdapter;
-    return getDatasetSourceAdapter(state.sourceType);
+    return getDatasetMediaAdapter(state, imageName);
   }
 
   private resolveCurrentState(bound: DatasetState): DatasetState | null {
@@ -275,18 +302,103 @@ export class DatasetManager {
     return media !== undefined && !media.bindings.has(imageName);
   }
 
+  /** O(1) lookup of the active MediaEntry from the WeakMap-cached mediaLayer index. */
+  getMediaEntry(imageName: string): MediaEntry | undefined {
+    const active = this.resolveCurrentState(this.getState());
+    if (!active) return undefined;
+    return getVfsMediaEntry(active, imageName);
+  }
+
+  /**
+   * Resolve the authoritative backend, metadata, and reader for an image or mask
+   * asset without exposing source-dispatching internals to callers.
+   */
+  resolveMediaAsset(imageName: string, kind: ResolvedMediaKind): ResolvedMediaAsset | null {
+    const active = this.resolveCurrentState(this.getState());
+    if (!active) return null;
+
+    const read = (options?: DatasetAccessOptions) =>
+      kind === 'mask' ? this.getMask(imageName, options) : this.getOriginalImage(imageName, options);
+
+    if (active.sceneVfs && active.mediaLayer) {
+      const entry = getVfsMediaEntry(active, imageName);
+      if (entry && (kind === 'image' || Boolean(entry.mask))) {
+        const path = kind === 'mask'
+          ? (entry.mask?.kind === 'file' ? entry.mask.path : undefined)
+          : (entry.effectivePath ?? entry.path);
+        const vfs = active.sceneVfs;
+        const isRemoteOrArchive = active.sourceType === 'url'
+          || active.sourceType === 'manifest'
+          || active.sourceType === 'zip';
+        return {
+          backend: 'vfs',
+          kind,
+          entry,
+          path,
+          hasMask: Boolean(entry.mask),
+          isRemoteOrArchive,
+          stat: (signal) => path ? vfs.stat(path, signal).catch(() => null) : Promise.resolve(null),
+          read,
+        };
+      }
+    }
+
+    if (kind === 'image' && active.loadedFiles?.videoFrames?.has(imageName)) {
+      return {
+        backend: 'video',
+        kind: 'image',
+        source: active.loadedFiles.videoFrames.getSource(imageName),
+        read,
+      };
+    }
+
+    if (active.sourceType === 'url' || active.sourceType === 'manifest') {
+      const url = kind === 'image'
+        ? (active.imageNameToUrl?.[imageName]
+          || (active.imageUrlBase ? buildImageUrl(active.imageUrlBase, imageName).url : null))
+        : null;
+      return {
+        backend: 'remote',
+        kind,
+        url,
+        maskUrlBase: kind === 'mask' ? active.maskUrlBase : null,
+        read,
+      };
+    }
+
+    if (active.sourceType === 'zip') {
+      const index = getActiveZipImageIndex();
+      const entry = index
+        ? (kind === 'mask' ? getMaskPathVariants(imageName) : [imageName])
+          .map((variant) => findZipEntry(variant, index))
+          .find(Boolean)
+        : undefined;
+      return {
+        backend: 'zip',
+        kind,
+        entry: entry ?? undefined,
+        size: entry?.size ?? null,
+        hasActiveIndex: index !== null,
+        read,
+      };
+    }
+
+    return {
+      backend: 'local',
+      kind,
+      read,
+    };
+  }
+
   /** Check if the dataset has images available */
   hasImages(): boolean {
     const state = this.resolveCurrentState(this.getState()) ?? this.getState();
-    return Boolean(state.loadedFiles?.videoFrames?.size)
-      || vfsMediaAdapter.hasImages(state)
-      || (this.getSourceAdapter(state)?.hasImages(state) ?? false);
+    return datasetHasImages(state);
   }
 
   /** Check if the dataset has masks available */
   hasMasks(): boolean {
     const state = this.resolveCurrentState(this.getState()) ?? this.getState();
-    return vfsMediaAdapter.hasMasks(state)
-      || (this.getSourceAdapter(state)?.hasMasks(state) ?? false);
+    return datasetHasMasks(state);
   }
 }

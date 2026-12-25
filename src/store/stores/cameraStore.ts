@@ -108,6 +108,17 @@ export interface CameraState {
   flyToState: (state: CameraViewState) => void;
   clearFlyToViewState: () => void;
   setCurrentViewState: (state: CameraViewState) => void;
+  applyPersistedPatch: (patch: Partial<Pick<CameraState,
+    | 'showCameras' | 'cameraDisplayMode' | 'cameraScaleFactor' | 'cameraScale'
+    | 'frustumColorMode' | 'frustumSingleColor' | 'frustumStandbyOpacity'
+    | 'frustumLineWidth' | 'unselectedCameraOpacity'
+    | 'cameraMode' | 'cameraProjection' | 'cameraFov' | 'horizonLock'
+    | 'autoRotateMode' | 'autoRotateSpeed' | 'flySpeed' | 'wasdSpeed'
+    | 'flyTransitionDuration' | 'pointerLock' | 'selectedImageId'
+    | 'showSelectionHighlight' | 'selectionColorMode' | 'selectionColor'
+    | 'selectionAnimationSpeed' | 'selectionPlaneOpacity'
+    | 'undistortionEnabled' | 'undistortionMode' | 'autoFovEnabled'
+  >>) => void;
 }
 
 export const useCameraStore = create<CameraState>()(
@@ -207,6 +218,7 @@ export const useCameraStore = create<CameraState>()(
       flyToState: (flyToViewState: CameraViewState) => set({ flyToViewState }),
       clearFlyToViewState: () => set({ flyToViewState: null }),
       setCurrentViewState: (currentViewState: CameraViewState) => set({ currentViewState }),
+      applyPersistedPatch: (patch) => set(patch),
     }),
     {
       name: STORAGE_KEYS.camera,

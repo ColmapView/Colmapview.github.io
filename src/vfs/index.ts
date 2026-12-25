@@ -60,5 +60,9 @@ export type { RemoteHttpMount } from './remoteHttpMount';
 
 export { createUrlTableMount } from './urlTableMount';
 
-export { createSceneVfs, openSceneVfs } from './sceneVfs';
-export type { CreateSceneVfsOptions, OpenSceneVfsOptions } from './sceneVfs';
+export { createSceneVfs, openReadOnlySceneVfs, openSceneVfs } from './sceneVfs';
+export type {
+  CreateSceneVfsOptions,
+  OpenReadOnlySceneVfsOptions,
+  OpenSceneVfsOptions,
+} from './sceneVfs';

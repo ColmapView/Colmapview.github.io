@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import type { CacheStatsEntry } from '../../cache';
 import type { DatasetMemoryStats, LoadStrategy, MemoryType } from '../../dataset';
 import { STATUS_COLORS } from '../../theme';
+import { formatBytes } from '../../utils/formatBytes';
 
 export const CACHE_TOOLTIP_VIEWPORT_PADDING = 8;
 export const CACHE_TOOLTIP_BOTTOM_OFFSET = '100%';
@@ -62,15 +63,7 @@ export function getCacheSourceIndicatorLabel(
 }
 
 export function formatCacheBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const k = 1024;
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), units.length - 1);
-  const size = bytes / Math.pow(k, index);
-  const decimals = size < 10 ? 2 : size < 100 ? 1 : 0;
-
-  return `${size.toFixed(decimals)} ${units[index]}`;
+  return formatBytes(bytes, { precision: 'detailed' });
 }
 
 export function getEffectiveResourceStrategy(available: boolean, strategy: LoadStrategy): LoadStrategy {

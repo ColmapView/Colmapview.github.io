@@ -43,13 +43,13 @@ it('flags websfm, sfmSessionLayer, and trained splats as local edits', () => {
   const reconstruction = useReconstructionStore.getState().reconstruction!;
   act(() => {
     useReconstructionStore.setState({
-      sparseLayer: { reconstruction, source: null, origin: 'websfm' },
+      reconstructionOrigin: 'websfm',
     });
   });
   expect(result.current.hasLocalEdits).toBe(true);
 
   act(() => {
-    useReconstructionStore.setState({ sparseLayer: null });
+    useReconstructionStore.setState({ reconstructionOrigin: null });
   });
   expect(result.current.hasLocalEdits).toBe(false);
 

@@ -13,18 +13,18 @@ import type { ColmapManifest } from '../types/manifest';
 import type { PublishedViewerState } from '../utils/publishedViewerState';
 import { serializeDatasetViewerSettings } from '../utils/datasetViewerSettings';
 import { buildPendingFetch, buildLoadedFiles, buildPoint3D, buildReconstruction, readBlobAsArrayBuffer } from '../test/builders';
-import { createDefaultManifest } from './urlLoaderPolicy';
+import { createDefaultManifest } from '../dataset/loading/urlLoaderPolicy';
 import { getActiveSplatSourceId, getShareActiveSplatSourceId } from '../utils/splatFileSourcePolicy';
 import { hfAuth, type HfAuthState } from '../features/huggingface/auth';
-import * as archiveSource from './urlLoaderZipSource';
-import { processFileDropzoneFiles } from './fileDropzoneWorkflow';
+import * as archiveSource from '../dataset/loading/urlLoaderZipSource';
+import { processFileDropzoneFiles } from '../dataset/loading/fileDropzoneWorkflow';
 import { appLogger, noopLogger } from '../utils/logger';
 import { useNotificationStore } from '../store/stores/notificationStore';
-import { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MS, SKIPPED_SETTINGS_WARNING } from './urlLoaderViewerState';
-import { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MESSAGE, SPLAT_LIST_TIMEOUT_MESSAGE, splatListTimeoutWarning } from './datasetTimeoutWarnings';
+import { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MS, SKIPPED_SETTINGS_WARNING } from '../dataset/loading/urlLoaderViewerState';
+import { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MESSAGE, SPLAT_LIST_TIMEOUT_MESSAGE, splatListTimeoutWarning } from '../store/datasetTimeoutWarnings';
 import { notificationsWithMessage } from '../test/notifications';
-import { SPLAT_DISCOVERY_TIMEOUT_MS } from './urlLoaderManifestSource';
-import { URL_LOAD_GUARD_MESSAGE } from './urlLoaderLoadGuard';
+import { SPLAT_DISCOVERY_TIMEOUT_MS } from '../dataset/loading/urlLoaderManifestSource';
+import { URL_LOAD_GUARD_MESSAGE } from '../dataset/loading/urlLoaderLoadGuard';
 import { isReconstructionLoadPending } from '../wasm/reconstructionLoadLifecycle';
 import { getSplatLoadingProgress } from '../utils/splatLoadingProgressPolicy';
 import { startupLinkRetry } from '../appStartupRetry';
@@ -1272,7 +1272,7 @@ describe('useUrlLoader', () => {
       pending.push({ signal: init.signal, resolve });
     })));
     const manifest = {
-      version: 1, baseUrl: 'https://example.com/scene',
+      version: 1 as const, baseUrl: 'https://example.com/scene',
       files: { cameras: 'cameras.bin', images: 'images.bin', points3D: 'points3D.bin' },
     };
     const logger = { error: vi.fn(), info: vi.fn() };

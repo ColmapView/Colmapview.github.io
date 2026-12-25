@@ -1,6 +1,6 @@
 import type { Camera, Image, ImageId, Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
-import type { DatasetManager } from '../../dataset';
+import { isSameDatasetIdentity, type DatasetManager } from '../../dataset';
 import type { DatasetState } from '../../dataset/types';
 import type { ImageMetricsState, NotificationState, SplatPsnrComputeRequest } from '../../store';
 import { appLogger } from '../../utils/logger';
@@ -9,8 +9,7 @@ import { getWebGpuSplatDefaultBackgroundColor } from '../webgpu/splatRenderBackg
 import { isPsnrMetricImageDimensionMismatchError } from '../webgpu/psnrMetricImageError';
 import { getSplatPsnrRenderSize, type PsnrResult } from './psnrTypes';
 
-export type SplatPsnrDatasetIdentity = Pick<DatasetState,
-  'sceneGeneration' | 'sourceType' | 'imageUrlBase' | 'maskUrlBase' | 'loadedFiles'>;
+export type SplatPsnrDatasetIdentity = DatasetState;
 
 export interface SplatPsnrRenderSession {
   computeImageMetric: (options: {
@@ -129,9 +128,14 @@ export function getSplatPsnrDataIdentityMismatchReason(
   ) {
     return 'scene changed';
   }
-  if (a.dataset.sourceType !== b.dataset.sourceType) return 'dataset source type changed';
-  if (a.dataset.imageUrlBase !== b.dataset.imageUrlBase) return 'dataset image base changed';
-  if (a.dataset.maskUrlBase !== b.dataset.maskUrlBase) return 'dataset mask base changed';
+  if (!isSameDatasetIdentity(a.dataset, b.dataset)) {
+    if (a.dataset.sourceType !== b.dataset.sourceType) return 'dataset source type changed';
+    if (a.dataset.imageUrlBase !== b.dataset.imageUrlBase) return 'dataset image base changed';
+    if (a.dataset.maskUrlBase !== b.dataset.maskUrlBase) return 'dataset mask base changed';
+    if (a.dataset.imageNameToUrl !== b.dataset.imageNameToUrl) return 'dataset image URL map changed';
+    if (a.dataset.sceneVfs !== b.dataset.sceneVfs) return 'dataset VFS changed';
+    return 'dataset files changed';
+  }
   if (a.dataset.loadedFiles !== b.dataset.loadedFiles) return 'dataset files changed';
   if (a.splatFile !== b.splatFile) return 'splat file changed';
   if ((a.splatTransformKey ?? null) !== (b.splatTransformKey ?? null)) return 'splat transform changed';

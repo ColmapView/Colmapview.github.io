@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 
 declare const __APP_VERSION__: string;
-declare const __LOCAL_GSPLAT_WEBGPU_ENABLED__: boolean;
 
 declare module 'virtual:video-decoder-wasm' {
   const url: string;

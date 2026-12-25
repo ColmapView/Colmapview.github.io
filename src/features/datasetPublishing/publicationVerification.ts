@@ -4,7 +4,7 @@ import type { PreparedPublication, PublicationReceipt } from './types';
 import { datasetFileUrl } from './publicationPaths';
 import { validateColmapManifest } from '../../utils/manifestValidation';
 import { readBoundedResponse } from '../../utils/publishedViewerState';
-import { fetchPublishedViewerState } from '../../hooks/urlLoaderViewerState';
+import { fetchPublishedViewerState } from '../../dataset/loading/urlLoaderViewerState';
 import { DATASET_VIEWER_SETTINGS_FILE } from '../../utils/datasetViewerSettings';
 import { verifyPublicationZip } from './verifyPublicationZip';
 

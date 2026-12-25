@@ -1,4 +1,8 @@
 import { readBlobArrayBuffer } from '../vfs/opfsIo';
+import { createCanvas2D, encodeCanvasToBlob, releaseCanvas2D, type Canvas2DLike } from './canvas2d';
+import { isTiffBytes } from './imageDimensions';
+
+export { isTiffBytes };
 
 interface ImageCodecModule {
   default: () => Promise<unknown>;
@@ -27,18 +31,6 @@ async function ensureImageCodec(): Promise<ImageCodecModule> {
 }
 
 /**
- * Check whether the leading bytes match little-endian or big-endian TIFF (classic 42 or BigTIFF 43).
- */
-export function isTiffBytes(head: Uint8Array): boolean {
-  if (head.byteLength < 4) return false;
-  const little = head[0] === 0x49 && head[1] === 0x49;
-  const big = head[0] === 0x4d && head[1] === 0x4d;
-  if (!little && !big) return false;
-  const magic = little ? (head[2] | (head[3] << 8)) : ((head[2] << 8) | head[3]);
-  return magic === 42 || magic === 43;
-}
-
-/**
  * Check whether a Blob begins with TIFF magic bytes without reading the full file.
  */
 export async function isTiffBlob(blob: Blob): Promise<boolean> {
@@ -57,7 +49,9 @@ function callCreateImageBitmap(
   source: Blob | ImageData,
   options?: ImageBitmapOptions,
 ): Promise<ImageBitmap> {
-  return options === undefined ? createImageBitmap(source) : createImageBitmap(source, options);
+  return options === undefined
+    ? globalThis.createImageBitmap(source)
+    : globalThis.createImageBitmap(source, options);
 }
 
 const NON_TIFF_MIME_RE = /^image\/(?:jpeg|png|gif|bmp|webp)$/i;
@@ -162,42 +156,20 @@ export async function decodeRasterToDisplayBlob(
   }
 
   const bitmap = await decodeRasterBitmap(file, { imageOrientation: 'none' }, overrides);
-  let canvas: OffscreenCanvas | HTMLCanvasElement | undefined;
+  let canvas: Canvas2DLike | undefined;
   try {
     signal?.throwIfAborted();
-    if (typeof OffscreenCanvas === 'function') {
-      const offscreen = new OffscreenCanvas(bitmap.width, bitmap.height);
-      canvas = offscreen;
-      const ctx = offscreen.getContext('2d');
-      if (!ctx) throw new Error('Could not create a 2D canvas context to display TIFF image.');
-      ctx.drawImage(bitmap, 0, 0);
-      const blob = await offscreen.convertToBlob({ type: 'image/png' });
-      signal?.throwIfAborted();
-      return blob;
-    }
-    if (typeof document !== 'undefined') {
-      const htmlCanvas = document.createElement('canvas');
-      htmlCanvas.width = bitmap.width;
-      htmlCanvas.height = bitmap.height;
-      canvas = htmlCanvas;
-      const ctx = htmlCanvas.getContext('2d');
-      if (!ctx) throw new Error('Could not create a 2D canvas context to display TIFF image.');
-      ctx.drawImage(bitmap, 0, 0);
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        htmlCanvas.toBlob((encoded) => {
-          if (encoded) resolve(encoded);
-          else reject(new Error('Failed to encode decoded TIFF image as PNG.'));
-        }, 'image/png');
-      });
-      signal?.throwIfAborted();
-      return blob;
-    }
-    throw new Error('No 2D canvas implementation is available to display TIFF image.');
+    canvas = createCanvas2D(bitmap.width, bitmap.height, 'display TIFF image');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Could not create a 2D canvas context to display TIFF image.');
+    ctx.drawImage(bitmap, 0, 0);
+    const blob = await encodeCanvasToBlob(canvas, 'image/png');
+    signal?.throwIfAborted();
+    return blob;
   } finally {
     bitmap.close();
     if (canvas) {
-      canvas.width = 0;
-      canvas.height = 0;
+      releaseCanvas2D(canvas);
     }
   }
 }

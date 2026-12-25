@@ -4,30 +4,30 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNotificationStore, useReconstructionStore, useSplatBackendStore, useUIStore } from '../store';
 import type { DragEvent } from 'react';
-import type { FileDropzoneWorkflowDeps, processFileDropzoneFiles } from './fileDropzoneWorkflow';
+import type { FileDropzoneWorkflowDeps, processFileDropzoneFiles } from '../dataset/loading/fileDropzoneWorkflow';
 import { useFileDropzone } from './useFileDropzone';
 import { useUrlLoader } from './useUrlLoader';
 import { collectShareConfig } from './useUrlState';
-import { createDefaultManifest } from './urlLoaderPolicy';
+import { createDefaultManifest } from '../dataset/loading/urlLoaderPolicy';
 import { buildTextFile, buildFile, buildFileSystemFileEntry, buildLoadedFiles } from '../test/builders';
 import { serializeDatasetViewerSettings } from '../utils/datasetViewerSettings';
 import type { PublishedViewerState } from '../utils/publishedViewerState';
 import { createIdentityEuler } from '../utils/sim3dTransforms';
 import { OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MESSAGE, optionalSettingsTimeoutWarning, SPLAT_LIST_TIMEOUT_MESSAGE,
-  splatListTimeoutWarning } from './datasetTimeoutWarnings';
+  splatListTimeoutWarning } from '../store/datasetTimeoutWarnings';
 import { appLogger, noopLogger } from '../utils/logger';
 
 const { processFileDropzoneFilesMock } = vi.hoisted(() => ({
   processFileDropzoneFilesMock: vi.fn<typeof processFileDropzoneFiles>(async () => true),
 }));
 
-vi.mock('./fileDropzoneWorkflow', () => ({
+vi.mock('../dataset/loading/fileDropzoneWorkflow', () => ({
   processFileDropzoneFiles: processFileDropzoneFilesMock,
 }));
 
 // Loaded while the file is collected, where no timeout applies: the real workflow's module graph
 // is a cold ~1 s transform that one test's 5 s budget should not absorb under parallel load.
-const actualWorkflow = await vi.importActual<typeof import('./fileDropzoneWorkflow')>('./fileDropzoneWorkflow');
+const actualWorkflow = await vi.importActual<typeof import('../dataset/loading/fileDropzoneWorkflow')>('../dataset/loading/fileDropzoneWorkflow');
 
 async function captureWorkflowDeps(): Promise<FileDropzoneWorkflowDeps> {
   const { result } = renderHook(() => useFileDropzone());
@@ -80,7 +80,7 @@ describe('useFileDropzone', () => {
     splatListTimeoutWarning.show();
     // Like the workflow's commit: the scene is replaced.
     processFileDropzoneFilesMock.mockImplementationOnce(async (_files, _deps, options) => {
-      (options as import('./fileDropzoneWorkflow').FileDropzoneWorkflowOptions).onSceneReplaced?.();
+      (options as import('../dataset/loading/fileDropzoneWorkflow').FileDropzoneWorkflowOptions).onSceneReplaced?.();
       return true;
     });
     const { result } = renderHook(() => useFileDropzone());
@@ -266,7 +266,7 @@ describe('useFileDropzone', () => {
     await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
     await act(async () => { await useReconstructionStore.getState().selectSplatSource(''); });
     await act(async () => { resolve(buildFile('colmapview.yaml')); await pending; });
-    const options = processFileDropzoneFilesMock.mock.calls.at(-1)?.[2] as import('./fileDropzoneWorkflow').FileDropzoneWorkflowOptions;
+    const options = processFileDropzoneFilesMock.mock.calls.at(-1)?.[2] as import('../dataset/loading/fileDropzoneWorkflow').FileDropzoneWorkflowOptions;
     await act(async () => { await options.onViewerState?.({ version: 1, viewerVersion: 'test', viewState: null,
       config: { splat: { activeSourceId: 'b.spz' }, ui: { backgroundColor: '#345678' } },
     }); });
@@ -285,7 +285,7 @@ describe('useFileDropzone', () => {
       types: ['Files'], items: [], files: [buildFile('colmapview.yaml')],
     } } as unknown as DragEvent<HTMLElement>;
     await act(async () => { await (caller === 'processFiles' ? result.current.processFiles(new Map()) : result.current.handleDrop(event)); });
-    const options = processFileDropzoneFilesMock.mock.calls.at(-1)?.[2] as import('./fileDropzoneWorkflow').FileDropzoneWorkflowOptions;
+    const options = processFileDropzoneFilesMock.mock.calls.at(-1)?.[2] as import('../dataset/loading/fileDropzoneWorkflow').FileDropzoneWorkflowOptions;
     // A choice the commit ignored, made for the scene the load replaced.
     await act(async () => { await useReconstructionStore.getState().selectSplatSource('a.spz'); });
     await act(async () => { await options.onViewerState?.({ version: 1, viewerVersion: 'test', viewState: null,
@@ -316,7 +316,7 @@ describe('useFileDropzone', () => {
       splatFileSources: [{ id: 'a.spz', path: 'a.spz', file: a }, { id: 'b.spz', path: 'b.spz', file: b }],
     });
     const deps = await captureWorkflowDeps();
-    const options = processFileDropzoneFilesMock.mock.calls.at(-1)?.[2] as import('./fileDropzoneWorkflow').FileDropzoneWorkflowOptions;
+    const options = processFileDropzoneFilesMock.mock.calls.at(-1)?.[2] as import('../dataset/loading/fileDropzoneWorkflow').FileDropzoneWorkflowOptions;
     const yaml = serializeDatasetViewerSettings({ version: 1, viewerVersion: 'test', viewState: null,
       config: { splat: { activeSourceId: 'b.spz' }, ui: { backgroundColor: '#56789a' } },
     });

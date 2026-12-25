@@ -19,7 +19,7 @@ import {
   markFatLineColorsNeedUpdate,
 } from './fatLineSegments';
 import { syncMaterialLineWidth } from './threeMaterialMutations';
-import { useRigConnectionsStoreFacade } from './useRigConnectionsStoreFacade';
+import { useReconstructionModel } from '../../store/selectors/reconstructionSelectors';
 
 const tempColor = new THREE.Color();
 
@@ -31,7 +31,7 @@ const tempColor = new THREE.Color();
  * legacy reconstructions without rig metadata.
  */
 export function RigConnections() {
-  const { reconstruction } = useRigConnectionsStoreFacade();
+  const reconstruction = useReconstructionModel();
   const rig = useRigNode();
   const selection = useSelectionNode();
 

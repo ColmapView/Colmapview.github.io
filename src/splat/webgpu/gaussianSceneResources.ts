@@ -14,12 +14,16 @@ import {
   recordWebGpuSplatTelemetryEvent,
 } from './webGpuSplatTelemetry';
 import {
+  GPU_BUFFER_USAGE_COPY_DST,
+  GPU_BUFFER_USAGE_STORAGE,
+} from './webGpuConstants';
+import {
   assertWebGpuDeviceMeetsSplatRequiredLimits,
   getWebGpuSplatRequiredLimitsForCloud,
 } from './webGpuSplatLimits';
 
-export const WEBGPU_BUFFER_USAGE_COPY_DST = 0x0008;
-export const WEBGPU_BUFFER_USAGE_STORAGE = 0x0080;
+export const WEBGPU_BUFFER_USAGE_COPY_DST = GPU_BUFFER_USAGE_COPY_DST;
+export const WEBGPU_BUFFER_USAGE_STORAGE = GPU_BUFFER_USAGE_STORAGE;
 export const WEBGPU_MIN_STORAGE_BUFFER_BYTES = 16;
 export const WEBGPU_MIN_GAUSSIAN_STORAGE_BUFFER_BYTES = 64;
 export const WEBGPU_MIN_SPLAT_DATA_STORAGE_BUFFER_BYTES = 48;

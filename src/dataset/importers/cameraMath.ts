@@ -1,4 +1,4 @@
-import { Matrix4, Quaternion, Vector3 } from 'three';
+import { rotateVecByQuat, rotationToQuat } from '../../utils/poseMath';
 import { finite, importError } from './types';
 
 export interface ColmapPose {
@@ -26,23 +26,17 @@ export function validateRotation(value: unknown, field: string): number[][] {
   return r;
 }
 
-function quaternion(r: number[][]): Quaternion {
-  const matrix = new Matrix4().set(
-    ...r[0] as [number,number,number], 0,
-    ...r[1] as [number,number,number], 0,
-    ...r[2] as [number,number,number], 0,
-    0,0,0,1,
-  );
-  const q = new Quaternion().setFromRotationMatrix(matrix).normalize();
+function quaternion(r: number[][]): [number, number, number, number] {
+  const q = rotationToQuat(r);
   // A stable hemisphere makes equivalent orientations deterministic on export.
-  const first = [q.w,q.x,q.y,q.z].find(v => Math.abs(v) > 1e-15);
-  if (first !== undefined && first < 0) q.set(-q.x,-q.y,-q.z,-q.w);
+  const first = q.find(v => Math.abs(v) > 1e-15);
+  if (first !== undefined && first < 0) return [-q[0], -q[1], -q[2], -q[3]];
   return q;
 }
 
-function result(q: Quaternion, t: Vector3): ColmapPose {
-  if (![q.w,q.x,q.y,q.z,t.x,t.y,t.z].every(Number.isFinite)) return importError('INVALID_POSE','Pose conversion produced nonfinite coordinates.');
-  return { qvec: [q.w,q.x,q.y,q.z], tvec: [t.x,t.y,t.z] };
+function result(q: [number, number, number, number], t: [number, number, number]): ColmapPose {
+  if (![q[0], q[1], q[2], q[3], t[0], t[1], t[2]].every(Number.isFinite)) return importError('INVALID_POSE', 'Pose conversion produced nonfinite coordinates.');
+  return { qvec: [q[0], q[1], q[2], q[3]], tvec: [t[0], t[1], t[2]] };
 }
 
 /** OpenGL C2W -> OpenCV W2C. Change the camera basis on the right, preserving world coordinates. */
@@ -53,30 +47,49 @@ export function nerfCameraToColmap(value: unknown, field = 'transform_matrix'): 
   const r = [[m[0][0],m[1][0],m[2][0]],[-m[0][1],-m[1][1],-m[2][1]],[-m[0][2],-m[1][2],-m[2][2]]];
   const q = quaternion(r);
   // Compute translation using the normalized rotation that COLMAP will reload.
-  const t = new Vector3(m[0][3],m[1][3],m[2][3]).applyQuaternion(q).negate();
-  return result(q,t);
+  const [tx, ty, tz] = rotateVecByQuat(q, m[0][3], m[1][3], m[2][3]);
+  return result(q, [-tx, -ty, -tz]);
 }
 
 export function worldToCameraPose(rotation: unknown, translation: unknown, field = 'pose'): ColmapPose {
   const r = validateRotation(rotation, `${field}.rotation`);
   if (!Array.isArray(translation) || translation.length !== 3) return importError('INVALID_POSE', `${field}.translation must have three numbers.`);
-  return result(quaternion(r), new Vector3(...translation.map((v,i) => finite(v, `${field}.translation[${i}]`)) as [number,number,number]));
+  const t = translation.map((v, i) => finite(v, `${field}.translation[${i}]`)) as [number, number, number];
+  return result(quaternion(r), t);
 }
 
 export function worldToCameraFromCenter(rotation: unknown, center: unknown, field = 'pose'): ColmapPose {
   const r = validateRotation(rotation, `${field}.rotation`);
   if (!Array.isArray(center) || center.length !== 3) return importError('INVALID_POSE', `${field}.center must have three numbers.`);
   const q = quaternion(r);
-  return result(q, new Vector3(...center.map((v,i) => finite(v, `${field}.center[${i}]`)) as [number,number,number]).applyQuaternion(q).negate());
+  const [tx, ty, tz] = rotateVecByQuat(
+    q,
+    finite(center[0], `${field}.center[0]`),
+    finite(center[1], `${field}.center[1]`),
+    finite(center[2], `${field}.center[2]`),
+  );
+  return result(q, [-tx, -ty, -tz]);
 }
 
 export function rodrigues(value: unknown, field: string): number[][] {
   if (!Array.isArray(value) || value.length !== 3) return importError('INVALID_POSE', `${field} must have three numbers.`);
-  const v = new Vector3(...value.map((x,i) => finite(x, `${field}[${i}]`)) as [number,number,number]);
-  const angle = Math.hypot(v.x,v.y,v.z);
-  const m = new Matrix4().makeRotationFromQuaternion(angle > 0 ? new Quaternion().setFromAxisAngle(v.divideScalar(angle),angle) : new Quaternion());
-  const e = m.elements;
-  return [[e[0],e[4],e[8]],[e[1],e[5],e[9]],[e[2],e[6],e[10]]];
+  const vx = finite(value[0], `${field}[0]`);
+  const vy = finite(value[1], `${field}[1]`);
+  const vz = finite(value[2], `${field}[2]`);
+  const angle = Math.hypot(vx, vy, vz);
+  if (angle === 0) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const inv = 1 / angle;
+  const kx = vx * inv;
+  const ky = vy * inv;
+  const kz = vz * inv;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const t = 1 - c;
+  return [
+    [t * kx * kx + c, t * kx * ky - s * kz, t * kx * kz + s * ky],
+    [t * kx * ky + s * kz, t * ky * ky + c, t * ky * kz - s * kx],
+    [t * kx * kz - s * ky, t * ky * kz + s * kx, t * kz * kz + c],
+  ];
 }
 
 export function bundlerCameraToColmap(rotation: unknown, translation: unknown, field: string): ColmapPose {

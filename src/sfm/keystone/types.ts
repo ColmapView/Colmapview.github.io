@@ -8,7 +8,7 @@ import type {
   LiveSnapshotPayload,
   PackedSparsePointColumns,
   SerializedSfmCamera,
-} from '../sfm.worker';
+} from '../sfmReconstructProtocol';
 import type { SfmFeatureRecord, SfmPairMatchRecord } from '../types';
 import type { WritableVfsOverlay } from '../../vfs/types';
 
@@ -25,9 +25,6 @@ export interface KeystoneOptions {
   readonly maxAngleErrorDeg?: number;         // default 2.0
   readonly maxReprojectionErrorPx?: number;   // default 4.0
   readonly minTriangulationAngleDeg?: number; // default 1.5
-  readonly verificationMaxErrorPx?: number;   // default 4.0
-  readonly minNumInliers?: number;            // default 15
-  readonly planarInlierRatio?: number;        // default 0.9
   readonly refineFocalLength?: boolean;       // default true
   readonly refinePrincipalPoint?: boolean;    // default false
   readonly refineExtraParams?: boolean;       // default true
@@ -43,9 +40,6 @@ export const DEFAULT_KEYSTONE_OPTIONS: Required<KeystoneOptions> = {
   maxAngleErrorDeg: 2.0,
   maxReprojectionErrorPx: 4.0,
   minTriangulationAngleDeg: 1.5,
-  verificationMaxErrorPx: 4.0,
-  minNumInliers: 15,
-  planarInlierRatio: 0.9,
   refineFocalLength: true,
   refinePrincipalPoint: false,
   refineExtraParams: true,
@@ -73,6 +67,9 @@ export interface KeystoneCameraDistortion {
   readonly k1?: number;
   readonly k2?: number;
   readonly k3?: number;
+  readonly k4?: number;
+  readonly k5?: number;
+  readonly k6?: number;
   readonly p1?: number;
   readonly p2?: number;
 }
@@ -152,13 +149,14 @@ export const KEYSTONE_CAMERA_MODEL = {
   SIMPLE_RADIAL: 2,
   RADIAL: 3,
   OPENCV: 4,
+  FULL_OPENCV: 5,
 } as const;
 
 export type KeystoneCameraModelKind =
   (typeof KEYSTONE_CAMERA_MODEL)[keyof typeof KEYSTONE_CAMERA_MODEL];
 
-/** Stride in `cameraParams` Float64Array (max params across supported models = OPENCV's 8). */
-export const CAMERA_PARAM_STRIDE = 8;
+/** Stride in `cameraParams` Float64Array (max params across supported models = FULL_OPENCV's 12). */
+export const CAMERA_PARAM_STRIDE = 12;
 
 export const DEPTH_EPSILON = 1e-9;
 
@@ -302,12 +300,28 @@ export function resolveKeystoneOptions(options?: KeystoneOptions): Required<Keys
     maxAngleErrorDeg: options.maxAngleErrorDeg ?? DEFAULT_KEYSTONE_OPTIONS.maxAngleErrorDeg,
     maxReprojectionErrorPx: options.maxReprojectionErrorPx ?? DEFAULT_KEYSTONE_OPTIONS.maxReprojectionErrorPx,
     minTriangulationAngleDeg: options.minTriangulationAngleDeg ?? DEFAULT_KEYSTONE_OPTIONS.minTriangulationAngleDeg,
-    verificationMaxErrorPx: options.verificationMaxErrorPx ?? DEFAULT_KEYSTONE_OPTIONS.verificationMaxErrorPx,
-    minNumInliers: options.minNumInliers ?? DEFAULT_KEYSTONE_OPTIONS.minNumInliers,
-    planarInlierRatio: options.planarInlierRatio ?? DEFAULT_KEYSTONE_OPTIONS.planarInlierRatio,
     refineFocalLength: options.refineFocalLength ?? DEFAULT_KEYSTONE_OPTIONS.refineFocalLength,
     refinePrincipalPoint: options.refinePrincipalPoint ?? DEFAULT_KEYSTONE_OPTIONS.refinePrincipalPoint,
     refineExtraParams: options.refineExtraParams ?? DEFAULT_KEYSTONE_OPTIONS.refineExtraParams,
     registerUnposed: options.registerUnposed ?? DEFAULT_KEYSTONE_OPTIONS.registerUnposed,
+  };
+}
+
+/**
+ * Hydrate a `KeystoneSerializedState` into a mutable `KeystoneSceneState`
+ * using resolved options (shared by `keystone.worker.ts` and `runKeystoneRefinement.ts`).
+ */
+export function createKeystoneSceneState(
+  serialized: KeystoneSerializedState,
+  options?: KeystoneOptions,
+): KeystoneSceneState {
+  const resolved = resolveKeystoneOptions(options);
+  return {
+    ...serialized,
+    rays: new Float64Array(serialized.numKeypoints * 3),
+    raysDirty: true,
+    maxAngleErrorRad: (resolved.maxAngleErrorDeg * Math.PI) / 180.0,
+    minTriangulationAngleRad: (resolved.minTriangulationAngleDeg * Math.PI) / 180.0,
+    maxReprojectionErrorPx: resolved.maxReprojectionErrorPx,
   };
 }

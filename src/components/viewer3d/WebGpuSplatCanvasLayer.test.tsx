@@ -45,7 +45,7 @@ import { appLogger } from '../../utils/logger';
 import { useDeletionStore, useNotificationStore, useReconstructionStore, useSplatBackendStore, useTransformStore } from '../../store';
 import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/reconstructionStore';
 import { beginReconstructionLoad, isReconstructionLoadPending, markReconstructionSceneCommitted } from '../../wasm/reconstructionLoadLifecycle';
-import { processFileDropzoneFiles } from '../../hooks/fileDropzoneWorkflow';
+import { processFileDropzoneFiles } from '../../dataset/loading/fileDropzoneWorkflow';
 import type { GaussianCloudLoadProgress } from '../../splat/gaussianCloudLoader';
 import { getSplatLoadingProgress } from '../../utils/splatLoadingProgressPolicy';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';

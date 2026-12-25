@@ -6,6 +6,10 @@ import { cameraModelHasPinholeIntrinsics } from '../../utils/cameraModelRegistry
 import { getImageWorldPose } from '../../utils/colmapTransforms';
 import { createSim3dFromEuler, sim3dToMatrix4 } from '../../utils/sim3dTransforms';
 import type { WebGpuSplatUniformFrame } from './cameraUniforms';
+import {
+  requireNonNegativeInteger as requireNonNegativeInt,
+  requirePositiveInteger as requirePositiveInt,
+} from './webGpuConstants';
 
 const colmapToThreeCameraRotation = new THREE.Quaternion()
   .setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
@@ -247,15 +251,9 @@ export function projectWebGpuSplatFramePointToPixel(
 }
 
 function requirePositiveInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`Invalid COLMAP metric WebGPU splat frame ${name}: expected a positive integer`);
-  }
-  return value;
+  return requirePositiveInt(value, name, 'COLMAP metric WebGPU splat frame');
 }
 
 function requireNonNegativeInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new Error(`Invalid COLMAP metric WebGPU splat frame ${name}: expected a non-negative integer`);
-  }
-  return value;
+  return requireNonNegativeInt(value, name, 'COLMAP metric WebGPU splat frame');
 }

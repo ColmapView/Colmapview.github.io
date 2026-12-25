@@ -8,9 +8,9 @@ import type {
   MemoryType,
   ResourceInfo,
 } from './types';
-import { getDatasetSourceAdapter } from './datasetSourceAdapters';
-import { importedSourceAdapter } from './importers/importedMedia';
-import { getVfsMediaCacheStats, vfsMediaAdapter } from './vfsMediaAdapter';
+import { CacheManager } from '../cache/CacheManager';
+import { datasetHasImages, datasetHasMasks } from './DatasetManager';
+import { getVfsMediaCacheStats } from './vfsMediaAdapter';
 import type { Reconstruction } from '../types/colmap';
 import { isReconstructionSnapshot, type ReconstructionSource } from '../wasm/reconstructionService';
 import { getModelPointCount } from '../utils/modelPointCount';
@@ -18,8 +18,6 @@ import { getLocalImageStats } from '../utils/imageFileUtils';
 import { getUrlImageCacheStats, getUrlMaskCacheStats, getUrlFileRetentionStats } from '../utils/urlImageFiles';
 import { getZipImageCacheStats, getZipMaskCacheStats } from '../utils/zipImageFiles';
 import { getActiveZipStats } from '../utils/zipLoader';
-import { getThumbnailCacheStats } from '../hooks/useThumbnail';
-import { getFrustumTextureCacheStats } from '../hooks/useFrustumTexture';
 
 export interface DatasetDiagnosticsState extends DatasetState {
   reconstruction: Reconstruction | null;
@@ -29,14 +27,18 @@ export interface DatasetDiagnosticsState extends DatasetState {
 export type DatasetDiagnosticsStateReader = () => DatasetDiagnosticsState;
 
 interface DatasetDiagnosticsCacheReaders {
-  getThumbnailCacheStats: typeof getThumbnailCacheStats;
-  getFrustumTextureCacheStats: typeof getFrustumTextureCacheStats;
+  getThumbnailCacheStats: () => { count: number };
+  getFrustumTextureCacheStats: () => { bitmaps: number };
   getActiveZipStats: typeof getActiveZipStats;
 }
 
 const DEFAULT_CACHE_READERS: DatasetDiagnosticsCacheReaders = {
-  getThumbnailCacheStats,
-  getFrustumTextureCacheStats,
+  getThumbnailCacheStats: () => ({
+    count: CacheManager.getEntry('thumbnails')?.getStats?.().count ?? 0,
+  }),
+  getFrustumTextureCacheStats: () => ({
+    bitmaps: CacheManager.getEntry('frustumBitmaps')?.getStats?.().count ?? 0,
+  }),
   getActiveZipStats,
 };
 
@@ -186,14 +188,14 @@ export class DatasetDiagnostics {
       cameras: this.resource(cameraCount > 0, 'memory', 'js', cameraCount, camerasBytes),
       imagePoses: this.resource(imageCount > 0, 'memory', 'js', imageCount, imagePosesBytes),
       imageFiles: this.resource(
-        this.hasImages(state),
+        datasetHasImages(state),
         imageFilesStrategy,
         'js',
         imageFilesCount,
         imageFilesBytes,
       ),
       maskFiles: this.resource(
-        this.hasMasks(state),
+        datasetHasMasks(state),
         isLocalSource ? 'memory' : 'lazy',
         'js',
         maskFilesCount,
@@ -214,24 +216,6 @@ export class DatasetDiagnostics {
       totalCached: this.memItem(0, 0),
       sourceType,
     };
-  }
-
-  private getSourceAdapter(state: DatasetState) {
-    const imported = state.loadedFiles?.cameraImport ?? state.loadedFiles?.nativeMedia;
-    if (imported) return importedSourceAdapter;
-    if (state.sceneVfs && state.mediaLayer) return vfsMediaAdapter;
-    return getDatasetSourceAdapter(state.sourceType);
-  }
-
-  private hasImages(state: DatasetState): boolean {
-    return Boolean(state.loadedFiles?.videoFrames?.size)
-      || vfsMediaAdapter.hasImages(state)
-      || (this.getSourceAdapter(state)?.hasImages(state) ?? false);
-  }
-
-  private hasMasks(state: DatasetState): boolean {
-    return vfsMediaAdapter.hasMasks(state)
-      || (this.getSourceAdapter(state)?.hasMasks(state) ?? false);
   }
 
   private formatCacheEntry(info: { count: number; sizeBytes: number }): CacheEntryStats {

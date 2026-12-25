@@ -43,9 +43,11 @@ export interface ManifestAccess {
   requirement: 'gated' | 'private';
 }
 
+export type ColmapManifestVersion = 1 | 2 | 3 | 4 | 5;
+
 export interface ColmapManifest {
   /** Versions 1–4 retain their contracts; version 5 adds presentation-frame indices. */
-  version: number;
+  version: ColmapManifestVersion;
   /** Optional name for the reconstruction */
   name?: string;
   /** Optional hints scoped to exact repositories; omission means unknown, not public. */

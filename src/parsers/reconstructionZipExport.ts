@@ -4,6 +4,7 @@ import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { needsVideoFrameEncoding, prepareVideoFrameExport } from '../dataset/video/videoFrameFile';
 import { compressZip, type ZipFiles } from './zipCompression';
 import { stageStreamingZip, type AddZipBlob } from './streamingZipExport';
+import { normalizeImageZipPath } from './imageZipExport';
 import { MAX_BUFFERED_ZIP_INPUT, normalizeZipCompressionLevel, zipEntryOverhead } from './zipExportPolicy';
 import type { ZipCompressionLevel } from './zipExportPolicy';
 
@@ -12,8 +13,6 @@ export interface ZipExportOptions {
   format: 'binary' | 'text';
   /** Include source images in ZIP */
   includeImages?: boolean;
-  /** Include mask images in ZIP */
-  includeMasks?: boolean;
   /** Compression level (0-9, default 6) */
   compressionLevel?: number;
   /** Stop preparation/compression and prevent a late download. */
@@ -38,11 +37,7 @@ export interface ReconstructionZipFileWriters {
 }
 
 export function normalizeReconstructionZipImagePath(path: string): string {
-  let imagePath = path.replace(/\\/g, '/');
-  if (!imagePath.startsWith('images/')) {
-    imagePath = `images/${imagePath}`;
-  }
-  return imagePath;
+  return normalizeImageZipPath(path);
 }
 
 function shouldIncludeImagePath(path: string, file: File): boolean {

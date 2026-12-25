@@ -4,7 +4,7 @@ import {
   formatSplatSsimMetric,
   hasSplatPsnrValue,
   hasSplatSsimValue,
-} from './splatPsnrMetric';
+} from '../../splat/metrics/psnrFormat';
 import { formatImageId } from './cameraFrustumViewModel';
 import { useFrustumHoverCardMetricStoreFacade } from './useFrustumHoverCardStoreFacade';
 

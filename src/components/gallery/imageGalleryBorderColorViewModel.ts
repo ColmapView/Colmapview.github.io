@@ -5,7 +5,7 @@ import {
   getSplatPsnrColor,
   getSplatSsimColor,
   type SplatMetricColorScale,
-} from '../viewer3d/splatPsnrMetric';
+} from '../../splat/metrics/psnrFormat';
 import type { GalleryBorderColorMode, ImageData } from './imageGalleryDataViewModel';
 
 const BASE_GALLERY_BORDER_COLOR_OPTIONS: Array<{ value: GalleryBorderColorMode; label: string }> = [

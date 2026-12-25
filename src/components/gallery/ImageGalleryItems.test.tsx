@@ -18,8 +18,8 @@ vi.mock('../../hooks/useMaskedThumbnail', () => ({
   useMaskedThumbnail: (...args: unknown[]) => useMaskedThumbnailMock(...args),
 }));
 
-vi.mock('./useImageGalleryItemStoreFacade', () => ({
-  useImageGalleryItemStoreFacade: () => ({ multiCamera: true }),
+vi.mock('../../store/selectors/reconstructionSelectors', () => ({
+  useMultiCamera: () => true,
 }));
 
 import { GALLERY_THUMBNAIL_PLACEHOLDER, GalleryItem, ListItem } from './ImageGalleryItems';

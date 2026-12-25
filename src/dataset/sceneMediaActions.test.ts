@@ -4,6 +4,7 @@ import {
   appendDroppedFilesToCurrentScene,
   autoMergeMasksIntoCurrentScene,
   classifyLocalMediaPayload,
+  createReadOnlyLocalSceneVfs,
   extractPendingVideoFromCurrentScene,
   isRawVideoFileName,
   openUnposedMediaFromVfs,
@@ -24,6 +25,7 @@ import {
   type VfsPath,
 } from '../vfs';
 import { clearVfsMediaCaches, getVfsMediaCacheStats, vfsMediaAdapter } from './vfsMediaAdapter';
+import { buildCamera, buildImage, buildReconstruction } from '../test/builders';
 
 function makeFile(name: string, content = 'x'): File {
   return new File([content], name);
@@ -202,7 +204,7 @@ describe('sceneMediaActions', () => {
           deleted: true,
           width: 1280,
           height: 720,
-          exif: { focalLengthMm: 35, make: 'TestCam' },
+          rawExifMetadata: { FocalLength: 35, Make: 'TestCam' },
         }]]),
       };
       useReconstructionStore.getState().setMediaLayer(enrichedLayer);
@@ -229,7 +231,7 @@ describe('sceneMediaActions', () => {
       expect(updatedEntry.deleted).toBe(true);
       expect(updatedEntry.width).toBe(1280);
       expect(updatedEntry.height).toBe(720);
-      expect(updatedEntry.exif).toEqual({ focalLengthMm: 35, make: 'TestCam' });
+      expect(updatedEntry.rawExifMetadata).toEqual({ FocalLength: 35, Make: 'TestCam' });
       expect(useNotificationStore.getState().notifications.at(-1)?.message)
         .toBe('Merged 1 mask into current scene');
     });
@@ -306,6 +308,92 @@ describe('sceneMediaActions', () => {
       });
       expect(request?.file.name).toBe('walk.mp4');
       expect(VFS_ROOT).toBe('');
+    });
+  });
+
+  describe('createReadOnlyLocalSceneVfs', () => {
+    it('returns null when neither droppedFiles nor imageFiles contains images', () => {
+      expect(createReadOnlyLocalSceneVfs({
+        droppedFiles: null,
+        imageFiles: null,
+        provenance: { kind: 'dropped', sourceName: 'empty' },
+      })).toBeNull();
+
+      expect(createReadOnlyLocalSceneVfs({
+        droppedFiles: new Map([
+          ['sparse/0/cameras.bin', makeFile('cameras.bin')],
+          ['sparse/0/images.bin', makeFile('images.bin')],
+        ]),
+        imageFiles: new Map(),
+        provenance: { kind: 'dropped', sourceName: 'geometry-only' },
+      })).toBeNull();
+    });
+
+    it('opens synchronously with overlay === null, reads local files, and upgrades lazily on first write', async () => {
+      const imgFile = makeFile('001.jpg', 'photo-bytes');
+      const maskFile = makeFile('001.jpg.png', 'mask-bytes');
+      const droppedFiles = new Map([
+        ['scene/images/001.jpg', imgFile],
+        ['scene/masks/001.jpg.png', maskFile],
+        ['scene/sparse/0/cameras.bin', makeFile('cameras.bin', 'cam')],
+      ]);
+      const camera = buildCamera({ cameraId: 1, width: 1200, height: 800 });
+      const image = buildImage({ imageId: 1, cameraId: 1, name: '001.jpg' });
+      const reconstruction = buildReconstruction({
+        cameras: [camera],
+        images: [image],
+      });
+
+      const created = createReadOnlyLocalSceneVfs({
+        droppedFiles,
+        provenance: { kind: 'dropped', sourceName: 'local-scene' },
+        reconstruction,
+      });
+      expect(created).not.toBeNull();
+      const { vfs, mediaLayer } = created!;
+
+      try {
+        expect(vfs.overlay).toBeNull();
+        expect(mediaLayer.hasMasks).toBe(true);
+        expect(mediaLayer.order).toEqual(['scene/images/001.jpg']);
+        const entry = mediaLayer.entries.get('scene/images/001.jpg' as VfsPath);
+        expect(entry).toMatchObject({
+          path: 'scene/images/001.jpg',
+          registeredName: '001.jpg',
+          width: 1200,
+          height: 800,
+          registrationStatus: 'registered',
+          mask: {
+            path: 'scene/masks/001.jpg.png',
+            kind: 'file',
+            role: 'validity',
+            invert: false,
+          },
+        });
+
+        const state = {
+          sourceType: 'local' as const,
+          imageUrlBase: null,
+          maskUrlBase: null,
+          imageNameToUrl: null,
+          loadedFiles: null,
+          sceneVfs: vfs,
+          mediaLayer,
+        };
+        expect(vfsMediaAdapter.getImageSync(state, '001.jpg')).toBe(imgFile);
+        expect(vfsMediaAdapter.getMaskSync(state, '001.jpg')).toBe(maskFile);
+        expect(await vfsMediaAdapter.getImage(state, '001.jpg')).toBe(imgFile);
+        expect(await vfsMediaAdapter.getMask(state, '001.jpg')).toBe(maskFile);
+        expect(vfs.overlay).toBeNull();
+
+        // First write lazily creates the writable overlay (falls back to memory overlay in jsdom).
+        const writtenPath = 'media/oriented/001.jpg' as VfsPath;
+        await vfs.writeOverlay(writtenPath, new Uint8Array([1, 2, 3]));
+        expect(vfs.overlay).not.toBeNull();
+        expect((await vfs.stat(writtenPath))?.size).toBe(3);
+      } finally {
+        await vfs.dispose();
+      }
     });
   });
 });

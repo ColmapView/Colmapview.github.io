@@ -42,7 +42,7 @@ export function hasUnsavedReloadState(
   ) {
     return true;
   }
-  if (reconstructionState.derived3DLayer?.splatFile && isTrainedSplatFile(reconstructionState.derived3DLayer.splatFile)) {
+  if (reconstructionState.loadedFiles?.splatFile && isTrainedSplatFile(reconstructionState.loadedFiles.splatFile)) {
     return true;
   }
   const { transform, splatTransform } = useTransformStore.getState();
@@ -70,13 +70,13 @@ async function getReloadBaseline(): Promise<ReloadBaseline> {
 }
 
 function collectUnsavedExtrasClause(): string {
-  const { sfmSessionLayer, mediaLayer, derived3DLayer } = useReconstructionStore.getState();
+  const { sfmSessionLayer, mediaLayer, loadedFiles } = useReconstructionStore.getState();
   const extras: string[] = [];
   if (sfmSessionLayer !== null) extras.push('SfM results');
   if (mediaLayer && getActiveMediaEntries(mediaLayer).some(e => e.sourceKind === 'video-frame')) {
     extras.push('extracted video frames');
   }
-  if (derived3DLayer?.splatFile && isTrainedSplatFile(derived3DLayer.splatFile)) {
+  if (loadedFiles?.splatFile && isTrainedSplatFile(loadedFiles.splatFile)) {
     extras.push('trained splats');
   }
   return extras.length > 0 ? `, ${extras.join(', ')},` : '';
@@ -150,74 +150,4 @@ export function resetSession(): void {
 
   // Reset view
   uiStore.resetView();
-}
-
-/**
- * Reset the 3D view to default camera position.
- * Does not clear data, only resets the camera view.
- */
-export function resetViewToDefault(): void {
-  // Trigger view reset
-  useUIStore.getState().resetView();
-
-  // Clear any pending fly-to operations
-  const cameraStore = useCameraStore.getState();
-  cameraStore.clearFlyTo();
-  cameraStore.clearFlyToViewState();
-}
-
-/**
- * Deselect all selections across stores.
- * Clears camera selection, point picking, and matched images.
- */
-export function deselectAll(): void {
-  // Clear camera selection
-  useCameraStore.getState().setSelectedImageId(null);
-
-  // Clear point picking selections
-  usePointPickingStore.getState().clearSelectedPoints();
-
-  // Clear matched image in UI
-  const uiStore = useUIStore.getState();
-  uiStore.setMatchedImageId(null);
-
-  // Close context menu if open
-  uiStore.closeContextMenu();
-}
-
-/**
- * Clear only transient session state without clearing reconstruction data.
- * Useful for preparing to load a new reconstruction while keeping UI settings.
- */
-export function clearTransientState(): void {
-  // Clear camera selection and navigation
-  const cameraStore = useCameraStore.getState();
-  cameraStore.setSelectedImageId(null);
-  cameraStore.clearFlyTo();
-  cameraStore.clearNavigationHistory();
-  cameraStore.clearFlyToViewState();
-
-  // Reset point picking
-  usePointPickingStore.getState().reset();
-
-  // Reset transform
-  const transformStore = useTransformStore.getState();
-  transformStore.resetTransform();
-  transformStore.resetSplatTransform();
-
-  // Close modals
-  const uiStore = useUIStore.getState();
-  uiStore.closeImageDetail();
-  uiStore.closeContextMenu();
-}
-
-/**
- * Close all open modals and popups.
- */
-export function closeAllModals(): void {
-  const uiStore = useUIStore.getState();
-  uiStore.closeImageDetail();
-  uiStore.closeContextMenu();
-  uiStore.closeContextMenuEditor();
-  usePointPickingStore.getState().setShowDistanceModal(false);
 }

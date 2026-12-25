@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Plane } from '../../utils/ransac';
 import {
-  FLOOR_ALIGN_MODAL_ESTIMATED_HEIGHT,
-  FLOOR_ALIGN_MODAL_ESTIMATED_WIDTH,
   FLOOR_COLOR_MODE_OPTIONS,
   FLOOR_DETECTION_MODAL_ESTIMATED_HEIGHT,
   FLOOR_DETECTION_MODAL_ESTIMATED_WIDTH,
   formatFloorSampleCount,
-  getFloorAlignModalPanelStyle,
   getFloorColorModeAfterDetection,
   getFloorDetectionButtonStyle,
   getFloorDetectionModalPanelStyle,
@@ -19,7 +16,6 @@ import {
   getFloorModalOverlayStyle,
   getFloorPlaneControlState,
 } from './floorPlaneAlignmentPolicy';
-import { Z_INDEX } from '../../theme';
 
 describe('floor plane alignment policy', () => {
   it('formats floor detection view state', () => {
@@ -93,8 +89,6 @@ describe('floor plane alignment policy', () => {
   it('derives floor modal dimensions and render styles', () => {
     expect(FLOOR_DETECTION_MODAL_ESTIMATED_WIDTH).toBe(280);
     expect(FLOOR_DETECTION_MODAL_ESTIMATED_HEIGHT).toBe(300);
-    expect(FLOOR_ALIGN_MODAL_ESTIMATED_WIDTH).toBe(120);
-    expect(FLOOR_ALIGN_MODAL_ESTIMATED_HEIGHT).toBe(40);
     expect(getFloorModalOverlayStyle(88)).toEqual({ zIndex: 88 });
     expect(getFloorDetectionModalPanelStyle({ x: 12, y: 34 })).toEqual({
       left: 12,
@@ -102,16 +96,6 @@ describe('floor plane alignment policy', () => {
       width: FLOOR_DETECTION_MODAL_ESTIMATED_WIDTH,
     });
     expect(getFloorDetectionButtonStyle()).toEqual({ flex: 1 });
-    expect(getFloorAlignModalPanelStyle({ x: 56, y: 78 })).toEqual({
-      left: 56,
-      top: 78,
-      zIndex: Z_INDEX.modalOverlay,
-    });
-    expect(getFloorAlignModalPanelStyle({ x: 56, y: 78 }, 99)).toEqual({
-      left: 56,
-      top: 78,
-      zIndex: 99,
-    });
     expect(getFloorModalHeaderDragStyle()).toEqual({ touchAction: 'none' });
   });
 });

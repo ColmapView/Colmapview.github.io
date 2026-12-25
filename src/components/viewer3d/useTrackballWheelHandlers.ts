@@ -1,6 +1,6 @@
 import { useEffect, type MutableRefObject } from 'react';
 import * as THREE from 'three';
-import { useCameraStore, usePointCloudStore } from '../../store';
+import { getCameraScale, getPointSize } from '../../store/selectors/cameraSelectors';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { CONTROLS } from '../../theme';
 import type { CameraMode } from '../../store/types';
@@ -70,13 +70,13 @@ export function handleTrackballWheel({
   const wheelIntent = getWheelIntent(event.altKey, event.ctrlKey);
 
   if (wheelIntent === 'cameraScale') {
-    const currentScale = useCameraStore.getState().cameraScale;
+    const currentScale = getCameraScale();
     camerasActions.setScale(getWheelAdjustedValue(currentScale, event.deltaY, 0.01, 10));
     return;
   }
 
   if (wheelIntent === 'pointSize') {
-    const currentSize = usePointCloudStore.getState().pointSize;
+    const currentSize = getPointSize();
     pointsActions.setSize(getWheelAdjustedValue(currentSize, event.deltaY, 0.1, 50));
     return;
   }

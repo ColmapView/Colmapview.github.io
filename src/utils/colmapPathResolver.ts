@@ -6,7 +6,7 @@
  * dataset root, or some other subdirectory.
  */
 
-import { isAuxiliaryImagePath } from './imageFileLookupPolicy';
+import { isAuxiliaryImagePath, isImageFile } from './imageFileLookupPolicy';
 
 export interface ColmapPathSelection {
   /** Parent directory of the selected model ('' for the dataset root). */
@@ -178,13 +178,6 @@ export function resolveColmapPaths(
   };
 }
 
-const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'];
-
-function isImageFilename(name: string): boolean {
-  const lower = name.toLowerCase();
-  return IMAGE_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
-
 function isImagesNamedDir(dir: string): boolean {
   const lower = dir.toLowerCase();
   return lower === 'images' || lower.endsWith('/images');
@@ -259,7 +252,7 @@ export function resolveImagesDir(
 ): string | null {
   const counts = new Map<string, number>();
   for (const rawPath of paths) {
-    if (!isImageFilename(getBasename(rawPath)) || isAuxiliaryImagePath(rawPath)
+    if (!isImageFile(getBasename(rawPath)) || isAuxiliaryImagePath(rawPath)
       || options.modelDir !== undefined && !nativePhotoVariantMatchesModel(rawPath, options.modelDir)) {
       continue;
     }

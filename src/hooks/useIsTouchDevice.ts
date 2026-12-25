@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
+  detectTouchDevice,
   getTouchCapabilitiesFromEnvironment,
-  getTouchMediaState,
   NO_TOUCH_CAPABILITIES,
-  shouldUseTouchMode,
   TOUCH_CAPABILITY_MEDIA_QUERIES,
 } from './touchDevicePolicy';
+export { detectTouchDevice };
 import type { TouchCapabilities, TouchEnvironment } from './touchDevicePolicy';
 
 // Browser adapter for touch-mode detection. Decision logic lives in touchDevicePolicy.
@@ -47,23 +47,6 @@ function useTouchMediaSnapshot<T>(readSnapshot: () => T): T {
   }, [readSnapshot]);
 
   return snapshot;
-}
-
-/**
- * Detect if device should use touch mode (non-reactive, for initial detection).
- *
- * Only returns true for true tablets/phones - NOT touchscreen laptops.
- * Requires BOTH:
- * - Primary pointer is coarse (touch, not mouse)
- * - Device cannot hover (no mouse/trackpad)
- *
- * Touchscreen laptops have mouse as primary pointer and can hover,
- * so they get desktop mode with full gallery.
- */
-export function detectTouchDevice(): boolean {
-  return shouldUseTouchMode(
-    getTouchMediaState(getCurrentTouchEnvironment().matchMedia)
-  );
 }
 
 /**

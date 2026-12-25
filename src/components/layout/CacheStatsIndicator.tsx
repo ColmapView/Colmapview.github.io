@@ -14,11 +14,11 @@ import {
   getCacheStatsJoinedFooterRowStyle,
   getCacheStatsTooltipStyle,
 } from './cacheStatsIndicatorViewModel';
-import { useCacheStatsIndicatorStoreFacade } from './useCacheStatsIndicatorStoreFacade';
+import { useCacheStatsSource } from '../../store/selectors/reconstructionSelectors';
 
 export function CacheStatsIndicator() {
   const diagnostics = useDatasetDiagnostics();
-  const { reconstruction, hasSplatFile, hasMediaLayer, unposedPhotoCount } = useCacheStatsIndicatorStoreFacade();
+  const { reconstruction, hasSplatFile, hasMediaLayer, unposedPhotoCount } = useCacheStatsSource();
   const hasDataset = Boolean(reconstruction) || hasMediaLayer;
   const [isHovered, setIsHovered] = useState(false);
   const tooltipRef = useRef<HTMLDivElement>(null);

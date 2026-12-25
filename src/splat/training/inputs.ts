@@ -1,4 +1,4 @@
-import { getDatasetManager, isSameDatasetIdentity, type DatasetManager, type DatasetState } from '../../dataset';
+import { getDatasetManager, isSameDatasetIdentity, readCurrentDatasetState, type DatasetManager } from '../../dataset';
 import { MAX_CAMERA_MEDIA_BYTES } from '../../dataset/importers/sourceAccess';
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
 import { previewOrdinal } from '../../paging/previewOrdinal';
@@ -10,8 +10,10 @@ import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { isReconstructionSnapshot } from '../../wasm/reconstructionService';
 import { localPhotoWorkers, trainingPhotoBytes } from './photoBudget';
 import {
+  MAX_TRAINING_VIEWS,
   clearTrainingPhotoPrewarm,
   hasPrewarmedPhoto,
+  sendTrainingPhotoRequest,
   stopTrainingPhotoPrewarmWorkers,
   takePrewarmedPhoto,
 } from './photoPrewarm';
@@ -30,7 +32,6 @@ export type TrainingData = {
   views: TrainingView[];
 };
 
-const MAX_VIEWS = 512;
 const PHOTO_MEASURE = 'colmap-gaussian-photos';
 const MISSING_PHOTOS = 'Load the registered photos with the reconstruction or provide an image mapping.';
 
@@ -50,30 +51,34 @@ async function selectPhotos(scene: Reconstruction, dataset: DatasetManager, sign
   }
   const images: Image[] = [];
   const count = await scan((image, index) => {
-    if (index < MAX_VIEWS) images.push(image);
+    if (index < MAX_TRAINING_VIEWS) images.push(image);
   });
   if (!count) throw new Error(MISSING_PHOTOS);
-  if (count > MAX_VIEWS) {
+  if (count > MAX_TRAINING_VIEWS) {
     let row = 0, next = 0;
     await scan((image, index) => {
       if (index !== next) return;
       images[row++] = image;
-      if (row < MAX_VIEWS) next = previewOrdinal(row, count, MAX_VIEWS);
+      if (row < MAX_TRAINING_VIEWS) next = previewOrdinal(row, count, MAX_TRAINING_VIEWS);
     });
   }
   return images;
 }
 
 function decodePhoto(worker: Worker, request: PhotoRequest, signal: AbortSignal): Promise<TrainingView> {
-  const { promise, resolve, reject } = Promise.withResolvers<TrainingView>();
-  worker.onmessage = ({ data }: MessageEvent<PhotoResponse>) => {
-    if ('error' in data) reject(new Error(data.error));
-    else resolve(data);
-  };
-  worker.onmessageerror = () => reject(new Error('Unable to receive the decoded photo.'));
-  worker.onerror = event => reject(new Error(event.message || 'Unable to start the photo decoder worker.'));
-  worker.postMessage(request);
-  return awaitWithAbort(promise, signal);
+  return sendTrainingPhotoRequest<PhotoRequest, PhotoResponse, TrainingView>(
+    worker,
+    request,
+    signal,
+    {
+      onMessage: (data, resolve, reject) => {
+        if ('error' in data) reject(new Error(data.error));
+        else resolve(data);
+      },
+      onMessageError: (_resolve, reject) => reject(new Error('Unable to receive the decoded photo.')),
+      onError: (event, reject) => reject(new Error(event.message || 'Unable to start the photo decoder worker.')),
+    },
+  );
 }
 
 // The plan's unique indices are in registration order. Keep the rest in
@@ -94,31 +99,13 @@ export async function prepareTraining(
 ): Promise<TrainingData> {
   const initialState = useReconstructionStore.getState();
   const { wasmReconstruction, loadedFiles, sceneVfs, mediaLayer } = initialState;
-  const initialDatasetState: DatasetState = {
-    sceneGeneration: initialState.sceneGeneration,
-    sourceType: initialState.sourceType,
-    imageUrlBase: initialState.imageUrlBase,
-    maskUrlBase: initialState.maskUrlBase,
-    imageNameToUrl: initialState.imageNameToUrl,
-    loadedFiles: initialState.loadedFiles,
-    sceneVfs: initialState.sceneVfs,
-    mediaLayer: initialState.mediaLayer,
-  };
+  const initialDatasetState = readCurrentDatasetState();
   const dataset = getDatasetManager();
   const stop = new AbortController();
   const signal = anySignal([session, stop.signal]);
   function watchScene() {
     const current = useReconstructionStore.getState();
-    const currentDatasetState: DatasetState = {
-      sceneGeneration: current.sceneGeneration,
-      sourceType: current.sourceType,
-      imageUrlBase: current.imageUrlBase,
-      maskUrlBase: current.maskUrlBase,
-      imageNameToUrl: current.imageNameToUrl,
-      loadedFiles: current.loadedFiles,
-      sceneVfs: current.sceneVfs,
-      mediaLayer: current.mediaLayer,
-    };
+    const currentDatasetState = readCurrentDatasetState();
     if (
       current.reconstruction !== scene
       || current.wasmReconstruction !== wasmReconstruction

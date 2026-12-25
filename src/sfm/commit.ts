@@ -1,4 +1,5 @@
 import { shouldPageReconstruction } from '../paging/policy';
+import { BinaryWriter } from '../parsers/BinaryWriter';
 import { writeCamerasBinary } from '../parsers/colmapBinaryWriters';
 import {
   CameraModelId,
@@ -12,6 +13,10 @@ import {
   type Point3DId,
   type TrackElement,
 } from '../types/colmap';
+import {
+  COLMAP_PIXEL_CENTER_SHIFT,
+  evalBrownConradyForward,
+} from '../utils/cameraUndistortion';
 import { assertVfsPath, joinVfsPath } from '../vfs/paths';
 import type { VfsPath, WritableVfsOverlay } from '../vfs/types';
 import { rotationToQuat } from './math';
@@ -23,7 +28,9 @@ import type {
   SfmSolvedPoint,
 } from './types';
 
-export { rotationToQuat };
+export { COLMAP_PIXEL_CENTER_SHIFT, rotationToQuat };
+
+const _commitDistortOut = { x: 0, y: 0 };
 
 /**
  * Forward Brown-Conrady distortion in normalized camera coordinates.
@@ -41,13 +48,8 @@ export function distortNormalizedPoint(
   const p1 = d.p1 ?? 0;
   const p2 = d.p2 ?? 0;
   if (k1 === 0 && k2 === 0 && k3 === 0 && p1 === 0 && p2 === 0) return [x, y];
-  const r2 = x * x + y * y;
-  const radial = 1 + r2 * (k1 + r2 * (k2 + r2 * k3));
-  const xy = x * y;
-  return [
-    x * radial + 2 * p1 * xy + p2 * (r2 + 2 * x * x),
-    y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * xy,
-  ];
+  evalBrownConradyForward(x, y, k1, k2, p1, p2, k3, 0, 0, 0, _commitDistortOut);
+  return [_commitDistortOut.x, _commitDistortOut.y];
 }
 
 /**
@@ -66,11 +68,70 @@ export function distortPixelPoint(
   return [fx * xd + cx, fy * yd + cy];
 }
 
-const COLMAP_PIXEL_CENTER_SHIFT = 0.5;
 const SQUARE_PIXEL_EPS = 1e-9;
 const DISTORTION_EPS = 1e-12;
 const DEFAULT_OUTPUT_PREFIX = 'sfm/sparse' as VfsPath;
 const KEYPOINT_STRIDE = 5;
+
+/**
+ * Shared mean Euclidean reprojection error helper (in raw distorted pixel space)
+ * used by both `reconstruct.ts` and `commit.ts`.
+ */
+export function computeMeanReprojectionError(
+  xyz: readonly [number, number, number],
+  views: SfmSolvedPoint['views'],
+  cameraByUuid: ReadonlyMap<string, SfmSolvedCamera>,
+  rawKeypointsByUuid?: ReadonlyMap<string, Float32Array>,
+  keypointStride = KEYPOINT_STRIDE,
+  viewsAlreadyDistorted = false,
+): number {
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < views.length; i++) {
+    const view = views[i];
+    const cam = cameraByUuid.get(view.uuid);
+    if (!cam) continue;
+    const xc = cam.R[0][0] * xyz[0] + cam.R[0][1] * xyz[1] + cam.R[0][2] * xyz[2] + cam.t[0];
+    const yc = cam.R[1][0] * xyz[0] + cam.R[1][1] * xyz[1] + cam.R[1][2] * xyz[2] + cam.t[1];
+    const zc = cam.R[2][0] * xyz[0] + cam.R[2][1] * xyz[1] + cam.R[2][2] * xyz[2] + cam.t[2];
+    if (!(zc > 1e-9)) continue;
+    const [xd, yd] = distortNormalizedPoint(xc / zc, yc / zc, cam.distortion);
+    const u = cam.K.fx * xd + cam.K.cx;
+    const v = cam.K.fy * yd + cam.K.cy;
+
+    let obsX = Number.NaN;
+    let obsY = Number.NaN;
+    const rawKp = rawKeypointsByUuid?.get(view.uuid);
+    const kpIdx = view.featureIdx;
+    if (
+      rawKp &&
+      Number.isInteger(kpIdx) &&
+      kpIdx >= 0 &&
+      (kpIdx + 1) * keypointStride <= rawKp.length
+    ) {
+      const off = kpIdx * keypointStride;
+      obsX = rawKp[off];
+      obsY = rawKp[off + 1];
+    } else if (Number.isFinite(view.x) && Number.isFinite(view.y)) {
+      if (viewsAlreadyDistorted) {
+        obsX = view.x;
+        obsY = view.y;
+      } else {
+        const [dx, dy] = distortPixelPoint(view.x, view.y, cam);
+        obsX = dx;
+        obsY = dy;
+      }
+    }
+    if (!Number.isFinite(obsX) || !Number.isFinite(obsY)) continue;
+
+    const err = Math.hypot(u - obsX, v - obsY);
+    if (Number.isFinite(err)) {
+      sum += err;
+      count++;
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
 
 export interface SelectColmapCameraResult {
   readonly modelId: CameraModelId;
@@ -186,88 +247,6 @@ export function selectColmapCameraModel(
   };
 }
 
-const UTF8_ENCODER = new TextEncoder();
-const INITIAL_CHUNK_SIZE = 64 * 1024;
-const MAX_CHUNK_SIZE = 4 * 1024 * 1024;
-
-class FastBinaryWriter {
-  private chunks: Uint8Array<ArrayBuffer>[] = [];
-  private chunkBytes = 0;
-  private currentBuffer: ArrayBuffer = new ArrayBuffer(INITIAL_CHUNK_SIZE);
-  private currentView: DataView = new DataView(this.currentBuffer);
-  private offset = 0;
-  private chunkSize = INITIAL_CHUNK_SIZE;
-
-  private ensureCapacity(bytes: number): void {
-    if (this.offset + bytes > this.currentBuffer.byteLength) {
-      if (this.offset > 0) {
-        this.chunks.push(new Uint8Array(this.currentBuffer, 0, this.offset));
-        this.chunkBytes += this.offset;
-      }
-      this.chunkSize = Math.min(MAX_CHUNK_SIZE, this.chunkSize * 2);
-      const nextSize = Math.max(this.chunkSize, bytes);
-      this.currentBuffer = new ArrayBuffer(nextSize);
-      this.currentView = new DataView(this.currentBuffer);
-      this.offset = 0;
-    }
-  }
-
-  writeUint8(value: number): void {
-    this.ensureCapacity(1);
-    this.currentView.setUint8(this.offset, value);
-    this.offset += 1;
-  }
-
-  writeUint32(value: number): void {
-    this.ensureCapacity(4);
-    this.currentView.setUint32(this.offset, value, true);
-    this.offset += 4;
-  }
-
-  writeUint64Pair(lo: number, hi: number): void {
-    this.ensureCapacity(8);
-    this.currentView.setUint32(this.offset, lo, true);
-    this.currentView.setUint32(this.offset + 4, hi, true);
-    this.offset += 8;
-  }
-
-  writeUint64FromNumber(value: number): void {
-    const lo = value >>> 0;
-    const hi = Math.floor(value / 0x100000000) >>> 0;
-    this.writeUint64Pair(lo, hi);
-  }
-
-  writeFloat64(value: number): void {
-    this.ensureCapacity(8);
-    this.currentView.setFloat64(this.offset, value, true);
-    this.offset += 8;
-  }
-
-  writeString(str: string): void {
-    const encoded = UTF8_ENCODER.encode(str);
-    this.ensureCapacity(encoded.byteLength + 1);
-    new Uint8Array(this.currentBuffer, this.offset, encoded.byteLength).set(encoded);
-    this.offset += encoded.byteLength;
-    this.currentView.setUint8(this.offset, 0);
-    this.offset += 1;
-  }
-
-  toArrayBuffer(): ArrayBuffer {
-    const totalSize = this.chunkBytes + this.offset;
-    const result = new ArrayBuffer(totalSize);
-    const resultView = new Uint8Array(result);
-    let position = 0;
-    for (const chunk of this.chunks) {
-      resultView.set(chunk, position);
-      position += chunk.byteLength;
-    }
-    if (this.offset > 0) {
-      resultView.set(new Uint8Array(this.currentBuffer, 0, this.offset), position);
-    }
-    return result;
-  }
-}
-
 interface FlatImageBuffer {
   readonly imageId: ImageId;
   readonly qvec: readonly [number, number, number, number];
@@ -334,7 +313,7 @@ function buildFlatImageBuffer(
 }
 
 function writeImagesBinaryFromFlat(images: ReadonlyMap<ImageId, FlatImageBuffer>): ArrayBuffer {
-  const writer = new FastBinaryWriter();
+  const writer = new BinaryWriter();
   writer.writeUint64FromNumber(images.size);
 
   const ids: ImageId[] = [];
@@ -383,7 +362,7 @@ function writeImagesBinaryFromFlat(images: ReadonlyMap<ImageId, FlatImageBuffer>
 }
 
 function writePoints3DBinaryFast(points3D: ReadonlyMap<Point3DId, Point3D>): ArrayBuffer {
-  const writer = new FastBinaryWriter();
+  const writer = new BinaryWriter();
   writer.writeUint64FromNumber(points3D.size);
 
   let prevId = -1n;

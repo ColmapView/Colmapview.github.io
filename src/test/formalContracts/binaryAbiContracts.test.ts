@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   createSfmCache,
@@ -8,6 +10,7 @@ import {
   pairCacheKey,
 } from '../../sfm/cache';
 import type { SfmFeatureRecord, SfmPairMatchRecord } from '../../sfm/types';
+import { FRAME_BYTES, CORE_BYTES, SH_BYTES, GAUSSIAN_BYTES } from '../../splat/training/kernels';
 import { writeCamerasBinary, writeImagesBinary, writePoints3DBinary } from '../../parsers/colmapBinaryWriters';
 import { parseCamerasBinary } from '../../parsers/cameras';
 import { parseImagesBinary } from '../../parsers/images';
@@ -15,17 +18,15 @@ import { parsePoints3DBinary } from '../../parsers/points3d';
 import { CameraModelId, UNMATCHED_POINT3D_ID, type Camera, type Image, type Point3D } from '../../types/colmap';
 import type { VfsPath, WritableVfsOverlay } from '../../vfs/types';
 
-// ── WGSL ABI layout calculator ───────────────────────────────────────────────
+// ── Live WGSL struct parser & ABI layout calculator ──────────────────────────
 
-type WgslField =
-  | { name: string; type: 'f32' | 'u32' | 'i32' }
-  | { name: string; type: 'vec2f' | 'vec2u' | 'vec2i' }
-  | { name: string; type: 'vec3f' | 'vec3u' | 'vec3i' }
-  | { name: string; type: 'vec4f' | 'vec4u' | 'vec4i' }
-  | { name: string; type: 'array<vec4f,6>' | 'array<vec4u,6>' }
-  | { name: string; type: 'struct'; struct: WgslStruct };
+interface WgslField {
+  name: string;
+  type: string;
+}
 
 interface WgslStruct {
+  name: string;
   fields: WgslField[];
 }
 
@@ -33,8 +34,31 @@ function roundUp(align: number, value: number): number {
   return Math.ceil(value / align) * align;
 }
 
-function fieldMetrics(f: WgslField): { align: number; size: number } {
-  switch (f.type) {
+function parseWgslStructs(source: string): Map<string, WgslStruct> {
+  const cleaned = source.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const map = new Map<string, WgslStruct>();
+  const re = /struct\s+([A-Za-z_]\w*)\s*\{([^}]*)\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(cleaned)) !== null) {
+    const [, name, body] = match;
+    const fields: WgslField[] = [];
+    for (const rawEntry of body.split(',')) {
+      const entry = rawEntry.trim();
+      if (!entry) continue;
+      const fieldMatch = /^([A-Za-z_]\w*)\s*:\s*(.+)$/.exec(entry);
+      if (!fieldMatch) continue;
+      fields.push({ name: fieldMatch[1], type: fieldMatch[2].replace(/\s+/g, '') });
+    }
+    map.set(name, { name, fields });
+  }
+  return map;
+}
+
+function resolveTypeMetrics(
+  rawType: string,
+  structs: ReadonlyMap<string, WgslStruct>,
+): { align: number; size: number } {
+  switch (rawType) {
     case 'f32':
     case 'u32':
     case 'i32':
@@ -42,35 +66,48 @@ function fieldMetrics(f: WgslField): { align: number; size: number } {
     case 'vec2f':
     case 'vec2u':
     case 'vec2i':
+    case 'vec2<f32>':
+    case 'vec2<u32>':
+    case 'vec2<i32>':
       return { align: 8, size: 8 };
     case 'vec3f':
     case 'vec3u':
     case 'vec3i':
+    case 'vec3<f32>':
+    case 'vec3<u32>':
+    case 'vec3<i32>':
       return { align: 16, size: 12 };
     case 'vec4f':
     case 'vec4u':
     case 'vec4i':
+    case 'vec4<f32>':
+    case 'vec4<u32>':
+    case 'vec4<i32>':
       return { align: 16, size: 16 };
-    case 'array<vec4f,6>':
-    case 'array<vec4u,6>':
-      return { align: 16, size: 96 };
-    case 'struct': {
-      const l = computeWgslLayout(f.struct);
-      return { align: l.align, size: l.size };
-    }
   }
+  const arrMatch = /^array<(.+),(\d+)>$/.exec(rawType);
+  if (arrMatch) {
+    const elem = resolveTypeMetrics(arrMatch[1], structs);
+    const count = Number(arrMatch[2]);
+    return { align: elem.align, size: roundUp(elem.align, elem.size) * count };
+  }
+  const sub = structs.get(rawType);
+  if (sub) {
+    const layout = computeWgslLayout(sub, structs);
+    return { align: layout.align, size: layout.size };
+  }
+  throw new Error(`Unsupported WGSL field type in ABI parser: ${rawType}`);
 }
 
-function computeWgslLayout(s: WgslStruct): {
-  align: number;
-  size: number;
-  offsets: Record<string, number>;
-} {
+function computeWgslLayout(
+  s: WgslStruct,
+  structs: ReadonlyMap<string, WgslStruct>,
+): { align: number; size: number; offsets: Record<string, number> } {
   let offset = 0;
   let maxAlign = 1;
   const offsets: Record<string, number> = {};
   for (const field of s.fields) {
-    const { align, size } = fieldMetrics(field);
+    const { align, size } = resolveTypeMetrics(field.type, structs);
     maxAlign = Math.max(maxAlign, align);
     offset = roundUp(align, offset);
     offsets[field.name] = offset;
@@ -97,131 +134,75 @@ function makeMemoryOverlay(): WritableVfsOverlay {
   } as unknown as WritableVfsOverlay;
 }
 
+function loadLiveWgslStructs(): Map<string, WgslStruct> {
+  const base = resolve(__dirname, '../../splat/training');
+  const kernelsSrc = readFileSync(resolve(base, 'kernels.ts'), 'utf8');
+  const commonMatch = /export const COMMON = \/\* wgsl \*\/ `([\s\S]*?)`;/.exec(kernelsSrc);
+  expect(commonMatch).not.toBeNull();
+  const projectionSrc = readFileSync(resolve(base, 'projection.wgsl'), 'utf8');
+  const stereoSrc = readFileSync(resolve(base, 'stereo.wgsl'), 'utf8');
+
+  const structs = new Map<string, WgslStruct>();
+  for (const src of [commonMatch![1], projectionSrc, stereoSrc]) {
+    for (const [name, def] of parseWgslStructs(src)) {
+      structs.set(name, def);
+    }
+  }
+  return structs;
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────────
 
-describe('binaryAbiContracts: WGSL struct byte sizes & offsets', () => {
-  const CameraStruct: WgslStruct = {
-    fields: [
-      { name: 'right', type: 'vec4f' },
-      { name: 'down', type: 'vec4f' },
-      { name: 'forward', type: 'vec4f' },
-      { name: 'lens', type: 'vec4f' },
-      { name: 'size', type: 'vec2f' },
-      { name: 'layer', type: 'i32' },
-    ],
-  };
+describe('binaryAbiContracts: live WGSL struct byte sizes & offsets', () => {
+  it('parses live kernels.ts / .wgsl structs and matches host byte constants', () => {
+    const structs = loadLiveWgslStructs();
 
-  const RigStruct: WgslStruct = {
-    fields: [
-      { name: 'anchor', type: 'struct', struct: CameraStruct },
-      { name: 'partner', type: 'struct', struct: CameraStruct },
-      { name: 'witness', type: 'struct', struct: CameraStruct },
-      { name: 'sphere', type: 'vec4f' },
-      { name: 'grid', type: 'vec2u' },
-      { name: 'start', type: 'u32' },
-      { name: 'maxDepth', type: 'f32' },
-    ],
-  };
+    const frame = computeWgslLayout(structs.get('Frame')!, structs);
+    expect(frame.align).toBe(16);
+    expect(frame.size).toBe(144);
+    expect(frame.size).toBe(FRAME_BYTES);
+    expect(frame.offsets).toMatchObject({
+      row0: 0, row1: 16, row2: 32, intrinsics: 48,
+      width: 64, height: 68, capacity: 72, step: 76,
+      steps: 80, phase: 84, extent: 88, count: 92,
+      densifyFrom: 96, densifyTo: 100, resetEvery: 104, structureEvery: 108,
+      blendPruneFrom: 112, sh1Start: 116, sh2Start: 120, maxShDegree: 124,
+      lrScale: 128, densifyGradThresh: 132, ssimWeight: 136, _pad0: 140,
+    });
 
-  const AdamRatesStruct: WgslStruct = {
-    fields: [
-      { name: 'position', type: 'f32' },
-      { name: 'scale', type: 'f32' },
-      { name: 'rotation', type: 'f32' },
-      { name: 'opacity', type: 'f32' },
-      { name: 'color', type: 'f32' },
-      { name: 'rest', type: 'f32' },
-      { name: 'epsilon', type: 'f32' },
-      { name: 'bounds', type: 'vec2f' },
-    ],
-  };
-
-  const CoastStruct: WgslStruct = {
-    fields: [
-      { name: 'decayM', type: 'f32' },
-      { name: 'decayV', type: 'f32' },
-      { name: 'floorFactor', type: 'f32' },
-      { name: 'pad', type: 'f32' },
-      { name: 'rates', type: 'struct', struct: AdamRatesStruct },
-    ],
-  };
-
-  const HistoryPackedStruct: WgslStruct = {
-    fields: [
-      { name: 'absGradient', type: 'f32' },
-      { name: 'views', type: 'u32' },
-      { name: 'blend', type: 'f32' },
-      { name: 'updates', type: 'u32' },
-      { name: 'total', type: 'u32' },
-      { name: 'high', type: 'u32' },
-      { name: 'low', type: 'u32' },
-      { name: 'etaX', type: 'f32' },
-      { name: 'etaY', type: 'f32' },
-      { name: 'etaZ', type: 'f32' },
-    ],
-  };
-
-  it('matches exact WGSL sizes and field offsets across all host-shared structs', () => {
-    const cam = computeWgslLayout(CameraStruct);
+    const cam = computeWgslLayout(structs.get('Camera')!, structs);
     expect(cam.size).toBe(80);
     expect(cam.offsets).toMatchObject({ right: 0, down: 16, forward: 32, lens: 48, size: 64, layer: 72 });
 
-    const rig = computeWgslLayout(RigStruct);
+    const rig = computeWgslLayout(structs.get('Rig')!, structs);
     expect(rig.size).toBe(272);
     expect(rig.offsets).toMatchObject({ anchor: 0, partner: 80, witness: 160, sphere: 240, grid: 256, start: 264, maxDepth: 268 });
 
-    // Verified against src/splat/training/kernels.ts and scripts/kernelverify/contracts.json
-    const gaussian = computeWgslLayout({
-      fields: [
-        { name: 'position', type: 'vec4f' },
-        { name: 'scale', type: 'vec4f' },
-        { name: 'rotation', type: 'vec4f' },
-        { name: 'color', type: 'vec4f' },
-      ],
-    });
+    const gaussian = computeWgslLayout(structs.get('Gaussian')!, structs);
     expect(gaussian.size).toBe(64);
+    expect(gaussian.size).toBe(CORE_BYTES);
 
-    const projected = computeWgslLayout({
-      fields: [
-        { name: 'center', type: 'vec4f' },
-        { name: 'conic', type: 'vec4f' },
-        { name: 'color', type: 'vec4f' },
-      ],
-    });
+    const projected = computeWgslLayout(structs.get('Projected')!, structs);
     expect(projected.size).toBe(48);
 
-    const moments = computeWgslLayout({
-      fields: [
-        { name: 'position', type: 'vec4u' },
-        { name: 'scale', type: 'vec4u' },
-        { name: 'rotation', type: 'vec4u' },
-        { name: 'color', type: 'vec4u' },
-      ],
-    });
+    const moments = computeWgslLayout(structs.get('Moments')!, structs);
     expect(moments.size).toBe(64);
 
-    const history = computeWgslLayout(HistoryPackedStruct);
+    const history = computeWgslLayout(structs.get('History')!, structs);
     expect(history.align).toBe(4);
     expect(history.size).toBe(40);
     expect(history.offsets).toMatchObject({ etaX: 28, etaY: 32, etaZ: 36 });
 
-    const coast = computeWgslLayout(CoastStruct);
+    const coast = computeWgslLayout(structs.get('Coast')!, structs);
     expect(coast.align).toBe(8);
     expect(coast.size).toBe(56);
     expect(coast.offsets.rates).toBe(16);
 
-    const packedGradient = computeWgslLayout({
-      fields: [
-        { name: 'centerConic', type: 'vec4i' },
-        { name: 'conicRgb', type: 'vec4i' },
-        { name: 'peakStats', type: 'vec4i' },
-        { name: 'carries', type: 'vec4i' },
-      ],
-    });
+    const packedGradient = computeWgslLayout(structs.get('PackedGradient')!, structs);
     expect(packedGradient.size).toBe(64);
 
-    const bands = computeWgslLayout({ fields: [{ name: 'sh', type: 'array<vec4f,6>' }] });
-    expect(bands.size).toBe(96);
+    expect(SH_BYTES).toBe(96);
+    expect(GAUSSIAN_BYTES).toBe(CORE_BYTES + SH_BYTES);
   });
 });
 

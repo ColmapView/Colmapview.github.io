@@ -14,8 +14,8 @@ vi.mock('../../features/googleDrive/config', async importOriginal => ({
   isGoogleDriveEnabled: () => false,
 }));
 vi.mock('../../features/googleDrive/picker', () => ({ getGoogleDrivePickerConfig: () => null }));
-vi.mock('../viewer3d/useControlButtonStoreFacade', () => ({
-  useControlButtonStoreFacade: () => ({ touchMode: false, contextMenuOpen: false }),
+vi.mock('../../store/selectors/uiSelectors', () => ({
+  useControlButtonState: () => ({ touchMode: false, contextMenuOpen: false }),
 }));
 
 const config = { clientId: 'test-client', redirectUri: 'http://localhost/hf-callback.html', readOnly: true };

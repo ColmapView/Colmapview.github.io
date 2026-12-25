@@ -1,4 +1,5 @@
 import { getActiveMediaEntries, type MediaEntry, type MediaLayer } from '../store/sceneLayers';
+import { createCoalescedRequestState } from '../utils/imageFileRequestState';
 import { compressAndResizeToJpeg } from '../utils/imageFileCompression';
 import { getUrlImageCached } from '../utils/urlImageFiles';
 import { getZipImageCached } from '../utils/zipImageFiles';
@@ -15,11 +16,7 @@ const MASK_CACHE_BUDGET_BYTES = 32 * 1024 * 1024;
 const REMOTE_COMPRESSION_THRESHOLD_BYTES = 512 * 1024;
 const LOCAL_MOUNT_KINDS = new Set<VfsMountKind>(['overlay', 'dropped', 'local-dir']);
 
-interface InFlightEntry {
-  readonly promise: Promise<File | null>;
-  readonly controller: AbortController;
-  waiters: number;
-}
+type CoalescedFileRequests = ReturnType<typeof createCoalescedRequestState<File | null>>;
 
 interface VfsCacheState {
   readonly displayCache: ReturnType<ReturnType<typeof createUrlFileCache>['scope']>;
@@ -27,8 +24,10 @@ interface VfsCacheState {
   readonly displayKeys: Set<string>;
   readonly maskKeys: Set<string>;
   readonly opaque: Set<string>;
-  readonly inFlightImages: Map<string, InFlightEntry>;
-  readonly inFlightMasks: Map<string, InFlightEntry>;
+  readonly imageRequests: CoalescedFileRequests;
+  readonly maskRequests: CoalescedFileRequests;
+  readonly activeImageControllers: Map<string, AbortController>;
+  readonly activeMaskControllers: Map<string, AbortController>;
   readonly keyGenerations: Map<string, number>;
   clearGeneration: number;
 }
@@ -61,13 +60,15 @@ function getVfsCache(vfs: SceneVfs): VfsCacheState {
   let state = vfsCaches.get(vfs);
   if (!state) {
     state = {
-      displayCache: createUrlFileCache(DISPLAY_CACHE_BUDGET_BYTES).scope('display'),
-      maskCache: createUrlFileCache(MASK_CACHE_BUDGET_BYTES).scope('mask'),
+      displayCache: createUrlFileCache(DISPLAY_CACHE_BUDGET_BYTES, { name: 'vfsDisplay' }).scope('display'),
+      maskCache: createUrlFileCache(MASK_CACHE_BUDGET_BYTES, { name: 'vfsMask' }).scope('mask'),
       displayKeys: new Set(),
       maskKeys: new Set(),
       opaque: new Set(),
-      inFlightImages: new Map(),
-      inFlightMasks: new Map(),
+      imageRequests: createCoalescedRequestState<File | null>(null),
+      maskRequests: createCoalescedRequestState<File | null>(null),
+      activeImageControllers: new Map(),
+      activeMaskControllers: new Map(),
       keyGenerations: new Map(),
       clearGeneration: 0,
     };
@@ -87,11 +88,24 @@ function keyMatchesTargets(key: string, targets: ReadonlySet<string>): boolean {
   return targets.has(key.slice(0, sep)) || targets.has(key.slice(sep + 2));
 }
 
-function abortAndDeleteInFlight(map: Map<string, InFlightEntry>, key: string): void {
-  const entry = map.get(key);
-  if (!entry) return;
-  map.delete(key);
-  entry.controller.abort();
+function baseKeyOfOperationKey(opKey: string): string {
+  const hash = opKey.lastIndexOf('#');
+  return hash < 0 ? opKey : opKey.slice(0, hash);
+}
+
+function abortMatchingControllers(controllers: Map<string, AbortController>, targets: ReadonlySet<string>): void {
+  for (const [opKey, controller] of controllers) {
+    if (keyMatchesTargets(baseKeyOfOperationKey(opKey), targets)) {
+      controllers.delete(opKey);
+      controller.abort();
+    }
+  }
+}
+
+function abortAllControllers(controllers: Map<string, AbortController>): void {
+  const pending = Array.from(controllers.values());
+  controllers.clear();
+  for (const controller of pending) controller.abort();
 }
 
 export function clearVfsMediaCaches(): void {
@@ -102,12 +116,10 @@ export function clearVfsMediaCaches(): void {
     cache.displayKeys.clear();
     cache.maskKeys.clear();
     cache.opaque.clear();
-    const pendingImages = Array.from(cache.inFlightImages.values());
-    cache.inFlightImages.clear();
-    for (const entry of pendingImages) entry.controller.abort();
-    const pendingMasks = Array.from(cache.inFlightMasks.values());
-    cache.inFlightMasks.clear();
-    for (const entry of pendingMasks) entry.controller.abort();
+    cache.imageRequests.clear();
+    cache.maskRequests.clear();
+    abortAllControllers(cache.activeImageControllers);
+    abortAllControllers(cache.activeMaskControllers);
     cache.keyGenerations.clear();
   });
 }
@@ -131,15 +143,15 @@ export function evictVfsMediaEntries(
           cache.displayCache.delete(key);
           cache.displayKeys.delete(key);
           bumpKeyGeneration(cache, key);
-          abortAndDeleteInFlight(cache.inFlightImages, key);
         }
       }
-      for (const key of cache.inFlightImages.keys()) {
+      for (const opKey of cache.activeImageControllers.keys()) {
+        const key = baseKeyOfOperationKey(opKey);
         if (keyMatchesTargets(key, targetSet)) {
           bumpKeyGeneration(cache, key);
-          abortAndDeleteInFlight(cache.inFlightImages, key);
         }
       }
+      abortMatchingControllers(cache.activeImageControllers, targetSet);
     }
 
     for (const key of cache.maskKeys) {
@@ -151,7 +163,6 @@ export function evictVfsMediaEntries(
         cache.maskCache.delete(key);
         cache.maskKeys.delete(key);
         bumpKeyGeneration(cache, key);
-        abortAndDeleteInFlight(cache.inFlightMasks, key);
       }
     }
 
@@ -159,16 +170,16 @@ export function evictVfsMediaEntries(
       if (keyMatchesTargets(key, targetSet)) {
         cache.opaque.delete(key);
         bumpKeyGeneration(cache, key);
-        abortAndDeleteInFlight(cache.inFlightMasks, key);
       }
     }
 
-    for (const key of cache.inFlightMasks.keys()) {
+    for (const opKey of cache.activeMaskControllers.keys()) {
+      const key = baseKeyOfOperationKey(opKey);
       if (keyMatchesTargets(key, targetSet)) {
         bumpKeyGeneration(cache, key);
-        abortAndDeleteInFlight(cache.inFlightMasks, key);
       }
     }
+    abortMatchingControllers(cache.activeMaskControllers, targetSet);
   });
 }
 
@@ -277,89 +288,61 @@ async function isServedFromLocalMount(
   return false;
 }
 
-function awaitInFlightWaiter(
-  inFlightMap: Map<string, InFlightEntry>,
-  key: string,
-  entry: InFlightEntry,
-  signal?: AbortSignal,
-): Promise<File | null> {
-  if (!signal) {
-    entry.waiters += 1;
-    return entry.promise.finally(() => {
-      entry.waiters -= 1;
-    });
+function linkAbortSignals(
+  operationSignal: AbortSignal,
+  evictSignal: AbortSignal,
+): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const abort = () => {
+    if (!controller.signal.aborted) controller.abort();
+  };
+  if (operationSignal.aborted || evictSignal.aborted) {
+    abort();
+    return { signal: controller.signal, dispose: () => {} };
   }
-  if (signal.aborted) {
-    return Promise.resolve(null);
-  }
-
-  entry.waiters += 1;
-  return new Promise<File | null>((resolve, reject) => {
-    let settled = false;
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      entry.waiters -= 1;
-      if (entry.waiters === 0) {
-        if (inFlightMap.get(key) === entry) {
-          inFlightMap.delete(key);
-        }
-        entry.controller.abort();
-      }
-      resolve(null);
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    entry.promise.then(
-      (file) => {
-        signal.removeEventListener('abort', onAbort);
-        if (settled) return;
-        settled = true;
-        entry.waiters -= 1;
-        resolve(signal.aborted ? null : file);
-      },
-      (error) => {
-        signal.removeEventListener('abort', onAbort);
-        if (settled) return;
-        settled = true;
-        entry.waiters -= 1;
-        if (signal.aborted) resolve(null);
-        else reject(error);
-      },
-    );
-  });
+  operationSignal.addEventListener('abort', abort, { once: true });
+  evictSignal.addEventListener('abort', abort, { once: true });
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      operationSignal.removeEventListener('abort', abort);
+      evictSignal.removeEventListener('abort', abort);
+    },
+  };
 }
 
-function coalesceInFlight(
-  inFlightMap: Map<string, InFlightEntry>,
+function coalesceVfsRequest(
+  requests: CoalescedFileRequests,
+  controllers: Map<string, AbortController>,
+  cache: VfsCacheState,
   key: string,
   options: DatasetAccessOptions | undefined,
-  start: (sharedOptions: DatasetAccessOptions | undefined) => Promise<File | null>,
+  start: (sharedOptions: DatasetAccessOptions | undefined, signal: AbortSignal) => Promise<File | null>,
 ): Promise<File | null> {
   if (options?.signal?.aborted) return Promise.resolve(null);
-
-  let entry = inFlightMap.get(key);
-  if (!entry) {
-    const controller = new AbortController();
+  const opKey = `${key}#${cache.keyGenerations.get(key) ?? 0}`;
+  return requests.request(opKey, async (context) => {
+    const evictController = new AbortController();
+    controllers.set(opKey, evictController);
+    const linked = linkAbortSignals(context.signal, evictController.signal);
     const sharedOptions = options
-      ? (options.signal ? { ...options, signal: controller.signal } : options)
+      ? (options.signal ? { ...options, signal: linked.signal } : options)
       : undefined;
-    const created: InFlightEntry = {
-      controller,
-      waiters: 0,
-      promise: Promise.resolve(null),
-    };
-    const promise = start(sharedOptions).finally(() => {
-      if (inFlightMap.get(key) === created) {
-        inFlightMap.delete(key);
+    try {
+      const result = await start(sharedOptions, linked.signal);
+      return linked.signal.aborted ? null : result;
+    } finally {
+      linked.dispose();
+      if (controllers.get(opKey) === evictController) {
+        controllers.delete(opKey);
       }
-    });
-    // Keep identity aligned between the map entry and the finally cleanup closure.
-    Object.assign(created, { promise });
-    inFlightMap.set(key, created);
-    entry = created;
-  }
+    }
+  }, options);
+}
 
-  return awaitInFlightWaiter(inFlightMap, key, entry, options?.signal);
+/** O(1) WeakMap-indexed MediaEntry lookup for a VFS-backed dataset state. */
+export function getVfsMediaEntry(state: DatasetState, imageName: string): MediaEntry | undefined {
+  return resolveEntry(state, imageName);
 }
 
 export function hasVfsMediaEntry(state: DatasetState, imageName: string): boolean {
@@ -396,42 +379,49 @@ export const vfsMediaAdapter: Omit<DatasetSourceAdapter, 'prefetchImages'> = {
       }
     }
 
-    return coalesceInFlight(cache.inFlightImages, key, options, async (sharedOptions) => {
-      const startClearGen = cache.clearGeneration;
-      const startKeyGen = cache.keyGenerations.get(key) ?? 0;
+    return coalesceVfsRequest(
+      cache.imageRequests,
+      cache.activeImageControllers,
+      cache,
+      key,
+      options,
+      async (sharedOptions, signal) => {
+        const startClearGen = cache.clearGeneration;
+        const startKeyGen = cache.keyGenerations.get(key) ?? 0;
 
-      const file = await vfs.readFile(targetPath, sharedOptions);
-      if (!file || sharedOptions?.signal?.aborted) return null;
+        const file = await vfs.readFile(targetPath, sharedOptions);
+        if (!file || signal.aborted) return null;
 
-      let displayFile = file;
-      const isRemoteOrArchive = state.sourceType === 'url'
-        || state.sourceType === 'manifest'
-        || state.sourceType === 'zip';
-      if (isRemoteOrArchive && file.size > REMOTE_COMPRESSION_THRESHOLD_BYTES) {
-        const localMount = await isServedFromLocalMount(vfs, targetPath, sharedOptions?.signal);
-        if (sharedOptions?.signal?.aborted) return null;
-        if (!localMount) {
-          try {
-            const compressed = await compressAndResizeToJpeg(file, file.name);
-            if (sharedOptions?.signal?.aborted) return null;
-            displayFile = compressed;
-          } catch {
-            if (sharedOptions?.signal?.aborted) return null;
-            displayFile = file;
+        let displayFile = file;
+        const isRemoteOrArchive = state.sourceType === 'url'
+          || state.sourceType === 'manifest'
+          || state.sourceType === 'zip';
+        if (isRemoteOrArchive && file.size > REMOTE_COMPRESSION_THRESHOLD_BYTES) {
+          const localMount = await isServedFromLocalMount(vfs, targetPath, signal);
+          if (signal.aborted) return null;
+          if (!localMount) {
+            try {
+              const compressed = await compressAndResizeToJpeg(file, file.name);
+              if (signal.aborted) return null;
+              displayFile = compressed;
+            } catch {
+              if (signal.aborted) return null;
+              displayFile = file;
+            }
           }
         }
-      }
 
-      if (sharedOptions?.signal?.aborted) return null;
-      if (
-        cache.clearGeneration === startClearGen
-        && (cache.keyGenerations.get(key) ?? 0) === startKeyGen
-      ) {
-        cache.displayCache.set(key, displayFile);
-        cache.displayKeys.add(key);
-      }
-      return displayFile;
-    });
+        if (signal.aborted) return null;
+        if (
+          cache.clearGeneration === startClearGen
+          && (cache.keyGenerations.get(key) ?? 0) === startKeyGen
+        ) {
+          cache.displayCache.set(key, displayFile);
+          cache.displayKeys.add(key);
+        }
+        return displayFile;
+      },
+    );
   },
 
   getImageSync(state, imageName) {
@@ -463,29 +453,36 @@ export const vfsMediaAdapter: Omit<DatasetSourceAdapter, 'prefetchImages'> = {
       if (cached) return cached;
       if (cache.opaque.has(key)) return null;
 
-      return coalesceInFlight(cache.inFlightMasks, key, options, async (sharedOptions) => {
-        const startClearGen = cache.clearGeneration;
-        const startKeyGen = cache.keyGenerations.get(key) ?? 0;
+      return coalesceVfsRequest(
+        cache.maskRequests,
+        cache.activeMaskControllers,
+        cache,
+        key,
+        options,
+        async (sharedOptions, signal) => {
+          const startClearGen = cache.clearGeneration;
+          const startKeyGen = cache.keyGenerations.get(key) ?? 0;
 
-        const file = await vfsMediaAdapter.getOriginalImage(state, imageName, sharedOptions);
-        if (!file || sharedOptions?.signal?.aborted) return null;
+          const file = await vfsMediaAdapter.getOriginalImage(state, imageName, sharedOptions);
+          if (!file || signal.aborted) return null;
 
-        const derived = await alphaMask(file, imageName, sharedOptions?.signal);
-        if (sharedOptions?.signal?.aborted) return null;
+          const derived = await alphaMask(file, imageName, signal);
+          if (signal.aborted) return null;
 
-        if (
-          cache.clearGeneration === startClearGen
-          && (cache.keyGenerations.get(key) ?? 0) === startKeyGen
-        ) {
-          if (derived) {
-            cache.maskCache.set(key, derived);
-            cache.maskKeys.add(key);
-          } else {
-            cache.opaque.add(key);
+          if (
+            cache.clearGeneration === startClearGen
+            && (cache.keyGenerations.get(key) ?? 0) === startKeyGen
+          ) {
+            if (derived) {
+              cache.maskCache.set(key, derived);
+              cache.maskKeys.add(key);
+            } else {
+              cache.opaque.add(key);
+            }
           }
-        }
-        return derived;
-      });
+          return derived;
+        },
+      );
     }
 
     const maskPath = entry.mask.path;
@@ -494,22 +491,29 @@ export const vfsMediaAdapter: Omit<DatasetSourceAdapter, 'prefetchImages'> = {
     const cached = cache.maskCache.get(key);
     if (cached) return cached;
 
-    return coalesceInFlight(cache.inFlightMasks, key, options, async (sharedOptions) => {
-      const startClearGen = cache.clearGeneration;
-      const startKeyGen = cache.keyGenerations.get(key) ?? 0;
+    return coalesceVfsRequest(
+      cache.maskRequests,
+      cache.activeMaskControllers,
+      cache,
+      key,
+      options,
+      async (sharedOptions, signal) => {
+        const startClearGen = cache.clearGeneration;
+        const startKeyGen = cache.keyGenerations.get(key) ?? 0;
 
-      const file = await vfs.readFile(maskPath, sharedOptions);
-      if (!file || sharedOptions?.signal?.aborted) return null;
+        const file = await vfs.readFile(maskPath, sharedOptions);
+        if (!file || signal.aborted) return null;
 
-      if (
-        cache.clearGeneration === startClearGen
-        && (cache.keyGenerations.get(key) ?? 0) === startKeyGen
-      ) {
-        cache.maskCache.set(key, file);
-        cache.maskKeys.add(key);
-      }
-      return file;
-    });
+        if (
+          cache.clearGeneration === startClearGen
+          && (cache.keyGenerations.get(key) ?? 0) === startKeyGen
+        ) {
+          cache.maskCache.set(key, file);
+          cache.maskKeys.add(key);
+        }
+        return file;
+      },
+    );
   },
 
   getMaskSync(state, imageName) {

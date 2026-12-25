@@ -9,19 +9,18 @@
 
 import * as THREE from 'three';
 import type { Image } from '../types/colmap';
+import { normalizeQuat, rotateVecByQuat } from './poseMath';
 
 /**
  * Convert COLMAP qvec [w, x, y, z] to a normalized THREE.Quaternion (x, y, z, w).
  * Falls back to identity if the quaternion has zero or non-finite norm.
  */
 export function qvecToQuaternion(qvec: [number, number, number, number]): THREE.Quaternion {
-  const [w, x, y, z] = qvec;
-  const normSq = w * w + x * x + y * y + z * z;
-  if (!(normSq > 0) || !Number.isFinite(normSq)) {
+  const unit = normalizeQuat(qvec, 0);
+  if (!unit) {
     return new THREE.Quaternion(0, 0, 0, 1);
   }
-  const invNorm = 1 / Math.sqrt(normSq);
-  return new THREE.Quaternion(x * invNorm, y * invNorm, z * invNorm, w * invNorm);
+  return new THREE.Quaternion(unit[1], unit[2], unit[3], unit[0]);
 }
 
 /**
@@ -38,9 +37,10 @@ export function getImageWorldQuaternion(image: Image): THREE.Quaternion {
  * Converts from world-to-camera (qvec, tvec) to camera position in world space.
  */
 export function getImageWorldPosition(image: Image): THREE.Vector3 {
-  const quat = getImageWorldQuaternion(image);
-  const t = new THREE.Vector3(image.tvec[0], image.tvec[1], image.tvec[2]);
-  return t.negate().applyQuaternion(quat);
+  const unit = normalizeQuat(image.qvec, 0) ?? [1, 0, 0, 0];
+  const inv: [number, number, number, number] = [unit[0], -unit[1], -unit[2], -unit[3]];
+  const [px, py, pz] = rotateVecByQuat(inv, -image.tvec[0], -image.tvec[1], -image.tvec[2]);
+  return new THREE.Vector3(px, py, pz);
 }
 
 /**

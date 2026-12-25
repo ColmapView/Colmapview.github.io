@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const HOOK_CALL_PATTERN = /\b(use[A-Z][A-Za-z0-9]*)\s*\(/g;
 const STORE_EXPORT_PATTERN = /export\s+const\s+(use[A-Za-z0-9]+)\s*=\s*create\b/g;
+const STORE_STATIC_METHOD_PATTERN = /\b(use[A-Za-z0-9]+)\.(getState|subscribe)\s*\(/g;
 const ZUSTAND_CREATE_IMPORT_PATTERN = /import\s*\{[^}]*\bcreate\b[^}]*\}\s*from\s*['"]zustand['"]/;
 // Stores outside src/store also escape the use*Store facade check through their names.
 const DOCUMENTED_STORES_OUTSIDE_STORE_DIR = new Set([
@@ -13,7 +14,6 @@ const DOCUMENTED_STORE_BOUNDARY_CALLERS = new Set([
   'src/hooks/useAlignmentMode.ts',
   'src/hooks/useFileDropzone.ts',
   'src/hooks/useHotkeyScope.ts',
-  'src/hooks/useImageSelection.ts',
   'src/hooks/useUrlLoader.ts',
   'src/hooks/useUrlState.ts',
   'src/nodes/hooks/useAxesNode.ts',
@@ -28,17 +28,19 @@ const DOCUMENTED_STORE_BOUNDARY_CALLERS = new Set([
 ]);
 
 function isStoreFacadeFile(relativePath: string): boolean {
-  return relativePath.includes('StoreFacade') || relativePath.includes('modalErrorBoundaryStoreFacade');
+  return relativePath.includes('StoreFacade');
 }
 
 function isStoreModule(relativePath: string): boolean {
   return relativePath.startsWith('src/store/');
 }
 
+function isStoreSelectorModule(relativePath: string): boolean {
+  return relativePath.startsWith('src/store/selectors/');
+}
+
 // Walked and read once, while this file is collected: no per-test timeout applies there, and every
-// check below then filters the same in-memory tree. Read inside the first test, the scan took 2.3 s
-// of a quiet full run and hit its 15 s budget under parallel load, where a budget only turns a
-// slow-but-correct scan into a failure.
+// check below then filters the same in-memory tree.
 const TREE_FILES = listFiles();
 const TREE_PATHS = new Set(TREE_FILES.map(toRepoRelative));
 const PRODUCTION_SOURCES = readProductionSources(TREE_FILES);
@@ -53,8 +55,16 @@ function storeHookCalls(source: string): string[] {
     .filter((hookName) => hookName !== 'useSyncExternalStore' && (hookName.endsWith('Store') || STORE_HOOK_NAMES.has(hookName)));
 }
 
+function storeStaticMethodCalls(source: string): string[] {
+  return Array.from(source.matchAll(STORE_STATIC_METHOD_PATTERN), (match) => `${match[1]}.${match[2]}`)
+    .filter((call) => {
+      const storeName = call.split('.')[0];
+      return storeName.endsWith('Store') || STORE_HOOK_NAMES.has(storeName);
+    });
+}
+
 describe('component store boundaries', () => {
-  it('keeps production component store hooks behind facade modules', () => {
+  it('keeps production component store hooks behind facade or selector modules', () => {
     // An empty name set would quietly fall back to the suffix rule alone.
     expect(STORE_HOOK_NAMES.has('useReconstructionStore')).toBe(true);
     const violations: string[] = [];
@@ -72,12 +82,27 @@ describe('component store boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('keeps non-component store hook calls in documented boundary modules', () => {
+  it('rejects direct use*Store.getState() and .subscribe() calls in non-facade component files', () => {
+    const violations: string[] = [];
+
+    for (const { relativePath, source } of COMPONENT_SOURCES) {
+      if (isStoreFacadeFile(relativePath)) continue;
+
+      for (const call of storeStaticMethodCalls(source)) {
+        violations.push(`${relativePath}: ${call}`);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps non-component store hook calls in documented boundary modules or store selectors', () => {
     const violations: string[] = [];
 
     for (const { relativePath, source } of PRODUCTION_SOURCES) {
       if (
         isStoreModule(relativePath) ||
+        isStoreSelectorModule(relativePath) ||
         isStoreFacadeFile(relativePath) ||
         DOCUMENTED_STORE_BOUNDARY_CALLERS.has(relativePath)
       ) {
@@ -105,13 +130,14 @@ describe('component store boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('keeps store facades covered by colocated tests', () => {
-    // Rename src/components and every list below goes empty, which would make
-    // this assertion pass by scanning nothing. Prove the scan found the tree.
+  it('keeps store facades and selector modules covered by colocated tests', () => {
     expect(COMPONENT_SOURCES.length).toBeGreaterThan(0);
-    const missingTests = COMPONENT_SOURCES
+    const missingTests = PRODUCTION_SOURCES
       .map(({ relativePath }) => relativePath)
-      .filter(isStoreFacadeFile)
+      .filter((relativePath) =>
+        (relativePath.startsWith('src/components/') && isStoreFacadeFile(relativePath)) ||
+        (isStoreSelectorModule(relativePath) && !relativePath.endsWith('/index.ts'))
+      )
       .filter((relativePath) => !TREE_PATHS.has(relativePath.replace(/\.ts$/, '.test.ts')));
 
     expect(missingTests).toEqual([]);

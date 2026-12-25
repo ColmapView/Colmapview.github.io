@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { useReconstructionStore } from '../store/reconstructionStore';
-import { processFileDropzoneFiles } from '../hooks/fileDropzoneWorkflow';
+import { processFileDropzoneFiles } from '../dataset/loading/fileDropzoneWorkflow';
 import { noopLogger } from '../utils/logger';
 import type { UrlLoadProgress } from '../types/manifest';
 

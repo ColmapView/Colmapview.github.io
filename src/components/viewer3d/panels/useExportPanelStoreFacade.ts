@@ -9,11 +9,16 @@ import {
   useTransformStore,
   type DeletionState,
   type NotificationState,
+  type ReconstructionOrigin,
   type TransformState,
 } from '../../../store';
 import { getSplatFileTransform } from '../../../store/trainedSplat';
-import type { MediaLayer, SfmSessionLayer } from '../../../store/sceneLayers';
+import type {
+  MediaLayer,
+  SfmSessionLayer,
+} from '../../../store/sceneLayers';
 import type { LoadedFiles, Reconstruction } from '../../../types/colmap';
+import type { VfsPath, WritableVfsOverlay } from '../../../vfs/types';
 import type { ReconstructionSource } from '../../../wasm/reconstructionService';
 
 interface ExportPanelLiveReconstruction {
@@ -28,6 +33,10 @@ interface ExportPanelDataFacade {
   mediaLayer: MediaLayer | null;
   sfmSessionLayer: SfmSessionLayer | null;
   getLiveReconstruction: () => ExportPanelLiveReconstruction;
+  getSceneOverlay: () => WritableVfsOverlay | undefined;
+  getReconstructionOrigin: () => ReconstructionOrigin | null;
+  getMediaLayer: () => MediaLayer | null;
+  getSfmActiveOutputPrefix: () => VfsPath | undefined;
 }
 
 interface ExportPanelTransformFacade {
@@ -55,6 +64,25 @@ export interface ExportPanelStoreFacade {
   actions: ExportPanelActionsFacade;
 }
 
+const getLiveReconstruction = (): ExportPanelLiveReconstruction => {
+  const liveStore = useReconstructionStore.getState();
+  return {
+    reconstruction: liveStore.reconstruction,
+    wasmReconstruction: liveStore.wasmReconstruction,
+  };
+};
+const getSceneOverlay = () => useReconstructionStore.getState().sceneVfs?.overlay ?? undefined;
+const getReconstructionOrigin = () => useReconstructionStore.getState().reconstructionOrigin;
+const getMediaLayer = () => useReconstructionStore.getState().mediaLayer;
+const getSfmActiveOutputPrefix = () => useReconstructionStore.getState().sfmSessionLayer?.activeOutputPrefix;
+const getTransform = () => useTransformStore.getState().transform;
+const getSplatTransform = () =>
+  getSplatFileTransform(
+    useReconstructionStore.getState().loadedFiles?.splatFile,
+    useTransformStore.getState().splatTransform,
+  );
+const getPendingDeletionCount = () => useDeletionStore.getState().pendingDeletions.size;
+
 export function useExportPanelStoreFacade(): ExportPanelStoreFacade {
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const loadedFiles = useReconstructionStore((s) => s.loadedFiles);
@@ -71,24 +99,19 @@ export function useExportPanelStoreFacade(): ExportPanelStoreFacade {
       droppedFiles,
       mediaLayer,
       sfmSessionLayer,
-      getLiveReconstruction: () => {
-        const liveStore = useReconstructionStore.getState();
-        return {
-          reconstruction: liveStore.reconstruction,
-          wasmReconstruction: liveStore.wasmReconstruction,
-        };
-      },
+      getLiveReconstruction,
+      getSceneOverlay,
+      getReconstructionOrigin,
+      getMediaLayer,
+      getSfmActiveOutputPrefix,
     },
     transform: {
-      getTransform: () => useTransformStore.getState().transform,
-      getSplatTransform: () => getSplatFileTransform(
-        useReconstructionStore.getState().loadedFiles?.splatFile,
-        useTransformStore.getState().splatTransform,
-      ),
+      getTransform,
+      getSplatTransform,
     },
     deletion: {
       pendingDeletions,
-      getPendingDeletionCount: () => useDeletionStore.getState().pendingDeletions.size,
+      getPendingDeletionCount,
       applyDeletionsToData,
     },
     actions: {

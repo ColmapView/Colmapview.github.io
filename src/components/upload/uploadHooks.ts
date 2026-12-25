@@ -25,3 +25,24 @@ export function useFocusOnMount<T extends HTMLElement>() {
   useEffect(() => { ref.current?.focus(); }, []);
   return ref;
 }
+
+/** Shared state/handler for applying pending image deletions across publish modals. */
+export function useApplyPendingDeletions(
+  applyDeletionsToData: () => boolean | Promise<boolean>,
+  onError: (message: string) => void,
+  clearError?: () => void,
+) {
+  const [applying, setApplying] = useState(false);
+  const applyDeletions = useCallback(async () => {
+    setApplying(true);
+    clearError?.();
+    try {
+      if (!await applyDeletionsToData()) {
+        onError('Deletions could not be applied. Review the current reconstruction.');
+      }
+    } finally {
+      setApplying(false);
+    }
+  }, [applyDeletionsToData, clearError, onError]);
+  return { applying, applyDeletions };
+}

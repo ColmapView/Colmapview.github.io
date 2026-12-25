@@ -8,8 +8,37 @@ const asciiDecoder = new TextDecoder();
 const dimensions = (width: number, height: number): ImageDimensions | null => width > 0 && height > 0 ? { width, height } : null;
 const ascii = (view: DataView, offset: number, length: number) =>
   asciiDecoder.decode(new Uint8Array(view.buffer, view.byteOffset + offset, length));
-const orient = (size: ImageDimensions | null, orientation: number) => size && orientation >= 5 && orientation <= 8
-  ? { width: size.height, height: size.width } : size;
+const orient = (size: ImageDimensions | null, orientation: number) =>
+  size ? orientedDimensions(size.width, size.height, orientation) : size;
+
+/** Returns true for EXIF orientation tags 5..8, which swap width and height. */
+export function isOrientationSwapped(orientation: number): boolean {
+  return orientation >= 5 && orientation <= 8;
+}
+
+/**
+ * Returns the pixel dimensions after applying an EXIF orientation tag.
+ * Orientations 5..8 include a 90° or 270° rotation and therefore swap width and height.
+ */
+export function orientedDimensions(
+  width: number,
+  height: number,
+  orientation: number,
+): ImageDimensions {
+  return isOrientationSwapped(orientation) ? { width: height, height: width } : { width, height };
+}
+
+/**
+ * Check whether the leading bytes match little-endian or big-endian TIFF (classic 42 or BigTIFF 43).
+ */
+export function isTiffBytes(head: Uint8Array): boolean {
+  if (head.byteLength < 4) return false;
+  const little = head[0] === 0x49 && head[1] === 0x49;
+  const big = head[0] === 0x4d && head[1] === 0x4d;
+  if (!little && !big) return false;
+  const magic = little ? (head[2] | (head[3] << 8)) : ((head[2] << 8) | head[3]);
+  return magic === 42 || magic === 43;
+}
 
 function readUint64Safe(view: DataView, offset: number, little: boolean): number | null {
   const lo = view.getUint32(little ? offset : offset + 4, little);
@@ -23,7 +52,7 @@ async function readTiffMetadata(source: Blob | DataView): Promise<{ size: ImageD
   const inMemory = source instanceof DataView;
   const size = inMemory ? source.byteLength : source.size;
   const header = inMemory ? source : new DataView(await source.slice(0, 16).arrayBuffer());
-  if (header.byteLength < 8 || ![0x4949, 0x4d4d].includes(header.getUint16(0))) return null;
+  if (header.byteLength < 8 || !isTiffBytes(new Uint8Array(header.buffer, header.byteOffset, 4))) return null;
   const little = header.getUint16(0) === 0x4949;
   const magic = header.getUint16(2, little);
   if (magic === 43) {
@@ -176,7 +205,7 @@ async function readMetadata(blob: Blob, mode: 'size' | 'display' | 'photo', sign
     const dibSize = head.getUint32(14, true);
     if (dibSize === 12) size = dimensions(head.getUint16(18, true), head.getUint16(20, true));
     if (dibSize >= 40) size = dimensions(head.getInt32(18, true), Math.abs(head.getInt32(22, true)));
-  } else if (head.byteLength >= 8 && [0x4949, 0x4d4d].includes(head.getUint16(0))) {
+  } else if (head.byteLength >= 8 && isTiffBytes(new Uint8Array(head.buffer, head.byteOffset, 4))) {
     const tiff = await readTiffMetadata(head.byteLength === blob.size ? head : blob);
     size = tiff?.size ?? null;
     orientation = tiff?.orientation ?? 1;

@@ -23,7 +23,7 @@ import {
   optionalSettingsTimeoutWarning,
   SPLAT_LIST_TIMEOUT_MESSAGE,
   splatListTimeoutWarning,
-} from '../hooks/datasetTimeoutWarnings';
+} from './datasetTimeoutWarnings';
 import { notificationsWithMessage } from '../test/notifications';
 import { collectShareConfig } from '../hooks/useUrlState';
 

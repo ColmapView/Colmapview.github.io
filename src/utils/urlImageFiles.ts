@@ -2,11 +2,11 @@ import { buildImageUrl, buildMaskUrlCandidates, URL_MASK_ABSENCE_THRESHOLD } fro
 import { compressAndResizeToJpeg } from './imageFileCompression';
 import { createCoalescedRequestState, createImageFileRequestState } from './imageFileRequestState';
 import type { DatasetAccessError, DatasetAccessOptions } from '../dataset/types';
-import { createUrlFileCache } from '../dataset/urlFileCache';
+import { createUrlFileCache, URL_FILE_CACHE_BUDGET_BYTES } from '../dataset/urlFileCache';
 import { urlMediaScheduler, type MediaTransferOutcome } from '../dataset/urlMediaScheduler';
 import { getFilenameFromUrl } from './urlUtils';
 
-const urlFiles = createUrlFileCache();
+const urlFiles = createUrlFileCache(URL_FILE_CACHE_BUDGET_BYTES, { name: 'urlImages' });
 const urlImageState = createImageFileRequestState(urlFiles.scope('display'));
 const urlMaskState = createImageFileRequestState(urlFiles.scope('mask'));
 const maskTransfers = createCoalescedRequestState<MediaTransferOutcome>({ kind: 'aborted' });

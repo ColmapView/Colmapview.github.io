@@ -5,6 +5,7 @@ import { detectTouchDevice } from '../../../hooks/useIsTouchDevice';
 import { TOUCH_SPLAT_DISABLE_MIN_SPLATS } from '../../../splat/loadingPolicy';
 import { shouldPageSplat } from '../../../splat/pagedSplat';
 import type { SplatPageDisplay } from '../pagedSplatView';
+import { useSplatLoadProgressReporter } from '../useSplatLoadProgressReporter';
 import { SogBundleError, validateSogBundle } from '../../../splat/sogBundle';
 import { appLogger } from '../../../utils/logger';
 import {
@@ -12,25 +13,11 @@ import {
   preloadSparkModule,
   type SparkModule,
 } from '../../../utils/sparkSplatRuntime';
-import {
-  shouldPreloadSparkSplatRuntime,
-  shouldStartSparkSplatRuntimePreload,
-} from '../../../utils/splatBackendPolicy';
+import { shouldPreloadSparkSplatRuntime } from '../../../utils/splatBackendPolicy';
 import { isSogSplatPath } from '../../../utils/splatFilePolicy';
+import { getSplatSourceFailureNotice } from '../../../utils/splatLoadingProgressPolicy';
 import { SPARK_SPLAT_RENDER_ORDER } from './pointCloudRenderPolicy';
 import { useSplatLayerStoreFacade } from './SplatLayerStoreFacade';
-import {
-  getSplatLoadedNotice,
-  getSplatLoadedProgress,
-  getSplatLoadingProgress,
-  getSplatPhaseProgress,
-  getSplatProgressStartPercent,
-  getSplatSourceFailureNotice,
-  isSplatLoadingProgressForFile,
-  isSplatLoadingProgressForRenderer,
-  splatYieldsLoadingState,
-  type SplatLoadingPhase,
-} from '../../../utils/splatLoadingProgressPolicy';
 
 type SplatMeshInstance = InstanceType<SparkModule['SplatMesh']>;
 type SparkRendererInstance = InstanceType<SparkModule['SparkRenderer']>;
@@ -45,11 +32,6 @@ interface SparkRendererSortInternals {
 interface LoadedSplatMesh {
   file: File;
   mesh: SplatMeshInstance;
-}
-
-interface SplatLoadingNotification {
-  file: File;
-  id: string;
 }
 
 const SPARK_RENDERER_DISPOSE_IDLE_POLL_MS = 50;
@@ -205,8 +187,6 @@ export function SplatLayer({
     actions: {
       addNotification,
       removeNotification,
-      setSparkBackendAvailable,
-      setSparkPreloadFailed,
       getUrlProgress,
       setUrlLoading,
       setUrlProgress,
@@ -220,13 +200,9 @@ export function SplatLayer({
   const [loadedSplat, setLoadedSplat] = useState<LoadedSplatMesh | null>(null);
   const [sparkRendererReady, setSparkRendererReady] = useState(false);
   const loadedSplatRef = useRef<LoadedSplatMesh | null>(null);
-  const loadingNotificationRef = useRef<SplatLoadingNotification | null>(null);
-  const progressStartRef = useRef<{ file: File; percent: number } | null>(null);
+  const reportedPreloadFailureFileRef = useRef<File | null>(null);
   const shouldUseSparkBackend = splatBackendResolution.status === 'resolved'
     && splatBackendResolution.backend === 'spark';
-  // Same predicate as the preload gate below, by construction: a preload only
-  // runs where Spark is the committed fallback, so any failure of it is one the
-  // user is actually waiting on. Kept as one call so the two cannot drift.
   const shouldReportSparkPreloadFailure = shouldPreloadSparkSplatRuntime(
     requestedBackend,
     splatBackendAvailability
@@ -239,131 +215,38 @@ export function SplatLayer({
     setSparkRendererReady(ready);
   }, []);
 
-  const yieldsLoadingState = useCallback((file: File) =>
-    splatYieldsLoadingState(file, isSplatDownloadPending, isDatasetLoadPendingForSplat),
-  [isDatasetLoadPendingForSplat, isSplatDownloadPending]);
-
-  const clearSplatLoadingNotification = useCallback((file?: File) => {
-    const current = loadingNotificationRef.current;
-    if (!current || (file && current.file !== file)) {
-      return;
-    }
-
-    const yieldsLoading = yieldsLoadingState(current.file);
-    removeNotification(current.id);
-    loadingNotificationRef.current = null;
-    if (!yieldsLoading && isSplatLoadingProgressForRenderer(getUrlProgress(), current.file, 'spark')) {
-      setUrlLoading(false);
-    }
-  }, [getUrlProgress, removeNotification, setUrlLoading, yieldsLoadingState]);
-
-  const startSplatLoadingNotification = useCallback((file: File) => {
-    const current = loadingNotificationRef.current;
-    if (current?.file === file) {
-      return;
-    }
-
-    if (current) {
-      removeNotification(current.id);
-    }
-
-    progressStartRef.current = {
-      file,
-      percent: getSplatProgressStartPercent(getUrlProgress()),
-    };
-    if (!yieldsLoadingState(file)) {
-      setUrlLoading(true);
-      setUrlProgress(getSplatLoadingProgress(file, {
-        startPercent: progressStartRef.current.percent,
-        renderer: 'spark',
-      }));
-    }
-    const id = addNotification('info', `Loading splat: ${file.name}`, 0);
-    loadingNotificationRef.current = { file, id };
-  }, [addNotification, getUrlProgress, removeNotification, setUrlLoading, setUrlProgress, yieldsLoadingState]);
-
-  const getProgressStartPercent = useCallback((file: File) => {
-    const current = progressStartRef.current;
-    if (current?.file === file) {
-      return current.percent;
-    }
-
-    const percent = getSplatProgressStartPercent(getUrlProgress());
-    progressStartRef.current = { file, percent };
-    return percent;
-  }, [getUrlProgress]);
-
-  const isSplatProgressOwnedByAnotherRenderer = useCallback((file: File) => {
-    const progress = getUrlProgress();
-    return Boolean(
-      progress?.currentFile === file.name
-        && progress.splatRenderer
-        && progress.splatRenderer !== 'spark'
-    );
-  }, [getUrlProgress]);
-
-  const setSplatPhaseProgress = useCallback((file: File, phase: SplatLoadingPhase) => {
-    if (isSplatProgressOwnedByAnotherRenderer(file) || yieldsLoadingState(file)) {
-      return;
-    }
-
-    setUrlProgress(getSplatPhaseProgress(file, phase, {
-      startPercent: getProgressStartPercent(file),
-      renderer: 'spark',
-    }));
-  }, [getProgressStartPercent, isSplatProgressOwnedByAnotherRenderer, setUrlProgress, yieldsLoadingState]);
-
-  const ownsSparkSplatLoading = useCallback((file: File) => {
-    if (isSplatProgressOwnedByAnotherRenderer(file)) {
-      return false;
-    }
-
-    return loadingNotificationRef.current?.file === file
-      || isSplatLoadingProgressForFile(getUrlProgress(), file);
-  }, [getUrlProgress, isSplatProgressOwnedByAnotherRenderer]);
-
-  const finishSplatLoading = useCallback((file: File) => {
-    if (!ownsSparkSplatLoading(file)) {
-      return;
-    }
-
-    const yieldsLoading = yieldsLoadingState(file);
-    clearSplatLoadingNotification(file);
-    if (!yieldsLoading) {
-      setUrlProgress(getSplatLoadedProgress(file, { renderer: 'spark' }));
-      setUrlLoading(false);
-    }
-    addNotification('info', ...getSplatLoadedNotice(file));
-  }, [
+  const progress = useSplatLoadProgressReporter({
+    renderer: 'spark',
     addNotification,
-    clearSplatLoadingNotification,
-    ownsSparkSplatLoading,
+    removeNotification,
+    getUrlProgress,
     setUrlLoading,
     setUrlProgress,
-    yieldsLoadingState,
-  ]);
+    isDatasetLoadPendingForSplat,
+    isSplatDownloadPending,
+  });
+
+  const {
+    clearLoading: clearSplatLoadingNotification,
+    startLoading: startLoadingBase,
+    setPhaseProgress: setSplatPhaseProgress,
+    finishLoading: finishLoadingBase,
+    failLoading: failLoadingBase,
+  } = progress;
+
+  const startSplatLoadingNotification = useCallback((file: File) => {
+    startLoadingBase(file, { skipIfSameFile: true });
+  }, [startLoadingBase]);
+
+  const finishSplatLoading = useCallback((file: File) => {
+    finishLoadingBase(file, { matchByFileProgress: true });
+  }, [finishLoadingBase]);
 
   const failSplatLoading = useCallback((file: File, message?: string) => {
-    if (!ownsSparkSplatLoading(file)) {
-      return;
-    }
-
-    const yieldsLoading = yieldsLoadingState(file);
-    clearSplatLoadingNotification(file);
-    if (!yieldsLoading) {
-      setUrlLoading(false);
-    }
-    addNotification('warning', message ?? `Failed to load splat: ${file.name}`);
+    failLoadingBase(file, { message, matchByFileProgress: true });
     // Spark is the last renderer to try a splat: the points show again without it, as with None.
     dropFailedSplat(file);
-  }, [
-    addNotification,
-    clearSplatLoadingNotification,
-    dropFailedSplat,
-    ownsSparkSplatLoading,
-    setUrlLoading,
-    yieldsLoadingState,
-  ]);
+  }, [dropFailedSplat, failLoadingBase]);
 
   const replaceLoadedSplat = useCallback((nextLoadedSplat: LoadedSplatMesh | null) => {
     const previousLoadedSplat = loadedSplatRef.current;
@@ -402,37 +285,42 @@ export function SplatLayer({
     startSplatLoadingNotification,
   ]);
 
+  // Spark download ownership lives in Scene3D's SplatRuntimePreloader.
+  // SplatLayer only reads the warm memo once availability.spark is true and
+  // surfaces a terminal preload failure if Spark was the committed fallback.
   useEffect(() => {
-    if (
-      !splatFile?.size ||
-      // START, not NEED: this effect depends on the whole availability object,
-      // so recording the failure below re-runs it. preloadSparkModule drops
-      // its memo on rejection, so a need-only guard would fire a second real
-      // 5 MB request and a second "Failed to load splat" warning.
-      !shouldStartSparkSplatRuntimePreload(requestedBackend, splatBackendAvailability)
-    ) {
+    if (!splatFile?.size) {
+      reportedPreloadFailureFileRef.current = null;
       return;
     }
 
+    if (splatBackendAvailability.sparkPreloadFailed) {
+      if (shouldReportSparkPreloadFailure && reportedPreloadFailureFileRef.current !== splatFile) {
+        reportedPreloadFailureFileRef.current = splatFile;
+        failSplatLoading(splatFile);
+      }
+      return;
+    }
+
+    if (!splatBackendAvailability.spark || !shouldUseSparkBackend) {
+      return;
+    }
+
+    reportedPreloadFailureFileRef.current = null;
     let cancelled = false;
     void preloadSparkModule()
       .then((module) => {
-        setSparkBackendAvailable(true);
         if (!cancelled) {
           setSparkModule(module);
         }
       })
       .catch((error: unknown) => {
-        // A terminal failure, not merely "not loaded": re-asserting
-        // availability=false is a store no-op that would keep the preload
-        // pending — and the preparing note up — for the rest of the session.
-        setSparkPreloadFailed();
         if (!cancelled) {
           if (shouldReportSparkPreloadFailure) {
             failSplatLoading(splatFile);
           }
           appLogger.warn(
-            `[Splats] Failed to preload Spark runtime: ${error instanceof Error ? error.message : String(error)}`
+            `[Splats] Failed to read Spark runtime: ${error instanceof Error ? error.message : String(error)}`
           );
         }
       });
@@ -441,13 +329,11 @@ export function SplatLayer({
       cancelled = true;
     };
   }, [
-    clearSplatLoadingNotification,
     failSplatLoading,
-    requestedBackend,
-    setSparkBackendAvailable,
-    setSparkPreloadFailed,
     shouldReportSparkPreloadFailure,
-    splatBackendAvailability,
+    shouldUseSparkBackend,
+    splatBackendAvailability.spark,
+    splatBackendAvailability.sparkPreloadFailed,
     splatFile,
   ]);
 

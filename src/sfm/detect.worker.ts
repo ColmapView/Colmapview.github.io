@@ -153,6 +153,30 @@ export async function runDetectSiftWithRetry(
   return { flat: first.flat, ms: first.ms, retried: false };
 }
 
+/** Composite straight RGBA pixels onto opaque black to match `{ alpha: false }` canvas reads. */
+export function compositeOntoBlackRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(rgba.byteLength);
+  for (let i = 0; i < rgba.byteLength; i += 4) {
+    const a = rgba[i + 3];
+    if (a === 255) {
+      out[i] = rgba[i];
+      out[i + 1] = rgba[i + 1];
+      out[i + 2] = rgba[i + 2];
+      out[i + 3] = 255;
+    } else if (a === 0) {
+      out[i + 3] = 255;
+    } else {
+      out[i] = Math.round((rgba[i] * a) / 255);
+      out[i + 1] = Math.round((rgba[i + 1] * a) / 255);
+      out[i + 2] = Math.round((rgba[i + 2] * a) / 255);
+      out[i + 3] = 255;
+    }
+  }
+  return out;
+}
+
 if (typeof self !== 'undefined') {
   const workerScope = self as unknown as {
     onmessage: ((event: MessageEvent<DetectWorkerRequest>) => void) | null;
@@ -288,12 +312,13 @@ async function handleMessage(
         const prewarmH = Math.round(msg.prewarmTraining.targetHeight);
         if (prewarmW > 0 && prewarmH > 0 && targetWidth >= prewarmW && targetHeight >= prewarmH) {
           if (targetWidth === prewarmW && targetHeight === prewarmH) {
-            prewarmRgba = new Uint8Array(imageData.data.byteLength);
-            prewarmRgba.set(imageData.data);
+            prewarmRgba = compositeOntoBlackRgba(imageData.data);
           } else {
             const prewarmCtx = getSharedCanvasContext(prewarmW, prewarmH);
             const prevOp = prewarmCtx.globalCompositeOperation;
-            prewarmCtx.globalCompositeOperation = 'copy';
+            prewarmCtx.globalCompositeOperation = 'source-over';
+            prewarmCtx.fillStyle = '#000';
+            prewarmCtx.fillRect(0, 0, prewarmW, prewarmH);
             prewarmCtx.drawImage(bitmap, 0, 0, prewarmW, prewarmH);
             prewarmCtx.globalCompositeOperation = prevOp;
             const prewarmData = prewarmCtx.getImageData(0, 0, prewarmW, prewarmH);

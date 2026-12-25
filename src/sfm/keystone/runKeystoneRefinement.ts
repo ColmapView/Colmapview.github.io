@@ -3,6 +3,8 @@ import {
   UNMATCHED_POINT3D_ID,
   type Image,
 } from '../../types/colmap';
+import { quatToRotationRowMajor } from '../../utils/poseMath';
+import { addTransferableIfOwned } from '../../utils/transferables';
 import { packColmapParams } from './cameraModels';
 import {
   buildCorrespondenceGraph,
@@ -12,50 +14,15 @@ import type { KeystoneWorkerRequest, KeystoneWorkerResponse } from './keystone.w
 import { runKeystoneRounds } from './refiner';
 import {
   CAMERA_PARAM_STRIDE,
+  createKeystoneSceneState,
   resolveKeystoneOptions,
   type KeystoneDatasetInput,
   type KeystoneInputImage,
   type KeystoneResult,
-  type KeystoneSceneState,
   type KeystoneSerializedState,
   type KeystoneVerifiedPair,
   type RunKeystoneInput,
 } from './types';
-
-function quatToRotationRowMajor(
-  q: readonly [number, number, number, number],
-  out: Float64Array,
-  offset: number,
-): boolean {
-  const [qw, qx, qy, qz] = q;
-  const norm = Math.hypot(qw, qx, qy, qz);
-  if (!(norm > 1e-12) || !Number.isFinite(norm)) return false;
-  const w = qw / norm;
-  const x = qx / norm;
-  const y = qy / norm;
-  const z = qz / norm;
-
-  const xx = x * x;
-  const yy = y * y;
-  const zz = z * z;
-  const xy = x * y;
-  const xz = x * z;
-  const yz = y * z;
-  const wx = w * x;
-  const wy = w * y;
-  const wz = w * z;
-
-  out[offset] = 1 - 2 * (yy + zz);
-  out[offset + 1] = 2 * (xy - wz);
-  out[offset + 2] = 2 * (xz + wy);
-  out[offset + 3] = 2 * (xy + wz);
-  out[offset + 4] = 1 - 2 * (xx + zz);
-  out[offset + 5] = 2 * (yz - wx);
-  out[offset + 6] = 2 * (xz - wy);
-  out[offset + 7] = 2 * (yz + wx);
-  out[offset + 8] = 1 - 2 * (xx + yy);
-  return true;
-}
 
 function isValidPose(img: Image): boolean {
   for (let i = 0; i < 4; i++) {
@@ -366,13 +333,6 @@ function emptyResult(status: 'aborted' | 'rollback', elapsedMs = 0): KeystoneRes
   };
 }
 
-function ownBuffer(view: ArrayBufferView, transfer: Set<ArrayBuffer>): void {
-  const buf = view.buffer;
-  if (buf instanceof ArrayBuffer && view.byteOffset === 0 && view.byteLength === buf.byteLength) {
-    transfer.add(buf);
-  }
-}
-
 function runInWorker(
   serializedState: KeystoneSerializedState,
   input: RunKeystoneInput,
@@ -440,23 +400,23 @@ function runInWorker(
     };
 
     const transfer = new Set<ArrayBuffer>();
-    ownBuffer(serializedState.cameraParams, transfer);
-    ownBuffer(serializedState.initialParams, transfer);
-    ownBuffer(serializedState.rotation, transfer);
-    ownBuffer(serializedState.translation, transfer);
-    ownBuffer(serializedState.xy, transfer);
-    ownBuffer(serializedState.imageOf, transfer);
-    ownBuffer(serializedState.pointOf, transfer);
-    ownBuffer(serializedState.corrPtr, transfer);
-    ownBuffer(serializedState.corrTarget, transfer);
-    ownBuffer(serializedState.pairImages, transfer);
-    ownBuffer(serializedState.matchPtr, transfer);
-    ownBuffer(serializedState.matchKpA, transfer);
-    ownBuffer(serializedState.matchKpB, transfer);
-    ownBuffer(serializedState.xyz, transfer);
-    ownBuffer(serializedState.rgb, transfer);
-    ownBuffer(serializedState.hasColor, transfer);
-    ownBuffer(serializedState.alive, transfer);
+    addTransferableIfOwned(serializedState.cameraParams, true, transfer);
+    addTransferableIfOwned(serializedState.initialParams, true, transfer);
+    addTransferableIfOwned(serializedState.rotation, true, transfer);
+    addTransferableIfOwned(serializedState.translation, true, transfer);
+    addTransferableIfOwned(serializedState.xy, true, transfer);
+    addTransferableIfOwned(serializedState.imageOf, true, transfer);
+    addTransferableIfOwned(serializedState.pointOf, true, transfer);
+    addTransferableIfOwned(serializedState.corrPtr, true, transfer);
+    addTransferableIfOwned(serializedState.corrTarget, true, transfer);
+    addTransferableIfOwned(serializedState.pairImages, true, transfer);
+    addTransferableIfOwned(serializedState.matchPtr, true, transfer);
+    addTransferableIfOwned(serializedState.matchKpA, true, transfer);
+    addTransferableIfOwned(serializedState.matchKpB, true, transfer);
+    addTransferableIfOwned(serializedState.xyz, true, transfer);
+    addTransferableIfOwned(serializedState.rgb, true, transfer);
+    addTransferableIfOwned(serializedState.hasColor, true, transfer);
+    addTransferableIfOwned(serializedState.alive, true, transfer);
 
     const request: KeystoneWorkerRequest = {
       id: reqId,
@@ -503,14 +463,7 @@ export async function runKeystoneRefinement(input: RunKeystoneInput): Promise<Ke
   }
 
   // In-process fallback (e.g. Node / Vitest without Web Worker polyfill).
-  const state: KeystoneSceneState = {
-    ...serializedState,
-    rays: new Float64Array(serializedState.numKeypoints * 3),
-    raysDirty: true,
-    maxAngleErrorRad: (options.maxAngleErrorDeg * Math.PI) / 180.0,
-    minTriangulationAngleRad: (options.minTriangulationAngleDeg * Math.PI) / 180.0,
-    maxReprojectionErrorPx: options.maxReprojectionErrorPx,
-  };
+  const state = createKeystoneSceneState(serializedState, options);
   return runKeystoneRounds(state, options, {
     signal: input.signal,
     onProgress: input.onProgress,

@@ -6,29 +6,24 @@ import {
   GALLERY_SORT_FIELDS,
   GALLERY_THUMBNAIL_DISPLAY_MODES,
   GALLERY_VIEW_MODE_SETTINGS,
-  type GalleryBorderColorModeSetting,
-  type GallerySortDirection,
-  type GallerySortField,
-  type GalleryThumbnailDisplayMode,
-  type GalleryViewModeSetting,
 } from '../types/gallery';
-import { isSplatColorMode } from './types';
-import type {
-  AxesCoordinateSystem,
-  AxisLabelMode,
-  AutoRotateMode,
-  CameraDisplayMode,
-  CameraMode,
-  CameraProjection,
-  CameraScaleFactor,
-  ColorMode,
-  FrustumColorMode,
-  HorizonLockMode,
-  MatchesDisplayMode,
-  RigColorMode,
-  RigDisplayMode,
-  SelectionColorMode,
-  UndistortionMode,
+import {
+  AUTO_ROTATE_MODES,
+  AXES_COORDINATE_SYSTEMS,
+  AXIS_LABEL_MODES,
+  CAMERA_DISPLAY_MODES,
+  CAMERA_MODES,
+  CAMERA_PROJECTIONS,
+  CAMERA_SCALE_FACTORS,
+  COLOR_MODES,
+  FRUSTUM_COLOR_MODES,
+  HORIZON_LOCK_MODES,
+  MATCHES_DISPLAY_MODES,
+  RIG_COLOR_MODES,
+  RIG_DISPLAY_MODES,
+  SELECTION_COLOR_MODES,
+  UNDISTORTION_MODES,
+  isSplatColorMode,
 } from './types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -58,196 +53,6 @@ function getStringEnum<T extends readonly string[]>(
   return typeof value === 'string' && values.some(candidate => candidate === value)
     ? value
     : undefined;
-}
-
-function getColorMode(value: unknown): ColorMode | undefined {
-  switch (value) {
-    case 'rgb':
-    case 'error':
-    case 'trackLength':
-    case 'splats':
-    case 'splatPoints':
-    case 'splatRainbowPoints':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getMatchesDisplayMode(value: unknown): MatchesDisplayMode | undefined {
-  switch (value) {
-    case 'static':
-    case 'blink':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getCameraDisplayMode(value: unknown): CameraDisplayMode | undefined {
-  switch (value) {
-    case 'frustum':
-    case 'arrow':
-    case 'imageplane':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getCameraScaleFactor(value: unknown): CameraScaleFactor | undefined {
-  switch (value) {
-    case '0.1':
-    case '1':
-    case '10':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getFrustumColorMode(value: unknown): FrustumColorMode | undefined {
-  switch (value) {
-    case 'single':
-    case 'byCamera':
-    case 'byRigFrame':
-    case 'splatPsnr':
-    case 'splatSsim':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getCameraMode(value: unknown): CameraMode | undefined {
-  switch (value) {
-    case 'orbit':
-    case 'fly':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getCameraProjection(value: unknown): CameraProjection | undefined {
-  switch (value) {
-    case 'perspective':
-    case 'orthographic':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getHorizonLockMode(value: unknown): HorizonLockMode | undefined {
-  switch (value) {
-    case 'off':
-    case 'on':
-    case 'flip':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getAutoRotateMode(value: unknown): AutoRotateMode | undefined {
-  switch (value) {
-    case 'off':
-    case 'cw':
-    case 'ccw':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getSelectionColorMode(value: unknown): SelectionColorMode | undefined {
-  switch (value) {
-    case 'static':
-    case 'blink':
-    case 'rainbow':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getUndistortionMode(value: unknown): UndistortionMode | undefined {
-  switch (value) {
-    case 'cropped':
-    case 'fullFrame':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getRigDisplayMode(value: unknown): RigDisplayMode | undefined {
-  switch (value) {
-    case 'static':
-    case 'blink':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getRigColorMode(value: unknown): RigColorMode | undefined {
-  switch (value) {
-    case 'single':
-    case 'perFrame':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getAxesCoordinateSystem(value: unknown): AxesCoordinateSystem | undefined {
-  switch (value) {
-    case 'colmap':
-    case 'opencv':
-    case 'threejs':
-    case 'opengl':
-    case 'vulkan':
-    case 'blender':
-    case 'houdini':
-    case 'unity':
-    case 'unreal':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getAxisLabelMode(value: unknown): AxisLabelMode | undefined {
-  switch (value) {
-    case 'off':
-    case 'xyz':
-    case 'extra':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function getGalleryViewModeSetting(value: unknown): GalleryViewModeSetting | undefined {
-  return getStringEnum(value, GALLERY_VIEW_MODE_SETTINGS);
-}
-
-function getGallerySortField(value: unknown): GallerySortField | undefined {
-  return getStringEnum(value, GALLERY_SORT_FIELDS);
-}
-
-function getGallerySortDirection(value: unknown): GallerySortDirection | undefined {
-  return getStringEnum(value, GALLERY_SORT_DIRECTIONS);
-}
-
-function getGalleryBorderColorModeSetting(value: unknown): GalleryBorderColorModeSetting | undefined {
-  return getStringEnum(value, GALLERY_BORDER_COLOR_MODE_SETTINGS);
-}
-
-function getGalleryThumbnailDisplayMode(value: unknown): GalleryThumbnailDisplayMode | undefined {
-  return getStringEnum(value, GALLERY_THUMBNAIL_DISPLAY_MODES);
 }
 
 function getGalleryColumns(value: unknown): number | undefined {
@@ -280,7 +85,7 @@ export function mergePointCloudPersistedState(
   const legacyShowSplats = getBoolean(state.showSplats) ?? false;
   const colorMode = legacyShowSplats
     ? 'splats'
-    : getColorMode(state.colorMode) ?? currentState.colorMode;
+    : getStringEnum(state.colorMode, COLOR_MODES) ?? currentState.colorMode;
   const showPointCloud = legacyShowSplats
     ? true
     : getBoolean(state.showPointCloud) ?? currentState.showPointCloud;
@@ -319,36 +124,36 @@ export function migrateCameraPersistedState(
     state.showCameras = false;
     state.cameraDisplayMode = 'frustum';
   } else if (state.cameraDisplayMode !== undefined) {
-    state.cameraDisplayMode = getCameraDisplayMode(state.cameraDisplayMode) ?? 'frustum';
+    state.cameraDisplayMode = getStringEnum(state.cameraDisplayMode, CAMERA_DISPLAY_MODES) ?? 'frustum';
   }
 
   if (state.selectionColorMode === 'off') {
     state.showSelectionHighlight = false;
     state.selectionColorMode = 'rainbow';
   } else if (state.selectionColorMode !== undefined) {
-    state.selectionColorMode = getSelectionColorMode(state.selectionColorMode) ?? 'rainbow';
+    state.selectionColorMode = getStringEnum(state.selectionColorMode, SELECTION_COLOR_MODES) ?? 'rainbow';
   }
 
   if (state.cameraScaleFactor !== undefined) {
-    state.cameraScaleFactor = getCameraScaleFactor(state.cameraScaleFactor) ?? '1';
+    state.cameraScaleFactor = getStringEnum(state.cameraScaleFactor, CAMERA_SCALE_FACTORS) ?? '1';
   }
   if (state.frustumColorMode !== undefined) {
-    state.frustumColorMode = getFrustumColorMode(state.frustumColorMode) ?? 'byCamera';
+    state.frustumColorMode = getStringEnum(state.frustumColorMode, FRUSTUM_COLOR_MODES) ?? 'byCamera';
   }
   if (state.cameraMode !== undefined) {
-    state.cameraMode = getCameraMode(state.cameraMode) ?? 'orbit';
+    state.cameraMode = getStringEnum(state.cameraMode, CAMERA_MODES) ?? 'orbit';
   }
   if (state.cameraProjection !== undefined) {
-    state.cameraProjection = getCameraProjection(state.cameraProjection) ?? 'perspective';
+    state.cameraProjection = getStringEnum(state.cameraProjection, CAMERA_PROJECTIONS) ?? 'perspective';
   }
   if (state.horizonLock !== undefined) {
-    state.horizonLock = getHorizonLockMode(state.horizonLock) ?? 'off';
+    state.horizonLock = getStringEnum(state.horizonLock, HORIZON_LOCK_MODES) ?? 'off';
   }
   if (state.autoRotateMode !== undefined) {
-    state.autoRotateMode = getAutoRotateMode(state.autoRotateMode) ?? 'off';
+    state.autoRotateMode = getStringEnum(state.autoRotateMode, AUTO_ROTATE_MODES) ?? 'off';
   }
   if (state.undistortionMode !== undefined) {
-    state.undistortionMode = getUndistortionMode(state.undistortionMode) ?? 'fullFrame';
+    state.undistortionMode = getStringEnum(state.undistortionMode, UNDISTORTION_MODES) ?? 'fullFrame';
   }
 
   return state;
@@ -369,11 +174,11 @@ export function migrateRigPersistedState(
     state.showRig = false;
     state.rigDisplayMode = 'static';
   } else if (state.rigDisplayMode !== undefined) {
-    state.rigDisplayMode = getRigDisplayMode(state.rigDisplayMode) ?? 'static';
+    state.rigDisplayMode = getStringEnum(state.rigDisplayMode, RIG_DISPLAY_MODES) ?? 'static';
   }
 
   if (state.rigColorMode !== undefined) {
-    state.rigColorMode = getRigColorMode(state.rigColorMode) ?? 'perFrame';
+    state.rigColorMode = getStringEnum(state.rigColorMode, RIG_COLOR_MODES) ?? 'perFrame';
   }
 
   return state;
@@ -427,15 +232,15 @@ export function migrateUIPersistedState(
     state.showMatches = false;
     state.matchesDisplayMode = 'static';
   } else if (matchesMode !== undefined) {
-    state.matchesDisplayMode = getMatchesDisplayMode(matchesMode) ?? 'static';
+    state.matchesDisplayMode = getStringEnum(matchesMode, MATCHES_DISPLAY_MODES) ?? 'static';
   }
 
   if (state.axesCoordinateSystem !== undefined) {
-    state.axesCoordinateSystem = getAxesCoordinateSystem(state.axesCoordinateSystem) ?? 'colmap';
+    state.axesCoordinateSystem = getStringEnum(state.axesCoordinateSystem, AXES_COORDINATE_SYSTEMS) ?? 'colmap';
   }
 
   if (state.axisLabelMode !== undefined) {
-    state.axisLabelMode = getAxisLabelMode(state.axisLabelMode) ?? 'extra';
+    state.axisLabelMode = getStringEnum(state.axisLabelMode, AXIS_LABEL_MODES) ?? 'extra';
   }
 
   if (version < 10) {
@@ -454,13 +259,13 @@ export function migrateUIPersistedState(
     }
   }
 
-  state.galleryViewMode = getGalleryViewModeSetting(state.galleryViewMode) ?? 'auto';
+  state.galleryViewMode = getStringEnum(state.galleryViewMode, GALLERY_VIEW_MODE_SETTINGS) ?? 'auto';
   state.galleryColumns = getGalleryColumns(state.galleryColumns) ?? DEFAULT_GALLERY_COLUMNS;
   state.galleryCameraFilter = getGalleryCameraFilter(state.galleryCameraFilter) ?? 'all';
-  state.gallerySortField = getGallerySortField(state.gallerySortField) ?? 'name';
-  state.gallerySortDirection = getGallerySortDirection(state.gallerySortDirection) ?? 'asc';
-  state.galleryBorderColorMode = getGalleryBorderColorModeSetting(state.galleryBorderColorMode) ?? 'auto';
-  state.galleryThumbnailDisplayMode = getGalleryThumbnailDisplayMode(state.galleryThumbnailDisplayMode) ?? 'image';
+  state.gallerySortField = getStringEnum(state.gallerySortField, GALLERY_SORT_FIELDS) ?? 'name';
+  state.gallerySortDirection = getStringEnum(state.gallerySortDirection, GALLERY_SORT_DIRECTIONS) ?? 'asc';
+  state.galleryBorderColorMode = getStringEnum(state.galleryBorderColorMode, GALLERY_BORDER_COLOR_MODE_SETTINGS) ?? 'auto';
+  state.galleryThumbnailDisplayMode = getStringEnum(state.galleryThumbnailDisplayMode, GALLERY_THUMBNAIL_DISPLAY_MODES) ?? 'image';
 
   return state;
 }

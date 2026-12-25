@@ -4,15 +4,15 @@ import { PUBLICATION_LICENSE_NAME_LIMIT, PUBLICATION_LICENSE_URL_LIMIT, PUBLICAT
 import { isPublishing } from '../../features/datasetPublishing/publishDataset';
 import { publicationErrorMessage } from '../../features/huggingface/http';
 import { usePublishDatasetStoreFacade } from './usePublishDatasetStoreFacade';
-import { UploadAccessField, UploadDialog, UploadFormatField, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, PreviousUpload } from '../upload/UploadParts';
-import { useFocusWhenBecomesTrue } from '../upload/uploadHooks';
+import { PendingDeletionsNotice, UploadAccessField, UploadDialog, UploadFormatField, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, PreviousUpload } from '../upload/UploadParts';
+import { useApplyPendingDeletions, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
 import type { PublicationFormat, PublicationVisibility, PublicationImageFormat } from '../../features/datasetPublishing/types';
 import { usePublicationPreview } from './usePublicationPreview';
 import { getButtonClass, inputStyles } from '../../theme';
 import { useHubLink } from '../upload/useHubLink';
 import { hubDisclosure } from '../../features/colmapviewHub/disclosure';
+import { formatMiB } from '../../utils/formatBytes';
 
-const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MiB`;
 const fieldClass = `${inputStyles.base} ${inputStyles.sizes.sm} w-full min-w-0`;
 const buttonClass = getButtonClass('secondary', 'sm');
 const primaryButtonClass = getButtonClass('primary', 'sm');
@@ -32,7 +32,7 @@ export function PublishDatasetModal({ isOpen, onClose }: { isOpen: boolean; onCl
   const [format, setFormat] = useState<PublicationFormat>('folder');
   const [imageFormat, setImageFormat] = useState<PublicationImageFormat>('original');
   const [formError, setFormError] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
+  const { applying, applyDeletions } = useApplyPendingDeletions(facade.applyDeletionsToData, setFormError);
   const configuration = getHfConfiguration();
   const config = configuration.status === 'ready' ? configuration.config : null;
   const busy = isPublishing(publish.phase);
@@ -53,11 +53,6 @@ export function PublishDatasetModal({ isOpen, onClose }: { isOpen: boolean; onCl
     if (!preview.file || preview.busy) { setFormError('Choose a preview image before publishing.'); return; }
     if (!auth.identity) return;
     await facade.publishDataset(auth.identity.username, details, preview.file);
-  };
-  const applyDeletions = async () => {
-    setApplying(true);
-    try { if (!await facade.applyDeletionsToData()) setFormError('Deletions could not be applied. Review the current reconstruction.'); }
-    finally { setApplying(false); }
   };
   const signOut = () => { publication.cancel(); hfAuth.disconnect(); };
   const repositoryLine = (label: string) => publish.repoUrl && <p className="publication-note">
@@ -133,7 +128,7 @@ export function PublishDatasetModal({ isOpen, onClose }: { isOpen: boolean; onCl
           </section>}
           {busy && <UploadProgress label="Publication progress" message={publish.message} progressLabel="Files committed"
             max={publish.filesTotal} value={publish.filesDone}
-            detail={publish.filesTotal > 0 ? `${publish.filesDone} / ${publish.filesTotal} files committed · ${bytes(publish.bytesDone)}` : undefined}
+            detail={publish.filesTotal > 0 ? `${publish.filesDone} / ${publish.filesTotal} files committed · ${formatMiB(publish.bytesDone)}` : undefined}
             cancelDisabled={publish.phase === 'cancelling' || publish.phase === 'reconciling'} onCancel={() => publication.cancel()}>
             {repositoryLine('Publishing to')}
           </UploadProgress>}
@@ -152,10 +147,7 @@ export function PublishDatasetModal({ isOpen, onClose }: { isOpen: boolean; onCl
         </div>
       </UploadLayout>
       {selecting && <section className="publication-submit" aria-label="Dataset contents">
-        {facade.pendingDeletions > 0 && <div className="publication-actions">
-          <p>Apply {facade.pendingDeletions} pending image deletions before publishing.</p>
-          <button type="button" className={buttonClass} disabled={applying} onClick={() => { void applyDeletions(); }}>Apply deletions and continue</button>
-        </div>}
+        <PendingDeletionsNotice count={facade.pendingDeletions} applying={applying} onApply={applyDeletions} />
         <UploadSubmitRow id={id} note={!connected && 'Sign in to publish.'} disclosure={disclosure}
           disabled={!connected || !facade.reconstruction || facade.pendingDeletions > 0 || applying || preview.busy || !preview.file || hub.busy}
           onSubmit={() => { void publishNow(); }}>{visibility === 'private' ? 'Save private dataset' : 'Publish public dataset'}</UploadSubmitRow>

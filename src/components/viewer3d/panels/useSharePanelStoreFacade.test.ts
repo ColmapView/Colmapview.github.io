@@ -187,7 +187,7 @@ describe('Hub link for the Share panel', () => {
     }
   });
 
-  it('treats websfm sparseLayer, sfmSessionLayer, and trained splats as local edits and suppresses Hub link', () => {
+  it('treats websfm reconstructionOrigin, sfmSessionLayer, and trained splats as local edits and suppresses Hub link', () => {
     const reconstruction = buildReconstruction();
     useReconstructionStore.setState({
       reconstruction,
@@ -206,7 +206,7 @@ describe('Hub link for the Share panel', () => {
 
     act(() => {
       useReconstructionStore.setState({
-        sparseLayer: { reconstruction, source: null, origin: 'websfm' },
+        reconstructionOrigin: 'websfm',
       });
     });
     expect(result.current.data.hasEdits).toBe(true);
@@ -214,7 +214,7 @@ describe('Hub link for the Share panel', () => {
 
     act(() => {
       useReconstructionStore.setState({
-        sparseLayer: null,
+        reconstructionOrigin: null,
         sfmSessionLayer: {
           opfsDirectoryName: null,
           detectSettingsFingerprint: 'fp',

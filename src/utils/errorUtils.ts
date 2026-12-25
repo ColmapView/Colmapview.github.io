@@ -85,18 +85,3 @@ export function getRecoveryStrategy(type: AppErrorType): RecoveryStrategy {
       return 'dismiss';
   }
 }
-
-/**
- * Checks if an error is likely a WebGL context loss event.
- */
-export function isWebGLContextLostError(error: Error): boolean {
-  return classifyError(error) === 'webgl_context_lost';
-}
-
-/**
- * Checks if an error is recoverable without a full page reload.
- */
-export function isRecoverableError(error: Error): boolean {
-  const strategy = getRecoveryStrategy(classifyError(error));
-  return strategy === 'retry' || strategy === 'dismiss';
-}

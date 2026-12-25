@@ -10,7 +10,6 @@ import {
   encodeFeatureRecord,
   encodeMatchRecord,
   featureCachePath,
-  matchCachePath,
   pairCacheKey,
   readDescriptorsDirectFromOpfs,
   readFeaturesDirectFromOpfs,
@@ -179,9 +178,7 @@ function makeMockOpfsStorage() {
 describe('cache paths and keys', () => {
   it('builds sanitized VFS cache paths', () => {
     expect(featureCachePath('img-01/raw:key')).toBe('sfm/features/img-01_raw_key.bin');
-    expect(matchCachePath('a__b')).toBe('sfm/matches/a__b.bin');
     expect(() => featureCachePath('..')).toThrow(/Invalid SfM cache key/);
-    expect(() => matchCachePath('')).toThrow(/Invalid SfM cache key/);
   });
 
   it('produces canonical sorted pair keys regardless of input order', () => {
@@ -430,38 +427,18 @@ describe('match record codec', () => {
 });
 
 describe('createSfmCache', () => {
-  it('stores, reads, clears matches, and clears all entries', async () => {
+  it('stores and reads feature entries and exposes cache prefixes', async () => {
     const overlay = makeMemoryOverlay();
     const cache = createSfmCache(overlay);
 
     expect(await cache.readFeatures('missing')).toBeNull();
-    expect(await cache.readMatches('x', 'y')).toBeNull();
 
     const feat = makeFeatureRecord(2);
     await cache.writeFeatures('img-a', feat);
     expect(await cache.readFeatures('img-a')).toEqual(feat);
 
-    const match: SfmPairMatchRecord = {
-      idA: 'img-b',
-      idB: 'img-a',
-      F: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-      inliers: new Uint32Array([0, 2, 1, 3]),
-      inlierCount: 2,
-    };
-    await cache.writeMatches(match);
-    // Order-independent lookup via canonical pair key.
-    expect(await cache.readMatches('img-a', 'img-b')).toEqual(match);
-
     expect(SFM_MATCHES_PREFIX).toBe('sfm/matches');
     expect(SFM_CACHE_PREFIX).toBe('sfm');
-
-    await cache.clearMatches();
-    expect(await cache.readMatches('img-a', 'img-b')).toBeNull();
-    expect(await cache.readFeatures('img-a')).toEqual(feat);
-
-    await cache.clearAll();
-    expect(await cache.readFeatures('img-a')).toBeNull();
-    expect(overlay.files.size).toBe(0);
   });
 
   it('propagates AbortError when signal is already aborted', async () => {
@@ -476,19 +453,10 @@ describe('createSfmCache', () => {
     await expect(
       cache.writeFeatures('k', makeFeatureRecord(0), controller.signal),
     ).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(cache.readMatches('a', 'b', controller.signal)).rejects.toMatchObject({
+    await expect(cache.readMatchBatch('b', controller.signal)).rejects.toMatchObject({
       name: 'AbortError',
     });
-    await expect(
-      cache.writeMatches(
-        { idA: 'a', idB: 'b', inliers: new Uint32Array(0), inlierCount: 0, F: null },
-        controller.signal,
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(cache.clearMatches(controller.signal)).rejects.toMatchObject({
-      name: 'AbortError',
-    });
-    await expect(cache.clearAll(controller.signal)).rejects.toMatchObject({
+    await expect(cache.writeMatchBatch('b', [], controller.signal)).rejects.toMatchObject({
       name: 'AbortError',
     });
   });

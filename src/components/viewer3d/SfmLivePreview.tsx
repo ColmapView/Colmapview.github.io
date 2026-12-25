@@ -3,7 +3,7 @@ import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getSfmPreview, subscribeSfmPreview } from '../../sfm/previewChannel';
 import type { SfmLivePreviewFrame, SfmPreviewCamera } from '../../sfm/types';
-import { useCameraStore } from '../../store';
+import { flyToCameraView, getCameraFov } from '../../store/selectors/cameraSelectors';
 import type { CameraViewState } from '../../store/types';
 import { CAMERA } from '../../theme';
 import { getAutoCameraScale } from '../../utils/cameraAutoScale';
@@ -317,8 +317,8 @@ export function SfmLivePreview({
         fittedSignalRef.current = frame.signal;
         const fov = camera instanceof THREE.PerspectiveCamera
           ? camera.fov
-          : useCameraStore.getState().cameraFov;
-        useCameraStore.getState().flyToState(computePreviewFitViewState(bounds, fov));
+          : getCameraFov();
+        flyToCameraView(computePreviewFitViewState(bounds, fov));
       }
     }
 

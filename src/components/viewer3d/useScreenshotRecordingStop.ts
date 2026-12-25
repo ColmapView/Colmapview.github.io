@@ -1,6 +1,6 @@
 import { useCallback, type RefObject } from 'react';
 import type GifEncoder from 'gif.js';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { notifyUser } from '../../store/selectors/notificationSelectors';
 import { appLogger } from '../../utils/logger';
 import {
   getRecordingStopAction,
@@ -56,7 +56,7 @@ export function stopScreenshotRecording({
     try {
       if (stopAction === 'renderGif') {
         setGifRenderProgress(0);
-        useNotificationStore.getState().addNotification(
+        notifyUser(
           'info',
           getRenderingFramesMessage(gifFrameCount.current),
           3000
@@ -64,7 +64,7 @@ export function stopScreenshotRecording({
         gif.render();
       } else {
         setIsRecordingGif(false);
-        useNotificationStore.getState().addNotification('warning', 'No frames captured', 2000);
+        notifyUser('warning', 'No frames captured', 2000);
       }
     } catch (error) {
       errorLog('gif.render() error:', error);

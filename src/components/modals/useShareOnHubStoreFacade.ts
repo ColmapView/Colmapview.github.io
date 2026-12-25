@@ -23,7 +23,7 @@ export function useShareOnHubStoreFacade() {
   const pending = useDeletionStore(state => state.pendingDeletions.size);
   const hasLocalEdits = useReconstructionStore(
     state =>
-      state.sparseLayer?.origin === 'websfm'
+      state.reconstructionOrigin === 'websfm'
       || state.sfmSessionLayer !== null
       || isTrainedSplatFile(state.loadedFiles?.splatFile),
   );

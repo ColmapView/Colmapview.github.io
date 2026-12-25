@@ -16,7 +16,7 @@ const contexts = new WeakMap<CameraDatasetImportContext, {
 function cache(context: CameraDatasetImportContext) {
   let state = contexts.get(context);
   if (!state) {
-    state = { validated: new Set(), opaque: new Set(), masks: createUrlFileCache(32 * 1024 * 1024).scope('derived') };
+    state = { validated: new Set(), opaque: new Set(), masks: createUrlFileCache(32 * 1024 * 1024, { name: 'importedDerived' }).scope('derived') };
     contexts.set(context, state);
   }
   return state;

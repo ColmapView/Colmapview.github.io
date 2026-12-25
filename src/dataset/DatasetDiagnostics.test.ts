@@ -3,7 +3,6 @@ import { DatasetDiagnostics, type DatasetDiagnosticsState } from './DatasetDiagn
 import { buildPagedSnapshot } from '../test/builders/pagedSnapshot';
 import type { LoadedFiles, Reconstruction } from '../types/colmap';
 import { buildCamera, buildImage, buildPoint2D, buildPoint3D, buildReconstruction } from '../test/builders';
-import type { getFrustumTextureCacheStats } from '../hooks/useFrustumTexture';
 
 vi.mock('../utils/imageFileUtils', () => ({
   getLocalImageStats: vi.fn(),
@@ -22,6 +21,8 @@ vi.mock('../utils/zipImageFiles', () => ({
 
 vi.mock('./vfsMediaAdapter', () => ({
   getVfsMediaCacheStats: vi.fn(),
+  getVfsMediaEntry: vi.fn(() => undefined),
+  hasVfsMediaEntry: vi.fn(() => false),
   vfsMediaAdapter: {
     hasImages: vi.fn(() => false),
     hasMasks: vi.fn(() => false),
@@ -33,19 +34,9 @@ import { getUrlImageCacheStats, getUrlMaskCacheStats } from '../utils/urlImageFi
 import { getZipImageCacheStats, getZipMaskCacheStats } from '../utils/zipImageFiles';
 import { getVfsMediaCacheStats, vfsMediaAdapter } from './vfsMediaAdapter';
 
-/** Frustum texture cache stats with `cached` decoded bitmaps and textures, and an idle cache. */
-function frustumCacheStats(cached: number): ReturnType<typeof getFrustumTextureCacheStats> {
-  return {
-    urlCache: { count: cached, loading: 0, pending: 0 },
-    bitmaps: cached,
-    textures: cached,
-    retention: {
-      bitmapBytes: 0, textureBytes: 0, pinnedBitmapBytes: 0, pinnedTextureBytes: 0,
-      inactiveBitmapBytes: 0, inactiveTextureBytes: 0, retiredBytes: 0, evictions: 0,
-      bitmapBudgetBytes: 0, textureBudgetBytes: 0,
-    },
-    decodeQueue: { active: 0, queued: 0, paused: false, maxActive: 4 },
-  };
+/** Frustum texture cache stats with `cached` decoded bitmaps. */
+function frustumCacheStats(cached: number): { bitmaps: number } {
+  return { bitmaps: cached };
 }
 
 describe('DatasetDiagnostics', () => {

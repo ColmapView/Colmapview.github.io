@@ -7,38 +7,30 @@ import { findNativePhotoCollections } from './nativePhotoCollections';
 import { hasCameraDatasetSelector, requestCameraDatasetSelection, type SelectCameraDataset } from './importers/selection';
 import { readCameraSourceFile } from './importers/sourceAccess';
 import { imageResourceUrl, normalizeSourceIndex } from './importers/sourcePaths';
-import type { CameraDatasetImportContext, CameraDatasetSource, ImportDiagnostic, ImportedImageBinding, ImportedFileMask } from './importers/types';
+import type { CameraDatasetImportContext, ImportDiagnostic, ImportedImageBinding, ImportedFileMask } from './importers/types';
+import {
+  attachNativeMediaHint,
+  getStagedFiles,
+  readNativeMediaHint,
+  type NativeMediaHint,
+  type StagedDatasetTarget,
+} from './stagedDatasetPayload';
 
-interface NativeMediaSource {
-  source: CameraDatasetSource;
-  modelDir: string;
-  /** Complete physical listing for inference; explicit manifest prefixes may omit it. */
-  paths?: readonly string[];
-  /** A manifest's explicit image list declares roles, not a complete directory listing. */
-  imagePaths?: readonly string[];
-  /** Explicit camera-only launches must not infer photos or warn about their deliberate absence. */
-  imagesDisabled?: boolean;
-  overrides?: Readonly<Record<string, string>>;
-  /** Explicit manifests may declare URL prefixes without a server directory listing. */
-  declaredImageRoot?: string;
-  declaredMaskRoot?: string;
-  maskOverrides?: Readonly<Record<string, string>>;
-  maskRole?: 'validity' | 'foreground' | 'unknown';
-  maskPaths?: readonly string[];
-}
+export type NativeMediaSource = NativeMediaHint;
+
 // Canonical model keys used by archive/URL loaders must not lose the original source layout.
-const sources = new WeakMap<ReadonlyMap<string, File>, NativeMediaSource>();
-export function rememberNativeMediaSource(files: ReadonlyMap<string, File>, source: NativeMediaSource): void {
-  sources.set(files, source);
+export function rememberNativeMediaSource(target: StagedDatasetTarget, source: NativeMediaSource): void {
+  attachNativeMediaHint(target, source);
 }
 
 /** Bind native registered names without changing cameras, observations, IDs, or poses. */
 export async function prepareNativeMedia(
-  files: ReadonlyMap<string, File>, camerasFile: File,
+  target: StagedDatasetTarget, camerasFile: File,
   cameras: ReadonlyMap<number, Camera>, images: ReadonlyMap<number, Image>, signal?: AbortSignal,
   options: { selectPhotos?: SelectCameraDataset } = {},
 ): Promise<CameraDatasetImportContext | undefined> {
-  const hint = sources.get(files);
+  const files = getStagedFiles(target);
+  const hint = readNativeMediaHint(target);
   if (!hint && ![...files.keys()].some(isImageFile)) return undefined;
   const originalSource = hint?.source ?? { kind: 'local' as const, files };
   const source = originalSource.kind === 'local' ? { ...originalSource, files: normalizeSourceIndex(originalSource.files) } : originalSource;

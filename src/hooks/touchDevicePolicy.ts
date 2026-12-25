@@ -65,3 +65,17 @@ export function getTouchCapabilitiesFromEnvironment({
     cannotHover: mediaState.cannotHover,
   };
 }
+
+export function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+
+  return shouldUseTouchMode(
+    getTouchMediaState(
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia.bind(window)
+        : undefined
+    )
+  );
+}

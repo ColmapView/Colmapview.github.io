@@ -31,23 +31,186 @@ import type {
   ReconstructionPhase, ReconstructionRequest, ReconstructionOperationResults, ReconstructionSnapshotData,
 } from './reconstructionProtocol';
 
+interface ReconstructionBackend {
+  readonly kind: 'paged' | 'wasm' | 'javascript';
+  readonly parser: ReconstructionSnapshotData['diagnostics']['parser'];
+  readonly retainedImageBufferBytes: number;
+  data: Reconstruction | null;
+  observationIntegrity: ObservationIntegrity | null;
+  readonly wasmWrapper: WasmReconstructionWrapper | null;
+  readonly pagedInstance: PagedReconstruction | null;
+  observations(imageIds: number[], signal?: AbortSignal): Promise<Map<number, Point2D[]>>;
+  exportFiles(payload: ReconstructionExportPayload, signal?: AbortSignal): Promise<ReconstructionExportFiles>;
+  histogram(type: 'error' | 'trackLength', signal?: AbortSignal): Promise<ReturnType<typeof computeHistogramFromMap>>;
+  floorPositions(): Float32Array;
+  dispose(): Promise<void>;
+}
+
+function serializePoints3DPositions(data: Reconstruction): Float32Array {
+  const positions = new Float32Array(data.points3D!.size * 3);
+  let index = 0;
+  for (const point of data.points3D!.values()) {
+    positions.set(point.xyz, index);
+    index += 3;
+  }
+  return positions;
+}
+
+function requireDataset(backend: ReconstructionBackend | null): Reconstruction {
+  if (!backend?.data) throw new Error('Reconstruction service has no loaded dataset');
+  return backend.data;
+}
+
+function exportNonPagedFiles(
+  data: Reconstruction,
+  wasm: WasmReconstructionWrapper | null,
+  integrity: ObservationIntegrity | null,
+  payload: ReconstructionExportPayload,
+): ReconstructionExportFiles {
+  if (payload.format !== 'ply') assertObservationIntegrity(integrity ?? unavailableObservationIntegrity('No integrity check has completed.'));
+  // Export realization is temporary. Loaded datasets remain in WASM lazy mode until edited.
+  const target = payload.transform ? transformReconstruction(createSim3dFromEuler(payload.transform), data, wasm) : data;
+  const points = target.points3D ?? wasm!.buildPoints3DMap();
+  const encoder = new TextEncoder();
+  if (payload.format === 'ply') return { 'points.ply': encoder.encode(writePointsPLY(points)) };
+  const binary = payload.format === 'binary';
+  const extension = binary ? 'bin' : 'txt';
+  const bytes = (value: ArrayBuffer | string) => typeof value === 'string' ? encoder.encode(value) : new Uint8Array(value);
+  const files: ReconstructionExportFiles = {
+    [`cameras.${extension}`]: bytes(binary ? writeCamerasBinary(target.cameras) : writeCamerasText(target.cameras)),
+    [`images.${extension}`]: bytes(binary ? writeImagesBinary(target.images, wasm) : writeImagesText(target.images, wasm)),
+    [`points3D.${extension}`]: bytes(binary ? writePoints3DBinary(points) : writePoints3DText(points)),
+  };
+  if (target.rigData?.rigs.size) files[`rigs.${extension}`] = bytes(binary ? writeRigsBinary(target.rigData.rigs) : writeRigsText(target.rigData.rigs));
+  if (target.rigData?.frames.size) files[`frames.${extension}`] = bytes(binary ? writeFramesBinary(target.rigData.frames) : writeFramesText(target.rigData.frames));
+  return files;
+}
+
+class PagedBackend implements ReconstructionBackend {
+  readonly kind = 'paged' as const;
+  readonly parser = 'paged' as const;
+  readonly retainedImageBufferBytes = 0;
+  readonly wasmWrapper = null;
+  readonly pagedInstance: PagedReconstruction;
+  data: Reconstruction | null = null;
+  observationIntegrity: ObservationIntegrity | null = null;
+  constructor(pagedInstance: PagedReconstruction) {
+    this.pagedInstance = pagedInstance;
+  }
+
+  observations(imageIds: number[], signal?: AbortSignal): Promise<Map<number, Point2D[]>> {
+    return this.pagedInstance.observations(imageIds, signal);
+  }
+  exportFiles(payload: ReconstructionExportPayload, signal?: AbortSignal): Promise<ReconstructionExportFiles> {
+    return this.pagedInstance.forRequest(signal, model => exportPagedModel(model, payload));
+  }
+  histogram(type: 'error' | 'trackLength', signal?: AbortSignal): Promise<ReturnType<typeof computeHistogramFromMap>> {
+    return this.pagedInstance.forRequest(signal, model => pagedHistogram(model, type));
+  }
+  floorPositions(): Float32Array {
+    return this.pagedInstance.current.floorPositions ?? new Float32Array(0);
+  }
+  async dispose(): Promise<void> {
+    this.data = null;
+    this.observationIntegrity = null;
+    await this.pagedInstance.dispose();
+  }
+}
+
+class WasmBackend implements ReconstructionBackend {
+  readonly kind = 'wasm' as const;
+  readonly parser = 'wasm' as const;
+  readonly pagedInstance = null;
+  readonly wasmWrapper: WasmReconstructionWrapper;
+  readonly retainedImageBufferBytes: number;
+  data: Reconstruction | null;
+  observationIntegrity: ObservationIntegrity | null = null;
+  constructor(
+    wasmWrapper: WasmReconstructionWrapper,
+    retainedImageBufferBytes: number,
+    data: Reconstruction | null = null,
+  ) {
+    this.wasmWrapper = wasmWrapper;
+    this.retainedImageBufferBytes = retainedImageBufferBytes;
+    this.data = data;
+  }
+
+  async observations(imageIds: number[]): Promise<Map<number, Point2D[]>> {
+    const images = requireDataset(this).images;
+    const result = new Map<number, Point2D[]>();
+    for (const id of imageIds) {
+      if (images.has(id)) result.set(id, this.wasmWrapper.getImagePoints2DArray(id));
+    }
+    return result;
+  }
+  async exportFiles(payload: ReconstructionExportPayload): Promise<ReconstructionExportFiles> {
+    return exportNonPagedFiles(requireDataset(this), this.wasmWrapper, this.observationIntegrity, payload);
+  }
+  async histogram(type: 'error' | 'trackLength'): Promise<ReturnType<typeof computeHistogramFromMap>> {
+    return computeHistogramFromWasm(this.wasmWrapper, type);
+  }
+  floorPositions(): Float32Array {
+    return this.wasmWrapper.getPositions() ?? new Float32Array(0);
+  }
+  async dispose(): Promise<void> {
+    this.data = null;
+    this.observationIntegrity = null;
+    this.wasmWrapper.dispose();
+    releaseColmapWasmModuleCache();
+  }
+}
+
+class InMemoryBackend implements ReconstructionBackend {
+  readonly kind = 'javascript' as const;
+  readonly parser = 'javascript' as const;
+  readonly retainedImageBufferBytes = 0;
+  readonly wasmWrapper = null;
+  readonly pagedInstance = null;
+  data: Reconstruction | null;
+  observationIntegrity: ObservationIntegrity | null;
+  constructor(
+    data: Reconstruction | null = null,
+    observationIntegrity: ObservationIntegrity | null = null,
+  ) {
+    this.data = data;
+    this.observationIntegrity = observationIntegrity;
+  }
+
+  async observations(imageIds: number[]): Promise<Map<number, Point2D[]>> {
+    const images = requireDataset(this).images;
+    const result = new Map<number, Point2D[]>();
+    for (const id of imageIds) {
+      if (images.has(id)) result.set(id, images.get(id)!.points2D);
+    }
+    return result;
+  }
+  async exportFiles(payload: ReconstructionExportPayload): Promise<ReconstructionExportFiles> {
+    return exportNonPagedFiles(requireDataset(this), null, this.observationIntegrity, payload);
+  }
+  async histogram(type: 'error' | 'trackLength'): Promise<ReturnType<typeof computeHistogramFromMap>> {
+    return computeHistogramFromMap(requireDataset(this).points3D!, type);
+  }
+  floorPositions(): Float32Array {
+    return serializePoints3DPositions(requireDataset(this));
+  }
+  async dispose(): Promise<void> {
+    this.data = null;
+    this.observationIntegrity = null;
+  }
+}
+
 /** The sole owner of the authoritative reconstruction, in a Worker or explicit current-thread fallback. */
 export class ReconstructionAuthority {
-  private data: Reconstruction | null = null;
-  private wasm: WasmReconstructionWrapper | null = null;
-  private paged: PagedReconstruction | null = null;
+  private backend: ReconstructionBackend | null = null;
   private revision = 0;
-  private parser: ReconstructionSnapshotData['diagnostics']['parser'] = 'javascript';
   private parseMs = 0;
-  private retainedImageBufferBytes = 0;
   private warnings: string[] = [];
-  private observationIntegrity: ObservationIntegrity | null = null;
 
   async execute(request: ReconstructionRequest, progress: (phase: ReconstructionPhase) => void, signal?: AbortSignal): Promise<ReconstructionOperationResults[keyof ReconstructionOperationResults]> {
     signal?.throwIfAborted();
-    if (this.paged && (request.operation === 'transform' || request.operation === 'deleteImages' || request.operation === 'updateCameras')) {
+    if (this.backend?.pagedInstance && (request.operation === 'transform' || request.operation === 'deleteImages' || request.operation === 'updateCameras')) {
       progress('editing');
-      return this.snapshot(progress, editPagedModel(this.paged.current.model, request));
+      return this.snapshot(progress, editPagedModel(this.backend.pagedInstance.current.model, request));
     }
     switch (request.operation) {
       case 'init': return null;
@@ -56,15 +219,17 @@ export class ReconstructionAuthority {
         // a fallback caller can dispose synchronously or from onProgress.
         const releasing = this.dispose();
         const lifetime = shouldPageReconstruction(request.payload) ? new AbortController() : undefined;
-        const paged = lifetime ? new PagedReconstruction(lifetime) : null;
-        this.paged = paged;
+        const incoming = lifetime ? new PagedBackend(new PagedReconstruction(lifetime)) : null;
+        this.backend = incoming;
         const abort = () => lifetime?.abort(signal?.reason);
         if (lifetime) signal?.addEventListener('abort', abort, { once: true });
         try {
           await releasing;
-          return await this.load(request.payload, progress, lifetime?.signal ?? signal);
+          return await this.load(request.payload, progress, incoming, lifetime?.signal ?? signal);
         } catch (error) {
-          if (this.paged === paged) await this.dispose();
+          if (incoming ? this.backend === incoming : this.backend === null) {
+            await this.dispose();
+          }
           throw error;
         } finally {
           if (lifetime) signal?.removeEventListener('abort', abort);
@@ -77,48 +242,34 @@ export class ReconstructionAuthority {
         return this.requirePaged().observationPage(imageId, first, count, signal);
       }
       case 'imageConnections': return this.requirePaged().forRequest(signal, model => pagedConnections(model, request.payload.imageId));
-      case 'observations': {
-        if (this.paged) return this.paged.observations(request.payload.imageIds, signal);
-        const images = this.requireData().images;
-        const result = new Map<number, Point2D[]>();
-        for (const id of request.payload.imageIds) {
-          if (images.has(id)) result.set(id, this.wasm?.getImagePoints2DArray(id) ?? images.get(id)!.points2D);
-        }
-        return result;
-      }
+      case 'observations': return this.requireBackendWithData().observations(request.payload.imageIds, signal);
       case 'transform': {
         progress('editing');
-        this.materialize();
-        this.data = transformReconstruction(createSim3dFromEuler(request.payload.transform), this.requireData());
+        const backend = this.materialize();
+        backend.data = transformReconstruction(createSim3dFromEuler(request.payload.transform), requireDataset(backend));
         return this.snapshot(progress);
       }
       case 'deleteImages': {
         progress('editing');
-        this.materialize();
-        this.data = filterReconstructionByImageIds(this.requireData(), new Set(request.payload.imageIds)) ?? this.data;
-        this.observationIntegrity = null;
+        const backend = this.materialize();
+        backend.data = filterReconstructionByImageIds(requireDataset(backend), new Set(request.payload.imageIds)) ?? backend.data;
+        backend.observationIntegrity = null;
         return this.snapshot(progress);
       }
       case 'updateCameras': {
-        this.data = { ...this.requireData(), cameras: request.payload.cameras };
+        const backend = this.requireBackendWithData();
+        backend.data = { ...requireDataset(backend), cameras: request.payload.cameras };
         return this.snapshot(progress);
       }
       case 'export':
         progress('exporting');
-        return this.paged ? this.paged.forRequest(signal, model => exportPagedModel(model, request.payload)) : this.exportFiles(request.payload);
+        return this.requireBackendWithData().exportFiles(request.payload, signal);
       case 'histogram':
-        if (this.paged) return this.paged.forRequest(signal, model => pagedHistogram(model, request.payload.type));
-        return this.wasm ? computeHistogramFromWasm(this.wasm, request.payload.type)
-          : computeHistogramFromMap(this.requireData().points3D!, request.payload.type);
+        return this.requireBackendWithData().histogram(request.payload.type, signal);
       case 'floor': {
-        const data = this.requireData();
-        let positions = this.paged?.current.floorPositions ?? this.wasm?.getPositions();
-        if (!positions) {
-          positions = new Float32Array(data.points3D!.size * 3);
-          let index = 0;
-          for (const point of data.points3D!.values()) { positions.set(point.xyz, index); index += 3; }
-        }
-        const result = detectFloorPlaneFromPositions(positions, request.payload.transform, request.payload.params);
+        const backend = this.requireBackendWithData();
+        const data = requireDataset(backend);
+        const result = detectFloorPlaneFromPositions(backend.floorPositions(), request.payload.transform, request.payload.params);
         return {
           plane: result.plane, distances: result.distances,
           normalFlipped: getFloorNormalFlippedForCameraDownSide(result.plane, data.images.values(), request.payload.transform, undefined, result.positions),
@@ -128,24 +279,29 @@ export class ReconstructionAuthority {
     }
   }
 
-  private async load(files: ReconstructionLoadFiles, progress: (phase: ReconstructionPhase) => void, signal?: AbortSignal): Promise<ReconstructionSnapshotData> {
+  private async load(
+    files: ReconstructionLoadFiles,
+    progress: (phase: ReconstructionPhase) => void,
+    incomingPaged: PagedBackend | null,
+    signal?: AbortSignal,
+  ): Promise<ReconstructionSnapshotData> {
     signal?.throwIfAborted();
     this.warnings = [];
     const started = performance.now();
     performance.mark('colmap-parse-start');
-    const paged = this.paged;
     progress('parsing');
     signal?.throwIfAborted();
     let source: Omit<PagedModel, 'data'> | undefined;
-    const parsed = files.cameraOnly || paged ? null : await parseWithWasm(files.camerasFile, files.imagesFile, files.points3DFile, files.rigsFile, files.framesFile);
+    const parsed = files.cameraOnly || incomingPaged ? null : await parseWithWasm(files.camerasFile, files.imagesFile, files.points3DFile, files.rigsFile, files.framesFile);
     let cameras: Reconstruction['cameras'];
     let images: Reconstruction['images'];
     let points3D: Reconstruction['points3D'];
     let rigData = parsed?.rigData;
+    let activeBackend: ReconstructionBackend;
     if (parsed) {
-      this.wasm = parsed.wasmWrapper;
-      this.parser = 'wasm';
-      this.retainedImageBufferBytes = files.imagesFile.size >= 1024 ** 3 ? parsed.wasmWrapper.retainedImageBufferBytes : files.imagesFile.size;
+      const retainedBytes = files.imagesFile.size >= 1024 ** 3 ? parsed.wasmWrapper.retainedImageBufferBytes : files.imagesFile.size;
+      activeBackend = new WasmBackend(parsed.wasmWrapper, retainedBytes);
+      this.backend = activeBackend;
       cameras = parsed.cameras;
       images = parsed.images;
     } else {
@@ -154,11 +310,12 @@ export class ReconstructionAuthority {
         : awaitWithAbort(files.camerasFile.text(), signal).then(text => parseCamerasText(text, {
           onSkip: camera => this.warnings.push(`Skipped camera with unsupported model: ${camera.modelName}`),
         }));
-      if (paged) {
-        this.parser = 'paged';
-        [cameras, { images, source }] = await Promise.all([cameraData, paged.open(files, this.warnings)]);
+      if (incomingPaged) {
+        activeBackend = incomingPaged;
+        [cameras, { images, source }] = await Promise.all([cameraData, incomingPaged.pagedInstance.open(files, this.warnings)]);
       } else {
-        this.parser = 'javascript';
+        activeBackend = new InMemoryBackend();
+        this.backend = activeBackend;
         // Ordinary fallback editing/export needs all records in this owner.
         [cameras, images, points3D] = await Promise.all([
           cameraData,
@@ -184,7 +341,7 @@ export class ReconstructionAuthority {
       for (const image of images.values()) { image.points2D = []; image.numPoints2D = 0; }
       this.warnings.push('Camera-only model: no points3D file was supplied. Observations were omitted from the exported model.');
     }
-    if (!paged && files.points3DFile.name.toLowerCase().endsWith('.ply')) {
+    if (!incomingPaged && files.points3DFile.name.toLowerCase().endsWith('.ply')) {
       const detached = detachUntrackedCloudObservations(images);
       if (detached) this.warnings.push(`XYZ PLY has no COLMAP point IDs. Preserved feature coordinates and disconnected ${detached.toLocaleString()} source 3D references; no matches were inferred.`);
     }
@@ -205,7 +362,7 @@ export class ReconstructionAuthority {
       }
     }
     signal?.throwIfAborted();
-    this.data = {
+    activeBackend.data = {
       cameras, images, points3D, rigData,
       imageStats: new Map(), connectedImagesIndex: new Map(), imageToPoint3DIds: new Map(),
       globalStats: { minError: 0, maxError: 0, avgError: 0, minTrackLength: 0, maxTrackLength: 0, avgTrackLength: 0, totalObservations: 0, totalPoints: 0 },
@@ -213,35 +370,37 @@ export class ReconstructionAuthority {
     this.parseMs = performance.now() - started;
     performance.mark('colmap-parse-end');
     performance.measure('colmap-parse', 'colmap-parse-start', 'colmap-parse-end');
-    return this.snapshot(progress, source && { ...source, data: this.data });
+    return this.snapshot(progress, source && { ...source, data: activeBackend.data });
   }
 
   private requirePaged(): PagedReconstruction {
-    if (!this.paged) throw new Error('This reconstruction is not paged');
-    return this.paged;
+    if (!this.backend?.pagedInstance) throw new Error('This reconstruction is not paged');
+    return this.backend.pagedInstance;
   }
 
-  private requireData(): Reconstruction {
-    if (!this.data) throw new Error('Reconstruction service has no loaded dataset');
-    return this.data;
+  private requireBackendWithData(): ReconstructionBackend {
+    if (!this.backend?.data) throw new Error('Reconstruction service has no loaded dataset');
+    return this.backend;
   }
 
   private async snapshot(progress: (phase: ReconstructionPhase) => void, model?: PagedModel): Promise<ReconstructionSnapshotData> {
-    const data = model?.data ?? this.requireData();
+    const backend = this.requireBackendWithData();
+    const wasm = backend.wasmWrapper;
+    const data = model?.data ?? requireDataset(backend);
     progress('statistics');
-    if (!model && !this.observationIntegrity) {
-      try { this.observationIntegrity = checkReconstructionObservations(data, this.wasm); }
-      catch (error) { this.observationIntegrity = unavailableObservationIntegrity(error instanceof Error ? error.message : String(error)); }
+    if (!model && !backend.observationIntegrity) {
+      try { backend.observationIntegrity = checkReconstructionObservations(data, wasm); }
+      catch (error) { backend.observationIntegrity = unavailableObservationIntegrity(error instanceof Error ? error.message : String(error)); }
     }
     const statsStart = performance.now();
     performance.mark('colmap-statistics-start');
     const preview = model && await analyzePoints(model);
     if (model && model.count !== data.globalStats.totalPoints) throw new Error('Point count changed during paged analysis');
-    const integrity = (model ? data.observationIntegrity : this.observationIntegrity)
+    const integrity = (model ? data.observationIntegrity : backend.observationIntegrity)
       ?? unavailableObservationIntegrity('No integrity check has completed.');
     const integrityWarning = observationIntegrityWarning(integrity);
-    const stats = model ? data : this.wasm
-      ? computeImageStatsFromWasm(data.images, this.wasm, { includePointMembership: false })
+    const stats = model ? data : wasm
+      ? computeImageStatsFromWasm(data.images, wasm, { includePointMembership: false })
       : computeImageStats(data.images, data.points3D!);
     if (integrityWarning) {
       stats.connectedImagesIndex = new Map();
@@ -254,15 +413,15 @@ export class ReconstructionAuthority {
     progress('snapshot');
     const snapshotStart = performance.now();
     performance.mark('colmap-snapshot-start');
-    const count = preview?.point3DIds.length ?? this.wasm?.pointCount ?? data.points3D!.size;
+    const count = preview?.point3DIds.length ?? wasm?.pointCount ?? data.points3D!.size;
     // These are dedicated transfer-owned copies, never views into live WASM memory.
-    const positions = preview?.positions ?? this.wasm?.getPositionsCopy() ?? new Float32Array(count * 3);
-    const colors = preview?.colors ?? this.wasm?.getColorsCopy() ?? new Float32Array(count * 3);
-    const errors = preview?.errors ?? this.wasm?.getErrors()?.slice() ?? new Float32Array(count);
-    const trackLengths = preview?.trackLengths ?? this.wasm?.getTrackLengths()?.slice() ?? new Uint32Array(count);
-    const point3DIds = preview?.point3DIds ?? this.wasm?.getPoint3DIds()?.slice() ?? new BigUint64Array(count);
-    let boundingBox: BoundingBox | null = preview?.boundingBox ?? this.wasm?.getBoundingBox() ?? null;
-    if (!this.wasm && !preview) {
+    const positions = preview?.positions ?? wasm?.getPositionsCopy() ?? new Float32Array(count * 3);
+    const colors = preview?.colors ?? wasm?.getColorsCopy() ?? new Float32Array(count * 3);
+    const errors = preview?.errors ?? wasm?.getErrors()?.slice() ?? new Float32Array(count);
+    const trackLengths = preview?.trackLengths ?? wasm?.getTrackLengths()?.slice() ?? new Uint32Array(count);
+    const point3DIds = preview?.point3DIds ?? wasm?.getPoint3DIds()?.slice() ?? new BigUint64Array(count);
+    let boundingBox: BoundingBox | null = preview?.boundingBox ?? wasm?.getBoundingBox() ?? null;
+    if (!wasm && !preview) {
       let index = 0;
       boundingBox = count ? { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity } : null;
       for (const point of data.points3D!.values()) {
@@ -286,8 +445,8 @@ export class ReconstructionAuthority {
     // Transfer packed membership instead of structured-cloning millions of boxed
     // bigint Set entries. The UI creates read-only views without expanding them.
     const membershipStarted = performance.now();
-    const pointMembership = integrityWarning ? packPointMembership(new Map()) : this.wasm
-      ? buildPointMembershipFromWasm(data.images, this.wasm)
+    const pointMembership = integrityWarning ? packPointMembership(new Map()) : wasm
+      ? buildPointMembershipFromWasm(data.images, wasm)
       : packPointMembership(stats.imageToPoint3DIds);
     const membershipPackMs = performance.now() - membershipStarted;
     const reconstruction: Reconstruction = {
@@ -298,7 +457,7 @@ export class ReconstructionAuthority {
     if (model) {
       const deferred = integrity.status === 'valid' && !stats.imageToPoint3DIds.size && trackLengths.some(length => length > 0);
       await this.requirePaged().commit(model, positions, boundingBox, deferred ? point3DIds : undefined);
-      this.data = data;
+      backend.data = data;
     }
     performance.mark('colmap-snapshot-end');
     performance.measure('colmap-snapshot', 'colmap-snapshot-start', 'colmap-snapshot-end');
@@ -307,61 +466,38 @@ export class ReconstructionAuthority {
       colors, errors, trackLengths, point3DIds, boundingBox,
       warnings: integrityWarning ? [...this.warnings, integrityWarning] : this.warnings,
       diagnostics: {
-        parser: this.parser, parseMs: this.parseMs, statisticsMs, snapshotMs: performance.now() - snapshotStart,
+        parser: backend.parser, parseMs: this.parseMs, statisticsMs, snapshotMs: performance.now() - snapshotStart,
         membershipPackMs,
         membershipBytes: pointMembership.imageIds.byteLength + pointMembership.offsets.byteLength + pointMembership.pointIds.byteLength,
         renderBytes: positions.byteLength + (preview?.precisePositions.byteLength ?? 0) + colors.byteLength
           + errors.byteLength + trackLengths.byteLength + point3DIds.byteLength,
-        wasmHeapBytes: this.wasm ? this.wasm.getPositions()?.buffer.byteLength ?? getWasmMemoryStats()?.heapSize ?? null : null,
-        retainedImageBufferBytes: this.retainedImageBufferBytes,
+        wasmHeapBytes: wasm ? wasm.getPositions()?.buffer.byteLength ?? getWasmMemoryStats()?.heapSize ?? null : null,
+        retainedImageBufferBytes: backend.retainedImageBufferBytes,
       },
     };
   }
 
   /** Edits replace WASM ownership with full records in this same owner, never a second UI reconstruction. */
-  private materialize(): void {
-    const data = this.requireData();
-    if (!this.wasm) return;
-    const points3D = this.wasm.buildPoints3DMap();
+  private materialize(): InMemoryBackend {
+    const backend = this.requireBackendWithData();
+    const data = requireDataset(backend);
+    if (!backend.wasmWrapper) {
+      return backend instanceof InMemoryBackend ? backend : new InMemoryBackend(data, backend.observationIntegrity);
+    }
+    const points3D = backend.wasmWrapper.buildPoints3DMap();
     const images = new Map<number, Image>();
-    for (const [id, image] of data.images) images.set(id, { ...image, points2D: this.wasm.getImagePoints2DArray(id) });
-    this.data = { ...data, points3D, images };
-    this.wasm.dispose();
-    this.wasm = null;
+    for (const [id, image] of data.images) images.set(id, { ...image, points2D: backend.wasmWrapper.getImagePoints2DArray(id) });
+    const materialized = new InMemoryBackend({ ...data, points3D, images }, backend.observationIntegrity);
+    // Atomically swap ownership before releasing WASM resources.
+    this.backend = materialized;
+    backend.wasmWrapper.dispose();
     releaseColmapWasmModuleCache();
-    this.retainedImageBufferBytes = 0;
-  }
-
-  private exportFiles(payload: ReconstructionExportPayload): ReconstructionExportFiles {
-    let data = this.requireData();
-    if (payload.format !== 'ply') assertObservationIntegrity(this.observationIntegrity ?? unavailableObservationIntegrity('No integrity check has completed.'));
-    // Export realization is temporary. Loaded datasets remain in WASM lazy mode until edited.
-    if (payload.transform) data = transformReconstruction(createSim3dFromEuler(payload.transform), data, this.wasm);
-    const points = data.points3D ?? this.wasm!.buildPoints3DMap();
-    const encoder = new TextEncoder();
-    if (payload.format === 'ply') return { 'points.ply': encoder.encode(writePointsPLY(points)) };
-    const binary = payload.format === 'binary';
-    const extension = binary ? 'bin' : 'txt';
-    const bytes = (value: ArrayBuffer | string) => typeof value === 'string' ? encoder.encode(value) : new Uint8Array(value);
-    const files: ReconstructionExportFiles = {
-      [`cameras.${extension}`]: bytes(binary ? writeCamerasBinary(data.cameras) : writeCamerasText(data.cameras)),
-      [`images.${extension}`]: bytes(binary ? writeImagesBinary(data.images, this.wasm) : writeImagesText(data.images, this.wasm)),
-      [`points3D.${extension}`]: bytes(binary ? writePoints3DBinary(points) : writePoints3DText(points)),
-    };
-    if (data.rigData?.rigs.size) files[`rigs.${extension}`] = bytes(binary ? writeRigsBinary(data.rigData.rigs) : writeRigsText(data.rigData.rigs));
-    if (data.rigData?.frames.size) files[`frames.${extension}`] = bytes(binary ? writeFramesBinary(data.rigData.frames) : writeFramesText(data.rigData.frames));
-    return files;
+    return materialized;
   }
 
   async dispose(): Promise<void> {
-    const paged = this.paged;
-    this.paged = null;
-    this.wasm?.dispose();
-    this.wasm = null;
-    releaseColmapWasmModuleCache();
-    this.data = null;
-    this.observationIntegrity = null;
-    this.retainedImageBufferBytes = 0;
-    await paged?.dispose();
+    const previous = this.backend;
+    this.backend = null;
+    await previous?.dispose();
   }
 }

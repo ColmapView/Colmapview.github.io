@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from 'react';
-import { notifyModalBoundaryError } from './modalErrorBoundaryStoreFacade';
+import { NOTIFICATION_MESSAGES } from '../../constants/errorMessages';
+import { notifyUser } from '../../store/selectors/notificationSelectors';
 import { appLogger } from '../../utils/logger';
 
 interface ModalErrorBoundaryProps {
@@ -38,7 +39,7 @@ export class ModalErrorBoundary extends Component<ModalErrorBoundaryProps, Modal
     appLogger.error('ModalErrorBoundary caught an error:', error, errorInfo);
 
     // Show notification
-    notifyModalBoundaryError();
+    notifyUser('warning', NOTIFICATION_MESSAGES.modalError);
 
     // Close the modal
     this.props.onClose();

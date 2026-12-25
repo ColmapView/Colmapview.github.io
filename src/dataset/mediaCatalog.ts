@@ -1,13 +1,14 @@
 import type { ImportedFileMask, ImportedImageBinding } from './importers/types';
 import type { MediaEntry, MediaLayer, MediaMaskBinding, PendingVideoEntry } from '../store/sceneLayers';
 import {
+  CANONICAL_MASK_DIRS,
+  getMaskFilenameVariants,
   isAuxiliaryImagePath,
   isCanonicalImageRootSegment,
   isDatasetMaskImagePath,
   isImageFile,
   isMaskImagePath,
   isRawVideoPath,
-  stripImageExtension,
 } from '../utils/imageFileLookupPolicy';
 import { compareVfsPaths } from '../vfs/mountUtils';
 import { basenameVfsPath, normalizeVfsPath } from '../vfs/paths';
@@ -29,7 +30,6 @@ export interface BindingsMediaLayerOptions {
 }
 
 const INTERNAL_OVERLAY_PREFIX_RE = /^(?:media\/oriented|sfm|splats)\//;
-const MASK_DIRS = ['masks', 'mask', 'fg_masks', 'foreground_masks', 'obj_masks', 'com_masks'] as const;
 
 function isMaskCandidatePath(path: string): boolean {
   return isImageFile(path) && (isMaskImagePath(path) || isDatasetMaskImagePath(path));
@@ -62,14 +62,8 @@ function matchPhotoMask(
     if (markValidity) {
       validityLowerPaths.add(join(appendedPng).toLowerCase());
     }
-    const relStem = stripImageExtension(relPath);
-    const forms = [
-      appendedPng,
-      `${folder}/${relPath}`,
-      ...(relStem !== relPath ? [`${folder}/${relStem}.png`, `${folder}/${relStem}_mask.png`] : []),
-    ];
-    for (const form of forms) {
-      const hits = masksByLower.get(join(form).toLowerCase());
+    for (const form of getMaskFilenameVariants(relPath)) {
+      const hits = masksByLower.get(join(`${folder}/${form}`).toLowerCase());
       if (!hits) continue;
       for (const hit of hits) {
         matched.add(hit);
@@ -81,7 +75,7 @@ function matchPhotoMask(
   for (let i = 0; i < segments.length; i++) {
     const basePrefix = segments.slice(0, i).join('/');
     const relPath = segments.slice(i).join('/');
-    for (const folder of MASK_DIRS) {
+    for (const folder of CANONICAL_MASK_DIRS) {
       addForms(basePrefix, folder, relPath, folder === 'masks');
     }
   }
@@ -91,7 +85,7 @@ function matchPhotoMask(
     const basePrefix = segments.slice(0, i).join('/');
     const relPath = segments.slice(i + 1).join('/');
     const isStandardImagesDir = segments[i].toLowerCase() === 'images';
-    for (const folder of MASK_DIRS) {
+    for (const folder of CANONICAL_MASK_DIRS) {
       addForms(basePrefix, folder, relPath, isStandardImagesDir && folder === 'masks');
       // Fallback: standalone root `masks/` folder dropped onto a wrapper-folder scene (e.g. `my_scene/images/001.jpg`).
       if (basePrefix !== '') {

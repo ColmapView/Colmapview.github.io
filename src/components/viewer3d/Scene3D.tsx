@@ -32,7 +32,6 @@ import {
 } from './WebGpuSplatCanvasLayerPolicy';
 import { isWebGpuAdapterUnavailableReason } from '../../splat/webgpu/webGpuSplatDevice';
 import { GlobalContextMenu } from './contextMenu/GlobalContextMenu';
-import { Scene3DE2EProbe } from './Scene3DE2EProbe';
 import { Scene3DErrorBoundary } from './Scene3DErrorBoundary';
 import { DistanceInputModal } from '../modals/DistanceInputModal';
 import { useAxesNode, useGridNode, useGizmoNode, useCamerasNode } from '../../nodes';
@@ -80,6 +79,9 @@ const LazySplatPsnrEvaluator = lazy(() => import('./SplatPsnrEvaluator').then((m
 const WebGpuSplatCanvasLayer = lazy(() => import('./WebGpuSplatCanvasLayer').then((m) => ({ default: m.WebGpuSplatCanvasLayer })));
 const WebGpuSplatCanvasBridge = lazy(() => import('./WebGpuSplatCanvasLayer').then((m) => ({ default: m.WebGpuSplatCanvasBridge })));
 const TrainingPreviewBridge = lazy(() => import('./TrainingPreviewBridge').then((m) => ({ default: m.TrainingPreviewBridge })));
+const LazyScene3DE2EProbe = import.meta.env.DEV
+  ? lazy(() => import('./Scene3DE2EProbe').then((m) => ({ default: m.Scene3DE2EProbe })))
+  : null;
 
 // Only the preview bridge needs every step. Don't reconfigure the entire
 // Fiber canvas as the training buffer changes under a stationary camera.
@@ -343,7 +345,11 @@ function SceneContent({ pages, preview }: { pages?: PagedSplatView; preview?: Tr
       {/* Floor plane widget - rendered outside transform group for stable display */}
       <FloorPlaneWidget boundsRadius={bounds.radius} />
 
-      {e2eProbeEnabled && <Scene3DE2EProbe />}
+      {e2eProbeEnabled && LazyScene3DE2EProbe && (
+        <Suspense fallback={null}>
+          <LazyScene3DE2EProbe />
+        </Suspense>
+      )}
       {!hasExistingReconstruction && <SfmLivePreview hasReconstruction={false} bounds={previewBounds} />}
       {splatFile && (
         <Suspense fallback={null}>

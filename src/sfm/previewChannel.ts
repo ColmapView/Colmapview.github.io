@@ -1,5 +1,6 @@
 import type { Image } from '../types/colmap';
 import { getImageWorldPose } from '../utils/colmapTransforms';
+import { createPreviewChannel } from '../utils/previewChannel';
 import { rotationToQuat } from './math';
 import type { SfmLivePreviewFrame, SfmPreviewCamera } from './types';
 
@@ -26,49 +27,22 @@ export interface SfmCameraDims {
   readonly height: number;
 }
 
-let current: SfmLivePreviewFrame | null = null;
-const listeners = new Set<() => void>();
+const channel = createPreviewChannel<SfmLivePreviewFrame>();
 
 export function subscribeSfmPreview(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function broadcast(frame: SfmLivePreviewFrame | null): void {
-  current = frame;
-  for (const notify of listeners) notify();
-}
-
-function retire(this: AbortSignal): void {
-  if (current?.signal === this) {
-    broadcast(null);
-  }
+  return channel.subscribe(listener);
 }
 
 export function setSfmPreview(frame: SfmLivePreviewFrame): void {
-  if (frame.signal.aborted) {
-    if (current?.signal === frame.signal) {
-      broadcast(null);
-    }
-    return;
-  }
-  if (current?.signal !== frame.signal) {
-    current?.signal.removeEventListener('abort', retire);
-    frame.signal.addEventListener('abort', retire, { once: true });
-  }
-  broadcast(frame);
+  channel.set(frame);
 }
 
 export function getSfmPreview(): SfmLivePreviewFrame | null {
-  return current;
+  return channel.get();
 }
 
 export function clearSfmPreview(): void {
-  if (current === null) return;
-  current.signal.removeEventListener('abort', retire);
-  broadcast(null);
+  channel.clear();
 }
 
 /**

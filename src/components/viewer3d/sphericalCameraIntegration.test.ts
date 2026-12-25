@@ -15,7 +15,7 @@ import {
   getFrustumPlaneSize,
 } from './cameraFrustumGeometry';
 import { partitionFrustumsByFamily } from './cameraFamilyPartition';
-import { getRequestedSplatPsnrImageIds } from './splatPsnrImageIds';
+import { getRequestedSplatPsnrImageIds } from '../../splat/metrics/splatPsnrImageIds';
 
 // ---------------------------------------------------------------------------
 // Fixture

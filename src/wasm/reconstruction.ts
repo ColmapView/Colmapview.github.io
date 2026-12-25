@@ -27,12 +27,11 @@ import type { Point2D, Point3D, Point3DId, TrackElement } from '../types/colmap'
 export class WasmReconstructionWrapper {
   private module: ColmapWasmModule | null = null;
   private reconstruction: WasmReconstruction | null = null;
-  private memoryVersion = 0;
 
   // Disposal flag - set BEFORE freeing memory to prevent race conditions
   private _disposed = false;
 
-  // Cached views - invalidated when memory version changes
+  // Cached views - invalidated on clear/dispose or after parsing
   private cachedPositions: Float32Array | null = null;
   private cachedColors: Float32Array | null = null;
   private cachedErrors: Float32Array | null = null;
@@ -127,7 +126,6 @@ export class WasmReconstructionWrapper {
    * Invalidate cached views (call after parsing or when memory might have grown)
    */
   private invalidateCaches(): void {
-    this.memoryVersion++;
     this.cachedPositions = null;
     this.cachedColors = null;
     this.cachedErrors = null;
@@ -161,22 +159,6 @@ export class WasmReconstructionWrapper {
   }
 
   /**
-   * Parse images.bin data in lite mode (skip 2D points to save memory)
-   * Does NOT support lazy loading - 2D points are completely unavailable.
-   */
-  parseImagesLite(buffer: ArrayBuffer): boolean {
-    if (!this.reconstruction) {
-      throw new Error('WASM module not initialized');
-    }
-    this.invalidateCaches();
-    this.imagesBuffer = null;  // No lazy loading in lite mode
-    this.imagesFile = null;
-    this.observationRanges = null;
-    this.readObservationBlob = null;
-    return this.reconstruction.parseImagesLite(buffer);
-  }
-
-  /**
    * Parse images.bin data in lazy mode (skip 2D points but store offsets)
    * Supports on-demand loading of 2D points via loadImagePoints2D().
    *
@@ -199,16 +181,6 @@ export class WasmReconstructionWrapper {
     }
     appLogger.warn('[WASM] parseImagesLazy not available, falling back to parseImages');
     return this.reconstruction.parseImages(buffer);
-  }
-
-  /**
-   * Check if lazy loading mode is active
-   */
-  isLazyMode(): boolean {
-    if (!this.reconstruction || typeof this.reconstruction.isLazyMode !== 'function') {
-      return false;
-    }
-    return this.reconstruction.isLazyMode();
   }
 
   /**
@@ -594,13 +566,7 @@ export class WasmReconstructionWrapper {
       });
       return points;
     }
-    // Try lazy loading first if in lazy mode
-    let data: ImagePoints2DData | null = null;
-    if (this.isLazyMode()) {
-      data = this.loadImagePoints2D(imageId);
-    } else {
-      data = this.getImagePoints2D(imageId);
-    }
+    const data = this.getImagePoints2D(imageId);
 
     if (!data || data.count === 0) return [];
 
@@ -704,16 +670,4 @@ export async function createWasmReconstruction(): Promise<WasmReconstructionWrap
   const wrapper = new WasmReconstructionWrapper();
   const success = await wrapper.initialize();
   return success ? wrapper : null;
-}
-
-/**
- * Try to create WASM reconstruction, return null if unavailable
- * (for optional WASM support with JS fallback)
- */
-export async function tryCreateWasmReconstruction(): Promise<WasmReconstructionWrapper | null> {
-  try {
-    return await createWasmReconstruction();
-  } catch {
-    return null;
-  }
 }

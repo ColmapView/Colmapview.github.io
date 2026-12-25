@@ -1,6 +1,11 @@
 type AbortSignalWithAny = typeof AbortSignal & { any?: (signals: AbortSignal[]) => AbortSignal };
 type AbortSignalWithTimeout = typeof AbortSignal & { timeout?: (milliseconds: number) => AbortSignal };
 
+/** Create a standardized AbortError DOMException. */
+export function createAbortError(message = 'Operation aborted.'): DOMException {
+  return new DOMException(message, 'AbortError');
+}
+
 /**
  * AbortSignal.any with a fallback for browsers that lack it (Safari/iOS < 17.4,
  * Chrome < 116, Firefox < 124). Aborts with the reason of the first input to abort.

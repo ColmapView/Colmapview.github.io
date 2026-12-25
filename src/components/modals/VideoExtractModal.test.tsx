@@ -49,6 +49,7 @@ const storeState = {
   sceneVfs: null as SceneVfs | null,
   mediaLayer: null as MediaLayer | null,
   installUnposedMediaScene: vi.fn(),
+  attachVfsAndMedia: vi.fn(),
   setMediaLayer: vi.fn(),
   setSceneVfs: vi.fn(),
 };
@@ -73,6 +74,7 @@ function makeFakeVfs(disposeSpy = vi.fn().mockResolvedValue(undefined)): SceneVf
     overlay: mockOverlay,
     provenance: { kind: 'dropped', sourceName: 'existing' },
     mounts: [],
+    ensureWritableOverlay: vi.fn().mockResolvedValue(mockOverlay),
     mountLayer: vi.fn(),
     unmountLayer: vi.fn().mockResolvedValue(undefined),
     allocateUniquePrefix: vi.fn((name: string) => assertVfsPath(name)),
@@ -104,6 +106,7 @@ beforeEach(() => {
   storeState.sceneVfs = null;
   storeState.mediaLayer = null;
   storeState.installUnposedMediaScene.mockReset();
+  storeState.attachVfsAndMedia.mockReset();
   storeState.setMediaLayer.mockReset();
   storeState.setSceneVfs.mockReset();
   useNotificationStore.getState().clearAll();
@@ -278,8 +281,8 @@ describe('VideoExtractModal', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 
     expect(storeState.setSceneVfs).not.toHaveBeenCalled();
-    expect(storeState.setMediaLayer).toHaveBeenCalledOnce();
-    const nextLayer = storeState.setMediaLayer.mock.calls[0][0] as MediaLayer;
+    expect(storeState.attachVfsAndMedia).toHaveBeenCalledOnce();
+    const nextLayer = storeState.attachVfsAndMedia.mock.calls[0][1] as MediaLayer;
     expect(nextLayer.order).toHaveLength(2);
     expect(nextLayer.order[0]).toBe(existingPhotoPath);
     expect(nextLayer.hasMasks).toBe(true);

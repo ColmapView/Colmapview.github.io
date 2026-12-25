@@ -21,6 +21,9 @@ export interface RigState {
   setRigLineColor: (color: string) => void;
   setRigLineOpacity: (opacity: number) => void;
   setRigLineWidth: (lineWidth: number) => void;
+  applyPersistedPatch: (patch: Partial<Pick<RigState,
+    'showRig' | 'rigDisplayMode' | 'rigColorMode' | 'rigLineColor' | 'rigLineOpacity' | 'rigLineWidth'
+  >>) => void;
 }
 
 export const useRigStore = create<RigState>()(
@@ -40,6 +43,7 @@ export const useRigStore = create<RigState>()(
       setRigLineColor: (rigLineColor) => set({ rigLineColor }),
       setRigLineOpacity: (rigLineOpacity) => set({ rigLineOpacity }),
       setRigLineWidth: (rigLineWidth) => set({ rigLineWidth }),
+      applyPersistedPatch: (patch) => set(patch),
     }),
     {
       name: STORAGE_KEYS.rig,

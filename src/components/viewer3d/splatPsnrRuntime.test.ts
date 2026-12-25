@@ -63,7 +63,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
     const {
       getWebGpuSplatDebugCounters,
       resetWebGpuSplatDebugCountersForTests,
@@ -109,7 +109,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
 
     try {
       await expect(ensureSplatPsnrWebGpuDevice()).resolves.toBe(device);
@@ -141,7 +141,7 @@ describe('splat PSNR WebGPU runtime', () => {
         requestAdapter: vi.fn().mockResolvedValue(adapter),
       },
     });
-    const { ensureSplatPsnrWebGpuDevice } = await import('./splatPsnrRuntime');
+    const { ensureSplatPsnrWebGpuDevice } = await import('../../splat/metrics/splatPsnrRuntime');
 
     await expect(ensureSplatPsnrWebGpuDevice({
       maxBufferSize: 900_000_000,
@@ -179,7 +179,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
 
     try {
       const firstRequest = ensureSplatPsnrWebGpuDevice();
@@ -227,7 +227,7 @@ describe('splat PSNR WebGPU runtime', () => {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
       setSplatPsnrWebGpuDeviceProvider,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
 
     try {
       setSplatPsnrWebGpuDeviceProvider(provider);
@@ -269,7 +269,7 @@ describe('splat PSNR WebGPU runtime', () => {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
       setSplatPsnrWebGpuDeviceProvider,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
     const {
       getWebGpuSplatDebugCounters,
       resetWebGpuSplatDebugCountersForTests,
@@ -310,7 +310,7 @@ describe('splat PSNR WebGPU runtime', () => {
         requestAdapter: vi.fn().mockResolvedValue(adapter),
       },
     });
-    const { ensureSplatPsnrWebGpuDevice } = await import('./splatPsnrRuntime');
+    const { ensureSplatPsnrWebGpuDevice } = await import('../../splat/metrics/splatPsnrRuntime');
 
     await expect(ensureSplatPsnrWebGpuDevice()).resolves.toBe(device);
     await expect(ensureSplatPsnrWebGpuDevice({
@@ -353,7 +353,7 @@ describe('splat PSNR WebGPU runtime', () => {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
       subscribeSplatPsnrWebGpuDeviceLoss,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
     const {
       getWebGpuSplatDebugCounters,
       resetWebGpuSplatDebugCountersForTests,
@@ -419,7 +419,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       ensureSplatPsnrWebGpuDevice,
       resetSplatPsnrWebGpuDeviceProvider,
-    } = await import('./splatPsnrRuntime');
+    } = await import('../../splat/metrics/splatPsnrRuntime');
 
     try {
       await expect(ensureSplatPsnrWebGpuDevice()).resolves.toBe(lowLimitDevice);

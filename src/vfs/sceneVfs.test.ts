@@ -465,4 +465,150 @@ describe('createSceneVfs', () => {
     vi.spyOn(mount, 'readFile').mockRejectedValueOnce(netError);
     await expect(vfs.readFile(assertVfsPath('a.txt'))).rejects.toBe(netError);
   });
+
+  describe('read-only SceneVfs and lazy overlay materialization', () => {
+    it('serves list, stat, readFile, readRange, and openSeekableFile with overlay === null and zero overlay calls', async () => {
+      const overlayFactory = vi.fn(async () => createMemoryOverlay());
+      const base = createMemoryMount('base', { 'images/a.jpg': '0123456789' });
+      const vfs = createSceneVfs({
+        overlay: null,
+        overlayFactory,
+        provenance: TEST_PROVENANCE,
+        initialMounts: [{ mount: base }],
+      });
+
+      expect(vfs.overlay).toBeNull();
+      const target = assertVfsPath('images/a.jpg');
+      expect((await vfs.list()).map(e => e.path)).toEqual(['images/a.jpg']);
+      expect((await vfs.stat(target))?.fingerprint).toBe('base:images/a.jpg');
+      expect(await readFileText(await vfs.readFile(target))).toBe('0123456789');
+      expect(new TextDecoder().decode(await vfs.readRange(target, 2, 4) ?? new Uint8Array())).toBe('2345');
+      expect((await vfs.openSeekableFile(target))?.name).toBe('seekable:base:images/a.jpg');
+      expect(overlayFactory).not.toHaveBeenCalled();
+      expect(vfs.overlay).toBeNull();
+    });
+
+    it('coalesces concurrent ensureWritableOverlay calls into a single factory invocation', async () => {
+      const created = createMemoryOverlay();
+      let resolveFactory!: (overlay: WritableVfsOverlay) => void;
+      const overlayFactory = vi.fn(() => new Promise<WritableVfsOverlay>((resolve) => {
+        resolveFactory = resolve;
+      }));
+      const vfs = createSceneVfs({
+        overlay: null,
+        overlayFactory,
+        provenance: TEST_PROVENANCE,
+      });
+
+      const p1 = vfs.ensureWritableOverlay();
+      const p2 = vfs.ensureWritableOverlay();
+      expect(overlayFactory).toHaveBeenCalledTimes(1);
+
+      resolveFactory(created);
+      const [o1, o2] = await Promise.all([p1, p2]);
+      expect(o1).toBe(created);
+      expect(o2).toBe(created);
+      expect(vfs.overlay).toBe(created);
+
+      // Subsequent calls return immediately without invoking factory again.
+      expect(await vfs.ensureWritableOverlay()).toBe(created);
+      expect(overlayFactory).toHaveBeenCalledTimes(1);
+
+      await vfs.dispose();
+      expect(created.dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('materializes overlay lazily on first writeOverlay call', async () => {
+      const created = createMemoryOverlay();
+      const overlayFactory = vi.fn(async () => created);
+      const vfs = createSceneVfs({
+        overlay: null,
+        overlayFactory,
+        provenance: TEST_PROVENANCE,
+      });
+
+      expect(vfs.overlay).toBeNull();
+      const target = assertVfsPath('media/frame.jpg');
+      const stat = await vfs.writeOverlay(target, new TextEncoder().encode('frame-bytes'));
+      expect(overlayFactory).toHaveBeenCalledTimes(1);
+      expect(vfs.overlay).toBe(created);
+      expect(stat.path).toBe(target);
+      expect(await readFileText(await vfs.readFile(target))).toBe('frame-bytes');
+    });
+
+    it('throws a clear error when ensureWritableOverlay is called without an overlayFactory', async () => {
+      const vfs = createSceneVfs({
+        overlay: null,
+        provenance: TEST_PROVENANCE,
+      });
+      await expect(vfs.ensureWritableOverlay()).rejects.toThrow(/read-only/i);
+    });
+
+    it('never invokes overlayFactory if disposed before first write', async () => {
+      const overlayFactory = vi.fn(async () => createMemoryOverlay());
+      const vfs = createSceneVfs({
+        overlay: null,
+        overlayFactory,
+        provenance: TEST_PROVENANCE,
+      });
+
+      await vfs.dispose();
+      expect(overlayFactory).not.toHaveBeenCalled();
+      await expect(vfs.ensureWritableOverlay()).rejects.toThrow(/disposed/i);
+    });
+
+    it('disposes a late-resolved overlay cleanly if dispose() runs while overlayFactory is in flight', async () => {
+      const lateOverlay = createMemoryOverlay();
+      let resolveFactory!: (overlay: WritableVfsOverlay) => void;
+      let capturedSignal: AbortSignal | undefined;
+      const overlayFactory = vi.fn((signal?: AbortSignal) => {
+        capturedSignal = signal;
+        return new Promise<WritableVfsOverlay>((resolve) => {
+          resolveFactory = resolve;
+        });
+      });
+
+      const vfs = createSceneVfs({
+        overlay: null,
+        overlayFactory,
+        provenance: TEST_PROVENANCE,
+      });
+
+      const pendingEnsure = vfs.ensureWritableOverlay();
+      const pendingDispose = vfs.dispose();
+      expect(capturedSignal?.aborted).toBe(true);
+
+      resolveFactory(lateOverlay);
+      await expect(pendingEnsure).rejects.toThrow(/disposed/i);
+      await pendingDispose;
+
+      expect(lateOverlay.dispose).toHaveBeenCalledTimes(1);
+      expect(vfs.overlay).toBeNull();
+    });
+
+    it('lets one caller abort without cancelling another concurrent ensureWritableOverlay caller', async () => {
+      const created = createMemoryOverlay();
+      let resolveFactory!: (overlay: WritableVfsOverlay) => void;
+      const overlayFactory = vi.fn(() => new Promise<WritableVfsOverlay>((resolve) => {
+        resolveFactory = resolve;
+      }));
+      const vfs = createSceneVfs({
+        overlay: null,
+        overlayFactory,
+        provenance: TEST_PROVENANCE,
+      });
+
+      const controller1 = new AbortController();
+      const p1 = vfs.ensureWritableOverlay(controller1.signal);
+      const p2 = vfs.ensureWritableOverlay();
+      const reason = new DOMException('Caller 1 aborted', 'AbortError');
+      controller1.abort(reason);
+
+      await expect(p1).rejects.toBe(reason);
+      resolveFactory(created);
+      await expect(p2).resolves.toBe(created);
+      expect(overlayFactory).toHaveBeenCalledTimes(1);
+      expect(vfs.overlay).toBe(created);
+    });
+  });
 });

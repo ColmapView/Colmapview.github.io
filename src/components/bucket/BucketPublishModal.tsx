@@ -1,8 +1,8 @@
 import { useId, useState } from 'react';
 import { CopyableField } from '../ui/CopyableField';
 import { usePublicationPreview } from '../modals/usePublicationPreview';
-import { UploadDialog, UploadFormatField, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, UploadViewPreview, PreviousUpload } from '../upload/UploadParts';
-import { useDatasetScopedValue, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
+import { PendingDeletionsNotice, UploadDialog, UploadFormatField, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, UploadViewPreview, PreviousUpload } from '../upload/UploadParts';
+import { useApplyPendingDeletions, useDatasetScopedValue, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
 import { BucketConnectionForm } from './BucketConnectionForm';
 import { BucketFileList } from './BucketFileBrowser';
 import { useBucketBrowser } from './useBucketBrowser';
@@ -15,6 +15,7 @@ import { getButtonClass, inputStyles } from '../../theme';
 import { useHubLink } from '../upload/useHubLink';
 import { hubDisclosure } from '../../features/colmapviewHub/disclosure';
 import type { BucketAccess } from '../../features/colmapviewHub/publication';
+import { formatMiB } from '../../utils/formatBytes';
 
 const fieldClass = `${inputStyles.base} ${inputStyles.sizes.sm} w-full min-w-0`;
 const secondary = getButtonClass('secondary', 'sm');
@@ -32,7 +33,8 @@ export function BucketPublishModal({ isOpen, onClose }: { isOpen: boolean; onClo
   const [format, setFormat] = useState<PublicationFormat>('folder');
   const [imageFormat, setImageFormat] = useState<PublicationImageFormat>('original');
   const [error, setError] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
+  const clearError = () => setError(null);
+  const { applying, applyDeletions } = useApplyPendingDeletions(facade.applyDeletionsToData, setError, clearError);
   const [inspecting, setInspecting] = useState(false);
   const browser = useBucketBrowser(isOpen);
   const busy = isBucketPublishing(publication.phase);
@@ -53,11 +55,6 @@ export function BucketPublishModal({ isOpen, onClose }: { isOpen: boolean; onClo
     browser.cancel(); setInspecting(false); bucketPublication.cancel(); bucketConnection.disconnect();
   };
   const reset = () => { browser.cancel(); setInspecting(false); bucketPublication.reset(); setError(null); };
-  const applyDeletions = async () => {
-    setApplying(true); setError(null);
-    try { if (!await facade.applyDeletionsToData()) setError('Deletions could not be applied. Review the current reconstruction.'); }
-    finally { setApplying(false); }
-  };
   return <UploadDialog isOpen={isOpen} onClose={onClose} closeLabel="Close bucket publication"
     title={<><BucketIcon className="w-3.5 h-3.5 inline mr-1" />Publish to bucket</>} headerActions={connection.config && <>
       <span className="publication-account text-ds-muted text-xs" title={connection.config.baseUrl}>{new URL(connection.config.baseUrl).host}</span>
@@ -78,7 +75,7 @@ export function BucketPublishModal({ isOpen, onClose }: { isOpen: boolean; onClo
         </section>)}
         {busy && <UploadProgress label="Bucket publication progress" message={publication.message} progressLabel="Bucket upload progress"
           max={publication.filesTotal} value={publication.filesDone}
-          detail={publication.filesTotal > 0 ? `${publication.filesDone} / ${publication.filesTotal} files · ${(publication.bytesDone / 1024 / 1024).toFixed(1)} MiB` : undefined}
+          detail={publication.filesTotal > 0 ? `${publication.filesDone} / ${publication.filesTotal} files · ${formatMiB(publication.bytesDone)}` : undefined}
           cancelDisabled={publication.phase === 'cancelling'} onCancel={bucketPublication.cancel} />}
         {publication.viewerUrl && <UploadResult label="Published bucket dataset" title="Dataset saved to bucket storage"
           notice={notice}
@@ -97,10 +94,7 @@ export function BucketPublishModal({ isOpen, onClose }: { isOpen: boolean; onClo
       </div>
     </UploadLayout>
     {selecting && <section className="publication-submit" aria-label="Dataset contents">
-      {facade.pendingDeletions > 0 && <div className="publication-actions">
-        <p>Apply {facade.pendingDeletions} pending image deletions before publishing.</p>
-        <button type="button" className={secondary} disabled={applying} onClick={() => { void applyDeletions(); }}>Apply deletions and continue</button>
-      </div>}
+      <PendingDeletionsNotice count={facade.pendingDeletions} applying={applying} onApply={applyDeletions} />
       <UploadSubmitRow id={id} note={!facade.reconstruction && 'Load a COLMAP dataset to upload it.'} disclosure={disclosure}
         disabled={!connection.canWrite || !facade.canPublish || applying || hub.busy} onSubmit={() => { void publish(); }}>Upload dataset</UploadSubmitRow>
     </section>}

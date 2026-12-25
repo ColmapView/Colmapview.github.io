@@ -35,13 +35,17 @@ import {
   recordWebGpuSplatTelemetryEvent,
 } from './webGpuSplatTelemetry';
 import {
+  GPU_BUFFER_USAGE_COPY_DST,
+  GPU_BUFFER_USAGE_COPY_SRC,
+  GPU_BUFFER_USAGE_STORAGE,
+  requireNonNegativeInteger as requireNonNegativeInt,
+  requirePositiveInteger as requirePositiveInt,
+} from './webGpuConstants';
+import {
   getWebGpuSplatDefaultBackgroundColor,
   type WebGpuSplatBackgroundColor,
 } from './splatRenderBackground';
 
-const GPU_BUFFER_USAGE_COPY_SRC = 0x0004;
-const GPU_BUFFER_USAGE_COPY_DST = 0x0008;
-const GPU_BUFFER_USAGE_STORAGE = 0x0080;
 const MIN_GPU_BUFFER_BYTES = 16;
 const SPLAT_DATA_BYTES = 48;
 const U32_BYTES = Uint32Array.BYTES_PER_ELEMENT;
@@ -793,23 +797,32 @@ export function createSplatRendererPipelineBuffers(
     device,
     getWebGpuSplatRendererRequiredLimitsForCount(count)
   );
-  return {
-    splatData: device.createBuffer({
+  let splatData: GPUBuffer | null = null;
+  let depths: GPUBuffer | null = null;
+  let indices: GPUBuffer | null = null;
+  try {
+    splatData = device.createBuffer({
       label: 'webgpu splat renderer: splat data',
       size: storageBufferSize(count * SPLAT_DATA_BYTES, SPLAT_DATA_BYTES),
       usage: GPU_BUFFER_USAGE_STORAGE,
-    }),
-    depths: device.createBuffer({
+    });
+    depths = device.createBuffer({
       label: 'webgpu splat renderer: depths',
       size: storageBufferSize(count * U32_BYTES),
       usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_COPY_SRC,
-    }),
-    indices: device.createBuffer({
+    });
+    indices = device.createBuffer({
       label: 'webgpu splat renderer: indices',
       size: storageBufferSize(count * U32_BYTES),
       usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_COPY_SRC,
-    }),
-  };
+    });
+    return { splatData, depths, indices };
+  } catch (error) {
+    splatData?.destroy();
+    depths?.destroy();
+    indices?.destroy();
+    throw error;
+  }
 }
 
 function storageBufferSize(byteLength: number, minBytes = MIN_GPU_BUFFER_BYTES): number {
@@ -889,17 +902,11 @@ function sameDepthAxis(a: Vec3Tuple, b: Vec3Tuple): boolean {
 }
 
 function requirePositiveInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`Invalid splat renderer ${name}: expected a positive integer`);
-  }
-  return value;
+  return requirePositiveInt(value, name, 'splat renderer');
 }
 
 function requireNonNegativeInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new Error(`Invalid splat renderer ${name}: expected a non-negative integer`);
-  }
-  return value;
+  return requireNonNegativeInt(value, name, 'splat renderer');
 }
 
 function beginValidationScope(device: GPUDevice): boolean {

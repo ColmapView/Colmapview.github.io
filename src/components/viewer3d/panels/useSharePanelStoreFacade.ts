@@ -33,10 +33,10 @@ export interface SharePanelStoreFacade {
 export function useSharePanelStoreFacade(): SharePanelStoreFacade {
   const revision = useReconstructionStore((s) => s.reconstructionEditRevision);
   const pending = useDeletionStore((s) => s.pendingDeletions.size);
-  const sparseLayer = useReconstructionStore((s) => s.sparseLayer);
+  const reconstructionOrigin = useReconstructionStore((s) => s.reconstructionOrigin);
   const sfmSessionLayer = useReconstructionStore((s) => s.sfmSessionLayer);
   const isTrainedSplat = useReconstructionStore((s) => isTrainedSplatFile(s.loadedFiles?.splatFile));
-  const hasLocalEdits = sparseLayer?.origin === 'websfm' || sfmSessionLayer !== null || isTrainedSplat;
+  const hasLocalEdits = reconstructionOrigin === 'websfm' || sfmSessionLayer !== null || isTrainedSplat;
   const reconstruction = useReconstructionStore((s) => s.reconstruction);
   const sourceUrl = useReconstructionStore((s) => s.sourceUrl);
   const sourceManifest = useReconstructionStore((s) => s.sourceManifest);

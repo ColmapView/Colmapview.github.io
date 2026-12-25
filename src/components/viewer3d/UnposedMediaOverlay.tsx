@@ -8,7 +8,7 @@ import {
 import { CheckIcon, CloseIcon, PlayIcon, PlusIcon, ReloadIcon, SfmReconstructIcon } from '../../icons';
 import { getSfmPreview, subscribeSfmPreview } from '../../sfm/previewChannel';
 import { getActiveMediaEntries, type MediaLayer, type PendingVideoEntry } from '../../store/sceneLayers';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { notifyUser } from '../../store/selectors/notificationSelectors';
 import { actionButtonStyles, buttonStyles, floatingPanelStyles, Z_INDEX } from '../../theme';
 import { getActiveGpuJob, subscribeActiveGpuJob } from '../../utils/gpuJobLock';
 import type { VfsPath } from '../../vfs/types';
@@ -76,7 +76,7 @@ export function UnposedMediaOverlay({
       await extractPendingVideoFromCurrentScene(video.path);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      useNotificationStore.getState().addNotification(
+      notifyUser(
         'warning',
         `Failed to open video ${label}: ${message}`,
         6000,

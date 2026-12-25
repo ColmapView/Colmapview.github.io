@@ -18,18 +18,19 @@ vi.mock('./zipLoader', () => ({
 import { hasActiveZipArchive, findZipEntry, getActiveZipImageIndex, extractZipImage } from './zipLoader';
 import {
   collectImageFiles,
-  clearUrlImageCache,
-  fetchUrlImage,
-  fetchZipImage,
-  fetchZipMask,
   getImageFile,
   getMaskFile,
+} from './imageFileUtils';
+import { getMaskPathVariants } from './imageFileLookupPolicy';
+import { clearUrlImageCache, fetchUrlImage } from './urlImageFiles';
+import {
+  fetchZipImage,
+  fetchZipMask,
   getZipImageCacheStats,
   removeZipMaskCacheEntries,
   getZipMaskCacheStats,
   clearZipCache,
-  getMaskPathVariants,
-} from './imageFileUtils';
+} from './zipImageFiles';
 import { appLogger } from './logger';
 
 let infoLog: ReturnType<typeof vi.spyOn>;

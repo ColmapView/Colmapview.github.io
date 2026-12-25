@@ -60,7 +60,6 @@ export default defineConfig(({ mode }) => {
 
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
-      __LOCAL_GSPLAT_WEBGPU_ENABLED__: JSON.stringify(localAliasPolicy.localGsplatWebGpuEnabled),
     },
 
     base: process.env.VITE_BASE || '/',

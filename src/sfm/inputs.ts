@@ -1,4 +1,5 @@
 import type { DatasetManager } from '../dataset/DatasetManager';
+import { MAX_CAMERA_MEDIA_BYTES } from '../dataset/importers/sourceAccess';
 import type { DatasetAccessError } from '../dataset/types';
 import {
   getActiveMediaEntries,
@@ -6,8 +7,9 @@ import {
   type MediaLayer,
   type MediaMaskBinding,
 } from '../store/sceneLayers';
-import { anySignal } from '../utils/abortSignals';
-import { readPhotoMetadata } from '../utils/imageDimensions';
+import { anySignal, timeoutSignal } from '../utils/abortSignals';
+import { formatMiB } from '../utils/formatBytes';
+import { isTiffBytes, readPhotoMetadata } from '../utils/imageDimensions';
 import {
   bakeUprightPhoto,
   normalizedRegisteredName,
@@ -17,7 +19,7 @@ import {
 import type { VfsPath, WritableVfsOverlay } from '../vfs/types';
 import type { SfmProgress, SfmSettings } from './types';
 
-export const SFM_MAX_PHOTO_BYTES = 64 * 1024 * 1024;
+export const SFM_MAX_PHOTO_BYTES = MAX_CAMERA_MEDIA_BYTES;
 export const SFM_PHOTO_TIMEOUT_MS = 90_000;
 export const SFM_REMOTE_CONCURRENCY = 6;
 export const SFM_BLOB_HANDOFF_MAX_BYTES = 128 * 1024 * 1024;
@@ -233,10 +235,6 @@ function createAbortError(signal: AbortSignal): Error {
   return new DOMException('The operation was aborted.', 'AbortError');
 }
 
-function formatByteLimit(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(0)} MiB`;
-}
-
 function defaultBakePhoto(
   file: File,
   args: BakeUprightPhotoArgs,
@@ -317,12 +315,8 @@ export async function prepareSfmMediaMetadata(
   async function processEntry(index: number): Promise<void> {
     const entry = entries[index];
     const uuid = createUuid(entry, index);
-    const timeoutController = new AbortController();
-    const timeoutId = setTimeout(
-      () => timeoutController.abort(new DOMException('The operation timed out.', 'TimeoutError')),
-      photoTimeoutMs,
-    );
-    const photoSignal = signal ? anySignal([signal, timeoutController.signal]) : timeoutController.signal;
+    const photoTimeoutSignal = timeoutSignal(photoTimeoutMs);
+    const photoSignal = signal ? anySignal([signal, photoTimeoutSignal]) : photoTimeoutSignal;
 
     let readError: DatasetAccessError | null = null;
     let file: File | null = null;
@@ -365,15 +359,16 @@ export async function prepareSfmMediaMetadata(
 
       if (file.size > maxPhotoBytes) {
         throw new Error(
-          `Photo "${entry.registeredName}" (${file.size} bytes) exceeds the ${formatByteLimit(maxPhotoBytes)} SfM limit.`,
+          `Photo "${entry.registeredName}" (${file.size} bytes) exceeds the ${formatMiB(maxPhotoBytes, 0)} SfM limit.`,
         );
       }
 
       const useSharedHeadSlice =
         readMetadata === readPhotoMetadata && file.size > 0 && !isTiffFileNameOrType(file);
-      const headBytes = useSharedHeadSlice
+      const slicedHead = useSharedHeadSlice
         ? new Uint8Array(await file.slice(0, Math.min(file.size, HEADER_SLICE_BYTES)).arrayBuffer())
         : null;
+      const headBytes = slicedHead && !isTiffBytes(slicedHead) ? slicedHead : null;
       photoSignal.throwIfAborted();
 
       let headerMeta = await readMetadata(headBytes ? new Blob([headBytes]) : file);
@@ -513,7 +508,6 @@ export async function prepareSfmMediaMetadata(
         onPhotoPrepared({ ...rawPrepared, sensorId: 0 }, index, preparedBlob ?? handoffFile ?? file);
       }
     } finally {
-      clearTimeout(timeoutId);
       // Immediately drop raw File references so GC can reclaim them before the next photo loads.
       file = null;
       handoffFile = null;

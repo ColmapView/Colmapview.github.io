@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useCallback, useEffect, useRef } from 'react';
 import { useFileDropzone } from '../../hooks/useFileDropzone';
 import { useUrlLoader } from '../../hooks/useUrlLoader';
-import { runUrlLoadPreparation, type UrlLoadPreparation } from '../../hooks/urlLoaderLoadGuard';
+import { runUrlLoadPreparation, type UrlLoadPreparation } from '../../dataset/loading/urlLoaderLoadGuard';
 import { clearPersistedSettings } from '../../store/migration';
 import { importConfigFile } from '../../config/configuration';
 import { TIMING, buttonStyles, loadingStyles, toastStyles, dragOverlayStyles } from '../../theme';
@@ -16,13 +16,13 @@ import { DROP_ZONE_ACTION_LABELS, getDropZonePanelOverlayStyle } from './dropZon
 import { getDropZoneProgressFillStyle } from './dropZoneLoadingViewModel';
 import { createExampleManifest, extractDroppedManifestFile, parseManifestContent } from './dropZoneManifestPolicy';
 import { useDropZoneStoreFacade } from './useDropZoneStoreFacade';
+import { ADD_MEDIA_ACCEPT } from '../../dataset/sceneMediaActions';
+import { formatBytes } from '../../utils/formatBytes';
 import { CloseIcon, PlusIcon } from '../../icons';
 import { StorageAccessPrompt } from './StorageAccessPrompt';
 
 const LazyUrlInputModal = lazy(() => import('../modals/UrlInputModal').then((m) => ({ default: m.UrlInputModal })));
 const LazyGoogleDriveOpenWith = lazy(() => import('./GoogleDriveOpenWith').then((m) => ({ default: m.GoogleDriveOpenWith })));
-// Mirrors ADD_MEDIA_ACCEPT in imageFileLookupPolicy (which UI components may not import directly).
-const ADD_MEDIA_ACCEPT = 'image/*,video/mp4,video/quicktime,video/webm,.tif,.tiff,.mov,.m4v';
 
 interface DropZoneProps {
   children: React.ReactNode;
@@ -321,7 +321,7 @@ export function DropZone({ children }: DropZoneProps) {
             )}
             {urlProgress.bytesLoaded !== undefined && urlProgress.bytesTotal !== undefined && (
               <div className="text-white/70 text-xs mt-1">
-                {formatByteProgress(urlProgress.bytesLoaded)} / {formatByteProgress(urlProgress.bytesTotal)}
+                {formatBytes(urlProgress.bytesLoaded)} / {formatBytes(urlProgress.bytesTotal)}
               </div>
             )}
             <button type="button" className="mt-4 text-sm text-white underline" onClick={cancelLoading}>Cancel loading</button>
@@ -365,19 +365,4 @@ export function DropZone({ children }: DropZoneProps) {
 
     </div>
   );
-}
-
-function formatByteProgress(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return '0 B';
-  }
-
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = bytes;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  return `${value.toFixed(value >= 100 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
 }

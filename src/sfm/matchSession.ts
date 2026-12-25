@@ -1,5 +1,7 @@
+import { addTransferableIfOwned } from '../utils/transferables';
+import { GpuDescriptorLru } from './gpuDescriptorLru';
 import type { GpuMatchWorkerRequest, GpuMatchWorkerResponse } from './matchGpu.worker';
-import type { SfmWorkerRequest, SfmWorkerResponse } from './sfm.worker';
+import type { MatchVerifyWorkerRequest, MatchVerifyWorkerResponse } from './matchVerifyProtocol';
 import type {
   LoadDescriptorsFn,
   LoadedDescriptors,
@@ -9,6 +11,8 @@ import type {
   RawPairMatchResult,
 } from './workerPool';
 import { toErrorMessage } from './workerUtils';
+
+export { addTransferableIfOwned };
 
 export const DEFAULT_GPU_CACHE_BUDGET_BYTES = 384 * 1024 * 1024;
 export const GPU_MIN_CACHE_BUDGET_BYTES = 16 * 1024 * 1024;
@@ -87,22 +91,6 @@ export function unwrapLoadedDescriptors(
   return raw;
 }
 
-export function addTransferableIfOwned(
-  view: Uint8Array | Float32Array | null,
-  owned: boolean,
-  transferSet: Set<ArrayBuffer>,
-): void {
-  if (
-    owned &&
-    view &&
-    view.buffer instanceof ArrayBuffer &&
-    view.byteOffset === 0 &&
-    view.byteLength === view.buffer.byteLength
-  ) {
-    transferSet.add(view.buffer);
-  }
-}
-
 export function emptyPairResult(idA: string, idB: string): RawPairMatchResult {
   return {
     idA,
@@ -157,10 +145,7 @@ export function createMatchSession(
   const pendingCpu: QueuedPair[] = [];
   const results: RawPairMatchResult[] = [];
   const inFlightGpu = new Set<Promise<void>>();
-  const gpuResident = new Map<string, number>();
-  const pinnedIds = new Map<string, number>();
-  let residentBytes = 0;
-  let effectiveBudgetBytes = cacheBudgetBytes;
+  const gpuLru = new GpuDescriptorLru(cacheBudgetBytes);
   let currentTileSize = computeGpuTileSize(cacheBudgetBytes, GPU_DEFAULT_AVG_ENTRY_BYTES);
 
   let nextSeq = 0;
@@ -182,37 +167,6 @@ export function createMatchSession(
 
   const drainWaiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
   const wakeWaiters: Array<() => void> = [];
-
-  const pinId = (id: string) => {
-    pinnedIds.set(id, (pinnedIds.get(id) ?? 0) + 1);
-  };
-  const unpinId = (id: string) => {
-    const next = (pinnedIds.get(id) ?? 0) - 1;
-    if (next <= 0) pinnedIds.delete(id);
-    else pinnedIds.set(id, next);
-  };
-  const touchResident = (id: string) => {
-    const bytes = gpuResident.get(id);
-    if (bytes === undefined) return;
-    gpuResident.delete(id);
-    gpuResident.set(id, bytes);
-  };
-  const markResident = (id: string, approxBytes: number) => {
-    if (gpuResident.has(id)) {
-      residentBytes -= gpuResident.get(id)!;
-      gpuResident.delete(id);
-    }
-    gpuResident.set(id, approxBytes);
-    residentBytes += approxBytes;
-    if (residentBytes > effectiveBudgetBytes && gpuResident.size > 2) {
-      for (const oldestKey of gpuResident.keys()) {
-        if (residentBytes <= effectiveBudgetBytes || gpuResident.size <= 2) break;
-        if (pinnedIds.has(oldestKey) || oldestKey === id) continue;
-        residentBytes -= gpuResident.get(oldestKey)!;
-        gpuResident.delete(oldestKey);
-      }
-    }
-  };
 
   const finishPair = (item: QueuedPair, out: RawPairMatchResult, viaGpu: boolean) => {
     completed++;
@@ -340,11 +294,12 @@ export function createMatchSession(
           }
           const rawBudget = (beginResp.result as { budgetBytes?: number }).budgetBytes;
           if (typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0) {
-            effectiveBudgetBytes = Math.min(
+            const clampedBudget = Math.min(
               cacheBudgetBytes,
               Math.max(GPU_MIN_CACHE_BUDGET_BYTES, rawBudget),
             );
-            currentTileSize = computeGpuTileSize(effectiveBudgetBytes, GPU_DEFAULT_AVG_ENTRY_BYTES);
+            gpuLru.setEffectiveBudgetBytes(clampedBudget);
+            currentTileSize = computeGpuTileSize(clampedBudget, GPU_DEFAULT_AVG_ENTRY_BYTES);
           }
           gpuReady = true;
         } catch (error) {
@@ -389,7 +344,7 @@ export function createMatchSession(
             } else {
               out = await withCpuWorker(async (worker) => {
                 const id = allocId();
-                const req: SfmWorkerRequest = {
+                const req: MatchVerifyWorkerRequest = {
                   id,
                   type: 'matchWasm',
                   descA: loadedA.desc,
@@ -401,7 +356,7 @@ export function createMatchSession(
                 const transferSet = new Set<ArrayBuffer>();
                 addTransferableIfOwned(loadedA.desc, loadedA.owned, transferSet);
                 addTransferableIfOwned(loadedB.desc, loadedB.owned, transferSet);
-                const resp = await worker.request<SfmWorkerResponse>(
+                const resp = await worker.request<MatchVerifyWorkerResponse>(
                   id,
                   req,
                   transferSet.size > 0 ? [...transferSet] : undefined,
@@ -491,15 +446,15 @@ export function createMatchSession(
           }
 
           const sameSide = item.idB === item.idA;
-          pinId(item.idA);
-          if (!sameSide) pinId(item.idB);
+          gpuLru.pin(item.idA);
+          if (!sameSide) gpuLru.pin(item.idB);
           preloadingGpuCount++;
           let handedToTask = false;
           try {
-            const needA = !gpuResident.has(item.idA);
-            const needB = !sameSide && !gpuResident.has(item.idB);
-            if (!needA) touchResident(item.idA);
-            if (!sameSide && !needB) touchResident(item.idB);
+            const needA = !gpuLru.has(item.idA);
+            const needB = !sameSide && !gpuLru.has(item.idB);
+            if (!needA) gpuLru.touch(item.idA);
+            if (!sameSide && !needB) gpuLru.touch(item.idB);
 
             let preloadA: LoadedDescriptors | null = null;
             let preloadB: LoadedDescriptors | null = null;
@@ -525,8 +480,8 @@ export function createMatchSession(
               notifyWaiters();
               continue;
             }
-            if (preloadA) markResident(item.idA, approxGpuEntryBytes(preloadA.desc, dim));
-            if (!sameSide && preloadB) markResident(item.idB, approxGpuEntryBytes(preloadB.desc, dim));
+            if (preloadA) gpuLru.mark(item.idA, approxGpuEntryBytes(preloadA.desc, dim));
+            if (!sameSide && preloadB) gpuLru.mark(item.idB, approxGpuEntryBytes(preloadB.desc, dim));
 
             handedToTask = true;
             const taskPromise = (async () => {
@@ -548,11 +503,11 @@ export function createMatchSession(
                     throw new Error(`WebGPU descriptor cache miss persisted for ${resp.needs.join(', ')}.`);
                   }
                   const needSet = new Set(resp.needs);
-                  const highPressure = residentBytes > effectiveBudgetBytes * 0.75 || attempt >= 1;
+                  const highPressure = gpuLru.isHighPressure(0.75) || attempt >= 1;
                   const fetchA = highPressure || needSet.has(item.idA);
                   const fetchB = !sameSide && (highPressure || needSet.has(item.idB));
-                  if (!fetchA) touchResident(item.idA);
-                  if (!sameSide && !fetchB) touchResident(item.idB);
+                  if (!fetchA) gpuLru.touch(item.idA);
+                  if (!sameSide && !fetchB) gpuLru.touch(item.idB);
 
                   let retryA: LoadedDescriptors | null = null;
                   let retryB: LoadedDescriptors | null = null;
@@ -580,8 +535,8 @@ export function createMatchSession(
                   ownedA = retryA?.owned ?? false;
                   descB = retryB?.desc ?? null;
                   ownedB = retryB?.owned ?? false;
-                  if (descA) markResident(item.idA, approxGpuEntryBytes(descA, dim));
-                  if (!sameSide && descB) markResident(item.idB, approxGpuEntryBytes(descB, dim));
+                  if (descA) gpuLru.mark(item.idA, approxGpuEntryBytes(descA, dim));
+                  if (!sameSide && descB) gpuLru.mark(item.idB, approxGpuEntryBytes(descB, dim));
                 }
 
                 if (!resp || !resp.ok || resp.type !== 'match') {
@@ -611,8 +566,8 @@ export function createMatchSession(
                 }
                 failGpu(toErrorMessage(err));
               } finally {
-                unpinId(item.idA);
-                if (!sameSide) unpinId(item.idB);
+                gpuLru.unpin(item.idA);
+                if (!sameSide) gpuLru.unpin(item.idB);
               }
             })();
 
@@ -624,8 +579,8 @@ export function createMatchSession(
           } finally {
             preloadingGpuCount--;
             if (!handedToTask) {
-              unpinId(item.idA);
-              if (!sameSide) unpinId(item.idB);
+              gpuLru.unpin(item.idA);
+              if (!sameSide) gpuLru.unpin(item.idB);
             }
           }
         }
@@ -767,7 +722,7 @@ export function createMatchSession(
     notifyWaiters();
     closePromise = (async () => {
       try {
-        if (inFlightGpu.size === 0 && gpuWorker && !gpuWorker.dead && gpuReady && !gpuFailed) {
+        if (!fatalError && inFlightGpu.size === 0 && gpuWorker && !gpuWorker.dead && gpuReady && !gpuFailed) {
           try {
             const endId = allocId();
             const endReq: GpuMatchWorkerRequest = { id: endId, type: 'end', runId };

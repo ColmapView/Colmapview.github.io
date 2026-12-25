@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ControlButton, SelectRow, type PanelType } from './ControlComponents';
 
 const mode = vi.hoisted(() => ({ touchMode: false, contextMenuOpen: false }));
-vi.mock('./useControlButtonStoreFacade', () => ({ useControlButtonStoreFacade: () => mode }));
+vi.mock('../../store/selectors/uiSelectors', () => ({ useControlButtonState: () => mode }));
 
 beforeEach(() => {
   mode.touchMode = false;

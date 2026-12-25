@@ -119,6 +119,14 @@ describe('persistedStoreMigrations', () => {
 
     it('normalizes stale already-migrated camera and selection modes', () => {
       expect(migrateCameraPersistedState({
+        cameraScaleFactor: '0.01',
+      }, 2)).toMatchObject({ cameraScaleFactor: '0.01' });
+
+      expect(migrateCameraPersistedState({
+        cameraScaleFactor: '100',
+      }, 2)).toMatchObject({ cameraScaleFactor: '100' });
+
+      expect(migrateCameraPersistedState({
         showCameras: true,
         cameraDisplayMode: 'off',
         selectionColorMode: 'custom',

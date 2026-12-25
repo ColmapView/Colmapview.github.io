@@ -27,30 +27,6 @@ import {
   type CacheInfo,
 } from './imageFileCachePolicy';
 
-export { getMaskPathVariants } from './imageFileLookupPolicy';
-export {
-  clearUrlImageCache,
-  clearUrlMaskCache,
-  fetchUrlImage,
-  fetchUrlMask,
-  getUrlImageCached,
-  getUrlImageCacheStats,
-  getUrlMaskCached,
-  getUrlMaskCacheStats,
-  prefetchUrlImages,
-} from './urlImageFiles';
-export {
-  clearZipCache,
-  fetchZipImage,
-  fetchZipMask,
-  getZipImageCached,
-  getZipImageCacheStats,
-  getZipMaskCached,
-  getZipMaskCacheStats,
-  isZipLoadingAvailable,
-  removeZipMaskCacheEntries,
-} from './zipImageFiles';
-
 /**
  * Check if any files are in a masks/ folder.
  * Used to determine whether to show mask overlay controls.

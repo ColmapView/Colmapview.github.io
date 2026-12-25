@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, type CSSProperties } from 'react';
 import type { Camera, Point2D } from '../../types/colmap';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { notifyUser } from '../../store/selectors/notificationSelectors';
 import { appLogger } from '../../utils/logger';
 import { paintKeypointPages, paintMatchPages, type ImageObservationStream } from './imageDetailObservationPages';
 import type { MatchViewLayout } from './imageDetailLayoutViewModel';
@@ -76,7 +76,7 @@ function paintObservationStream(
     // A partial overlay must not survive an unreadable page.
     clear();
     appLogger.warn('Image observations failed:', error);
-    useNotificationStore.getState().addNotification('warning', 'Could not load the image observations.');
+    notifyUser('warning', 'Could not load the image observations.');
   });
   return () => controller.abort();
 }
