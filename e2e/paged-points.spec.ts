@@ -165,6 +165,7 @@ test('paged COLMAP refines camera views, filters, inspects full statistics and d
   page.setDefaultTimeout(10_000);
   await page.keyboard.press('Tab'); // Wake controls after the camera flight.
   await viewerControls.getButtonByTooltip('Point Cloud').hover();
+  await page.getByTestId('point-cloud-filters-section').locator('summary').click();
   await page.getByRole('slider', { name: 'Max Error' }).fill('1');
   await expect.poll(observe, { timeout: 30_000 }).toMatchObject({
     draw: right / 2, ready: { count: right / 2 }, selected: String(lastId), highlightedDraw: right / 2,

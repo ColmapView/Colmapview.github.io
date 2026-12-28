@@ -227,6 +227,7 @@ test('large local points draw before the render worker starts, refine, recolor i
   expect(recolored.draws).toEqual(initial.draws);
   expect(recolored.marks).toEqual(initial.marks);
 
+  await page.getByTestId('point-cloud-filters-section').locator('summary').click();
   const cutoff = page.getByRole('slider', { name: 'Max Error' });
   await cutoff.fill('1');
   await waitForDetail(page, total / 2);
