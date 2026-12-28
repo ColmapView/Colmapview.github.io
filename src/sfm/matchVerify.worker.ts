@@ -5,91 +5,23 @@ import {
   trainCodebook,
   vladEncode,
 } from 'websfm-core/features/retrieval';
-import { descriptorsAsFloat, SIFT_U8_SCALE } from 'websfm-core/features/siftDescriptors';
+import { descriptorsAsFloat } from 'websfm-core/features/siftDescriptors';
 import { ensureOwnTransferable } from '../utils/transferables';
 import type {
   MatchVerifyWorkerRequest,
   MatchVerifyWorkerResponse,
   RetrievalTaskRequest,
 } from './matchVerifyProtocol';
+import {
+  VLAD_MAX_DESCRIPTORS,
+  kmeansFarthestInSlice,
+  kmeansLloydSlice,
+  prepareVladCodebookU8,
+  topKSimilarSymmetric,
+  vladEncodeU8,
+  type CachedVladCodebook,
+} from './retrievalMath';
 import { buildProsacOrder, computeInlierSpread, toErrorMessage } from './workerUtils';
-
-const VLAD_MAX_DESCRIPTORS = 4_000;
-
-/**
- * VLAD encoding directly over packed uint8 RootSIFT descriptors (skipping the ~5 MB
- * float32 widening copy) with stride subsampling above VLAD_MAX_DESCRIPTORS rows.
- * Scaling the codebook by 512 preserves nearest-word assignment and cancels out in
- * per-word L2 intra-normalization.
- */
-function vladEncodeU8(
-  desc: Uint8Array,
-  dim: number,
-  codebook: Float32Array,
-  words: number,
-): Float32Array {
-  const totalRows = Math.floor(desc.length / dim);
-  const outLen = words * dim;
-  if (totalRows === 0 || words === 0) return new Float32Array(outLen);
-
-  const cbLen = words * dim;
-  const cbScaled = new Float32Array(cbLen);
-  for (let k = 0; k < cbLen; k++) cbScaled[k] = codebook[k] * SIFT_U8_SCALE;
-
-  const norms = new Float64Array(words);
-  for (let w = 0; w < words; w++) {
-    const ow = w * dim;
-    let s = 0;
-    for (let d = 0; d < dim; d++) {
-      const c = cbScaled[ow + d];
-      s += c * c;
-    }
-    norms[w] = s;
-  }
-
-  const acc = new Float64Array(outLen);
-  const useRows = Math.min(totalRows, VLAD_MAX_DESCRIPTORS);
-  const step = totalRows / useRows;
-  for (let s = 0; s < useRows; s++) {
-    const i = useRows === totalRows ? s : Math.min(totalRows - 1, Math.floor(s * step));
-    const od = i * dim;
-    let best = 0;
-    let bestD = Infinity;
-    for (let w = 0; w < words; w++) {
-      const oc = w * dim;
-      let dot = 0;
-      for (let d = 0; d < dim; d++) dot += desc[od + d] * cbScaled[oc + d];
-      const v = norms[w] - 2 * dot;
-      if (v < bestD) {
-        bestD = v;
-        best = w;
-      }
-    }
-    const ow = best * dim;
-    for (let d = 0; d < dim; d++) acc[ow + d] += desc[od + d] - cbScaled[ow + d];
-  }
-
-  const out = new Float32Array(outLen);
-  let total = 0;
-  for (let w = 0; w < words; w++) {
-    const ow = w * dim;
-    let s = 0;
-    for (let d = 0; d < dim; d++) s += acc[ow + d] * acc[ow + d];
-    if (!(s > 0)) continue;
-    const inv = 1 / Math.sqrt(s);
-    for (let d = 0; d < dim; d++) {
-      const v = acc[ow + d] * inv;
-      const r = Math.sign(v) * Math.sqrt(Math.abs(v));
-      out[ow + d] = r;
-      total += r * r;
-    }
-  }
-  if (total > 0) {
-    const inv = 1 / Math.sqrt(total);
-    for (let j = 0; j < outLen; j++) out[j] *= inv;
-  }
-  return out;
-}
 
 function subsampleFloatRows(desc: Float32Array, dim: number, maxRows: number): Float32Array {
   const totalRows = Math.floor(desc.length / dim);
@@ -104,6 +36,8 @@ function subsampleFloatRows(desc: Float32Array, dim: number, maxRows: number): F
 }
 
 let matchingInitPromise: Promise<unknown> | null = null;
+let cachedCodebook: CachedVladCodebook | null = null;
+const kmeansSlices = new Map<number, { samples: Float32Array | Uint8Array; dim: number; assign: Int32Array }>();
 
 function ensureMatchingWasm(): Promise<unknown> {
   if (!matchingInitPromise) {
@@ -139,24 +73,85 @@ async function handleRetrieval(task: RetrievalTaskRequest, transferSet: Set<Arra
     };
   }
   if (task.op === 'vladEncode') {
+    let codebook: Float32Array;
+    let prepared: CachedVladCodebook | null = null;
+    if (task.codebook) {
+      codebook = task.codebook;
+      if (task.codebookId !== undefined) {
+        prepared = prepareVladCodebookU8(codebook, task.dim, task.words, task.codebookId);
+        cachedCodebook = prepared;
+      }
+    } else if (task.codebookId !== undefined) {
+      if (
+        cachedCodebook &&
+        cachedCodebook.id === task.codebookId &&
+        cachedCodebook.dim === task.dim &&
+        cachedCodebook.words === task.words
+      ) {
+        codebook = cachedCodebook.codebook;
+        prepared = cachedCodebook;
+      } else {
+        throw new Error(`VLAD codebook id ${task.codebookId} is not cached in this worker.`);
+      }
+    } else {
+      throw new Error('vladEncode requires either codebook or a cached codebookId.');
+    }
     const vector =
       task.desc instanceof Uint8Array
-        ? vladEncodeU8(task.desc, task.dim, task.codebook, task.words)
+        ? vladEncodeU8(task.desc, task.dim, codebook, task.words, prepared)
         : vladEncode(
             subsampleFloatRows(task.desc, task.dim, VLAD_MAX_DESCRIPTORS),
             task.dim,
-            task.codebook,
+            codebook,
             task.words,
           );
     return { vector: ensureOwnTransferable(vector, transferSet) };
   }
   if (task.op === 'topKSimilar') {
-    const out = topKSimilar(task.vectors, task.len, task.k, task.from, task.to);
+    const n = task.len > 0 ? Math.floor(task.vectors.length / task.len) : 0;
+    const isFullMatrix =
+      (task.from === undefined && task.to === undefined) ||
+      ((task.from ?? 0) === 0 && (task.to ?? n) === n);
+    const out = isFullMatrix
+      ? topKSimilarSymmetric(task.vectors, n, task.len, task.k)
+      : topKSimilar(task.vectors, task.len, task.k, task.from, task.to);
     return {
       index: ensureOwnTransferable(out.index, transferSet),
       score: ensureOwnTransferable(out.score, transferSet),
       k: out.k,
     };
+  }
+  if (task.op === 'kmeansLoadSlice') {
+    const rows = task.dim > 0 ? Math.floor(task.samples.length / task.dim) : 0;
+    kmeansSlices.set(task.sliceId, {
+      samples: task.samples,
+      dim: task.dim,
+      assign: new Int32Array(rows).fill(-1),
+    });
+    return { ok: true };
+  }
+  if (task.op === 'kmeansLloydStep') {
+    const slice = kmeansSlices.get(task.sliceId);
+    if (!slice) throw new Error(`Unknown kmeans sliceId ${task.sliceId}`);
+    const partial = kmeansLloydSlice(slice.samples, slice.dim, task.codebook, task.words, slice.assign);
+    return {
+      sums: ensureOwnTransferable(partial.sums, transferSet),
+      counts: ensureOwnTransferable(partial.counts, transferSet),
+      changed: partial.changed,
+    };
+  }
+  if (task.op === 'kmeansFarthest') {
+    const slice = kmeansSlices.get(task.sliceId);
+    if (!slice) throw new Error(`Unknown kmeans sliceId ${task.sliceId}`);
+    const far = kmeansFarthestInSlice(slice.samples, slice.dim, task.codebook, slice.assign);
+    return {
+      row: ensureOwnTransferable(far.row, transferSet),
+      dist: far.dist,
+    };
+  }
+  if (task.op === 'kmeansFreeSlice') {
+    kmeansSlices.delete(task.sliceId);
+    return { ok: true };
   }
   throw new Error(`Unsupported retrieval op in matchVerify worker: ${String((task as { op?: unknown }).op)}`);
 }

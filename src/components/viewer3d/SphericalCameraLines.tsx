@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { ImageId } from '../../types/colmap';
-import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
+import { cameraModelSupportsSplatMetric } from '../../splat/core/splatMetricCapability';
 import type { CameraFrustumItem, FrustumColorMode, FrustumPsnrMetricSource } from './cameraFrustumGeometry';
 import { getFrustumBaseColor, getFrustumMetricColorScale } from './cameraFrustumGeometry';
 import { buildSphereLineGeometryData, writeSphereLineAlphas, VERTS_PER_SPHERE, FLOATS_PER_SPHERE } from './sphericalCameraGeometry';
@@ -41,12 +41,20 @@ export function SphericalCameraLines({
 
   const fatLines = useMemo(
     () => createFatLineSegmentsObject({
-      positions, colors: new Float32Array(baseColors), alphas: new Float32Array(baseAlphas),
+      positions, colors: new Float32Array(positions.length), alphas: new Float32Array(positions.length / 3),
       lineWidth: 1, depthWrite: false, depthTest: true, polygonOffset: true,
       polygonOffsetFactor: 1, polygonOffsetUnits: 1, renderOrder: 2,
     }),
-    [positions, baseColors, baseAlphas]
+    [positions]
   );
+
+  useLayoutEffect(() => {
+    const colors = getFatLineColorArray(fatLines.geometry);
+    const alphas = getFatLineAlphaArray(fatLines.geometry);
+    if (colors && colors.length === baseColors.length) colors.set(baseColors);
+    if (alphas && alphas.length === baseAlphas.length) alphas.set(baseAlphas);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fatLines]);
 
   useLayoutEffect(() => { syncMaterialLineWidth(fatLines.material, frustumLineWidth); }, [fatLines, frustumLineWidth]);
   useEffect(() => () => disposeFatLineSegmentsObject(fatLines), [fatLines]);

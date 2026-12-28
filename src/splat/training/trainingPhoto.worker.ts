@@ -32,6 +32,14 @@ const scope = self as unknown as {
 const MAX_PLAN_CACHE = 8;
 const planCache = new Map<string, PhotoPlan>();
 let context: OffscreenCanvasRenderingContext2D | null = null;
+let contextHasAlpha = false;
+
+class MainThreadFallbackError extends Error {
+  readonly fallbackMainThread = true;
+  constructor(message: string) {
+    super(message);
+  }
+}
 
 async function decodeCanvasPixels(
   file: File,
@@ -40,17 +48,34 @@ async function decodeCanvasPixels(
   canScaleJpeg: boolean,
 ): Promise<Uint8ClampedArray<ArrayBuffer>> {
   const { width, height } = target;
+  if (typeof OffscreenCanvas === 'undefined') {
+    throw new MainThreadFallbackError('OffscreenCanvas is unavailable in worker.');
+  }
   if (!context) {
-    context = new OffscreenCanvas(width, height).getContext('2d', { alpha: false, willReadFrequently: true });
-    if (!context) throw new Error('Training needs a browser with OffscreenCanvas 2D support.');
+    const canvas = new OffscreenCanvas(width, height);
+    context = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    contextHasAlpha = false;
+    if (!context) {
+      context = canvas.getContext('2d', { willReadFrequently: true });
+      contextHasAlpha = true;
+    }
+    if (!context) throw new MainThreadFallbackError('Training needs a browser with OffscreenCanvas 2D support.');
   }
   if (context.canvas.width !== width) context.canvas.width = width;
   if (context.canvas.height !== height) context.canvas.height = height;
-  const bitmap = await isTiffBlob(file)
+  const isTiff = await isTiffBlob(file);
+  const bitmap = isTiff
     ? await decodeRasterBitmap(file, { imageOrientation: 'none' })
     : await createTrainingBitmap(file, size, target, canScaleJpeg);
   try {
-    if (file.type !== 'image/jpeg' && !canScaleJpeg) context.clearRect(0, 0, width, height);
+    if (contextHasAlpha || (file.type !== 'image/jpeg' && !canScaleJpeg)) {
+      context.fillStyle = '#000';
+      context.fillRect(0, 0, width, height);
+    }
+    if (isTiff) {
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+    }
     context.drawImage(bitmap, 0, 0, width, height);
   } finally {
     bitmap.close();
@@ -128,6 +153,11 @@ scope.onmessage = ({ data }) => {
       ? rectify(data)
       : decode(data);
   void work.catch((error: unknown) => {
-    scope.postMessage({ error: error instanceof Error ? error.message : String(error) });
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof MainThreadFallbackError) {
+      scope.postMessage({ error: message, fallbackMainThread: true });
+    } else {
+      scope.postMessage({ error: message });
+    }
   });
 };

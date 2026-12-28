@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CameraViewState, NavigationHistoryEntry } from '../../store/types';
+import type { CameraViewState, NavigationHistoryEntry } from '../../store/core/types';
 import {
   getArrowContextMenuAction,
   getGotoContextMenuAction,

@@ -6,7 +6,7 @@ import {
   type PointPickingState,
   type UIState,
 } from '../../store';
-import { needsMoreSelectedPoints } from '../../store/pointPickingPolicy';
+import { needsMoreSelectedPoints } from '../../store/core/pointPickingPolicy';
 import { getDefaultUpAxis } from '../../store/stores/pointPickingStore';
 
 interface SelectedPointMarkersDataFacade {

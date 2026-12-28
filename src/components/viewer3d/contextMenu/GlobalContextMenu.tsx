@@ -26,7 +26,10 @@ import {
   getGlobalContextMenuPointerDismissAction,
   type GlobalContextMenuDismissAction,
 } from './globalContextMenuDismissPolicy';
-import { useGlobalContextMenuStoreFacade } from './useGlobalContextMenuStoreFacade';
+import {
+  useGlobalContextMenuOpen,
+  useGlobalContextMenuStoreFacade,
+} from './useGlobalContextMenuStoreFacade';
 
 function getViewportSize(): { width: number; height: number } {
   return {
@@ -36,6 +39,12 @@ function getViewportSize(): { width: number; height: number } {
 }
 
 export function GlobalContextMenu() {
+  const isOpen = useGlobalContextMenuOpen();
+  if (!isOpen) return null;
+  return <GlobalContextMenuContent />;
+}
+
+function GlobalContextMenuContent() {
   const menuRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
 

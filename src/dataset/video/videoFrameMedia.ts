@@ -1,14 +1,14 @@
 import type { Camera, Image } from '../../types/colmap';
 import type { ColmapManifest } from '../../types/manifest';
-import type { DatasetAccessOptions } from '../types';
+import type { DatasetAccessOptions } from '../media/types';
 import { createImageFileRequestState } from '../../utils/imageFileRequestState';
-import { createUrlFileCache } from '../urlFileCache';
+import { createUrlFileCache } from '../media/urlFileCache';
 import { joinManifestUrlPath } from '../../utils/urlUtils';
 import { interruptVideoPlayback, queueVideoFrame } from './videoFrameQueue';
 import type { ResolvedVideoImageBinding, VideoFrameMedia, VideoImageBinding } from './types';
 import { createVideoFrameResolver } from './videoFrameSelection';
 
-import { attachVideoManifest, readVideoManifest, type StagedDatasetTarget } from '../stagedDatasetPayload';
+import { attachVideoManifest, readVideoManifest, type StagedDatasetTarget } from '../media/stagedDatasetPayload';
 
 export const rememberManifestVideoImages = (target: StagedDatasetTarget, manifest: ColmapManifest) => {
   attachVideoManifest(target, manifest);

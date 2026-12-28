@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MediaEntry, MediaLayer } from '../store/sceneLayers';
+import type { MediaEntry, MediaLayer } from '../store/core/sceneLayers';
 import type { VfsPath, WritableVfsOverlay } from '../vfs/types';
 import type { SfmProgress, SfmSettings } from './types';
 

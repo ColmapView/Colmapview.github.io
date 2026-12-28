@@ -7,7 +7,7 @@ import type {
   AutoRotateMode,
   CameraViewState,
   NavigationHistoryEntry,
-} from '../../store/types';
+} from '../../store/core/types';
 
 export interface NavigationNodeActions {
   setMode: (mode: CameraMode) => void;

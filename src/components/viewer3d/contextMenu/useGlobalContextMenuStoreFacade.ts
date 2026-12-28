@@ -24,6 +24,10 @@ export interface GlobalContextMenuStoreFacade {
   actions: GlobalContextMenuStoreFacadeActions;
 }
 
+export function useGlobalContextMenuOpen(): boolean {
+  return useUIStore((s) => s.contextMenuPosition !== null || s.showContextMenuEditor);
+}
+
 export function useGlobalContextMenuStoreFacade(): GlobalContextMenuStoreFacade {
   const contextMenuPosition = useUIStore((s) => s.contextMenuPosition);
   const contextMenuActions = useUIStore((s) => s.contextMenuActions);

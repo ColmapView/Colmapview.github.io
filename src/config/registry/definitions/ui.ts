@@ -1,7 +1,7 @@
 /**
  * UI Property Definitions
  */
-import { defineSection } from '../types';
+import { defineSection } from '../../types/registry';
 import {
   MATCHES_DISPLAY_MODES,
   AXES_COORDINATE_SYSTEMS,

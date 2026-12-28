@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { STORAGE_KEYS } from '../migration';
-import { migrateRigPersistedState } from '../persistedStoreMigrations';
-import type { RigDisplayMode, RigColorMode } from '../types';
+import { STORAGE_KEYS } from '../core/migration';
+import { migrateRigPersistedState } from '../core/persistedStoreMigrations';
+import type { RigDisplayMode, RigColorMode } from '../core/types';
 
 export interface RigState {
   // Display settings

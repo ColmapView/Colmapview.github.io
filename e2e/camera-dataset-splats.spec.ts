@@ -27,8 +27,8 @@ test('a camera manifest restores its Gaussian companion while sparse points rema
   await page.goto('/?e2eProbe=1&splatBackend=spark&url='+encodeURIComponent(origin+prefix+'scene.manifest.json'));
   await waitForSceneProbe(page);
   await expect.poll(async()=>page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';
-    const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';
+    const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const state=useReconstructionStore.getState();
     return {images:state.reconstruction?.images.size,points:state.reconstruction?.globalStats.totalPoints,error:state.error};
   })).toEqual({images:2,points:0,error:null});

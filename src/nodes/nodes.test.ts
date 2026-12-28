@@ -28,7 +28,7 @@ import { usePointCloudStore } from '../store/stores/pointCloudStore';
 import { useCameraStore } from '../store/stores/cameraStore';
 import { useUIStore } from '../store/stores/uiStore';
 import { useRigStore } from '../store/stores/rigStore';
-import type { CameraViewState, NavigationHistoryEntry } from '../store/types';
+import type { CameraViewState, NavigationHistoryEntry } from '../store/core/types';
 
 // Type guards
 import { isVisibleNode, isVisualNode } from './types/base';

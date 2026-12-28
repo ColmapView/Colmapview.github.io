@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ViewDirection } from '../../store/stores/uiStore';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 
 export interface ViewVectors {
   offset: THREE.Vector3;

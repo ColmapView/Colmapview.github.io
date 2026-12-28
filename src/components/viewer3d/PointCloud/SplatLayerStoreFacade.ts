@@ -10,7 +10,7 @@ import type {
   SplatBackendPreference,
   SplatBackendResolution,
 } from '../../../utils/splatBackendPolicy';
-import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../../store/reconstructionStore';
+import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../../store/stores/reconstructionStore';
 
 interface SplatLayerDataFacade {
   showSplats: boolean;

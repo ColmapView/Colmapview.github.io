@@ -5,12 +5,14 @@
 import type { IconProps } from './types';
 import { ICON_COLORS } from '../theme/colors';
 
+// Reconstruct & 3DGS icon: 3D cube wireframe with generation sparkle, distinct from Point Cloud's splat blobs
 export function SplatTrainingIcon({ className }: IconProps) {
   return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-      <SplatBlob cx={10} cy={8} rx={8.5} ry={4} rotation={-42} color="#60a5fa" />
-      <SplatBlob cx={17} cy={13} rx={8.5} ry={4.2} rotation={62} color="#f472b6" />
-      <SplatBlob cx={9.5} cy={16.5} rx={8.5} ry={4.5} rotation={16} color="#facc15" />
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M10.5 6.5L4 10v6.5L10.5 20l6.5-3.5V10z" />
+      <path d="M4 10l6.5 3.5L17 10" />
+      <path d="M10.5 13.5V20" />
+      <path d="M18.5 2.5L19.4 4.6L21.5 5.5L19.4 6.4L18.5 8.5L17.6 6.4L15.5 5.5L17.6 4.6Z" fill="currentColor" stroke="none" />
     </svg>
   );
 }

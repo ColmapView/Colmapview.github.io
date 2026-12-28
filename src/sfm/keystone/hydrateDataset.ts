@@ -1,7 +1,7 @@
 import { parseCamerasBinary, parseCamerasText } from '../../parsers/cameras';
 import { parseImagesBinary, parseImagesText } from '../../parsers/images';
 import { parsePoints3DBinary, parsePoints3DText } from '../../parsers/points3d';
-import type { SfmSessionLayer } from '../../store/sceneLayers';
+import type { SfmSessionLayer } from '../../store/core/sceneLayers';
 import {
   UNMATCHED_POINT3D_ID,
   type Camera,

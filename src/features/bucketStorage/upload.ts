@@ -1,7 +1,7 @@
 import { timeoutSignal } from '../../utils/abortSignals';
 import { assertBucketResponse, bucketRequest, bucketXml, xmlValue } from './client';
-import { bucketObjectUrl } from './paths';
-import { BucketError, type BucketSession } from './types';
+import { bucketObjectUrl } from '../shared/paths';
+import { BucketError, type BucketSession } from '../shared/bucketStorageTypes';
 
 const MULTIPART_THRESHOLD = 32 * 1024 * 1024;
 const PART_BYTES = 16 * 1024 * 1024;

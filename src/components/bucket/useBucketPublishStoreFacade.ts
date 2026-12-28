@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import { useReconstructionStore, useDeletionStore, useExportStore } from '../../store';
 import { applyDeletionsToData } from '../../store/actions/deletionActions';
-import { getPublicationSourceKey } from '../../features/datasetPublishing/publicationSnapshot';
+import { getPublicationSourceKey } from '../../features/shared/publicationSnapshot';
 import { getPublicationDatasetName } from '../../features/datasetPublishing/publicationDatasetName';
 import { bucketConnection } from '../../features/bucketStorage/connection';
-import { bucketPublication, publishCurrentDatasetToBucket } from '../../features/bucketStorage/publicationRuntime';
+import { bucketPublication, publishCurrentDatasetToBucket } from '../../features/publishing/bucketPublicationRuntime';
 
 export function useBucketPublishStoreFacade() {
   const reconstruction = useReconstructionStore(state => state.reconstruction);

@@ -6,9 +6,9 @@
  */
 
 import { clearRegisteredCaches } from '../../utils/cacheResetRegistry';
-import { isTrainedSplatFile, useReconstructionStore } from '../reconstructionStore.js';
-import { getActiveMediaEntries } from '../sceneLayers.js';
-import { resetSceneDomainStores } from './resetSceneDomainStores';
+import { isTrainedSplatFile, useReconstructionStore } from '../stores/reconstructionStore.js';
+import { getActiveMediaEntries } from '../core/sceneLayers.js';
+import { resetSceneDomainStores } from '../stores/resetSceneDomainStores';
 import { useTransformStore, type TransformState } from '../stores/transformStore.js';
 import { useDeletionStore } from '../stores/deletionStore.js';
 import { createIdentityEuler, isSameEuler } from '../../utils/sim3dTransforms.js';

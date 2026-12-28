@@ -1,4 +1,5 @@
 import { pairCacheKey, type SfmCache } from './cache';
+import { MIN_GPU_VERIFY_POINTS } from './gpuVerify';
 import type { SfmFeatureStore } from './sfmFeatureStore';
 import { SIFT_KP_STRIDE } from './siftParse';
 import type { SfmFeatureRecord, SfmPairMatchRecord, SfmProgress } from './types';
@@ -7,16 +8,20 @@ import type {
   MatchSession,
   RawPairMatchResult,
   SfmWorkerPool,
+  VerifyPairOutput,
 } from './workerPool';
+import { buildProsacOrder } from './workerUtils';
 
 export const DEFAULT_MIN_VERIFIED_INLIERS = 15;
 export const DEFAULT_MIN_INLIER_RATIO = 0.15;
-export const BRIDGE_MIN_INLIER_RATIO = 0.10;
-export const BRIDGE_RATIO_THRESHOLD = 0.85;
+export const BRIDGE_MIN_INLIER_RATIO = 0.08;
+export const BRIDGE_RATIO_THRESHOLD = 0.90;
 export const DEFAULT_VERIFY_THRESH_PX = 2.0;
 export const SKIP_HOMOGRAPHY_THRESHOLD = 1e9;
 export const MATCH_BATCH_FLUSH_PAIRS = 2000;
 export const MATCH_BATCH_FLUSH_INTERVAL_MS = 15_000;
+export const GPU_VERIFY_MIN_POINTS = Math.max(MIN_GPU_VERIFY_POINTS, 128);
+export const GPU_VERIFY_BATCH_SIZE = 16;
 
 function sanitizeDetectScale(scale: number): number {
   return Number.isFinite(scale) && scale > 0 ? Math.min(1, scale) : 1;
@@ -93,6 +98,7 @@ export class SfmMatchVerifyCoordinator {
   private cachedBatch: Map<string, SfmPairMatchRecord>;
   readonly updatedBatch: Map<string, SfmPairMatchRecord>;
   readonly verifiedMatches: SfmPairMatchRecord[] = [];
+  readonly verifiedPairKeys = new Set<string>();
   readonly dispatchedPairKeys = new Set<string>();
   readonly repairPairKeys = new Set<string>();
   readonly detectedUuids = new Set<string>();
@@ -126,6 +132,9 @@ export class SfmMatchVerifyCoordinator {
     this.matchBatchFingerprint = options.initialFingerprint;
     this.cachedBatch = options.initialCachedBatch;
     this.updatedBatch = new Map<string, SfmPairMatchRecord>(options.initialCachedBatch);
+    for (const [k, v] of options.initialCachedBatch) {
+      if (v.inlierCount > 0 && !v.weak) this.verifiedPairKeys.add(k);
+    }
     this.signal = options.signal;
     this.abortRun = options.abortRun;
     this.onProgress = options.onProgress;
@@ -161,7 +170,10 @@ export class SfmMatchVerifyCoordinator {
   async mergeCachedBatchForMask(fingerprint: string): Promise<void> {
     this.matchBatchFingerprint = fingerprint;
     this.cachedBatch = await this.cache.readMatchBatch(fingerprint, this.signal);
-    for (const [k, v] of this.cachedBatch) this.updatedBatch.set(k, v);
+    for (const [k, v] of this.cachedBatch) {
+      this.updatedBatch.set(k, v);
+      if (v.inlierCount > 0 && !v.weak) this.verifiedPairKeys.add(k);
+    }
   }
 
   setMatchBatchFingerprint(fingerprint: string): void {
@@ -334,6 +346,10 @@ export class SfmMatchVerifyCoordinator {
     return new Set<string>([...this.updatedBatch.keys(), ...this.dispatchedPairKeys]);
   }
 
+  getVerifiedPairKeys(): Set<string> {
+    return new Set<string>(this.verifiedPairKeys);
+  }
+
   releaseMatchRetention(): void {
     this.updatedBatch.clear();
     this.verifiedMatches.length = 0;
@@ -447,6 +463,74 @@ export class SfmMatchVerifyCoordinator {
     }
   }
 
+  private commitVerifiedPairResult(
+    raw: RawPairMatchResult,
+    featA: Pick<SfmFeatureRecord, 'width' | 'height'>,
+    featB: Pick<SfmFeatureRecord, 'width' | 'height'>,
+    verified: VerifyPairOutput | null,
+    minInlierRatio: number,
+  ): void {
+    const key = pairCacheKey(raw.idA, raw.idB);
+    const inliers = verified ? filterVerifiedInliers(raw.pairs, verified.inlierMask) : new Uint32Array(0);
+    const inlierCount = inliers.length >>> 1;
+    const ratioOk = inlierCount >= 30 || (raw.count > 0 && inlierCount / raw.count >= minInlierRatio);
+    const uniqueMin = Math.max(8, Math.ceil(inlierCount * 0.35));
+    let spreadOk = true;
+    if (verified?.spread) {
+      const minExtentA = Math.min(12, Math.min(featA.width, featA.height) * 0.03);
+      const minExtentB = Math.min(12, Math.min(featB.width, featB.height) * 0.03);
+      spreadOk =
+        verified.spread.uniqueA >= uniqueMin &&
+        verified.spread.uniqueB >= uniqueMin &&
+        verified.spread.extentA >= minExtentA &&
+        verified.spread.extentB >= minExtentB;
+    }
+    const fFlat = verified ? verified.F.flat() : null;
+    const fFinite = fFlat !== null && fFlat.length === 9 && fFlat.every(Number.isFinite);
+    const geometryOk = inlierCount >= DEFAULT_MIN_VERIFIED_INLIERS && spreadOk && fFinite;
+    const accepted = geometryOk && ratioOk;
+    const weak = geometryOk && !ratioOk;
+    const kept = accepted || weak;
+    const record: SfmPairMatchRecord = {
+      idA: raw.idA,
+      idB: raw.idB,
+      inliers: kept ? inliers : new Uint32Array(0),
+      F: kept && fFlat ? fFlat : null,
+      inlierCount: kept ? inlierCount : 0,
+      ...(weak ? { weak: true } : {}),
+    };
+    const prev = this.updatedBatch.get(key);
+    const keepPrevWeak =
+      prev !== undefined &&
+      prev.inlierCount > 0 &&
+      prev.weak === true &&
+      (record.inlierCount === 0 || (record.weak === true && record.inlierCount < prev.inlierCount));
+    if (keepPrevWeak) {
+      return;
+    }
+    this.updatedBatch.set(key, record);
+    this.batchDirty = true;
+    this.dirtySinceFlush++;
+    this.maybeFlushMatchBatch();
+    if (record.inlierCount > 0) {
+      if (prev?.weak && prev.inlierCount > 0) {
+        const idx = this.verifiedMatches.findIndex(
+          (m) => pairCacheKey(m.idA, m.idB) === key,
+        );
+        if (idx >= 0) {
+          this.verifiedMatches[idx] = record;
+        } else {
+          this.verifiedMatches.push(record);
+        }
+      } else {
+        this.verifiedMatches.push(record);
+      }
+      if (!record.weak) {
+        this.verifiedPairKeys.add(key);
+      }
+    }
+  }
+
   private async verifyOnePair(raw: RawPairMatchResult, minInlierRatio: number): Promise<void> {
     const key = pairCacheKey(raw.idA, raw.idB);
     if (raw.count < 8) {
@@ -481,44 +565,122 @@ export class SfmMatchVerifyCoordinator {
       ptsB,
       ransacThreshPx: DEFAULT_VERIFY_THRESH_PX * scaleFactor,
       hSkipBelow: SKIP_HOMOGRAPHY_THRESHOLD,
-      distances: raw.distances,
     });
+    this.commitVerifiedPairResult(raw, featA, featB, verified, minInlierRatio);
+  }
 
-    const inliers = verified ? filterVerifiedInliers(raw.pairs, verified.inlierMask) : new Uint32Array(0);
-    const inlierCount = inliers.length >>> 1;
-    const ratioOk = inlierCount >= 30 || (raw.count > 0 && inlierCount / raw.count >= minInlierRatio);
-    const uniqueMin = Math.max(8, Math.ceil(inlierCount * 0.5));
-    let spreadOk = true;
-    if (verified?.spread) {
-      const minExtentA = Math.min(20, Math.min(featA.width, featA.height) * 0.05);
-      const minExtentB = Math.min(20, Math.min(featB.width, featB.height) * 0.05);
-      spreadOk =
-        verified.spread.uniqueA >= uniqueMin &&
-        verified.spread.uniqueB >= uniqueMin &&
-        verified.spread.extentA >= minExtentA &&
-        verified.spread.extentB >= minExtentB;
+  private async verifyBatchOnGpu(items: readonly RawPairMatchResult[]): Promise<void> {
+    const loaded = await Promise.all(
+      items.map(async (raw) => {
+        const [featA, featB] = await Promise.all([
+          this.featureStore.loadKeypoints(raw.idA),
+          this.featureStore.loadKeypoints(raw.idB),
+        ]);
+        if (!featA || !featB) return null;
+        const detectScale = Math.min(
+          sanitizeDetectScale(featA.detectScale),
+          sanitizeDetectScale(featB.detectScale),
+        );
+        const scaleFactor = clampVerifyScaleFactor(detectScale);
+        const { ptsA, ptsB } = packMatchedCoords(featA, featB, raw.pairs);
+        const order =
+          raw.distances.length >= raw.count ? buildProsacOrder(raw.distances, raw.count) : null;
+        return {
+          raw,
+          featA,
+          featB,
+          ptsA,
+          ptsB,
+          order,
+          ransacThreshPx: DEFAULT_VERIFY_THRESH_PX * scaleFactor,
+        };
+      }),
+    );
+    const ready = loaded.filter((x): x is NonNullable<typeof x> => x !== null);
+    if (ready.length === 0) return;
+
+    const gpuResults = await this.matchSession?.verifyBatchGpu?.(
+      ready.map((item) => ({
+        ptsA: item.ptsA,
+        ptsB: item.ptsB,
+        count: item.raw.count,
+        order: item.order,
+        ransacThreshPx: item.ransacThreshPx,
+      })),
+    );
+    if (gpuResults && gpuResults.length === ready.length) {
+      for (let i = 0; i < ready.length; i++) {
+        const item = ready[i];
+        const key = pairCacheKey(item.raw.idA, item.raw.idB);
+        const minInlierRatio = this.repairPairKeys.has(key)
+          ? BRIDGE_MIN_INLIER_RATIO
+          : DEFAULT_MIN_INLIER_RATIO;
+        this.commitVerifiedPairResult(item.raw, item.featA, item.featB, gpuResults[i], minInlierRatio);
+      }
+      return;
     }
-    const fFlat = verified ? verified.F.flat() : null;
-    const fFinite = fFlat !== null && fFlat.length === 9 && fFlat.every(Number.isFinite);
-    const accepted = inlierCount >= DEFAULT_MIN_VERIFIED_INLIERS && ratioOk && spreadOk && fFinite;
-    const record: SfmPairMatchRecord = {
-      idA: raw.idA,
-      idB: raw.idB,
-      inliers: accepted ? inliers : new Uint32Array(0),
-      F: accepted && fFlat ? fFlat : null,
-      inlierCount: accepted ? inlierCount : 0,
-    };
-    this.updatedBatch.set(key, record);
-    this.batchDirty = true;
-    this.dirtySinceFlush++;
-    this.maybeFlushMatchBatch();
-    if (record.inlierCount > 0) {
-      this.verifiedMatches.push(record);
-    }
+
+    // Fallback cleanly to CPU WASM verify per pair when GPU batch returns null.
+    await Promise.all(
+      ready.map(async (item) => {
+        const key = pairCacheKey(item.raw.idA, item.raw.idB);
+        const minInlierRatio = this.repairPairKeys.has(key)
+          ? BRIDGE_MIN_INLIER_RATIO
+          : DEFAULT_MIN_INLIER_RATIO;
+        const verified = await this.pool.runVerifyPair({
+          ptsA: item.ptsA,
+          ptsB: item.ptsB,
+          order: item.order,
+          ransacThreshPx: item.ransacThreshPx,
+          hSkipBelow: SKIP_HOMOGRAPHY_THRESHOLD,
+        });
+        this.commitVerifiedPairResult(item.raw, item.featA, item.featB, verified, minInlierRatio);
+      }),
+    );
   }
 
   private pumpVerify(): void {
+    const canGpuBatch = Boolean(
+      this.matchSession?.isGpuActive && this.matchSession.verifyBatchGpu,
+    );
     while (this.activeVerifyCount < this.maxVerifyConcurrency && this.verifyQueue.length > 0 && !this.verifyError) {
+      if (canGpuBatch && this.verifyQueue[0].count >= GPU_VERIFY_MIN_POINTS) {
+        const batch: RawPairMatchResult[] = [];
+        for (let i = 0; i < this.verifyQueue.length && batch.length < GPU_VERIFY_BATCH_SIZE; ) {
+          if (this.verifyQueue[i].count >= GPU_VERIFY_MIN_POINTS) {
+            batch.push(this.verifyQueue.splice(i, 1)[0]);
+          } else {
+            i++;
+          }
+        }
+        if (batch.length > 0) {
+          if (this.verifyQueue.length < this.maxVerifyQueueDepth) {
+            this.drainVerifyResumeWaiters();
+          }
+          this.activeVerifyCount += batch.length;
+          void (async () => {
+            try {
+              this.signal.throwIfAborted();
+              await this.verifyBatchOnGpu(batch);
+              this.verifiedCount += batch.length;
+              this.reportMatchVerifyProgress();
+            } catch (err) {
+              if (!this.verifyError) {
+                this.verifyError = err;
+                this.verifyQueue.length = 0;
+                this.drainVerifyResumeWaiters();
+                this.abortRun(err);
+              }
+            } finally {
+              this.activeVerifyCount -= batch.length;
+              this.pumpVerify();
+              this.notifyVerifyIdle();
+            }
+          })();
+          continue;
+        }
+      }
+
       const raw = this.verifyQueue.shift()!;
       if (this.verifyQueue.length < this.maxVerifyQueueDepth) {
         this.drainVerifyResumeWaiters();

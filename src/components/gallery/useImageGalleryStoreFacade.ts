@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useDataset, type DatasetManager } from '../../dataset';
 import {
   selectPagedSnapshot,
@@ -13,8 +13,8 @@ import {
   type UIState,
 } from '../../store';
 import { shouldExposeSplatMetricVisualizations } from '../../utils/splatBackendPolicy';
-import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
-import type { MediaLayer } from '../../store/sceneLayers';
+import { reconstructionHasSplatMetricCapableCamera } from '../../splat/core/splatMetricCapability';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import type { Reconstruction } from '../../types/colmap';
 import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 
@@ -64,6 +64,7 @@ interface ImageGalleryActionsFacade {
   popNavigationHistory: CameraState['popNavigationHistory'];
   peekNavigationHistory: CameraState['peekNavigationHistory'];
   flyToState: CameraState['flyToState'];
+  getCurrentViewState: () => CameraState['currentViewState'];
 }
 
 export interface ImageGalleryStoreFacade {
@@ -126,6 +127,7 @@ export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
   const peekNavigationHistory = useCameraStore((s) => s.peekNavigationHistory);
   const flyToState = useCameraStore((s) => s.flyToState);
   const navigationHistory = useCameraStore((s) => s.navigationHistory);
+  const getCurrentViewState = useCallback(() => useCameraStore.getState().currentViewState, []);
 
   return {
     data: {
@@ -175,6 +177,7 @@ export function useImageGalleryStoreFacade(): ImageGalleryStoreFacade {
       popNavigationHistory,
       peekNavigationHistory,
       flyToState,
+      getCurrentViewState,
     },
   };
 }

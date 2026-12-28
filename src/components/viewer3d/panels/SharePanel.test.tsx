@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SharePanel } from './SharePanel';
-import type { PanelType } from '../ControlComponents';
-import { hfAuth } from '../../../features/huggingface/auth';
-import { isGoogleDriveEnabled, resolveGoogleDriveHostingConfig } from '../../../features/googleDrive/config';
+import type { PanelType } from '../shared/ControlComponents';
+import { hfAuth } from '../../../features/shared/huggingfaceAuth';
+import { isGoogleDriveEnabled, resolveGoogleDriveHostingConfig } from '../../../features/shared/googleDriveConfig';
 import { decodeShareData, encodeShareData } from '../../../utils/shareDataCodec';
 import { buildReconstruction } from '../../../test/builders';
 
@@ -23,14 +23,14 @@ const urlActions = vi.hoisted(() => ({
 vi.mock('./useSharePanelStoreFacade', () => ({ useSharePanelStoreFacade: () => facade }));
 vi.mock('../../../hooks/useUrlState', () => urlActions);
 vi.mock('../../../store/selectors/uiSelectors', () => ({ useControlButtonState: () => ({ touchMode: false, contextMenuOpen: false }) }));
-vi.mock('../../../features/googleDrive/config', async importOriginal => ({
-  ...await importOriginal<typeof import('../../../features/googleDrive/config')>(), isGoogleDriveEnabled: vi.fn(() => true),
+vi.mock('../../../features/shared/googleDriveConfig', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../features/shared/googleDriveConfig')>(), isGoogleDriveEnabled: vi.fn(() => true),
 }));
 vi.mock('../../../utils/shareDataCodec', async importOriginal => {
   const codec = await importOriginal<typeof import('../../../utils/shareDataCodec')>();
   return { ...codec, encodeShareData: vi.fn(codec.encodeShareData) };
 });
-vi.mock('../LazyToolModal', async () => {
+vi.mock('../shared/LazyToolModal', async () => {
   const { ModalDialogShell } = await import('../../ui/ModalDialogShell');
   return { LazyToolModal: ({ title, isOpen, onClose }: { title: string; isOpen: boolean; onClose: () => void }) =>
     <ModalDialogShell isOpen={isOpen} onClose={onClose} ariaLabelledBy="test-publisher-title" overlayClassName="" panelClassName="">

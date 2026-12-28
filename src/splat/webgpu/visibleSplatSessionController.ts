@@ -2,11 +2,11 @@ import { formatBytes } from '../../utils/formatBytes';
 import { appLogger } from '../../utils/logger';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import type { SplatLoadingPhase } from '../../utils/splatLoadingProgressPolicy';
-import type { GaussianCloud, LoadedGaussianCloud } from '../gaussianCloud';
-import type { GaussianCloudLoadProgress } from '../gaussianCloudLoader';
-import { acquireTrainedScene, finishTrainingPreview, getTrainedScene, releaseTrainedScene } from '../training/resident';
-import type { PackedWebGpuGaussianCloud } from './gaussianCloudPacking';
-import type { WebGpuGaussianSceneUploadProgress } from './gaussianSceneResources';
+import type { GaussianCloud, LoadedGaussianCloud } from '../core/gaussianCloud';
+import type { GaussianCloudLoadProgress } from '../loaders/gaussianCloudLoader';
+import { acquireTrainedScene, finishTrainingPreview, getTrainedScene, releaseTrainedScene } from '../core/resident';
+import type { PackedWebGpuGaussianCloud } from '../core/gaussianCloudPacking';
+import type { WebGpuGaussianSceneUploadProgress } from '../core/gaussianSceneResources';
 import type { VisibleWebGpuSplatRendererAdapter } from './visibleSplatRendererAdapter';
 import { createVisibleWebGpuSplatSceneId } from './visibleSplatRuntimeRegistry';
 import { createCachedWebGpuSh0FallbackCloud } from './webGpuCloudFallback';
@@ -17,12 +17,12 @@ import {
   isWebGpuAdapterUnavailableReason,
   requestPreferredWebGpuSplatAdapter,
   type WebGpuSplatDeviceOptions,
-} from './webGpuSplatDevice';
+} from '../core/webGpuSplatDevice';
 import {
   WEBGPU_PORTABLE_DEFAULT_LIMITS,
   getWebGpuSplatRequiredLimitsForCloud,
   type WebGpuSplatRequiredLimits,
-} from './webGpuSplatLimits';
+} from '../core/webGpuSplatLimits';
 
 // The adapter pulls in gs-toolbox; keep it off the eager Spark/scene path.
 const loadVisibleRenderer = () => import('./visibleSplatRendererAdapter');
@@ -407,7 +407,7 @@ async function loadSplatCloud(
   signal?: AbortSignal,
 ) {
   // As with the visible renderer, only load gs-toolbox on the WebGPU path.
-  const { loadGaussianCloudFromFile } = await import('../gaussianCloudLoader');
+  const { loadGaussianCloudFromFile } = await import('../loaders/gaussianCloudLoader');
   return loadGaussianCloudFromFile(file, { onProgress, signal });
 }
 

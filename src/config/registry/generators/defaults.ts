@@ -4,9 +4,9 @@
  * Generates default configuration values from property registry definitions.
  */
 
-import type { SectionDef } from '../types';
+import type { SectionDef } from '../../types/registry';
 import { sections, getPersistedProperties } from '../index';
-import type { AppConfiguration } from '../../configuration/types';
+import type { AppConfiguration } from '../../types/configuration';
 import {
   addConfigurationSection,
   createConfigurationFromSections,

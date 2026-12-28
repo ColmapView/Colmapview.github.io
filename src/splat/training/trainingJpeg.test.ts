@@ -73,4 +73,22 @@ describe('training JPEG reduction', () => {
       expect(close).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([new TypeError('Resize unsupported'), new DOMException('Not supported', 'NotSupportedError')])(
+    'falls back to plain createImageBitmap(file) when resize options throw %s', async error => {
+      vi.resetModules();
+      const { createTrainingBitmap } = await import('./trainingJpeg');
+      const file = buildBinaryFile('photo.jpg', 'jpeg');
+      const plain = buildImageBitmap(original);
+      const mockCreate = vi.fn(async (_src: unknown, opts?: ImageBitmapOptions) => {
+        if (opts) throw error;
+        return plain;
+      });
+      vi.stubGlobal('createImageBitmap', mockCreate);
+      const bitmap = await createTrainingBitmap(file, original, quarter, false);
+      expect(bitmap).toBe(plain);
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+      expect(mockCreate).toHaveBeenNthCalledWith(2, file);
+    },
+  );
 });

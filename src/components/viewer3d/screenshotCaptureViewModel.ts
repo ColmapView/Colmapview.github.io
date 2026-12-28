@@ -1,4 +1,4 @@
-import type { ScreenshotFormat, ScreenshotSize } from '../../store/types';
+import type { ScreenshotFormat, ScreenshotSize } from '../../store/core/types';
 import type { RecordingDimensions } from './screenshotRecordingPolicy';
 
 export interface LogoPlacement {

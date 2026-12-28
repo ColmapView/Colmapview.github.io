@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import * as THREE from 'three';
-import type { AxesCoordinateSystem } from '../../store/types';
+import type { AxesCoordinateSystem } from '../../store/core/types';
 import type {
   PointPickingMode,
   SelectedPoint,

@@ -19,11 +19,11 @@ import {
   transformReconstruction,
   isIdentityEuler,
 } from '../../utils/sim3dTransforms.js';
-import { useReconstructionStore } from '../reconstructionStore.js';
+import { useReconstructionStore } from '../stores/reconstructionStore.js';
 import { useTransformStore } from '../stores/transformStore.js';
 import { useFloorPlaneStore } from '../stores/floorPlaneStore.js';
 import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
-import { useNotificationStore } from '../stores/notificationStore';
+import { useNotificationStore } from '../core/notificationStore';
 
 /**
  * Apply a transform preset to the scene.

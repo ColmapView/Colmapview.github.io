@@ -508,4 +508,55 @@ theorem softL1_strict_mono (r1 r2 phi1 phi2 : Rat)
       rat_mul_le_mul_of_nonneg_right (by grind) hpos1
     grind
 
+/-! ## 7. Brown-Conrady Distortion Origin Identity & Pixel-Center Shift Involution -/
+
+/-- Exact rational forward Brown-Conrady distortion matching
+    `evalBrownConradyForward` in `src/utils/cameraUndistortion.ts`. -/
+def brownConradyDistort
+    (k1 k2 k3 k4 k5 k6 p1 p2 x y : Rat) : Rat × Rat :=
+  let r2 := x * x + y * y
+  let r4 := r2 * r2
+  let r6 := r4 * r2
+  let num := 1 + k1 * r2 + k2 * r4 + k3 * r6
+  let den := 1 + k4 * r2 + k5 * r4 + k6 * r6
+  let radial := num / den
+  let xy2 := 2 * x * y
+  (x * radial + p1 * xy2 + p2 * (r2 + 2 * x * x),
+   y * radial + p1 * (r2 + 2 * y * y) + p2 * xy2)
+
+/-- The rational Brown-Conrady denominator equals `1` at the optical origin `(0, 0)`
+    for arbitrary coefficients `k4, k5, k6`. -/
+theorem brownConrady_den_at_origin (k4 k5 k6 : Rat) :
+    let r2 : Rat := 0 * 0 + 0 * 0
+    let r4 : Rat := r2 * r2
+    let r6 : Rat := r4 * r2
+    1 + k4 * r2 + k5 * r4 + k6 * r6 = (1 : Rat) := by
+  grind
+
+/-- Origin identity: for arbitrary `k1, k2, k3, k4, k5, k6, p1, p2 : Rat`,
+    forward Brown-Conrady distortion fixes `(0, 0)`. -/
+theorem brownConrady_origin_identity
+    (k1 k2 k3 k4 k5 k6 p1 p2 : Rat) :
+    brownConradyDistort k1 k2 k3 k4 k5 k6 p1 p2 0 0 = (0, 0) := by
+  simp only [brownConradyDistort]
+  grind
+
+/-- Pixel-center shift from integer/COLMAP top-left convention to pixel-center convention
+    and back is an involution over `Rat`. -/
+theorem pixelCenter_add_sub_half (x : Rat) :
+    (x + (1 : Rat) / 2) - (1 : Rat) / 2 = x := by
+  grind
+
+/-- Pixel-center shift from pixel-center convention to top-left convention
+    and back is an involution over `Rat`. -/
+theorem pixelCenter_sub_add_half (x : Rat) :
+    (x - (1 : Rat) / 2) + (1 : Rat) / 2 = x := by
+  grind
+
+/-- Combined pixel-center shift involution laws over `Rat`. -/
+theorem pixelCenter_shift_involution (x : Rat) :
+    (x + (1 : Rat) / 2) - (1 : Rat) / 2 = x ∧
+    (x - (1 : Rat) / 2) + (1 : Rat) / 2 = x :=
+  ⟨pixelCenter_add_sub_half x, pixelCenter_sub_add_half x⟩
+
 end ColmapWebview.Keystone

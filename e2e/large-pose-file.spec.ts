@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('a real worker indexes a pose file beyond 2 GiB and reads late original observations', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
-    const path = '/src/wasm/reconstructionService.ts';
+    const path = '/src/reconstruction/reconstructionService.ts';
     const { ReconstructionService } = await import(/* @vite-ignore */ path);
     const header = (id: number, name: string, count: number) => {
       const encoded = new TextEncoder().encode(name), bytes = new Uint8Array(64 + encoded.length + 9);

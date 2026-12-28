@@ -80,7 +80,7 @@ for (const viewport of [
   test(`startup fits ${viewport.width}×${viewport.height}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await page.goto('/?touch=false');
-    const browse = page.getByRole('button', { name: 'Browse for a COLMAP dataset folder' });
+    const browse = page.getByRole('button', { name: 'Browse folder for a COLMAP dataset' });
     await expect(browse).toBeVisible();
     const panel = page.locator('.startup-panel');
     const bounds = await panel.boundingBox();

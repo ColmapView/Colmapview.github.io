@@ -6,7 +6,7 @@ import {
   buildImageStats,
   buildReconstruction,
 } from '../../test/builders';
-import type { MediaEntry, MediaLayer } from '../../store/sceneLayers';
+import type { MediaEntry, MediaLayer } from '../../store/core/sceneLayers';
 import type { VfsPath } from '../../vfs/types';
 import {
   buildGalleryCameras,

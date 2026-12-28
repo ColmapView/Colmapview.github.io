@@ -1,6 +1,6 @@
 import { useGuideStore } from '../../store/stores/guideStore';
 import { useUIStore, type TouchUIVisibility } from '../../store/stores/uiStore';
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 
 export interface AppLayoutStoreFacadeData {
   galleryCollapsed: boolean;

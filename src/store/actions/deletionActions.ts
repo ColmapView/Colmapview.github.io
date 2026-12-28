@@ -10,15 +10,15 @@
  */
 
 import { filterReconstructionByImageIds } from '../../utils/filterReconstruction';
-import { useReconstructionStore } from '../reconstructionStore.js';
-import { resolveMediaEntryForGalleryId, type MediaEntry } from '../sceneLayers.js';
+import { useReconstructionStore } from '../stores/reconstructionStore.js';
+import { resolveMediaEntryForGalleryId, type MediaEntry } from '../core/sceneLayers.js';
 import { useUIStore } from '../stores/uiStore.js';
 import { useCameraStore } from '../stores/cameraStore.js';
 import { useDeletionStore } from '../stores/deletionStore.js';
 import { useFloorPlaneStore } from '../stores/floorPlaneStore.js';
 import { notifyMediaEviction, notifyZipMaskEviction } from '../../utils/mediaEvictionRegistry';
 import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
-import { useNotificationStore } from '../stores/notificationStore';
+import { useNotificationStore } from '../core/notificationStore';
 import type { Reconstruction } from '../../types/colmap';
 import type { VfsPath } from '../../vfs/types';
 

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useThree } from '@react-three/fiber';
 import { useCameraStore, useReconstructionStore, restorePointDisplayWithoutSplat, type CameraState, type UIState } from '../store';
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 import type { ColmapManifest } from '../types/manifest';
 import type { ShareConfig } from '../utils/shareDataCodec';
-import { applyShareConfig, collectShareConfig } from '../features/shareState';
+import { applyShareConfig, collectShareConfig } from '../features/shared/shareState';
 export { applyShareConfig, collectShareConfig };
 import { encodeCameraState } from '../utils/urlCameraStateCodec';
 import {

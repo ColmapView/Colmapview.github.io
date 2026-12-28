@@ -46,10 +46,10 @@ export function ProfileDropdown() {
         aria-expanded={isOpen}
         aria-controls={menuId}
         onClick={() => setIsOpen((current) => !current)}
-        className={`${buttonStyles.base} ${buttonStyles.variants.ghost} h-8 px-2 gap-1`}
+        className={`${buttonStyles.base} ${buttonStyles.variants.ghost} button-standard px-2 gap-1`}
         data-tooltip={PROFILE_DROPDOWN_TOOLTIP}
       >
-        <span className="text-sm truncate max-w-[80px]">{getProfileDropdownButtonLabel(activeProfile)}</span>
+        <span className="text-sm">{getProfileDropdownButtonLabel(activeProfile)}</span>
         <ChevronDownIcon className={getProfileDropdownChevronClass(isOpen)} />
       </button>
 

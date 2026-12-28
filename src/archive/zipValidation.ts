@@ -1,6 +1,5 @@
 import { parseSafeIntegerString } from '../utils/numberParsing';
 import { anySignal } from '../utils/abortSignals';
-import { HfError } from '../utils/huggingFaceHttpError';
 import { isIndexedArchive } from './protocol';
 import { hasArchiveStorage } from './temporaryStorage';
 import { getFilenameFromUrl } from '../utils/urlUtils';
@@ -79,7 +78,7 @@ export async function validateZipUrl(
     clearTimeout(timeoutId);
     options.signal?.throwIfAborted();
     // The signed-in account's answer (expired, denied, sign-in needed) decides the download too.
-    if (err instanceof HfError) throw err;
+    if (err instanceof Error && err.name === 'HfError') throw err;
 
     if (err instanceof Error && err.name === 'AbortError') {
       return { valid: false, error: 'Size check timed out' };

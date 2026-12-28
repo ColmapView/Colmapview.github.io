@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Matrix4, type Camera, type Object3D } from 'three';
 import type { PointViewResult } from '../../paging/pointView';
 import { sceneBudget } from '../../paging/policy';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { useNotificationStore } from '../../store/core/notificationStore';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 import type { PointCloudFilterOptions } from '../../paging/pointCloudDataPolicy';

@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { CameraProjection } from '../../../store/types';
+import type { CameraProjection } from '../../../store/core/types';
 import type { ViewDirection } from '../../../store';
 import { ViewIcon } from '../../../icons';
 import { controlPanelStyles } from '../../../theme';
@@ -7,8 +7,8 @@ import {
   ControlButton,
   SliderRow,
   type PanelType,
-} from '../ControlComponents';
-import { KeyboardOnly } from '../keyboardHints';
+} from '../shared/ControlComponents';
+import { KeyboardOnly } from '../shared/keyboardHints';
 import {
   VIEW_DIRECTION_BUTTON_ROWS,
   VIEW_PROJECTION_OPTIONS,
@@ -93,7 +93,7 @@ export const ViewPanel = memo(function ViewPanel({
         <div className={styles.actionGroup}>
           <button onClick={onResetView} className={`${styles.actionButtonPrimary} flex-1`}>
             Reset View
-            <KeyboardOnly><span className="text-ds-void/70 ml-2 text-xs">(R)</span></KeyboardOnly>
+            <KeyboardOnly><span className="text-ds-void/70 text-xs">(R)</span></KeyboardOnly>
           </button>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../../store/core/types';
 import { HoverIcon } from '../../../icons';
 import { controlPanelStyles } from '../../../theme';
 import {
@@ -7,9 +7,9 @@ import {
   SliderRow,
   ToggleRow,
   type PanelType,
-} from '../ControlComponents';
-import { renderAxesGridButtonIcon } from '../viewerControlButtonIcons';
-import { getAxesGridButtonState } from '../viewerControlsViewModel';
+} from '../shared/ControlComponents';
+import { renderAxesGridButtonIcon } from '../shared/viewerControlButtonIcons';
+import { getAxesGridButtonState } from '../shared/viewerControlsViewModel';
 import {
   AXES_COORDINATE_SYSTEM_OPTIONS,
   AXIS_LABEL_MODE_OPTIONS,

@@ -58,7 +58,15 @@ export function subscribeSceneRenderStores(wake: () => void): () => void {
     useFloorPlaneStore.subscribe(wake),
     useDeletionStore.subscribe(wake),
     useRigStore.subscribe(wake),
-    useImageMetricsStore.subscribe(wake),
+    useImageMetricsStore.subscribe(() => {
+      const frustumColorMode = useCameraStore.getState().frustumColorMode;
+      const pointColorMode = usePointCloudStore.getState().colorMode;
+      const usesMetricColor =
+        frustumColorMode === 'splatPsnr'
+        || frustumColorMode === 'splatSsim'
+        || isSplatPointOverlayColorMode(pointColorMode);
+      if (usesMetricColor) wake();
+    }),
     useExportStore.subscribe(wake),
     useSplatBackendStore.subscribe(wake),
   ];

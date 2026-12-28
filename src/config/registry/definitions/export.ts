@@ -1,7 +1,7 @@
 /**
  * Export Property Definitions
  */
-import { defineSection } from '../types';
+import { defineSection } from '../../types/registry';
 import { SCREENSHOT_SIZES, SCREENSHOT_FORMATS } from '../../../types/viewerSettings';
 
 // Model export formats (excluding 'config' which is a special action)

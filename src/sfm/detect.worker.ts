@@ -1,34 +1,26 @@
 import { detectSift } from 'websfm-core/features/sift';
-import type { MaskRole } from '../dataset/importers/types';
-import { decodeRasterBitmap, isTiffBlob, mightBeTiffBlob } from '../utils/rasterDecode';
 import { writeFeaturesDirectToOpfs } from './cache';
 import {
-  maskPixelsToWebSfmLut,
-  translateMaskBitmapToWebSfmLut,
-  translateMaskToWebSfmLut,
-} from './maskTranslate';
+  compositeOntoBlackRgba,
+  rasterizeDetectBlob,
+  type DetectWorkerMaskSpec,
+  type PreDecodedDetectRaster,
+} from './detectRaster';
 import {
   SIFT_DESC_LEN,
   SIFT_FLAT_STRIDE,
-  computeDetectScale,
   parseSiftFlatBuffer,
   sampleImageRowsU8,
 } from './siftParse';
 import type { SfmFeatureRecord } from './types';
 import { toErrorMessage } from './workerUtils';
 
+export { compositeOntoBlackRgba };
+export type { DetectWorkerMaskSpec };
+
 export interface DetectWorkerCacheDirect {
   readonly dirName: string;
   readonly key: string;
-}
-
-export interface DetectWorkerMaskSpec {
-  readonly blob?: Blob | null;
-  readonly role: MaskRole;
-  readonly invert: boolean;
-  readonly normalization?: 'binary-luminance';
-  readonly channel: 'red' | 'alpha';
-  readonly photoOrientation?: number;
 }
 
 export interface DetectWorkerCodebookSampleSpec {
@@ -41,7 +33,8 @@ export interface DetectWorkerRequest {
   readonly id: number;
   readonly type: 'detect';
   readonly uuid: string;
-  readonly blob: Blob;
+  readonly blob?: Blob | null;
+  readonly preDecoded?: Omit<PreDecodedDetectRaster, 'prewarmRgba' | 'prewarmWidth' | 'prewarmHeight'> | null;
   readonly maxImageSize: number;
   readonly width?: number;
   readonly height?: number;
@@ -123,8 +116,7 @@ export async function runDetectSiftWithRetry(
 ): Promise<{ flat: Float32Array; ms: number; retried: boolean }> {
   const effectiveMaxKp = params.maxKeypoints ?? DEFAULT_MAX_KEYPOINTS;
   const effectiveContrast = params.contrastThreshold ?? DEFAULT_CONTRAST_THRESHOLD;
-  const effectiveMaxOrientations =
-    params.maxOrientations ?? (Math.max(params.targetWidth, params.targetHeight) <= 1024 ? 2 : 1);
+  const effectiveMaxOrientations = params.maxOrientations ?? 2;
 
   const first = await detectFn(rgba, params.targetWidth, params.targetHeight, {
     contrastThreshold: effectiveContrast,
@@ -134,7 +126,10 @@ export async function runDetectSiftWithRetry(
   });
 
   const firstKept = Math.max(0, Math.floor((first.flat.length - 2) / SIFT_FLAT_STRIDE));
-  const faintThreshold = Math.min(2500, Math.floor(effectiveMaxKp * 0.5));
+  const faintThreshold = Math.min(
+    Math.floor(effectiveMaxKp * 0.4),
+    Math.max(1500, Math.round(params.targetWidth * params.targetHeight * 0.0022)),
+  );
   if (params.faintRetry !== false && firstKept < faintThreshold) {
     const retry = await detectFn(rgba, params.targetWidth, params.targetHeight, {
       contrastThreshold: effectiveContrast * 0.5,
@@ -151,30 +146,6 @@ export async function runDetectSiftWithRetry(
   }
 
   return { flat: first.flat, ms: first.ms, retried: false };
-}
-
-/** Composite straight RGBA pixels onto opaque black to match `{ alpha: false }` canvas reads. */
-export function compositeOntoBlackRgba(
-  rgba: Uint8Array | Uint8ClampedArray,
-): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(rgba.byteLength);
-  for (let i = 0; i < rgba.byteLength; i += 4) {
-    const a = rgba[i + 3];
-    if (a === 255) {
-      out[i] = rgba[i];
-      out[i + 1] = rgba[i + 1];
-      out[i + 2] = rgba[i + 2];
-      out[i + 3] = 255;
-    } else if (a === 0) {
-      out[i + 3] = 255;
-    } else {
-      out[i] = Math.round((rgba[i] * a) / 255);
-      out[i + 1] = Math.round((rgba[i + 1] * a) / 255);
-      out[i + 2] = Math.round((rgba[i + 2] * a) / 255);
-      out[i + 3] = 255;
-    }
-  }
-  return out;
 }
 
 if (typeof self !== 'undefined') {
@@ -214,148 +185,46 @@ async function handleMessage(
   if (!msg || msg.type !== 'detect') return;
 
   try {
-    const hintW = msg.width && msg.width > 0 ? Math.round(msg.width) : 0;
-    const hintH = msg.height && msg.height > 0 ? Math.round(msg.height) : 0;
-    let resizeDecodeOpts: ImageBitmapOptions | undefined;
-    let preScaled = false;
-    if (hintW > 0 && hintH > 0 && msg.maxImageSize > 0) {
-      const scaledHint = computeDetectScale(hintW, hintH, msg.maxImageSize);
-      if (scaledHint.targetWidth < hintW || scaledHint.targetHeight < hintH) {
-        const isTiff = mightBeTiffBlob(msg.blob) && (await isTiffBlob(msg.blob));
-        if (!isTiff) {
-          resizeDecodeOpts = {
-            resizeWidth: scaledHint.targetWidth,
-            resizeHeight: scaledHint.targetHeight,
-            resizeQuality: 'high',
-          };
-          preScaled = true;
-        }
+    let raster: PreDecodedDetectRaster;
+    if (msg.preDecoded) {
+      raster = msg.preDecoded;
+    } else {
+      if (!msg.blob) {
+        throw new Error('Detect worker request requires either blob or preDecoded raster data.');
       }
+      raster = await rasterizeDetectBlob(
+        {
+          blob: msg.blob,
+          maxImageSize: msg.maxImageSize,
+          width: msg.width,
+          height: msg.height,
+          maskLut: msg.maskLut,
+          mask: msg.mask,
+          prewarmTraining: msg.prewarmTraining,
+        },
+        (width, height) => ({ ctx: getSharedCanvasContext(width, height) }),
+      );
     }
 
-    const bitmap = await decodeRasterBitmap(msg.blob, resizeDecodeOpts);
-    let nativeWidth = 0;
-    let nativeHeight = 0;
-    let targetWidth = 0;
-    let targetHeight = 0;
-    let scale = 1;
-    let scaleX = 1;
-    let scaleY = 1;
-    let imageData: ImageData;
+    const {
+      rgba,
+      width: targetWidth,
+      height: targetHeight,
+      nativeWidth,
+      nativeHeight,
+      detectScale: scale,
+      detectScaleX: scaleX,
+      detectScaleY: scaleY,
+      maskLut,
+      maskWidth,
+      maskHeight,
+      skippedMaskReason,
+      prewarmRgba,
+      prewarmWidth,
+      prewarmHeight,
+    } = raster;
 
-    let maskLut: Uint8Array | null = msg.maskLut ?? null;
-    let maskWidth: number | undefined;
-    let maskHeight: number | undefined;
-    let skippedMaskReason: string | undefined;
-    let prewarmRgba: Uint8Array<ArrayBuffer> | undefined;
-    let prewarmWidth: number | undefined;
-    let prewarmHeight: number | undefined;
-
-    try {
-      if (preScaled) {
-        nativeWidth = hintW;
-        nativeHeight = hintH;
-        targetWidth = bitmap.width;
-        targetHeight = bitmap.height;
-        scaleX = targetWidth / nativeWidth;
-        scaleY = targetHeight / nativeHeight;
-        scale = Math.min(scaleX, scaleY);
-      } else {
-        nativeWidth = bitmap.width;
-        nativeHeight = bitmap.height;
-        const scaled = computeDetectScale(nativeWidth, nativeHeight, msg.maxImageSize);
-        targetWidth = scaled.targetWidth;
-        targetHeight = scaled.targetHeight;
-        scale = scaled.scale;
-        scaleX = scaled.scaleX;
-        scaleY = scaled.scaleY;
-      }
-
-      const ctx = getSharedCanvasContext(targetWidth, targetHeight);
-      const prevComposite = ctx.globalCompositeOperation;
-      ctx.globalCompositeOperation = 'copy';
-      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-      ctx.globalCompositeOperation = prevComposite;
-      imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
-
-      // Reuse the already-decoded bitmap for alpha masks instead of decoding the photo twice.
-      // Computing the alpha mask directly from detection-resolution `imageData` keeps alignment exact
-      // while avoiding a full-resolution canvas readback and huge LUT allocation.
-      if (!maskLut && msg.mask && msg.mask.channel === 'alpha' && !msg.mask.blob) {
-        if (msg.mask.role === 'label' || msg.mask.role === 'unknown') {
-          skippedMaskReason = `Skipping ${msg.mask.role} mask (unverified role for SfM).`;
-        } else if (targetWidth > 0 && targetHeight > 0) {
-          maskLut = maskPixelsToWebSfmLut(imageData.data, targetWidth, targetHeight, {
-            role: msg.mask.role,
-            invert: msg.mask.invert,
-            normalization: msg.mask.normalization,
-            channel: 'alpha',
-          });
-          maskWidth = targetWidth;
-          maskHeight = targetHeight;
-        } else {
-          const translated = translateMaskBitmapToWebSfmLut(bitmap, {
-            width: nativeWidth,
-            height: nativeHeight,
-            role: msg.mask.role,
-            invert: msg.mask.invert,
-            normalization: msg.mask.normalization,
-            channel: 'alpha',
-          });
-          maskLut = translated.lut;
-          skippedMaskReason = translated.skippedReason;
-        }
-      }
-
-      if (msg.prewarmTraining) {
-        const prewarmW = Math.round(msg.prewarmTraining.targetWidth);
-        const prewarmH = Math.round(msg.prewarmTraining.targetHeight);
-        if (prewarmW > 0 && prewarmH > 0 && targetWidth >= prewarmW && targetHeight >= prewarmH) {
-          if (targetWidth === prewarmW && targetHeight === prewarmH) {
-            prewarmRgba = compositeOntoBlackRgba(imageData.data);
-          } else {
-            const prewarmCtx = getSharedCanvasContext(prewarmW, prewarmH);
-            const prevOp = prewarmCtx.globalCompositeOperation;
-            prewarmCtx.globalCompositeOperation = 'source-over';
-            prewarmCtx.fillStyle = '#000';
-            prewarmCtx.fillRect(0, 0, prewarmW, prewarmH);
-            prewarmCtx.drawImage(bitmap, 0, 0, prewarmW, prewarmH);
-            prewarmCtx.globalCompositeOperation = prevOp;
-            const prewarmData = prewarmCtx.getImageData(0, 0, prewarmW, prewarmH);
-            prewarmRgba = new Uint8Array(
-              prewarmData.data.buffer as ArrayBuffer,
-              prewarmData.data.byteOffset,
-              prewarmData.data.byteLength,
-            );
-          }
-          prewarmWidth = prewarmW;
-          prewarmHeight = prewarmH;
-        }
-      }
-    } finally {
-      bitmap.close();
-    }
-
-    if (!maskLut && msg.mask && !(msg.mask.channel === 'alpha' && !msg.mask.blob)) {
-      const maskSource = msg.mask.channel === 'alpha' ? msg.blob : msg.mask.blob;
-      if (maskSource) {
-        const translated = await translateMaskToWebSfmLut(maskSource, {
-          width: targetWidth,
-          height: targetHeight,
-          role: msg.mask.role,
-          invert: msg.mask.invert,
-          normalization: msg.mask.normalization,
-          channel: msg.mask.channel,
-          photoOrientation: msg.mask.photoOrientation,
-        });
-        maskLut = translated.lut;
-        maskWidth = targetWidth;
-        maskHeight = targetHeight;
-        skippedMaskReason = translated.skippedReason;
-      }
-    }
-
-    const { flat, ms } = await runDetectSiftWithRetry(imageData.data, {
+    const { flat, ms } = await runDetectSiftWithRetry(rgba, {
       targetWidth,
       targetHeight,
       contrastThreshold: msg.contrastThreshold,
@@ -371,7 +240,7 @@ async function handleMessage(
       detectScale: scale,
       detectScaleX: scaleX,
       detectScaleY: scaleY,
-      rgba: imageData.data,
+      rgba,
       rgbaWidth: targetWidth,
       rgbaHeight: targetHeight,
       maskLut,

@@ -3,7 +3,7 @@ import { createHash, createHmac, webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bucketConnection, createBucketConnection, fetchBucketDatasetRequest } from './connection';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
-import { downloadRemoteFile } from '../datasetPublishing/downloadRemoteFile';
+import { downloadRemoteFile } from '../shared/downloadRemoteFile';
 import { assertStorageReadAccess } from '../storageAccess';
 
 const config = { baseUrl: 'https://s3.example/my-bucket/', region: 'us-east-1' };

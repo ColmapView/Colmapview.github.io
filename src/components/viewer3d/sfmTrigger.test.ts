@@ -8,7 +8,7 @@ import {
   clearPendingTrainingTrigger,
   requestOpenAndStartTraining,
   subscribeOpenAndStartTraining,
-} from './trainingTrigger';
+} from './shared/trainingTrigger';
 
 afterEach(() => {
   registerSfmTrigger(null);

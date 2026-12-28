@@ -6,13 +6,33 @@ import {
   releaseGpuJob,
   type GpuJobToken,
 } from '../../utils/gpuJobLock';
-import { getTrainedScene, releaseTrainedScene } from './resident';
+import {
+  createStageTimer,
+  formatDurationMs,
+  type JobTimingSummary,
+} from '../../utils/formatDuration';
+import { getTrainedScene, releaseTrainedScene } from '../core/resident';
 import type { TrainingSettings } from './settings';
 import type { TrainingProgress, trainGaussians } from './train';
 
 export type TrainingJob =
-  | { status: 'running' | 'preparing'; progress: TrainingProgress }
+  | {
+      status: 'running' | 'preparing';
+      progress: TrainingProgress;
+      startedAt?: number;
+      trainStartedAt?: number;
+    }
   | { status: 'failed'; message: string; progress?: TrainingProgress };
+
+function mapTrainingStageLabel(stage: string): string {
+  if (stage === 'Preparing PLY') return 'PLY';
+  if (stage === 'Training') return 'Train';
+  if (stage === 'Matching stereo views' || stage === 'Initializing Gaussians') return 'Init';
+  if (stage.startsWith('Starting WebGPU') || stage.startsWith('Reading sparse points') || stage.startsWith('Preparing ')) {
+    return 'Photos';
+  }
+  return 'Setup';
+}
 
 export interface TrainingJobControllerHost {
   canDisplayTrainedScene: (file: File) => boolean;
@@ -20,6 +40,7 @@ export interface TrainingJobControllerHost {
   addNotification: (type: 'info' | 'warning', message: string, duration?: number) => string;
   removeNotification: (id: string) => void;
   setJob: (job: TrainingJob | null) => void;
+  onTimingComplete?: (timing: JobTimingSummary | null) => void;
   flyToFirstValidImage: (scene: Reconstruction, dataset: DatasetManager) => void;
   installTrainedSplat: (scene: Reconstruction, file: File, splats: number | undefined) => boolean;
   getCurrentSceneAndSplat: () => { reconstruction: Reconstruction | null; splatFile: File | undefined };
@@ -104,23 +125,33 @@ export class TrainingJobController {
     this.gpuToken = gpuToken;
     this.clearNotice();
 
-    const announce = ({ splats }: TrainingProgress) => {
+    const announce = ({ splats }: TrainingProgress, elapsedMs?: number) => {
       const count = splats === undefined ? '' : ` · ${splats.toLocaleString()} splats`;
-      this.noticeId = this.host.addNotification('info', `3DGS training complete${count}`);
+      const duration = elapsedMs === undefined ? '' : ` · ${formatDurationMs(elapsedMs)}`;
+      this.noticeId = this.host.addNotification('info', `3DGS training complete${count}${duration}`);
     };
 
+    const startedAt = performance.now();
+    let trainStartedAt: number | undefined;
+    const timer = createStageTimer();
+    timer.enter('Photos');
     let lastStep: TrainingProgress = { stage: 'Starting WebGPU', completed: 0, total: 0 };
     let summary: TrainingProgress | undefined;
-    this.host.setJob({ status: 'running', progress: lastStep });
+    this.host.setJob({ status: 'running', progress: lastStep, startedAt });
     let file: File | undefined;
     try {
       file = await train(scene, signal, (progress) => {
         if (signal.aborted || summary) return;
+        timer.enter(mapTrainingStageLabel(progress.stage));
+        if (progress.stage === 'Training' && trainStartedAt === undefined) {
+          trainStartedAt = performance.now();
+        }
         if (progress.stage === 'Preparing PLY') {
           // The packed scene is final. Only its file is still in flight.
           summary = progress.loss === undefined ? { ...progress, loss: lastStep.loss } : progress;
-          this.host.setJob({ status: 'preparing', progress: summary });
-          announce(summary);
+          const elapsedMs = Math.max(0, performance.now() - startedAt);
+          this.host.setJob({ status: 'preparing', progress: summary, startedAt, trainStartedAt });
+          announce(summary, elapsedMs);
           return;
         }
         if (!this.previewStarted) {
@@ -130,7 +161,7 @@ export class TrainingJobController {
           this.host.flyToFirstValidImage(scene, dataset);
         }
         if (progress.stage === 'Training') lastStep = progress;
-        this.host.setJob({ status: 'running', progress });
+        this.host.setJob({ status: 'running', progress, startedAt, trainStartedAt });
       }, settings);
       if (signal.aborted) return;
       // Installing our own result also changes the active tile and its selection revision.
@@ -147,11 +178,13 @@ export class TrainingJobController {
         this.resident = file;
       }
 
+      const timing = timer.finish();
+      this.host.onTimingComplete?.(timing);
       // Reveal the model once, without clearing the chosen pose or locking the controls.
       this.host.revealTrainedModel();
       // Export follows the active splat, not the last training job.
       this.host.setJob(null);
-      if (!summary) announce(progress);
+      if (!summary) announce(progress, timing.totalMs);
     } catch (error) {
       if (!signal.aborted) {
         this.clearNotice();

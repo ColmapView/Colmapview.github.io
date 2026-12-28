@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { STORAGE_KEYS } from '../migration';
-import { useNotificationStore } from './notificationStore';
+import { STORAGE_KEYS } from '../core/migration';
+import { useNotificationStore } from '../core/notificationStore';
 
 export interface GuideState {
   // Persisted: count of times each tip has been shown

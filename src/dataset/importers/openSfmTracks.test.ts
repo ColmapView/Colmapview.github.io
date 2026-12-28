@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { normalizeOpenSfm } from './sfmFormats';
 import { addOpenSfmTracks, readOpenSfmTracks } from './openSfmTracks';
-import type { ImportDiagnostic } from './types';
+import type { ImportDiagnostic } from '../media/importerTypes';
 afterEach(()=>vi.unstubAllGlobals());
 
 const root = { cameras: {c: {projection_type:'perspective',width:100,height:80,focal:1,k1:0,k2:0}},

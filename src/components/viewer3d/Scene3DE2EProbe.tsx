@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useUrlLoadActions } from '../../hooks/useUrlLoader';
-import type { CameraDisplayMode } from '../../store/types';
+import type { CameraDisplayMode } from '../../store/core/types';
 import type { ColmapManifest } from '../../types/manifest';
 import { resetSession } from '../../store/actions';
 import { createSim3dFromEuler, isIdentityEuler, sim3dToMatrix4 } from '../../utils/sim3dTransforms';
@@ -16,7 +16,7 @@ import type {
 import {
   getWebGpuSplatDebugCounters,
   type WebGpuSplatDebugCounters,
-} from '../../splat/webgpu/webGpuSplatDebugCounters';
+} from '../../splat/core/webGpuSplatDebugCounters';
 import { getFrustumTextureCacheStats } from '../../hooks/useFrustumTexture';
 import {
   buildCameraFrustumItems,

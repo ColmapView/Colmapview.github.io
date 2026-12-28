@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildHubPayload, type HubMetadata } from './payload';
-import { PUBLICATION_LICENSES, publicationLicenseInfo } from '../datasetPublishing/publicationMetadata';
+import { PUBLICATION_LICENSES, publicationLicenseInfo } from '../shared/publicationMetadata';
 
 /**
  * A copy of the Hub's creation rules: colmapview_hub src/worker/validation.ts at commit HUB_COMMIT.

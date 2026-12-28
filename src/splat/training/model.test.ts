@@ -1,9 +1,10 @@
 import { loadPLYFromBuffer, SH_C0 } from 'gs-toolbox';
 import { describe, expect, it } from 'vitest';
 import { readBlobAsArrayBuffer } from '../../parsers/plyPointCloud';
-import { field, readGaussianPlyHeader } from '../readGaussianPlyHeader';
+import { field, readGaussianPlyHeader } from '../loaders/readGaussianPlyHeader';
 import { createGaussianPlyWriter, encodeGaussianPly, seedGaussians, seedGaussiansAsync } from './model';
 import { CORE_FLOATS, GAUSSIAN_FLOATS, interleaveGaussians, SH_FLOATS } from './seed';
+import { appendBackgroundShellSeeds } from './trainingPoints';
 
 function line(...xs: number[]) {
   return new Float32Array(xs.flatMap(x => [x, 0, 0, 0.25, 0.5, 1]));
@@ -40,7 +41,7 @@ describe('sparse Gaussian initialization', () => {
 
   it('keeps stereo footprints independent of sparse kNN even for coincident seeds', async () => {
     const radii = new Float32Array([0.025, 0.75]);
-    const params = await seedGaussiansAsync(line(0, 2, 4, 6, 0, 0), 10, new AbortController().signal, radii);
+    const params = await seedGaussiansAsync(line(0, 2, 4, 6, 0, 0), 100, new AbortController().signal, radii);
     expect(Math.exp(params[4])).toBeCloseTo(Math.sqrt(56 / 3), 6);
     for (const [i, radius] of radii.entries()) {
       const p = (4 + i) * CORE_FLOATS;
@@ -48,11 +49,11 @@ describe('sparse Gaussian initialization', () => {
     }
   });
 
-  it('keeps coincident splats and isolated outliers within the optimizer scale range', () => {
+  it('caps isolated sparse kNN outliers and keeps coincident splats within the init scale range', () => {
     const seeds = new Float32Array(256 * 6);
     seeds[0] = 1e30;
     const params = seedGaussians(seeds, 10);
-    expect(Math.exp(params[4])).toBeLessThanOrEqual(160.001);
+    expect(Math.exp(params[4])).toBeCloseTo(1, 5);
     for (let p = CORE_FLOATS; p < params.length; p += CORE_FLOATS) {
       expect(Math.exp(params[p + 4])).toBeGreaterThan(0);
       expect(Math.exp(params[p + 4])).toBeLessThan(0.01);
@@ -182,12 +183,12 @@ describe('trained Gaussian PLY', () => {
     }
   });
 
-  it('clamps stereoRadii upper bound to extent * 16 and keeps minRadius scale-invariant', () => {
+  it('clamps stereoRadii upper bound to extent * 0.5 and keeps minRadius scale-invariant', () => {
     const tiny = seedGaussians(line(0, 0), 1e-4, new Float32Array([1e-12]));
     expect(Math.exp(tiny[4])).toBeCloseTo(1e-6, 10); // singleton uses extent * 0.01
     expect(Math.exp(tiny[CORE_FLOATS + 4])).toBeCloseTo(1e-10, 14);
     const huge = seedGaussians(line(0, 1), 10, new Float32Array([1e6]));
-    expect(Math.exp(huge[CORE_FLOATS + 4])).toBeCloseTo(160, 4);
+    expect(Math.exp(huge[CORE_FLOATS + 4])).toBeCloseTo(5, 4);
   });
 
   it('computes folded XYZ bounds accurately inside encodeChunk', async () => {
@@ -290,5 +291,106 @@ describe('trained Gaussian PLY', () => {
       const expectedSecond = Array.from(bands.subarray(SH_FLOATS, SH_FLOATS + shFloats));
       expect([...cloud.shN!]).toEqual([...expectedFirst, ...expectedSecond]);
     }
+  });
+});
+
+describe('multi-view background shell seeding', () => {
+  const makeView = (r: number, g: number, b: number, tx = 0) => {
+    const width = 4, height = 4;
+    const rgba = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      rgba[i * 4] = r; rgba[i * 4 + 1] = g; rgba[i * 4 + 2] = b; rgba[i * 4 + 3] = 255;
+    }
+    const camera = new Float32Array([
+      1, 0, 0, tx,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      2, 2, 2, 2,
+    ]);
+    return { width, height, camera, rgba };
+  };
+
+  it('is a no-op for fewer than 4 views, fewer than 200 steps, or bounded scenes', () => {
+    const base = { seeds: line(0, 1), extent: 2, views: [makeView(100, 150, 200), makeView(100, 150, 200), makeView(100, 150, 200)] };
+    expect(appendBackgroundShellSeeds(base, 1000)).toBe(base);
+    const fourViews = { ...base, views: [...base.views, makeView(100, 150, 200)] };
+    expect(appendBackgroundShellSeeds(fourViews, 199)).toBe(fourViews);
+    expect(appendBackgroundShellSeeds(fourViews, 1000, 100)).toBe(fourViews);
+    // Bounded scene (p99 < 2.8 * extent) skips the sky dome entirely.
+    expect(appendBackgroundShellSeeds(fourViews, 1000)).toBe(fourViews);
+  });
+
+  it('appends 3072 dome seeds for unbounded scenes with alpha=0.85, projects visible RGB, and fills unseen directions', () => {
+    const base = {
+      seeds: line(0, 6, 7),
+      stereoRadii: new Float32Array([0.25]),
+      extent: 2,
+      views: [makeView(200, 100, 50, 0), makeView(200, 100, 50, 0.5), makeView(200, 100, 50, -0.5), makeView(200, 100, 50, 1)],
+    };
+    const augmented = appendBackgroundShellSeeds(base, 1000);
+    expect(augmented).not.toBe(base);
+    expect(base.seeds).toHaveLength(18);
+    expect(base.stereoRadii).toHaveLength(1);
+    expect(augmented.shellCount).toBe(3072);
+    expect(augmented.seeds).toHaveLength((3 + 3072) * 6);
+    expect(augmented.stereoRadii).toHaveLength(1 + 3072);
+    expect(augmented.stereoRadii![0]).toBe(0.25);
+
+    const domeSigma = augmented.stereoRadii![1];
+    expect(domeSigma).toBeGreaterThan(0);
+    for (let k = 0; k < 3072; k++) {
+      const o = (3 + k) * 6;
+      const dist = Math.hypot(augmented.seeds[o] - (-0.25), augmented.seeds[o + 1], augmented.seeds[o + 2]);
+      expect(dist).toBeGreaterThanOrEqual(8 * base.extent - 1e-4);
+      expect(augmented.seeds[o + 3]).toBeCloseTo(200 / 255, 2);
+      expect(augmented.seeds[o + 4]).toBeCloseTo(100 / 255, 2);
+      expect(augmented.seeds[o + 5]).toBeCloseTo(50 / 255, 2);
+      expect(augmented.stereoRadii![1 + k]).toBe(domeSigma);
+    }
+
+    const params = seedGaussians(augmented.seeds, augmented.extent, augmented.stereoRadii, [-0.25, 0, 0], augmented.shellCount);
+    expect(params).toHaveLength((3 + 3072) * CORE_FLOATS);
+    // Existing sparse points and stereo seeds stay at alpha=0.1; shell seeds start at alpha=0.85.
+    expect(1 / (1 + Math.exp(-params[3]))).toBeCloseTo(0.1, 6);
+    expect(1 / (1 + Math.exp(-params[2 * CORE_FLOATS + 3]))).toBeCloseTo(0.1, 6);
+    expect(1 / (1 + Math.exp(-params[3 * CORE_FLOATS + 3]))).toBeCloseTo(0.85, 6);
+    expect(Math.exp(params[2 * CORE_FLOATS + 4])).toBeCloseTo(0.25, 5);
+    expect(Math.exp(params[3 * CORE_FLOATS + 4])).toBeCloseTo(domeSigma, 4);
+  });
+
+  it('prefers unoccluded rays (valid day or night) using per-channel median color', () => {
+    const viewWithFg = makeView(15, 25, 10, 0);
+    // Shift clear cameras so only view 0 is occluded by the foreground points along x=0.
+    const clear1 = makeView(240, 242, 250, 4);
+    const clear2 = makeView(244, 244, 248, -4);
+    const clear3 = makeView(242, 246, 252, 3);
+    const base = {
+      seeds: new Float32Array([
+        0, 0, 2, 0.1, 0.1, 0.1,
+        0, 0, 7, 0.5, 0.5, 0.5,
+        0, 0, 7.5, 0.5, 0.5, 0.5,
+      ]),
+      extent: 2,
+      views: [viewWithFg, clear1, clear2, clear3],
+    };
+    const augmented = appendBackgroundShellSeeds(base, 1000);
+    // Pick the dome seed closest to the occluded forward ray (x=0, y=0, z>0).
+    let bestOffset = 3 * 6;
+    let bestErr = Infinity;
+    for (let k = 0; k < 3072; k++) {
+      const o = (3 + k) * 6;
+      const sx = augmented.seeds[o];
+      const sy = augmented.seeds[o + 1];
+      const sz = augmented.seeds[o + 2];
+      if (sz <= 0) continue;
+      const err = sx * sx + sy * sy;
+      if (err < bestErr) {
+        bestErr = err;
+        bestOffset = o;
+      }
+    }
+    expect(augmented.seeds[bestOffset + 3]).toBeCloseTo(242 / 255, 2);
+    expect(augmented.seeds[bestOffset + 4]).toBeCloseTo(244 / 255, 2);
+    expect(augmented.seeds[bestOffset + 5]).toBeCloseTo(250 / 255, 2);
   });
 });

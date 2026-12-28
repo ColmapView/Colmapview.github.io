@@ -1,6 +1,20 @@
+import type { GpuVladTopKResult } from './gpuVlad';
+import type { GpuVerifyPairInput, GpuVerifyPairResult } from './gpuVerify';
+import type {
+  GlobalSfmImageInput,
+  GlobalSfmOptions,
+  GlobalSfmPairInput,
+  GlobalSfmResult,
+} from './sfmReconstructProtocol';
 import { addTransferableIfOwned } from '../utils/transferables';
 import { GpuDescriptorLru } from './gpuDescriptorLru';
-import type { GpuMatchWorkerRequest, GpuMatchWorkerResponse } from './matchGpu.worker';
+import type {
+  GpuMatchBatchItemResult,
+  GpuMatchBatchPairInput,
+  GpuMatchWorkerRequest,
+  GpuMatchWorkerResponse,
+  GpuSiftWorkerOutput,
+} from './matchGpuProtocol';
 import type { MatchVerifyWorkerRequest, MatchVerifyWorkerResponse } from './matchVerifyProtocol';
 import type {
   LoadDescriptorsFn,
@@ -22,6 +36,8 @@ export const DEFAULT_RATIO_THRESHOLD = 0.8;
 export const GPU_MIN_TILE_SIZE = 8;
 export const GPU_MAX_TILE_SIZE = 36;
 export const GPU_PIPELINE_DEPTH = 8;
+export const GPU_BATCH_SIZE = 8;
+export const GPU_MAX_INFLIGHT_BATCHES = 2;
 export const GPU_MAX_MATCH_ATTEMPTS = 3;
 export const GPU_MIN_BUFFER_BYTES = 16;
 
@@ -35,8 +51,55 @@ export interface OpenMatchSessionOptions extends MatchPairsOptions {
   readonly photoOrder?: readonly string[];
 }
 
+export interface MatchSessionDetectGpuOptions {
+  readonly uuid: string;
+  readonly blob: Blob;
+  readonly bitmap?: ImageBitmap;
+  readonly maxImageSize: number;
+  readonly contrastThreshold?: number;
+  readonly maxKeypoints?: number;
+  readonly maxOrientations?: number;
+  readonly faintRetry?: boolean;
+  readonly prewarmTarget?: { readonly targetWidth: number; readonly targetHeight: number } | null;
+}
+
 export interface MatchSession {
   readonly isGpuActive: boolean;
+  preloadDescriptor?(id: string, desc: Uint8Array | Float32Array): void;
+  detectPhotoGpu?(options: MatchSessionDetectGpuOptions): Promise<GpuSiftWorkerOutput | null>;
+  encodeVladBatchGpu?(
+    images: readonly Uint8Array[],
+    codebook: Float32Array,
+    dim: number,
+    words: number,
+  ): Promise<Float32Array | null>;
+  encodeVladResidentBatchGpu?(
+    ids: readonly string[],
+    codebook: Float32Array,
+    dim: number,
+    words: number,
+  ): Promise<(Float32Array | null)[] | null>;
+  runGlobalSfmGpu?(
+    images: readonly GlobalSfmImageInput[],
+    pairs: readonly GlobalSfmPairInput[],
+    options?: Omit<GlobalSfmOptions, 'onLog' | 'onProgress'>,
+  ): Promise<GlobalSfmResult | null>;
+  topKVladGpu?(
+    vectors: Float32Array,
+    count: number,
+    dim: number,
+    k: number,
+  ): Promise<GpuVladTopKResult | null>;
+  trainCodebookGpu?(
+    samples: Float32Array,
+    dim: number,
+    words: number,
+    iterations?: number,
+    seed?: number,
+  ): Promise<{ codebook: Float32Array; words: number; iterations: number } | null>;
+  verifyBatchGpu?(
+    pairs: readonly GpuVerifyPairInput[],
+  ): Promise<readonly (GpuVerifyPairResult | null)[] | null>;
   enqueuePairs(pairs: readonly MatchPairDescriptor[], overrides?: MatchSessionPairOptions): void;
   setAllowCpuFallback(allow: boolean): void;
   drain(): Promise<void>;
@@ -146,7 +209,9 @@ export function createMatchSession(
   const pendingCpu: QueuedPair[] = [];
   const results: RawPairMatchResult[] = [];
   const inFlightGpu = new Set<Promise<void>>();
+  const inFlightPreloads = new Set<string>();
   const gpuLru = new GpuDescriptorLru(cacheBudgetBytes);
+  let pendingPreloadBytes = 0;
   let currentTileSize = computeGpuTileSize(cacheBudgetBytes, GPU_DEFAULT_AVG_ENTRY_BYTES);
 
   let nextSeq = 0;
@@ -156,6 +221,7 @@ export function createMatchSession(
   let allowCpuFallback = !(matchOptions.deferCpuFallback ?? false);
   let gpuWorker: SessionManagedWorker | null = null;
   let gpuReady = false;
+  let gpuSupportsBatch = false;
   let gpuFailed = !hasWebGpu;
   let closed = false;
   let closePromise: Promise<void> | null = null;
@@ -208,6 +274,9 @@ export function createMatchSession(
       w.terminate();
     }
     gpuReady = false;
+    gpuSupportsBatch = false;
+    inFlightPreloads.clear();
+    pendingPreloadBytes = 0;
   };
 
   let kickPump = () => {};
@@ -262,6 +331,59 @@ export function createMatchSession(
     );
   };
 
+  const buildBatchPayload = (
+    items: readonly QueuedPair[],
+    loadedMap: ReadonlyMap<string, LoadedDescriptors | null>,
+  ): { reqPairs: GpuMatchBatchPairInput[]; transfer: Transferable[] | undefined } => {
+    const sentIds = new Set<string>();
+    const transferSet = new Set<ArrayBuffer>();
+    const reqPairs: GpuMatchBatchPairInput[] = [];
+    for (const item of items) {
+      let descA: Uint8Array | Float32Array | null = null;
+      let descB: Uint8Array | Float32Array | null = null;
+      const loadedA = loadedMap.get(item.idA);
+      if (loadedA && !sentIds.has(item.idA)) {
+        descA = loadedA.desc;
+        addTransferableIfOwned(loadedA.desc, loadedA.owned, transferSet);
+        sentIds.add(item.idA);
+      }
+      if (item.idB !== item.idA) {
+        const loadedB = loadedMap.get(item.idB);
+        if (loadedB && !sentIds.has(item.idB)) {
+          descB = loadedB.desc;
+          addTransferableIfOwned(loadedB.desc, loadedB.owned, transferSet);
+          sentIds.add(item.idB);
+        }
+      }
+      reqPairs.push({
+        idA: item.idA,
+        idB: item.idB,
+        descA,
+        descB,
+        dim,
+        ratioThreshold: item.ratioThreshold,
+        crossCheck: item.crossCheck,
+      });
+    }
+    return { reqPairs, transfer: transferSet.size > 0 ? [...transferSet] : undefined };
+  };
+
+  const loadIdsIntoMap = async (
+    ids: Iterable<string>,
+    out: Map<string, LoadedDescriptors | null>,
+  ): Promise<void> => {
+    const list = [...ids];
+    const loaded = await Promise.all(list.map((id) => loadDescriptors(id)));
+    for (let i = 0; i < list.length; i++) {
+      const id = list[i];
+      const entry = unwrapLoadedDescriptors(loaded[i]);
+      out.set(id, entry);
+      if (entry) {
+        gpuLru.mark(id, approxGpuEntryBytes(entry.desc, dim));
+      }
+    }
+  };
+
   const gpuInitPromise: Promise<void> = hasWebGpu
     ? (async () => {
         try {
@@ -300,6 +422,8 @@ export function createMatchSession(
             gpuLru.setEffectiveBudgetBytes(clampedBudget);
             currentTileSize = computeGpuTileSize(clampedBudget, GPU_DEFAULT_AVG_ENTRY_BYTES);
           }
+          const caps = (beginResp.result as { capabilities?: unknown }).capabilities;
+          gpuSupportsBatch = caps != null && typeof caps === 'object';
           gpuReady = true;
         } catch (error) {
           if (closed || isTerminated() || signal?.aborted) {
@@ -423,7 +547,8 @@ export function createMatchSession(
             setFatal(createAbortError());
             return;
           }
-          while (inFlightGpu.size >= GPU_PIPELINE_DEPTH && !gpuFailed && !closed && !fatalError) {
+          const maxInFlight = gpuSupportsBatch ? GPU_MAX_INFLIGHT_BATCHES : GPU_PIPELINE_DEPTH;
+          while (inFlightGpu.size >= maxInFlight && !gpuFailed && !closed && !fatalError) {
             await Promise.race(inFlightGpu);
           }
           if (closed || fatalError || gpuFailed) break;
@@ -435,14 +560,198 @@ export function createMatchSession(
             setFatal(createAbortError());
             return;
           }
-          const item = pendingQueue.shift();
-          if (!item) break;
           const workerRef = gpuWorker;
           if (!workerRef || workerRef.dead) {
-            pendingCpu.push(item);
+            while (pendingQueue.length > 0) pendingCpu.push(pendingQueue.shift()!);
             failGpu('WebGPU worker terminated unexpectedly.');
             break;
           }
+
+          if (gpuSupportsBatch) {
+            const batchItems = pendingQueue.splice(0, GPU_BATCH_SIZE);
+            if (batchItems.length === 0) break;
+
+            const batchIds = new Set<string>();
+            for (const item of batchItems) {
+              batchIds.add(item.idA);
+              batchIds.add(item.idB);
+            }
+            for (const id of batchIds) gpuLru.pin(id);
+            preloadingGpuCount++;
+            let handedToTask = false;
+            try {
+              const needIds = new Set<string>();
+              for (const id of batchIds) {
+                if (gpuLru.has(id)) {
+                  gpuLru.touch(id);
+                } else {
+                  needIds.add(id);
+                }
+              }
+
+              const loadedMap = new Map<string, LoadedDescriptors | null>();
+              try {
+                if (needIds.size > 0) {
+                  await loadIdsIntoMap(needIds, loadedMap);
+                }
+              } catch (err) {
+                setFatal(err);
+                return;
+              }
+              if (closed || fatalError || isTerminated() || signal?.aborted) {
+                return;
+              }
+              if (gpuFailed) {
+                for (const item of batchItems) pendingCpu.push(item);
+                if (allowCpuFallback) startCpuFallbackWorkers();
+                kickPump();
+                break;
+              }
+
+              const gpuItems: QueuedPair[] = [];
+              for (const item of batchItems) {
+                const missingA = needIds.has(item.idA) && !loadedMap.get(item.idA);
+                const missingB = needIds.has(item.idB) && !loadedMap.get(item.idB);
+                if (missingA || missingB) {
+                  finishPair(item, emptyPairResult(item.idA, item.idB), true);
+                } else {
+                  gpuItems.push(item);
+                }
+              }
+              if (gpuItems.length === 0) {
+                notifyWaiters();
+                continue;
+              }
+
+              handedToTask = true;
+              const taskPromise = (async () => {
+                const completedSet = new Set<QueuedPair>();
+                try {
+                  let activeItems: QueuedPair[] = gpuItems;
+                  let batchLoaded = loadedMap;
+                  for (let attempt = 0; attempt < GPU_MAX_MATCH_ATTEMPTS; attempt++) {
+                    const { reqPairs, transfer } = buildBatchPayload(activeItems, batchLoaded);
+                    const id = allocId();
+                    const req: GpuMatchWorkerRequest = {
+                      id,
+                      type: 'matchBatch',
+                      runId,
+                      pairs: reqPairs,
+                    };
+                    const resp = await workerRef.request<GpuMatchWorkerResponse>(id, req, transfer);
+                    if (!resp.ok || resp.type !== 'matchBatch') {
+                      throw new Error(
+                        resp.ok ? 'Unexpected WebGPU matchBatch response.' : resp.error,
+                      );
+                    }
+                    const resByIndex = new Map<number, GpuMatchBatchItemResult>();
+                    for (let i = 0; i < resp.results.length; i++) {
+                      const res = resp.results[i];
+                      if (res) resByIndex.set(res.index ?? i, res);
+                    }
+                    const pendingRetry: QueuedPair[] = [];
+                    for (let i = 0; i < activeItems.length; i++) {
+                      const item = activeItems[i];
+                      const res = resByIndex.get(i);
+                      if (res) {
+                        finishPair(
+                          item,
+                          {
+                            idA: item.idA,
+                            idB: item.idB,
+                            pairs: res.pairs,
+                            distances: res.distances,
+                            count: res.count,
+                          },
+                          true,
+                        );
+                        completedSet.add(item);
+                      } else {
+                        pendingRetry.push(item);
+                      }
+                    }
+                    if (pendingRetry.length === 0) break;
+                    if (attempt === GPU_MAX_MATCH_ATTEMPTS - 1) {
+                      throw new Error(
+                        `WebGPU descriptor batch cache miss persisted for ${resp.needs.join(', ')}.`,
+                      );
+                    }
+                    const needSet = new Set(resp.needs);
+                    const refetchIds = new Set<string>();
+                    const highPressure = gpuLru.isHighPressure(0.75) || attempt >= 1;
+                    for (const item of pendingRetry) {
+                      if (highPressure || needSet.has(item.idA)) refetchIds.add(item.idA);
+                      if (highPressure || needSet.has(item.idB)) refetchIds.add(item.idB);
+                    }
+                    if (refetchIds.size === 0) {
+                      for (const item of pendingRetry) {
+                        refetchIds.add(item.idA);
+                        refetchIds.add(item.idB);
+                      }
+                    }
+                    for (const item of pendingRetry) {
+                      if (!refetchIds.has(item.idA)) gpuLru.touch(item.idA);
+                      if (item.idB !== item.idA && !refetchIds.has(item.idB)) {
+                        gpuLru.touch(item.idB);
+                      }
+                    }
+                    const retryLoaded = new Map<string, LoadedDescriptors | null>();
+                    try {
+                      await loadIdsIntoMap(refetchIds, retryLoaded);
+                    } catch (err) {
+                      setFatal(err);
+                      return;
+                    }
+                    if (closed || fatalError || isTerminated() || signal?.aborted) return;
+
+                    const nextActive: QueuedPair[] = [];
+                    for (const item of pendingRetry) {
+                      const missA = refetchIds.has(item.idA) && !retryLoaded.get(item.idA);
+                      const missB = refetchIds.has(item.idB) && !retryLoaded.get(item.idB);
+                      if (missA || missB) {
+                        finishPair(item, emptyPairResult(item.idA, item.idB), true);
+                        completedSet.add(item);
+                      } else {
+                        nextActive.push(item);
+                      }
+                    }
+                    activeItems = nextActive;
+                    batchLoaded = retryLoaded;
+                    if (activeItems.length === 0) break;
+                  }
+                } catch (err) {
+                  if (closed || fatalError) return;
+                  if (isTerminated() || signal?.aborted) {
+                    setFatal(err);
+                    return;
+                  }
+                  for (const item of gpuItems) {
+                    if (!completedSet.has(item)) pendingCpu.push(item);
+                  }
+                  failGpu(toErrorMessage(err));
+                  if (allowCpuFallback) startCpuFallbackWorkers();
+                  kickPump();
+                } finally {
+                  for (const id of batchIds) gpuLru.unpin(id);
+                }
+              })();
+
+              const tracked = taskPromise.finally(() => {
+                inFlightGpu.delete(tracked);
+                notifyWaiters();
+              });
+              inFlightGpu.add(tracked);
+            } finally {
+              preloadingGpuCount--;
+              if (!handedToTask) {
+                for (const id of batchIds) gpuLru.unpin(id);
+              }
+            }
+            continue;
+          }
+
+          const item = pendingQueue.shift();
+          if (!item) break;
 
           const sameSide = item.idB === item.idA;
           gpuLru.pin(item.idA);
@@ -748,10 +1057,339 @@ export function createMatchSession(
     return closePromise;
   };
 
+  const preloadDescriptor = (id: string, desc: Uint8Array | Float32Array): void => {
+    if (
+      closed ||
+      gpuFailed ||
+      !gpuReady ||
+      !gpuSupportsBatch ||
+      !gpuWorker ||
+      gpuWorker.dead ||
+      desc.length === 0 ||
+      gpuLru.has(id) ||
+      inFlightPreloads.has(id)
+    ) {
+      return;
+    }
+    const approxBytes = approxGpuEntryBytes(desc, dim);
+    if (
+      gpuLru.isHighPressure(0.85) ||
+      gpuLru.residentBytes + pendingPreloadBytes + approxBytes > gpuLru.effectiveBudgetBytes
+    ) {
+      return;
+    }
+    const workerRef = gpuWorker;
+    inFlightPreloads.add(id);
+    pendingPreloadBytes += approxBytes;
+    const reqId = allocId();
+    const req: GpuMatchWorkerRequest = {
+      id: reqId,
+      type: 'upload',
+      runId,
+      key: id,
+      desc,
+      dim,
+    };
+    void workerRef
+      .request<GpuMatchWorkerResponse>(reqId, req)
+      .then((resp) => {
+        if (!closed && !gpuFailed && resp.ok && resp.type === 'upload' && resp.result.ok) {
+          gpuLru.mark(id, approxBytes);
+        }
+      })
+      .catch(() => {
+        // Fire-and-forget preload failures are non-fatal; matching reloads on demand.
+      })
+      .finally(() => {
+        inFlightPreloads.delete(id);
+        pendingPreloadBytes = Math.max(0, pendingPreloadBytes - approxBytes);
+      });
+  };
+
+  const encodeVladBatchGpu = async (
+    images: readonly Uint8Array[],
+    codebook: Float32Array,
+    vladDim: number,
+    words: number,
+  ): Promise<Float32Array | null> => {
+    if (closed || gpuFailed) return null;
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) return null;
+    try {
+      const reqId = allocId();
+      const cbCopy = codebook.slice();
+      const imgCopies = images.map((arr) => arr.slice());
+      const transferSet = new Set<ArrayBuffer>();
+      addTransferableIfOwned(cbCopy, true, transferSet);
+      for (const arr of imgCopies) addTransferableIfOwned(arr, true, transferSet);
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'vladEncodeBatch',
+        runId,
+        images: imgCopies,
+        codebook: cbCopy,
+        dim: vladDim,
+        words,
+      };
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(
+        reqId,
+        req,
+        transferSet.size > 0 ? [...transferSet] : undefined,
+      );
+      if (resp.ok && resp.type === 'vladEncodeBatch' && resp.vectors) {
+        return resp.vectors;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const topKVladGpu = async (
+    vectors: Float32Array,
+    count: number,
+    vecDim: number,
+    k: number,
+  ): Promise<GpuVladTopKResult | null> => {
+    if (closed || gpuFailed) return null;
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) return null;
+    try {
+      const reqId = allocId();
+      const vecCopy = vectors.slice();
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'vladTopK',
+        runId,
+        vectors: vecCopy,
+        count,
+        dim: vecDim,
+        k,
+      };
+      const transfer = vecCopy.buffer instanceof ArrayBuffer ? [vecCopy.buffer] : undefined;
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(reqId, req, transfer);
+      if (resp.ok && resp.type === 'vladTopK' && resp.result) {
+        return resp.result;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const trainCodebookGpu = async (
+    samples: Float32Array,
+    sampleDim: number,
+    words: number,
+    iterations?: number,
+    seed?: number,
+  ): Promise<{ codebook: Float32Array; words: number; iterations: number } | null> => {
+    if (closed || gpuFailed) return null;
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) return null;
+    try {
+      const reqId = allocId();
+      const samplesCopy = samples.slice();
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'vladTrainCodebook',
+        runId,
+        samples: samplesCopy,
+        dim: sampleDim,
+        words,
+        ...(iterations !== undefined ? { iterations } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+      };
+      const transfer = samplesCopy.buffer instanceof ArrayBuffer ? [samplesCopy.buffer] : undefined;
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(reqId, req, transfer);
+      if (resp.ok && resp.type === 'vladTrainCodebook' && resp.result) {
+        return resp.result;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const verifyBatchGpu = async (
+    pairs: readonly GpuVerifyPairInput[],
+  ): Promise<readonly (GpuVerifyPairResult | null)[] | null> => {
+    if (closed || gpuFailed || pairs.length === 0) return null;
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) return null;
+    try {
+      const reqId = allocId();
+      const transferSet = new Set<ArrayBuffer>();
+      const clonedPairs: GpuVerifyPairInput[] = pairs.map((p) => {
+        const ptsA = p.ptsA.slice();
+        const ptsB = p.ptsB.slice();
+        const order = p.order ? p.order.slice() : null;
+        addTransferableIfOwned(ptsA, true, transferSet);
+        addTransferableIfOwned(ptsB, true, transferSet);
+        if (order) addTransferableIfOwned(order, true, transferSet);
+        return {
+          ...p,
+          ptsA,
+          ptsB,
+          ...(order ? { order } : {}),
+        };
+      });
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'verifyBatch',
+        runId,
+        pairs: clonedPairs,
+      };
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(
+        reqId,
+        req,
+        transferSet.size > 0 ? [...transferSet] : undefined,
+      );
+      if (resp.ok && resp.type === 'verifyBatch' && resp.results) {
+        return resp.results;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const encodeVladResidentBatchGpu = async (
+    ids: readonly string[],
+    codebook: Float32Array,
+    vladDim: number,
+    words: number,
+  ): Promise<(Float32Array | null)[] | null> => {
+    if (closed || gpuFailed || ids.length === 0) return null;
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) return null;
+    try {
+      const reqId = allocId();
+      const cbCopy = codebook.slice();
+      const transfer: Transferable[] = cbCopy.buffer instanceof ArrayBuffer ? [cbCopy.buffer] : [];
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'vladEncodeResidentBatch',
+        runId,
+        ids: [...ids],
+        codebook: cbCopy,
+        dim: vladDim,
+        words,
+      };
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(
+        reqId,
+        req,
+        transfer.length > 0 ? transfer : undefined,
+      );
+      if (resp.ok && resp.type === 'vladEncodeResidentBatch' && resp.vectors) {
+        return [...resp.vectors];
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const runGlobalSfmGpu = async (
+    images: readonly GlobalSfmImageInput[],
+    pairs: readonly GlobalSfmPairInput[],
+    options?: Omit<GlobalSfmOptions, 'onLog' | 'onProgress'>,
+  ): Promise<GlobalSfmResult | null> => {
+    if (closed || gpuFailed) return null;
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) return null;
+    try {
+      const reqId = allocId();
+      const transferSet = new Set<ArrayBuffer>();
+      const imgCopies: GlobalSfmImageInput[] = images.map((im) => {
+        const xy = im.xy.slice();
+        addTransferableIfOwned(xy, true, transferSet);
+        const rgb = im.rgb ? im.rgb.slice() : undefined;
+        if (rgb) addTransferableIfOwned(rgb, true, transferSet);
+        return { ...im, xy, ...(rgb ? { rgb } : {}) };
+      });
+      const pairCopies: GlobalSfmPairInput[] = pairs.map((p) => {
+        const inliers = p.inliers.slice();
+        addTransferableIfOwned(inliers, true, transferSet);
+        return { ...p, F: [...p.F], inliers };
+      });
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'runGlobalSfm',
+        runId,
+        images: imgCopies,
+        pairs: pairCopies,
+        ...(options ? { options } : {}),
+      };
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(
+        reqId,
+        req,
+        transferSet.size > 0 ? [...transferSet] : undefined,
+      );
+      if (resp.ok && resp.type === 'runGlobalSfm' && resp.result) {
+        return resp.result;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const detectPhotoGpu = async (
+    options: MatchSessionDetectGpuOptions,
+  ): Promise<GpuSiftWorkerOutput | null> => {
+    if (closed || gpuFailed) {
+      options.bitmap?.close();
+      return null;
+    }
+    await gpuInitPromise;
+    if (closed || gpuFailed || !gpuReady || !gpuWorker || gpuWorker.dead) {
+      options.bitmap?.close();
+      return null;
+    }
+    try {
+      const reqId = allocId();
+      const req: GpuMatchWorkerRequest = {
+        id: reqId,
+        type: 'detectGpu',
+        runId,
+        uuid: options.uuid,
+        blob: options.blob,
+        ...(options.bitmap ? { bitmap: options.bitmap } : {}),
+        maxImageSize: options.maxImageSize,
+        ...(options.contrastThreshold !== undefined ? { contrastThreshold: options.contrastThreshold } : {}),
+        ...(options.maxKeypoints !== undefined ? { maxKeypoints: options.maxKeypoints } : {}),
+        ...(options.maxOrientations !== undefined ? { maxOrientations: options.maxOrientations } : {}),
+        ...(options.faintRetry !== undefined ? { faintRetry: options.faintRetry } : {}),
+        ...(options.prewarmTarget ? { prewarmTarget: options.prewarmTarget } : {}),
+      };
+      const transfer: Transferable[] | undefined = options.bitmap ? [options.bitmap] : undefined;
+      const resp = await gpuWorker.request<GpuMatchWorkerResponse>(reqId, req, transfer);
+      if (resp.ok && resp.type === 'detectGpu' && resp.result) {
+        if (resp.result.cachedOnGpu && resp.result.count > 0) {
+          gpuLru.mark(options.uuid, approxGpuEntryBytes(resp.result.descriptorsU8, dim));
+        }
+        return resp.result;
+      }
+      return null;
+    } catch {
+      options.bitmap?.close();
+      return null;
+    }
+  };
+
   return {
     get isGpuActive() {
       return !closed && !gpuFailed && (gpuReady || hasWebGpu);
     },
+    preloadDescriptor,
+    detectPhotoGpu,
+    encodeVladBatchGpu,
+    encodeVladResidentBatchGpu,
+    runGlobalSfmGpu,
+    topKVladGpu,
+    trainCodebookGpu,
+    verifyBatchGpu,
     enqueuePairs,
     setAllowCpuFallback,
     drain,

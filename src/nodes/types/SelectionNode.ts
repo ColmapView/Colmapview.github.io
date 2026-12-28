@@ -1,4 +1,4 @@
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 import type { VisibleNode } from './base';
 
 /**

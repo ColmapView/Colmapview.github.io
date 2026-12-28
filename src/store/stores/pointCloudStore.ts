@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { STORAGE_KEYS } from '../migration';
-import { mergePointCloudPersistedState } from '../persistedStoreMigrations';
-import { isSplatColorMode, type PointCloudState } from '../types';
+import { STORAGE_KEYS } from '../core/migration';
+import { mergePointCloudPersistedState } from '../core/persistedStoreMigrations';
+import { isSplatColorMode, type PointCloudState } from '../core/types';
 
 export type { PointCloudState };
 

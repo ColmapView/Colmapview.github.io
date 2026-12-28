@@ -1,5 +1,5 @@
 import { useReconstructionStore } from '../../store';
-import { isDatasetSceneReplacementPending } from '../../store/reconstructionStore';
+import { isDatasetSceneReplacementPending } from '../../store/stores/reconstructionStore';
 import type { SplatFileSource } from '../../types/colmap';
 
 export interface SplatPickerStoreFacade {

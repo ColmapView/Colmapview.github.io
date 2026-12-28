@@ -1,5 +1,5 @@
 import type { ColorMode, Reconstruction, SplatFileSource } from '../../../types/colmap';
-import { HoverIcon } from '../../../icons';
+import { ChevronRightIcon, HoverIcon } from '../../../icons';
 import { controlPanelStyles } from '../../../theme';
 import {
   ControlButton,
@@ -9,10 +9,10 @@ import {
   SliderRow,
   ToggleRow,
   type PanelType,
-} from '../ControlComponents';
-import { KeyboardOnly } from '../keyboardHints';
-import { renderPointCloudButtonIcon } from '../viewerControlButtonIcons';
-import { getPointCloudButtonState } from '../viewerControlsViewModel';
+} from '../shared/ControlComponents';
+import { KeyboardOnly } from '../shared/keyboardHints';
+import { renderPointCloudButtonIcon } from '../shared/viewerControlButtonIcons';
+import { getPointCloudButtonState } from '../shared/viewerControlsViewModel';
 import {
   formatMaxReprojectionError,
   getActiveSplatSourceSelectValue,
@@ -166,33 +166,41 @@ export function PointCloudPanel({
             formatValue={(value) => value.toFixed(1)}
           />
         )}
-        <SliderRow
-          label="Min Track"
-          value={minTrackLength}
-          min={0}
-          max={20}
-          step={1}
-          onChange={(v) => setMinTrackLength(Math.round(v))}
-        />
-        <SliderRow
-          label="Thinning"
-          value={thinning}
-          min={0}
-          max={99}
-          step={1}
-          onChange={(v) => setThinning(Math.round(v))}
-        />
-        <SliderRow
-          label="Max Error"
-          value={getMaxReprojectionErrorSliderValue(maxReprojectionError, maxError)}
-          min={0}
-          max={maxError}
-          step={0.1}
-          onChange={(v) => {
-            setMaxReprojectionError(getMaxReprojectionErrorFromSliderValue(v, maxError));
-          }}
-          formatValue={(v) => formatMaxReprojectionError(maxReprojectionError, v)}
-        />
+        <details data-testid="point-cloud-filters-section" className="pt-2 border-t border-ds">
+          <summary className="panel-details-summary text-xs text-ds-secondary hover-ds-text-primary cursor-pointer select-none">
+            <ChevronRightIcon className="w-3.5 h-3.5 panel-details-chevron flex-shrink-0" />
+            Filters
+          </summary>
+          <div className="mt-2 space-y-2">
+            <SliderRow
+              label="Min Track"
+              value={minTrackLength}
+              min={0}
+              max={20}
+              step={1}
+              onChange={(v) => setMinTrackLength(Math.round(v))}
+            />
+            <SliderRow
+              label="Thinning"
+              value={thinning}
+              min={0}
+              max={99}
+              step={1}
+              onChange={(v) => setThinning(Math.round(v))}
+            />
+            <SliderRow
+              label="Max Error"
+              value={getMaxReprojectionErrorSliderValue(maxReprojectionError, maxError)}
+              min={0}
+              max={maxError}
+              step={0.1}
+              onChange={(v) => {
+                setMaxReprojectionError(getMaxReprojectionErrorFromSliderValue(v, maxError));
+              }}
+              formatValue={(v) => formatMaxReprojectionError(maxReprojectionError, v)}
+            />
+          </div>
+        </details>
 
         <div className={styles.hint}>
           <div className="mb-1 font-medium">{colorHint.title}</div>

@@ -1,7 +1,7 @@
 import { CameraModelId } from '../../types/cameraModelId';
 import { bundlerCameraToColmap, rodrigues, worldToCameraFromCenter, worldToCameraPose } from './cameraMath';
 import { dimension, finite, importError, object, positive, MAX_CAMERA_FRAMES,
-  type NormalizedCameraDataset } from './types';
+  type NormalizedCameraDataset } from '../media/importerTypes';
 import type { ResolveCameraFrame } from './nerfTransforms';
 import { emptyCameraDataset as empty, addCameraFrame as add, finishCameraDataset as finish } from './cameraDatasetBuilder';
 import { addOpenMvgStructure, openMvgId } from './openMvgStructure';

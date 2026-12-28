@@ -54,5 +54,10 @@ export async function createTrainingBitmap(
       decoder?.close();
     }
   }
-  return createImageBitmap(file, resize);
+  try {
+    return await createImageBitmap(file, resize);
+  } catch (error) {
+    if (!isCodecError(error)) throw error;
+    return createImageBitmap(file);
+  }
 }

@@ -1,14 +1,14 @@
 import type { ColmapManifest } from '../../types/manifest';
 import { DATASET_VIEWER_SETTINGS_FILE } from '../../config/datasetViewerSettings';
 import { readBoundedResponse } from '../../config/publishedViewerState';
-import type { PreparedPublication, PublicationAssetSummary } from '../datasetPublishing/types';
-import { publicationAssetSummary } from '../datasetPublishing/publicationSummary';
-import { publicationModelFiles, releasePublicationAsset, releasePublicationAssets } from '../datasetPublishing/publicationAssets';
-import { makePublicationViewerLink } from '../datasetPublishing/publicationLinks';
+import type { PreparedPublication, PublicationAssetSummary } from '../shared/types';
+import { publicationAssetSummary } from '../shared/publicationSummary';
+import { publicationModelFiles, releasePublicationAsset, releasePublicationAssets } from '../shared/publicationAssets';
+import { makePublicationViewerLink } from '../shared/publicationLinks';
 import { verifyPublicationZip } from '../datasetPublishing/verifyPublicationZip';
-import { bucketObjectUrl, bucketFolder } from './paths';
+import { bucketObjectUrl, bucketFolder } from '../shared/paths';
 import { bucketRequest } from './client';
-import { BucketError, bucketErrorMessage, type BucketSession } from './types';
+import { BucketError, bucketErrorMessage, type BucketSession } from '../shared/bucketStorageTypes';
 import { uploadBucketObject } from './upload';
 
 export type BucketPublicationPhase = 'idle' | 'preparing' | 'uploading' | 'verifying' | 'cancelling' | 'cancelled' | 'failed' | 'completed';

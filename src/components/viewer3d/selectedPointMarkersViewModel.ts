@@ -7,7 +7,7 @@ import type {
 export {
   getRequiredPointCount,
   needsMoreSelectedPoints,
-} from '../../store/pointPickingPolicy';
+} from '../../store/core/pointPickingPolicy';
 
 const BASE_MARKER_SCALE = 0.012;
 const SINGLE_POINT_MARKER_SCALE = 0.015;

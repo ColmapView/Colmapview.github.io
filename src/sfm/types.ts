@@ -63,6 +63,7 @@ export interface SfmPairMatchRecord {
   readonly inliers: Uint32Array;
   readonly F: readonly number[] | null;
   readonly inlierCount: number;
+  readonly weak?: boolean;
 }
 
 export interface SfmPreviewCamera {

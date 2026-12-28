@@ -102,15 +102,14 @@ fn sortRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
       keys[base + 3u] = q.d;
     }
   }
-  if (sortSize == 4u) { return; }
-  workgroupBarrier();
-
   let halfSort = sortSize >> 1u;
-  for (var k = 8u; k <= sortSize; k <<= 1u) {
+  if (sortSize > 4u) {
+    workgroupBarrier();
+    for (var k = 8u; k <= sortSize; k <<= 1u) {
     for (var j = k >> 1u; j >= 4u; j >>= 1u) {
       let mask = j - 1u;
       for (var t = lane; t < halfSort; t += SORT_GROUP) {
-        let idx = ((t & ~mask) << 1u) | (t & mask);
+        let idx = ((t & (0xffffffffu ^ mask)) << 1u) | (t & mask);
         let ixj = idx ^ j;
         let a = keys[idx];
         let b = keys[ixj];
@@ -138,6 +137,7 @@ fn sortRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
     }
     if (k < sortSize) { workgroupBarrier(); }
   }
+  }
 }
 
 fn readKey(i: u32, fromScratch: bool) -> vec2u {
@@ -163,7 +163,7 @@ fn diagonal(start: u32, left: u32, right: u32, k: u32, fromScratch: bool) -> u32
 @compute @workgroup_size(SORT_GROUP)
 fn mergeRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
   let job = loadJob(group.x, lane);
-  let width = RUN_SIZE << job.level;
+  let width = RUN_SIZE << min(job.level, 20u);
   let fromScratch = ((mergeLevels(job.length) - job.level) & 1u) != 0u;
   let first = job.offset & ~(2u * width - 1u);
   let start = job.start + first;
@@ -185,25 +185,42 @@ fn mergeRuns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
   }
   workgroupBarrier();
 
-  // Keep per-lane keys and ranks in registers (4 items/lane at 256 threads),
-  // then scatter back into dead keys[0..n-1] for one coalesced global store.
-  var myKey: array<vec2u, 4>;
-  var myRank: array<u32, 4>;
-  for (var s = 0u; s < 4u; s++) {
-    let i = lane + s * SORT_GROUP;
-    if (i < n) {
-      let key = keys[i];
-      myKey[s] = key;
-      myRank[s] = mergedRank(key, 0u, i, aCount, n);
-    } else {
-      myRank[s] = RUN_SIZE;
-    }
+  // Keep per-lane keys and ranks in scalar registers (4 items/lane at 256 threads)
+  // to avoid dynamic array indexing / local-memory spills, then scatter back into
+  // dead keys[0..n-1] for one coalesced global store.
+  var k0 = vec2u(0u);
+  var k1 = vec2u(0u);
+  var k2 = vec2u(0u);
+  var k3 = vec2u(0u);
+  var r0 = RUN_SIZE;
+  var r1 = RUN_SIZE;
+  var r2 = RUN_SIZE;
+  var r3 = RUN_SIZE;
+  let i0 = lane;
+  if (i0 < n) {
+    k0 = keys[i0];
+    r0 = mergedRank(k0, 0u, i0, aCount, n);
+  }
+  let i1 = lane + SORT_GROUP;
+  if (i1 < n) {
+    k1 = keys[i1];
+    r1 = mergedRank(k1, 0u, i1, aCount, n);
+  }
+  let i2 = lane + 2u * SORT_GROUP;
+  if (i2 < n) {
+    k2 = keys[i2];
+    r2 = mergedRank(k2, 0u, i2, aCount, n);
+  }
+  let i3 = lane + 3u * SORT_GROUP;
+  if (i3 < n) {
+    k3 = keys[i3];
+    r3 = mergedRank(k3, 0u, i3, aCount, n);
   }
   workgroupBarrier();
-  for (var s = 0u; s < 4u; s++) {
-    let r = myRank[s];
-    if (r < n) { keys[r] = myKey[s]; }
-  }
+  if (r0 < n) { keys[r0] = k0; }
+  if (r1 < n) { keys[r1] = k1; }
+  if (r2 < n) { keys[r2] = k2; }
+  if (r3 < n) { keys[r3] = k3; }
   workgroupBarrier();
   let outBase = job.start + job.offset;
   for (var i = lane; i < n; i += SORT_GROUP) {

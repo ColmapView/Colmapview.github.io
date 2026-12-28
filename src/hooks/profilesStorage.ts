@@ -1,10 +1,10 @@
 import { validateConfiguration } from '../config/configuration';
-import { STORAGE_KEYS } from '../store/migration';
+import { STORAGE_KEYS } from '../store/core/migration';
 import {
   DEFAULT_PROFILE_NAME,
   DEFAULT_PROFILES_DATA,
   type ProfilesData,
-} from '../store/profileTypes';
+} from '../store/core/profileTypes';
 
 interface ProfilesStorageLike {
   getItem(key: string): string | null;

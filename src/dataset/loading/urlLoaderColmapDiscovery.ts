@@ -4,7 +4,7 @@ import { IMAGE_SOURCE_STRATEGIES } from '../../utils/imageSourceStrategies';
 import { discoverRegisteredBucketLayout, type BucketLayoutDiscoverer } from '../../utils/bucketDiscoveryRegistry';
 import { readBoundedResponseBytes } from '../importers/sourceAccess';
 import { isCameraMetadataPath } from '../importers/sourcePaths';
-import { MAX_CAMERA_METADATA_BYTES } from '../importers/types';
+import { MAX_CAMERA_METADATA_BYTES } from '../media/importerTypes';
 import { nativeSceneRoot, nativePhotoVariantMatchesModel } from '../../utils/colmapPathResolver';
 import { discoverRemotePhotoPaths } from '../../vfs/remoteHttpMount';
 import { detectTouchDevice } from '../../utils/touchDevicePolicy';
@@ -18,7 +18,7 @@ import {
   type StagedDatasetPayload,
   type StagedManifestMediaDiscovery,
   type StagedPhotoOnlyFolder,
-} from '../stagedDatasetPayload';
+} from '../media/stagedDatasetPayload';
 import { fetchHuggingFaceTreeEntries } from './urlLoaderHuggingFaceListing';
 import {
   getHuggingFaceColmapPaths, getHuggingFaceColmapTotalBytes, getHuggingFaceDatasetTreeRequest,

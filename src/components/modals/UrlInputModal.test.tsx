@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UrlInputModal } from './UrlInputModal';
 import { URL_INPUT_PLACEHOLDER } from './urlInputModalViewModel';
 import { decodeShareData } from '../../utils/shareDataCodec';
-import { isGoogleDriveEnabled, resolveGoogleDriveHostingConfig } from '../../features/googleDrive/config';
+import { isGoogleDriveEnabled, resolveGoogleDriveHostingConfig } from '../../features/shared/googleDriveConfig';
 
-vi.mock('../../features/googleDrive/config', async importOriginal => ({
-  ...await importOriginal<typeof import('../../features/googleDrive/config')>(),
+vi.mock('../../features/shared/googleDriveConfig', async importOriginal => ({
+  ...await importOriginal<typeof import('../../features/shared/googleDriveConfig')>(),
   isGoogleDriveEnabled: vi.fn(() => true),
 }));
 

@@ -1,4 +1,4 @@
-import { importError } from './types';
+import { importError } from '../media/importerTypes';
 
 export interface CameraDatasetCandidate {
   path: string;

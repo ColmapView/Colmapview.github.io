@@ -15,7 +15,8 @@ export type RetrievalTaskRequest =
       readonly op: 'vladEncode';
       readonly desc: Float32Array | Uint8Array;
       readonly dim: number;
-      readonly codebook: Float32Array;
+      readonly codebook?: Float32Array;
+      readonly codebookId?: number;
       readonly words: number;
     }
   | {
@@ -26,6 +27,27 @@ export type RetrievalTaskRequest =
       readonly from?: number;
       readonly to?: number;
       readonly transferVectors?: boolean;
+    }
+  | {
+      readonly op: 'kmeansLoadSlice';
+      readonly sliceId: number;
+      readonly samples: Float32Array | Uint8Array;
+      readonly dim: number;
+    }
+  | {
+      readonly op: 'kmeansLloydStep';
+      readonly sliceId: number;
+      readonly codebook: Float32Array;
+      readonly words: number;
+    }
+  | {
+      readonly op: 'kmeansFarthest';
+      readonly sliceId: number;
+      readonly codebook: Float32Array;
+    }
+  | {
+      readonly op: 'kmeansFreeSlice';
+      readonly sliceId: number;
     };
 
 export type MatchVerifyWorkerRequest =

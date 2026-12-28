@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { PointPickingMode } from '../../store/stores/pointPickingStore';
 import { MARKER_COLORS_CSS, Z_INDEX } from '../../theme';
-import { getRequiredPointCount } from '../../store/pointPickingPolicy';
+import { getRequiredPointCount } from '../../store/core/pointPickingPolicy';
 
 export interface CursorScreenPoint {
   x: number;

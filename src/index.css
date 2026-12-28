@@ -53,7 +53,7 @@
      No body copy renders muted on either surface.
      The old #5a5a5a was 2.42:1. CANVAS_COLORS.textMuted in src/theme/colors.ts
      mirrors this literal for canvas drawing; colors.test.ts enforces the lockstep. */
-  --text-muted: #858585;
+  --text-muted: #909090;
 
   /* Borders */
   --border-color: #2a2a2a;
@@ -69,7 +69,7 @@
   /* Semantic Colors */
   --success: #6b9b6b;
   --warning: #b89b6b;
-  --error: #b86b6b;
+  --error: #d48585;
   --info: #6b8bb8;
 
   /* 3D Visualization Colors */
@@ -149,6 +149,7 @@
   --control-btn-size: 2.5rem;
   --control-panel-gap: 0.5rem;
   --tap-target-min: 44px; /* mirrors TOUCH.minTapTarget (src/theme/sizing.ts) */
+  --tool-modal-width: auto;
 
   /* Range Slider */
   /* Fader, not a knob: a thin bar reads as a precise position against the 4px
@@ -186,7 +187,8 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; user-select: none; -webkit-user-select: none; }
+html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+.scene-3d-container canvas { user-select: none; -webkit-user-select: none; }
 
 /* ============================================
    BASE FORM ELEMENT STYLES
@@ -444,7 +446,7 @@ input[type="range"]::-moz-range-thumb {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
-input[type="range"]:focus {
+input[type="range"]:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -479,6 +481,7 @@ legend {
    ============================================ */
 
 /* Display */
+.box-content { box-sizing: content-box; }
 .block { display: block; }
 .inline-block { display: inline-block; }
 .inline { display: inline; }
@@ -637,6 +640,12 @@ legend {
 .pl-2 { padding-left: var(--sp-2); }
 .pl-4 { padding-left: var(--sp-4); }
 
+/* Space Between (declared before Margin utilities so explicit mt and ml utilities win at equal specificity) */
+.space-x-2 > * + * { margin-left: var(--sp-2); }
+.space-y-1 > * + * { margin-top: var(--sp-1); }
+.space-y-2 > * + * { margin-top: var(--sp-2); }
+.space-y-3 > * + * { margin-top: var(--sp-3); }
+
 /* Margin */
 .m-0 { margin: var(--sp-0); }
 
@@ -683,12 +692,6 @@ legend {
 .gap-x-3 { column-gap: var(--sp-3); }
 .gap-x-4 { column-gap: var(--sp-4); }
 .gap-y-3 { row-gap: var(--sp-3); }
-
-/* Space Between (using gap for flex containers) */
-.space-x-2 > * + * { margin-left: var(--sp-2); }
-.space-y-1 > * + * { margin-top: var(--sp-1); }
-.space-y-2 > * + * { margin-top: var(--sp-2); }
-.space-y-3 > * + * { margin-top: var(--sp-3); }
 
 /* ============================================
    SIZING UTILITIES
@@ -777,6 +780,13 @@ legend {
 /* Font Family */
 .font-mono { font-family: var(--font-mono); }
 
+/* Font Variant Numeric */
+.tabular-nums { font-variant-numeric: tabular-nums; }
+
+/* Table & Alignment */
+.table-fixed { table-layout: fixed; }
+.align-middle { vertical-align: middle; }
+
 /* Font Size */
 .text-2xs { font-size: 0.75rem; line-height: 1rem; }
 /* Arbitrary micro sizes (cache-stats legend, deletion-list placeholder) */
@@ -862,7 +872,7 @@ legend {
 .bg-ds-success\/20,
 .hover-bg-ds-success-20:hover { background-color: rgba(107, 155, 107, 0.2); }
 .bg-ds-error\/20,
-.hover-bg-ds-error-20:hover { background-color: rgba(184, 107, 107, 0.2); }
+.hover-bg-ds-error-20:hover { background-color: rgba(212, 133, 133, 0.2); }
 /* Hairline dividers and the "unavailable" status dot borrow the --text-muted ramp
    (#858585) as a fill; there is no opaque .bg-ds-muted because nothing wants the
    flat colour. Recomputed with the token when it moved to the AA value — these
@@ -876,8 +886,8 @@ legend {
    the same value #525252 x 0.4 produced. The consolidation had pointed it at
    .bg-ds-hover #262626 = 1.102:1 / ΔE 3.9 against that card (#212121, 1.035:1
    once dimmed): an invisible dot, not a dim one. */
-.bg-ds-muted\/30 { background-color: rgba(133, 133, 133, 0.3); }   /* --text-muted @ 30% */
-.bg-ds-muted\/50 { background-color: rgba(133, 133, 133, 0.5); }   /* --text-muted @ 50% */
+.bg-ds-muted\/30 { background-color: rgba(144, 144, 144, 0.3); }   /* --text-muted @ 30% */
+.bg-ds-muted\/50 { background-color: rgba(144, 144, 144, 0.5); }   /* --text-muted @ 50% */
 
 /* Standard colors */
 .bg-transparent { background-color: transparent; }
@@ -903,8 +913,8 @@ legend {
    only dress supporting help-panel prose,
    and they now sit a consistent step below the base instead of below it AND
    below the old base. */
-.text-ds-muted\/70 { color: rgba(133, 133, 133, 0.7); }
-.text-ds-muted\/80 { color: rgba(133, 133, 133, 0.8); }
+.text-ds-muted\/70 { color: var(--text-muted); }
+.text-ds-muted\/80 { color: var(--text-muted); }
 .text-ds-void\/70 { color: rgba(10, 10, 10, 0.7); }
 .text-ds-accent { color: var(--accent); }
 .text-ds-success { color: var(--success); }
@@ -1180,7 +1190,8 @@ legend {
    FOCUS STATE UTILITIES
    ============================================ */
 
-.focus-ds:focus { border-color: var(--accent); outline: none; }
+.focus-ds:focus { border-color: var(--accent); }
+.focus-ds:focus:not(:focus-visible) { outline: none; }
 
 /* Hotkey help tabs: <button> has no outline reset in the base rule (unlike inputs/
    selects above), so a focused tab falls through to the global :focus-visible accent
@@ -1218,6 +1229,39 @@ legend {
 .group-hover\/scroll\:opacity-100 { transition: opacity 150ms ease-out; }
 .group\/scroll:hover .group-hover\/scroll\:opacity-100 { opacity: 1; }
 
+/* HoverIcon glyph/label swap: gate behind @media (hover: hover) so touch taps
+   never stick in an expanded text state overflowing 28px touch buttons. */
+.hover-icon-glyph {
+  opacity: 1;
+  transition: opacity 150ms ease-out;
+}
+
+.hover-icon-label {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 150ms ease-out, visibility 150ms ease-out;
+}
+
+@media (hover: hover) {
+  .group:hover .hover-icon-glyph {
+    opacity: 0;
+  }
+
+  .group:hover .hover-icon-label {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .touch-control-panel .group:hover .hover-icon-glyph {
+    opacity: 1;
+  }
+
+  .touch-control-panel .group:hover .hover-icon-label {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
 /* ============================================
    SCROLLBAR STYLING
    ============================================ */
@@ -1251,6 +1295,25 @@ legend {
 /* Opaque control surfaces remain legible over any reconstruction background. */
 .viewer-control {
   transition-duration: 150ms;
+}
+
+.viewer-control:active:not(:disabled) {
+  background-color: var(--bg-elevated);
+  border-color: var(--accent);
+  transform: translateY(1px);
+}
+
+@media (min-width: 960px) {
+  .startup-overlay-with-gallery {
+    padding-right: calc(30% + 56px);
+  }
+}
+
+@media (max-width: 639px) {
+  .desktop-gallery-aside,
+  .resize-handle {
+    display: none;
+  }
 }
 
 .startup-panel {
@@ -1391,6 +1454,172 @@ h3.panel-heading {
 .viewer-control-selected:hover:not(:disabled) {
   background-color: #383838;
   border-color: var(--accent);
+}
+
+.viewer-control-selected:active:not(:disabled) {
+  background-color: #2b2b2b;
+  border-color: var(--accent);
+  transform: translateY(1px);
+}
+
+/* Hover panel shell: pinned header (title + optional tabs) above scrollable body */
+.hover-panel-responsive {
+  --panel-pad: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.hover-panel-header {
+  flex-shrink: 0;
+  padding: var(--panel-pad) var(--panel-pad) 0 var(--panel-pad);
+}
+
+.hover-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px var(--panel-pad) var(--panel-pad) var(--panel-pad);
+}
+
+/* Horizontal button-like tabs for consolidated hover panels */
+.panel-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
+}
+
+.panel-tab {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 5px 4px;
+  min-height: 30px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, transform 100ms ease;
+}
+
+.panel-tab:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-light);
+  color: var(--text-primary);
+}
+
+.panel-tab:active:not(:disabled) {
+  background-color: var(--bg-elevated);
+  transform: scale(0.98);
+}
+
+.panel-tab-active {
+  background-color: #303030;
+  border-color: #777777;
+  color: var(--text-primary);
+}
+
+.panel-tab-active:hover:not(:disabled) {
+  background-color: #383838;
+  border-color: var(--accent);
+}
+
+.panel-tab-active:active:not(:disabled) {
+  background-color: #2b2b2b;
+  border-color: var(--accent);
+  transform: scale(0.98);
+}
+
+.panel-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.panel-tab:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.panel-tab-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.control-button-dot {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-full);
+  pointer-events: none;
+}
+
+.hover-panel-touch .panel-tab {
+  flex: 1 1 0%;
+  min-height: var(--tap-target-min);
+}
+
+@media (pointer: coarse) {
+  .panel-tab {
+    min-height: var(--tap-target-min);
+  }
+}
+
+/* Styled <details><summary> for Advanced collapsible sections */
+.panel-details-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  list-style: none;
+}
+
+.panel-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.panel-details-chevron {
+  transition: transform 150ms ease;
+}
+
+details[open] > .panel-details-summary .panel-details-chevron {
+  transform: rotate(90deg);
+}
+
+/* Keep UnposedMediaOverlay clear of the right toolbar on narrow/touch screens
+   and scrollable when short landscape viewports contain pending videos. */
+.unposed-media-overlay {
+  padding: var(--sp-4);
+}
+
+.unposed-media-overlay > div {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.unposed-media-overlay-touch {
+  padding-right: 3.25rem;
+}
+
+@media (max-width: 768px) {
+  .unposed-media-overlay {
+    padding-right: 3.5rem;
+  }
 }
 
 .dismiss-control {
@@ -1667,7 +1896,7 @@ h3.panel-heading {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
+  width: 24px;
   height: 36px;
   padding: 0;
   border: 0;
@@ -1752,6 +1981,29 @@ h3.panel-heading {
   z-index: 250;
 }
 
+.footer-social-responsive a {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+[data-touch-mode="true"] .footer-social-responsive a {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (pointer: coarse) {
+  .footer-social-responsive a {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
 /* Tool windows author their width in JS (the same number clamps the drag
    position against the viewport), so it reaches the DOM as data rather than as
    an inline `width`: FloatingWindowShell publishes it as --tool-modal-width and
@@ -1793,6 +2045,13 @@ h3.panel-heading {
   /* Smaller gap between buttons */
   .control-panel-responsive {
     gap: 0.25rem !important;
+  }
+
+  .control-button-dot {
+    right: 2px;
+    bottom: 2px;
+    width: 4px;
+    height: 4px;
   }
 
   /* Smaller footer branding */
@@ -1959,7 +2218,19 @@ h3.panel-heading {
 
   .hover-panel-responsive {
     width: 204px;    /* 240 x 0.85 — the anchored right edge does not move */
-    padding: 12px;   /* p-4 -> p-3 */
+    --panel-pad: 12px;   /* p-4 -> p-3 */
+  }
+
+  .hover-panel-responsive .panel-tab {
+    padding: 5px 3px 3px;
+    min-height: 26px;
+    font-size: 0.625rem;
+    line-height: 1;
+  }
+
+  .hover-panel-responsive.hover-panel-touch .panel-tab {
+    flex: 1 1 0%;
+    min-height: var(--tap-target-min);
   }
 
   /* 0.85 of the authored width, as arithmetic on the property the shell
@@ -2012,14 +2283,12 @@ h3.panel-heading {
    never beats it: the bottom 2.5rem of the column is painted over and eats no
    clicks at all. Budget = viewport height − status-bar height.
 
-   With up to 16 buttons (the gallery drawer toggle is touch-only; toolbarColumnHeight.test.ts
-   recomputes this from the CSS + the toolbar source and fails if a new button
-   outgrows a tier):
-     40px / 8px gap  -> needs 839px of viewport
-     32px / 4px gap  -> needs 639px
-     28px / 2px gap  -> needs 539px
-     26px / 2px gap  -> needs 507px
-     24px / 1px gap  -> needs 457px
+   With up to 12 buttons (desktop & touch after toolbar tab consolidation):
+     40px / 8px gap  -> needs 647px of viewport
+     32px / 4px gap  -> needs 495px
+     28px / 2px gap  -> needs 419px
+     26px / 2px gap  -> needs 395px
+     24px / 1px gap  -> needs 357px
    The existing tiers leave extra height before switching sizes.
    The smallest tiers also apply to touch controls in short windows.
    --------------------------------------------------------------------------- */
@@ -2037,6 +2306,13 @@ h3.panel-heading {
 
   .control-panel-responsive {
     gap: 0.25rem !important;
+  }
+
+  .control-button-dot {
+    right: 2px;
+    bottom: 2px;
+    width: 4px;
+    height: 4px;
   }
 }
 
@@ -2058,20 +2334,25 @@ h3.panel-heading {
 }
 
 /* Compact control buttons in touch mode */
-/* Touch popovers: capped at 60% of the screen so the scene stays visible; the
-   rest scrolls. !important beats the panel's inline max-height: inherit. */
+/* Touch popovers: keep 240px width (clamped to viewport) so 4-tab headers meet
+   >=44px touch target width as well as height, and cap height at 60dvh so the
+   scene stays visible while the body scrolls. !important beats inline inherit. */
 .hover-panel-touch {
+  width: min(240px, calc(100vw - 56px));
   max-height: 60dvh !important;
 }
 
 /* Touch toasts: the desktop toast (300-400px wide, 16px padding, 14px text)
-   covers a phone's top half. Keep them inside a 12px gutter and clamp long
-   messages to three lines; tapping the text expands it. */
+   covers a phone's top half. Keep them inside a 12px left gutter and clear of
+   the right touch toolbar (8px + 28px + 8px = 44px), clamping long messages to
+   three lines; tapping the text expands it. */
 .notification-stack-touch {
   top: calc(8px + env(safe-area-inset-top, 0px));
+  left: 12px;
+  right: 44px;
   gap: 6px;
-  width: calc(100vw - 24px);
   max-width: 360px;
+  margin-inline: auto;
 }
 
 .notification-toast-touch {
@@ -2108,6 +2389,13 @@ span.notification-message-clamp {
 .touch-control-panel .control-button-responsive svg {
   width: 1rem;
   height: 1rem;
+}
+
+.touch-control-panel .control-button-dot {
+  right: 2px;
+  bottom: 2px;
+  width: 4px;
+  height: 4px;
 }
 
 @media (max-height: 680px) {
@@ -2213,7 +2501,7 @@ input.hue-slider::-moz-range-thumb { background: var(--text-primary); }
   --bg-elevated: #e8e8e5;
   --text-primary: #202322;
   --text-secondary: #4f5552;
-  --text-muted: #626861;
+  --text-muted: #5e645d;
   --border-color: #d4d6d1;
   --border-light: #a1a69f;
   --border-subtle: #e1e3dd;
@@ -2235,10 +2523,32 @@ input.hue-slider::-moz-range-thumb { background: var(--text-primary); }
   border-color: #6a786d;
 }
 :root[data-ui-theme="light"] .viewer-control-selected:hover { background-color: #c9d4cc; }
+:root[data-ui-theme="light"] .viewer-control-selected:active:not(:disabled) {
+  background-color: #becbc2;
+  border-color: var(--accent);
+  transform: translateY(1px);
+}
+:root[data-ui-theme="light"] .panel-tab-active {
+  background-color: #d6ded7;
+  border-color: #6a786d;
+}
+:root[data-ui-theme="light"] .panel-tab-active:hover:not(:disabled) {
+  background-color: #c9d4cc;
+  border-color: var(--accent);
+}
+:root[data-ui-theme="light"] .panel-tab-active:active:not(:disabled) {
+  background-color: #becbc2;
+  border-color: var(--accent);
+}
+:root[data-ui-theme="light"] select {
+  /* Hand-mirrored --text-secondary (#4f5552) for Light theme (7.6:1 on #ffffff). */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath fill='%234f5552' d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+}
 :root[data-ui-theme="light"] .info-line:hover { color: var(--text-primary); }
 :root[data-ui-theme="light"] .group:hover .group-hover\:text-gray-300 { color: var(--text-primary); }
-:root[data-ui-theme="light"] .bg-ds-void\/50 { background-color: color-mix(in srgb, var(--bg-void) 50.0%, transparent); }
-:root[data-ui-theme="light"] .bg-ds-void\/60 { background-color: color-mix(in srgb, var(--bg-void) 60.0%, transparent); }
+/* Modal and drawer scrims stay dark in Light theme rather than washing out in translucent white. */
+:root[data-ui-theme="light"] .bg-ds-void\/50 { background-color: rgba(0, 0, 0, 0.45); }
+:root[data-ui-theme="light"] .bg-ds-void\/60 { background-color: rgba(0, 0, 0, 0.55); }
 :root[data-ui-theme="light"] .bg-ds-void\/70 { background-color: color-mix(in srgb, var(--bg-void) 70.0%, transparent); }
 :root[data-ui-theme="light"] .bg-ds-accent\/10 { background-color: color-mix(in srgb, var(--accent) 10.0%, transparent); }
 :root[data-ui-theme="light"] .bg-ds-tertiary\/90 { background-color: color-mix(in srgb, var(--bg-tertiary) 90.0%, transparent); }
@@ -2248,8 +2558,8 @@ input.hue-slider::-moz-range-thumb { background: var(--text-primary); }
 :root[data-ui-theme="light"] .hover-bg-ds-error-20:hover { background-color: color-mix(in srgb, var(--error) 20.0%, transparent); }
 :root[data-ui-theme="light"] .bg-ds-muted\/30 { background-color: color-mix(in srgb, var(--text-muted) 30.0%, transparent); }   /* --text-muted @ 30% */
 :root[data-ui-theme="light"] .bg-ds-muted\/50 { background-color: color-mix(in srgb, var(--text-muted) 50.0%, transparent); }   /* --text-muted @ 50% */
-:root[data-ui-theme="light"] .text-ds-muted\/70 { color: color-mix(in srgb, var(--text-muted) 70.0%, transparent); }
-:root[data-ui-theme="light"] .text-ds-muted\/80 { color: color-mix(in srgb, var(--text-muted) 80.0%, transparent); }
+:root[data-ui-theme="light"] .text-ds-muted\/70 { color: var(--text-muted); }
+:root[data-ui-theme="light"] .text-ds-muted\/80 { color: var(--text-muted); }
 :root[data-ui-theme="light"] .text-ds-void\/70 { color: color-mix(in srgb, var(--bg-void) 70.0%, transparent); }
 :root[data-ui-theme="light"] .hover-ds-tertiary-50:hover { background-color: color-mix(in srgb, var(--bg-tertiary) 50.0%, transparent); }
 :root[data-ui-theme="light"] .hover-bg-ds-accent-90:hover { background-color: color-mix(in srgb, var(--accent) 90.0%, transparent); }
@@ -2346,5 +2656,51 @@ input.hue-slider::-moz-range-thumb { background: var(--text-primary); }
 
   .color-swatch:has(input:focus-visible) {
     outline-color: Highlight;
+  }
+
+  .panel-tab {
+    border: 1px solid ButtonText;
+    background-color: ButtonFace;
+    color: ButtonText;
+  }
+
+  .panel-tab:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .panel-tab-active,
+  .panel-tab-active:hover:not(:disabled),
+  .panel-tab-active:active:not(:disabled) {
+    forced-color-adjust: none;
+    border-color: Highlight !important;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  .panel-tab-dot {
+    forced-color-adjust: none;
+    background-color: Highlight;
+  }
+
+  .panel-tab-active .panel-tab-dot {
+    background-color: HighlightText;
+  }
+
+  .control-button-dot {
+    forced-color-adjust: none;
+    background-color: Highlight;
+  }
+
+  .gallery-collapse-handle,
+  .button-ui,
+  .dismiss-control,
+  .viewer-control,
+  footer button {
+    border: 1px solid ButtonText;
+  }
+
+  .viewer-control-selected {
+    border-color: Highlight;
   }
 }

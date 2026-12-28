@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteArchiveRead } from './remoteArchive';
-import { hfAuth } from '../features/huggingface/auth';
-import '../features/huggingface/datasetAccess';
+import { hfAuth } from '../features/shared/huggingfaceAuth';
+import '../features/shared/datasetAccess';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const signal = () => new AbortController().signal;

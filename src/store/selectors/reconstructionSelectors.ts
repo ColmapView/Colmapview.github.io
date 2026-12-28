@@ -3,8 +3,8 @@ import {
   selectPagedSnapshot,
   useReconstructionStore,
   type ReconstructionState,
-} from '../reconstructionStore';
-import { getActiveMediaEntries } from '../sceneLayers';
+} from '../stores/reconstructionStore';
+import { getActiveMediaEntries } from '../core/sceneLayers';
 import { usePointPickingStore, type PointPickingMode } from '../stores/pointPickingStore';
 import type { Reconstruction } from '../../types/colmap';
 import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';

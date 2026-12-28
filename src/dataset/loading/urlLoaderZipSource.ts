@@ -1,4 +1,4 @@
-import type { ReconstructionSourceType } from '../../store/reconstructionStore';
+import type { ReconstructionSourceType } from '../../store/stores/reconstructionStore';
 import type { ArchiveEntry, ArchiveReader } from '../../archive/types';
 import type { UrlLoadProgress } from '../../types/manifest';
 import { getPreparedCameraContext } from '../importers/prepareCameraDataset';

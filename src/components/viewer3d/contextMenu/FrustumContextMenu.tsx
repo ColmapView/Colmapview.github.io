@@ -2,12 +2,12 @@ import { memo } from 'react';
 import * as THREE from 'three';
 import { Html } from '@react-three/drei';
 import { contextMenuStyles } from '../../../theme';
-import { getPointerEnabledHtmlStyle } from '../htmlOverlayStylePolicy';
+import { getPointerEnabledHtmlStyle } from '../shared/htmlOverlayStylePolicy';
 import {
   stopContextMenuSurfaceMouseEvent,
   stopContextMenuSurfacePointerEvent,
   suppressContextMenuSurfaceContextMenu,
-} from './contextMenuDomEvents';
+} from '../shared/contextMenuDomEvents';
 
 interface FrustumContextMenuProps {
   position: THREE.Vector3;

@@ -1,5 +1,5 @@
 import { GRID_COLORS } from '../../theme';
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/core/types';
 
 export const NEGATIVE_AXIS_COLOR = GRID_COLORS.negativeAxis;
 

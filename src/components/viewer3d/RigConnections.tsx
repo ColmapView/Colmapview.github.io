@@ -18,7 +18,7 @@ import {
   markFatLineAlphasNeedUpdate,
   markFatLineColorsNeedUpdate,
 } from './fatLineSegments';
-import { syncMaterialLineWidth } from './threeMaterialMutations';
+import { syncMaterialLineWidth, syncMaterialOpacity } from './threeMaterialMutations';
 import { useReconstructionModel } from '../../store/selectors/reconstructionSelectors';
 
 const tempColor = new THREE.Color();
@@ -103,13 +103,27 @@ export function RigConnections() {
     const blinkOpacityFactor = getRigConnectionBlinkOpacityFactor(rig.displayMode, blinkPhaseRef.current);
     const { lineFrameImageIds } = geometryData;
 
+    // When no image is selected and rig lines blink uniformly, drive opacity via material uniform
+    // instead of rewriting and re-uploading every vertex alpha at 60 FPS.
+    if (isBlinkAnimated && !stateChanged && currentState.selectedImageId === null) {
+      syncMaterialOpacity(fatLines.material, currentState.rigOpacity * blinkOpacityFactor);
+      return;
+    }
+
+    syncMaterialOpacity(
+      fatLines.material,
+      isBlinkAnimated && currentState.selectedImageId === null
+        ? currentState.rigOpacity * blinkOpacityFactor
+        : 1,
+    );
+
     for (let i = 0; i < alphas.length; i++) {
       alphas[i] = getRigConnectionAlpha({
         frameImageIds: lineFrameImageIds[i],
         selectedImageId: currentState.selectedImageId,
         rigOpacity: currentState.rigOpacity,
         unselectedOpacity: currentState.unselectedOpacity,
-        blinkOpacityFactor,
+        blinkOpacityFactor: isBlinkAnimated && currentState.selectedImageId === null ? 1 : blinkOpacityFactor,
       });
     }
 

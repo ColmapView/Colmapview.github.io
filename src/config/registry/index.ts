@@ -5,7 +5,7 @@
  * Properties defined here flow to stores, config, validation, and serialization.
  */
 
-import type { SectionDef, PropertyDef } from './types';
+import type { SectionDef, PropertyDef } from '../types/registry';
 import { pointCloudSection } from './definitions/pointCloud';
 import { cameraSection } from './definitions/camera';
 import { uiSection } from './definitions/ui';
@@ -52,7 +52,7 @@ export function buildShareableFieldsFromRegistry(): Record<string, Set<string>> 
 }
 
 // Re-export types
-export * from './types';
+export * from '../types/registry';
 
 // Re-export section definitions for direct access
 export { pointCloudSection } from './definitions/pointCloud';

@@ -18,7 +18,7 @@ import { collectDroppedFiles, collectFileDropPayload, isFileDrop } from '../data
 import { loadBrowsedDirectory, loadDropPayload, loadLocalZipFile, type SmartMediaRoutingDeps } from '../dataset/loading/fileDropzoneLocalSources';
 import { processFileDropzoneFiles, type FileDropzoneWorkflowOptions } from '../dataset/loading/fileDropzoneWorkflow';
 import { applySavedViewerState } from './useUrlState';
-import { dismissDatasetTimeoutWarnings } from '../store/datasetTimeoutWarnings';
+import { dismissDatasetTimeoutWarnings } from '../store/stores/datasetTimeoutWarnings';
 import { beginReconstructionLoad } from '../wasm/reconstructionLoadLifecycle';
 import {
   appendDroppedFilesToCurrentScene,

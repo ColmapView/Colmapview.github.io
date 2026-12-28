@@ -1,5 +1,16 @@
 import { hexToHsl, hslToHex } from '../../utils/colorUtils';
-import { syncHslWithHex, type HslColor } from './viewerControlsViewModel';
+
+interface HslColor {
+  h: number;
+  s: number;
+  l: number;
+}
+
+function syncHslWithHex(currentHsl: HslColor, nextHex: string): HslColor {
+  return hslToHex(currentHsl.h, currentHsl.s, currentHsl.l) !== nextHex
+    ? hexToHsl(nextHex)
+    : currentHsl;
+}
 
 export interface SyncedHslColorState {
   sourceHexColor: string;

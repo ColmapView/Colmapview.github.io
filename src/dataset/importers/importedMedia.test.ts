@@ -4,7 +4,7 @@ import { DatasetManager } from '../DatasetManager';
 import { prepareLocalCameraDataset } from './prepareCameraDataset';
 import { pngHeader,jpegExifHeader } from '../../test/imageHeaders';
 import { validateImportedImage } from './importedMedia';
-import type { DatasetState } from '../types';
+import type { DatasetState } from '../media/types';
 beforeEach(()=>vi.stubGlobal('File',NodeFile));afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 const matrix=[[1,0,0,1],[0,1,0,2],[0,0,1,3],[0,0,0,1]];
 async function fixture() {

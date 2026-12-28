@@ -27,7 +27,7 @@ import {
 } from '../../store';
 import { useIsAlignmentMode } from '../../hooks/useAlignmentMode';
 import { shouldExposeSplatMetricVisualizations } from '../../utils/splatBackendPolicy';
-import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
+import { reconstructionHasSplatMetricCapableCamera } from '../../splat/core/splatMetricCapability';
 import type { Reconstruction } from '../../types/colmap';
 import type { ReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import type { FrustumPsnrMetricSource } from './cameraFrustumViewModel';

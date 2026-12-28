@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { MediaLayer, SfmSessionLayer } from '../store/sceneLayers';
+import type { MediaLayer, SfmSessionLayer } from '../store/core/sceneLayers';
 import { createOpfsOverlayMount } from '../vfs/opfsOverlayMount';
 import type { VfsPath } from '../vfs/types';
 import {
@@ -1830,11 +1830,16 @@ describe('Wave 2 SfM math, caching, verification, and worker pool regressions', 
       settings: { pairing: 'exhaustive' },
     });
 
+    // Pair 0 (u-a,u-b): 20/200 = 10% (< 15% ratio gate) -> retained as weak PnP bridge
+    // Pair 1 (u-a,u-c): 30/30 = 100% but uniqueA = 10 (< ceil(30*0.35)=11) -> reject
+    // Pair 2 (u-b,u-c): 20/100 = 20% and uniqueA=12 >= 8, uniqueB=12 >= 8 -> accept strong
     const input = (runSparseReconstruct.mock.calls as unknown[][])[0][0] as {
-      pairs: Array<{ idA: string; idB: string; inlierCount: number }>;
+      pairs: Array<{ idA: string; idB: string; inlierCount: number; weak?: boolean }>;
     };
-    expect(input.pairs).toHaveLength(1);
-    expect(input.pairs[0]).toMatchObject({ idA: 'u-b', idB: 'u-c', inlierCount: 20 });
+    expect(input.pairs).toHaveLength(2);
+    expect(input.pairs[0]).toMatchObject({ idA: 'u-a', idB: 'u-b', inlierCount: 20, weak: true });
+    expect(input.pairs[1]).toMatchObject({ idA: 'u-b', idB: 'u-c', inlierCount: 20 });
+    expect(input.pairs[1].weak).toBeUndefined();
     await overlay.dispose();
   });
 
@@ -2352,18 +2357,90 @@ describe('Wave 1B concurrency, faint retry, sequential retrieval, and bridge rep
     expect(calls[1].contrastThreshold).toBeCloseTo(0.005, 6);
     expect(calls[1].maxOrientations).toBe(2);
 
-    // Sufficient keypoints skips retry.
-    const noRetryCalls: number[] = [];
+    // Sufficient keypoints (>= area-scaled faintThreshold capped at 40% of maxKeypoints = 4000) skips retry,
+    // and unspecified maxOrientations defaults to 2 even above 1024px.
+    const noRetryCalls: Array<{ maxOrientations?: number }> = [];
     const noRetryOut = await runDetectSiftWithRetry(
       new Uint8Array(1600 * 1200 * 4),
       { targetWidth: 1600, targetHeight: 1200, maxKeypoints: 10_000 },
-      async () => {
-        noRetryCalls.push(1);
-        return { flat: makeFlatCount(3000), ms: 4 };
+      async (_d, _w, _h, opts) => {
+        noRetryCalls.push({ maxOrientations: opts?.maxOrientations });
+        return { flat: makeFlatCount(4500), ms: 4 };
       },
     );
     expect(noRetryOut.retried).toBe(false);
-    expect(noRetryCalls).toHaveLength(1);
+    expect(noRetryCalls).toEqual([{ maxOrientations: 2 }]);
+  });
+
+  it('caps bridge repair pairs at 128 and skips singleton components in section 1', async () => {
+    const { MAX_BRIDGE_REPAIR_PAIRS, selectDiverseRetrievalIndex, DEFAULT_RETRIEVAL_WORDS } =
+      await import('./pairPlanning');
+    const { DEFAULT_KMEANS_ITERATIONS } = await import('./retrievalMath');
+    const { rootSiftRowToU8 } = await import('./siftParse');
+    expect(DEFAULT_RETRIEVAL_WORDS).toBe(64);
+    expect(DEFAULT_KMEANS_ITERATIONS).toBe(8);
+    expect(MAX_BRIDGE_REPAIR_PAIRS).toBe(128);
+
+    // 25 disconnected photos with sequential order & no strong matches -> capped at 128 pairs.
+    const photos = Array.from({ length: 25 }, (_, i) => ({
+      uuid: `p-${i}`,
+      registeredName: `_DSC${9000 + i}.JPG`,
+    }));
+    const repair = planBridgeRepairPairs(photos, [], new Set(), null, 0, true);
+    expect(repair.length).toBeLessThanOrEqual(MAX_BRIDGE_REPAIR_PAIRS);
+    expect(repair.length).toBe(MAX_BRIDGE_REPAIR_PAIRS);
+
+    // Single isolated camera with no VLAD / no sequential order produces no section-1 bridge pair.
+    const isolated = planBridgeRepairPairs(
+      [
+        { uuid: 'a', registeredName: 'x.jpg' },
+        { uuid: 'b', registeredName: 'y.jpg' },
+        { uuid: 'c', registeredName: 'z.jpg' },
+      ],
+      [{ idA: 'a', idB: 'b', inliers: new Uint32Array(30), F: [1, 0, 0, 0, 1, 0, 0, 0, 1], inlierCount: 15 }],
+      new Set(['a__b']),
+      null,
+      0,
+      false,
+    );
+    expect(isolated).toEqual([]);
+
+    // Diverse cross-ring selection skips a duplicate of the first extra and picks an orthogonal vector.
+    const vecs = new Float32Array([
+      1, 0, 0, 0,       // 0: query
+      0.9, 0.435, 0, 0, // 1: top-k
+      0.6, 0.8, 0, 0,   // 2: first extra (taken)
+      0.58, 0.81, 0, 0, // 3: near-duplicate of 2 -> dot(2,3) > dot(0,3), skipped
+      0.5, 0, 0.866, 0, // 4: orthogonal extra -> kept
+    ]);
+    const ranked = new Int32Array([
+      1, 2, 3, 4,
+      0, 2, 3, 4,
+      0, 1, 3, 4,
+      0, 1, 2, 4,
+      0, 1, 2, 3,
+    ]);
+    const diverse = selectDiverseRetrievalIndex(vecs, 4, ranked, null, 5, 1, 2, 4);
+    expect(diverse.width).toBe(3);
+    expect(Array.from(diverse.index.subarray(0, 3))).toEqual([1, 2, 4]);
+
+    // 4x unrolled rootSiftRowToU8 matches naive reference bit-for-bit (aligned and tail lengths).
+    for (const dim of [128, 131]) {
+      const flat = new Float32Array(dim);
+      for (let j = 0; j < dim; j++) flat[j] = ((j * 37) % 101 - 50) / 17;
+      const got = new Uint8Array(dim);
+      rootSiftRowToU8(flat, 0, got, 0, dim);
+
+      const expected = new Uint8Array(dim);
+      let l1 = 0;
+      for (let j = 0; j < dim; j++) l1 += flat[j] < 0 ? -flat[j] : flat[j];
+      const inv = 1 / l1;
+      for (let j = 0; j < dim; j++) {
+        const q = (Math.sqrt((flat[j] < 0 ? -flat[j] : flat[j]) * inv) * 512 + 0.5) | 0;
+        expected[j] = q <= 0 ? 0 : q >= 255 ? 255 : q;
+      }
+      expect(got).toEqual(expected);
+    }
   });
 
   it('plans component bridge repair pairs using highest VLAD similarity and rescues low-degree cameras', () => {
@@ -2607,7 +2684,7 @@ describe('Wave 1C persistent MatchSession and streaming detection-matching pipel
   });
 
   it('streams early pairs before remaining images finish detection, avoids duplicates, and reuses in-flight codebook samples', async () => {
-    const entriesMap = new Map<VfsPath, import('../store/sceneLayers').MediaEntry>();
+    const entriesMap = new Map<VfsPath, import('../store/core/sceneLayers').MediaEntry>();
     const order: VfsPath[] = [];
     ['a.jpg', 'b.jpg', 'c.jpg'].forEach((name) => {
       const path = `images/${name}` as VfsPath;
@@ -2774,7 +2851,7 @@ describe('Wave 1C persistent MatchSession and streaming detection-matching pipel
   });
 
   it('reuses in-flight codebookSample from detect workers during retrieval training without extra OPFS descriptor reads', async () => {
-    const entriesMap = new Map<VfsPath, import('../store/sceneLayers').MediaEntry>();
+    const entriesMap = new Map<VfsPath, import('../store/core/sceneLayers').MediaEntry>();
     const order: VfsPath[] = [];
     for (let i = 0; i < 4; i++) {
       const name = `photo_${i}.jpg`;

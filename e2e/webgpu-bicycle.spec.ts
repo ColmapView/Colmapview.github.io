@@ -6,7 +6,7 @@ import { extname, resolve, sep } from 'node:path';
 import { test as base } from './fixtures/test-fixtures';
 import { getSplatBackendState, setPointCloudMode, waitForSceneProbe } from './fixtures/splat-probe';
 import type { ColmapManifest } from '../src/types/manifest';
-import type * as Telemetry from '../src/splat/webgpu/webGpuSplatTelemetry';
+import type * as Telemetry from '../src/splat/core/webGpuSplatTelemetry';
 
 interface SplatPsnrState {
   frameReady: boolean;
@@ -517,7 +517,7 @@ test('renders the paged bicycle on WebGPU and disables full-scene PSNR', async (
   // A visible canvas alone need not contain any Gaussians. Check the viewer's actual draw.
   const drawn = await page.evaluate(async () => {
     // A static import would observe Playwright's module, not the viewer's telemetry.
-    const path = '/src/splat/webgpu/webGpuSplatTelemetry.ts';
+    const path = '/src/splat/core/webGpuSplatTelemetry.ts';
     const { getWebGpuSplatTelemetryEvents } = await import(path) as typeof Telemetry;
     const render = getWebGpuSplatTelemetryEvents().findLast(event =>
       event.name === 'render' && event.details?.target === 'canvas');

@@ -5,6 +5,7 @@ export type TrainingView = { width: number; height: number; camera: Float32Array
 export type TrainingData = {
   seeds: Float32Array;
   stereoRadii?: Float32Array;
+  shellCount?: number;
   extent: number;
   views: TrainingView[];
 };
@@ -53,5 +54,5 @@ export interface PrewarmPhotoResponse {
   rgba: Uint8Array;
 }
 
-export type PhotoResponse = TrainingView | { error: string };
+export type PhotoResponse = TrainingView | { error: string; fallbackMainThread?: boolean };
 export type WorkerPhotoResponse = PhotoResponse | PrewarmPhotoResponse;

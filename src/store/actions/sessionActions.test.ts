@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirmCloseScene, confirmReload, hasUnsavedReloadState } from './sessionActions';
 import { useTransformStore } from '../stores/transformStore';
 import { useDeletionStore } from '../stores/deletionStore';
-import { useReconstructionStore } from '../reconstructionStore';
+import { useReconstructionStore } from '../stores/reconstructionStore';
 import { applyDeletionsToData } from './deletionActions';
 import { buildTextFile, buildImage, buildLoadedFiles, buildReconstruction } from '../../test/builders';
 import { applySavedViewerState, type SharedViewerOverrides } from '../../hooks/useUrlState';

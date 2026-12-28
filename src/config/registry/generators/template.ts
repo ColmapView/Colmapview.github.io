@@ -4,7 +4,7 @@
  * Generates YAML configuration template from property registry definitions.
  */
 
-import type { PropertyDef, SectionDef } from '../types';
+import type { PropertyDef, SectionDef } from '../../types/registry';
 import { sections, getPersistedProperties } from '../index';
 
 /**

@@ -814,7 +814,14 @@ export function createBundleSession(ctx) {
           'debug',
           'Sparse',
         )
-        lastSolve = { mode: refineMode, converged: true }
+        lastSolve = {
+          mode: refineMode,
+          converged: true,
+          plateaued: true,
+          loss: loss ?? 'huber',
+          costAfter: result.costBefore ?? null,
+          relImprovement: 0,
+        }
         return
       }
       if (verdict === 'rejected') {
@@ -1030,7 +1037,31 @@ export function createBundleSession(ctx) {
     }
     log(`${capitalize(label)} reprojection — ${fmtStats(modelReprojStats())}`, 'info', 'Sparse')
     // Converged: LM stopped on its own rule before the iteration cap.
-    lastSolve = { mode: refineMode, converged: trace.length > 0 && trace.length < iters }
+    // Plateaued: stopped early OR hit the cap with < 0.5% RMS drop on the last 2
+    // iterations and no cost increase — safe for skipping an unchanged re-solve.
+    const relImprovement =
+      result.costBefore > 0 && result.costAfter != null
+        ? (result.costBefore - result.costAfter) / result.costBefore
+        : null
+    const stoppedEarly = trace.length > 0 && trace.length < iters
+    const plateaued =
+      stoppedEarly ||
+      (result.costAfter != null &&
+        result.costBefore != null &&
+        result.costAfter <= result.costBefore &&
+        trace.length >= 3 &&
+        trace[trace.length - 2] > 0 &&
+        trace[trace.length - 3] > 0 &&
+        (trace[trace.length - 2] - trace[trace.length - 1]) / trace[trace.length - 2] < 0.005 &&
+        (trace[trace.length - 3] - trace[trace.length - 2]) / trace[trace.length - 3] < 0.005)
+    lastSolve = {
+      mode: refineMode,
+      converged: stoppedEarly,
+      plateaued,
+      loss: loss ?? 'huber',
+      costAfter: result.costAfter ?? null,
+      relImprovement,
+    }
     // With the precision: the cameras and the tie points it is indexed by.
     return precision ? { ...result, solveUuids: uuidList, solveTies: ptIds.length } : result
   }

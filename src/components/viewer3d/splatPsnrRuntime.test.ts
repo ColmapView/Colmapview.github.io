@@ -67,7 +67,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       getWebGpuSplatDebugCounters,
       resetWebGpuSplatDebugCountersForTests,
-    } = await import('../../splat/webgpu/webGpuSplatDebugCounters');
+    } = await import('../../splat/core/webGpuSplatDebugCounters');
     resetWebGpuSplatDebugCountersForTests();
 
     try {
@@ -273,7 +273,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       getWebGpuSplatDebugCounters,
       resetWebGpuSplatDebugCountersForTests,
-    } = await import('../../splat/webgpu/webGpuSplatDebugCounters');
+    } = await import('../../splat/core/webGpuSplatDebugCounters');
     resetWebGpuSplatDebugCountersForTests();
 
     try {
@@ -357,7 +357,7 @@ describe('splat PSNR WebGPU runtime', () => {
     const {
       getWebGpuSplatDebugCounters,
       resetWebGpuSplatDebugCountersForTests,
-    } = await import('../../splat/webgpu/webGpuSplatDebugCounters');
+    } = await import('../../splat/core/webGpuSplatDebugCounters');
     resetWebGpuSplatDebugCountersForTests();
     const unsubscribe = subscribeSplatPsnrWebGpuDeviceLoss((info) => {
       deviceLossEvents.push(info);

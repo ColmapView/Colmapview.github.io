@@ -4,9 +4,9 @@ import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
 import { appLogger } from '../../utils/logger';
 import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
-import type { LoadedGaussianCloud } from '../gaussianCloud';
-import { acquireTrainedScene, getTrainedScene } from '../training/resident';
-import type { GpuGaussianSceneRef } from '../webgpu/gaussianSceneResourceManager';
+import type { LoadedGaussianCloud } from '../core/gaussianCloud';
+import { acquireTrainedScene, getTrainedScene } from '../core/resident';
+import type { GpuGaussianSceneRef } from '../core/gaussianSceneResourceManager';
 import {
   createVisibleWebGpuSplatSceneId,
   getVisibleWebGpuSplatSharedRuntime,
@@ -16,7 +16,7 @@ import {
   getWebGpuCloudFallbackErrorMessage,
   shouldRetryWebGpuCloudWithSh0,
 } from '../webgpu/webGpuCloudFallback';
-import { getWebGpuSplatRequiredLimitsForCloud } from '../webgpu/webGpuSplatLimits';
+import { getWebGpuSplatRequiredLimitsForCloud } from '../core/webGpuSplatLimits';
 import {
   getSplatPsnrExclusionNotice,
   getSplatPsnrImageSelection,
@@ -107,16 +107,46 @@ async function createSplatPsnrRenderSession(task: SplatPsnrTaskControl): Promise
     }
   }
 
+  const sharedRuntime = getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile));
+  if (sharedRuntime && typeof sharedRuntime.sceneResourceManager.acquireExisting === 'function') {
+    const existingScene = sharedRuntime.sceneResourceManager.acquireExisting(
+      sharedRuntime.device,
+      sharedRuntime.sceneId,
+    );
+    if (existingScene) {
+      let released = false;
+      const releaseBorrowed = () => {
+        if (released) return;
+        released = true;
+        existingScene.release();
+      };
+      try {
+        signal.throwIfAborted();
+        const renderSession = await createWebGpuSplatPsnrSession({ splatFile, borrowedScene: existingScene });
+        return {
+          dataIdentity,
+          trainedSceneId: undefined,
+          trainedSceneBuffer: undefined,
+          releaseBorrowed,
+          renderSession,
+        };
+      } catch (error) {
+        releaseBorrowed();
+        throw error;
+      }
+    }
+  }
+
   async function createForCloud(loadedCloud: LoadedGaussianCloud) {
-    const sharedRuntime = getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile));
-    if (sharedRuntime) {
+    const runtime = getVisibleWebGpuSplatSharedRuntime(createVisibleWebGpuSplatSceneId(splatFile));
+    if (runtime) {
       return createWebGpuSplatPsnrSession({
-        device: sharedRuntime.device,
+        device: runtime.device,
         splatFile,
         loadedCloud,
         sharedScene: {
-          sceneId: sharedRuntime.sceneId,
-          resourceManager: sharedRuntime.sceneResourceManager,
+          sceneId: runtime.sceneId,
+          resourceManager: runtime.sceneResourceManager,
         },
       });
     }
@@ -126,7 +156,7 @@ async function createSplatPsnrRenderSession(task: SplatPsnrTaskControl): Promise
     return createWebGpuSplatPsnrSession({ device, splatFile, loadedCloud });
   }
 
-  const { loadGaussianCloudFromFile } = await import('../gaussianCloudLoader');
+  const { loadGaussianCloudFromFile } = await import('../loaders/gaussianCloudLoader');
   signal.throwIfAborted();
   const loadedCloud = await loadGaussianCloudFromFile(splatFile);
   signal.throwIfAborted();

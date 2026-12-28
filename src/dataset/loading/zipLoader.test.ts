@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { openArchiveReader } from '../../archive/archiveService';
 import { buildArchiveEntry, buildArchiveReader, buildFile } from '../../test/builders';
-import { hfAuth } from '../../features/huggingface/auth';
-import '../../features/huggingface/datasetAccess';
+import { hfAuth } from '../../features/shared/huggingfaceAuth';
+import '../../features/shared/datasetAccess';
 import { downloadZip, type ZipProgressCallback } from '../../archive/zipDownload';
 import { isArchiveFile, isArchiveUrl, loadZipFromFile, loadZipFromUrl, findZipEntry } from './zipLoader';
 import { appLogger } from '../../utils/logger';

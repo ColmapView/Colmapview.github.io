@@ -1,7 +1,7 @@
 import type { PointViewResult } from '../../paging/pointView';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import type { GlobalStats } from '../../types/colmap';
-import type { ColorMode } from '../../store/types';
+import type { ColorMode } from '../../store/core/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import { sRGBToLinear, writeJetColor, writeTrackColor } from '../../utils/pointCloudColors';
 import {

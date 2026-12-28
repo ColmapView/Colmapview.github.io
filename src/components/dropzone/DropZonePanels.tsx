@@ -46,6 +46,7 @@ import {
 
 export interface DesktopDropZonePanelProps {
   urlLoading: boolean;
+  offsetForGallery?: boolean;
   onOpenUrlModal: () => void;
   onLoadRemoteDataset: (url: string) => void;
   onOpenManifestFile: () => void;
@@ -66,6 +67,7 @@ export interface TouchDropZonePanelProps {
 
 export function DesktopDropZonePanel({
   urlLoading,
+  offsetForGallery = false,
   onOpenUrlModal,
   onLoadRemoteDataset,
   onOpenManifestFile,
@@ -82,8 +84,8 @@ export function DesktopDropZonePanel({
   const manifestButtonRef = useRef<HTMLButtonElement>(null);
 
   return (
-    <div className={DROP_ZONE_DESKTOP_OVERLAY_CLASS} style={getDropZonePanelOverlayStyle()}>
-      <div className={`${floatingPanelStyles.dialog} startup-panel w-full max-w-[520px]`}>
+    <div className={`${DROP_ZONE_DESKTOP_OVERLAY_CLASS} pointer-events-none${offsetForGallery ? ' startup-overlay-with-gallery' : ''}`} style={getDropZonePanelOverlayStyle()}>
+      <div className={`${floatingPanelStyles.dialog} startup-panel pointer-events-auto w-full max-w-[520px]`}>
         <div className="startup-header">
           <div className="startup-config-actions">
             <ProfileDropdown />
@@ -246,10 +248,14 @@ export function TouchDropZonePanel({
   onDismiss,
 }: TouchDropZonePanelProps) {
   return (
-    <div className={DROP_ZONE_TOUCH_OVERLAY_CLASS} style={getDropZonePanelOverlayStyle()}>
-      <div className={`${floatingPanelStyles.dialog} startup-panel-touch p-4 w-full max-w-xs`}>
+    <div className={`${DROP_ZONE_TOUCH_OVERLAY_CLASS} pointer-events-none`} style={getDropZonePanelOverlayStyle()}>
+      <div className={`${floatingPanelStyles.dialog} startup-panel-touch pointer-events-auto p-4 w-full max-w-xs`}>
         <div className="flex items-center justify-end gap-2 mb-4">
-          <DatasetAccountButtons onOpenUrlModal={onOpenUrlModal} onLoadRemoteDataset={onLoadRemoteDataset} />
+          <DatasetAccountButtons
+            onOpenUrlModal={onOpenUrlModal}
+            onLoadRemoteDataset={onLoadRemoteDataset}
+            buttonClassName={DROP_ZONE_TOUCH_CLOSE_BUTTON_CLASS}
+          />
           <button
             type="button"
             className={DROP_ZONE_TOUCH_CLOSE_BUTTON_CLASS}

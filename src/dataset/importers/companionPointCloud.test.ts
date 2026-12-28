@@ -1,7 +1,7 @@
 import { File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readCompanionPointCloud } from './companionPointCloud';
-import type { CameraDatasetSource, ImportDiagnostic } from './types';
+import type { CameraDatasetSource, ImportDiagnostic } from '../media/importerTypes';
 
 const ply = 'ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\n';
 const file = (body = ply) => new NodeFile([body], 'points_gt.ply') as unknown as File;

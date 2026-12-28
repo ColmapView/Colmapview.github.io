@@ -6,7 +6,7 @@
 import { useCallback, memo, useMemo, useEffect, useRef } from 'react';
 import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
 import { appLogger } from '../../utils/logger';
-import { SliderRow, SelectRow } from '../viewer3d/ControlComponents';
+import { SliderRow, SelectRow } from '../viewer3d/shared/ControlComponents';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { useModalZIndex } from '../../hooks/useModalZIndex';
 import { useModalDrag } from '../../hooks/useModalDrag';

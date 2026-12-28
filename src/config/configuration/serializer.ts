@@ -8,7 +8,7 @@ import * as YAML from 'js-yaml';
 import { camelToSnake, snakeToCamel } from './converter';
 import { validateConfiguration } from './schema';
 import { generateConfigTemplate } from '../registry/generators/template';
-import type { AppConfiguration, ConfigValidationResult } from './types';
+import type { AppConfiguration, ConfigValidationResult } from '../types/configuration';
 
 /**
  * Parse a YAML configuration string and validate it.

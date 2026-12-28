@@ -3,7 +3,7 @@ import type {
   FrustumColorMode,
   CameraScaleFactor,
   UndistortionMode,
-} from '../../store/types';
+} from '../../store/core/types';
 import type { VisibleNode } from './base';
 
 /**

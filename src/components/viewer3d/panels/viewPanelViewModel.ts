@@ -1,5 +1,5 @@
 import type { ViewDirection } from '../../../store';
-import type { CameraProjection } from '../../../store/types';
+import type { CameraProjection } from '../../../store/core/types';
 
 interface SelectOption<T extends string> {
   value: T;

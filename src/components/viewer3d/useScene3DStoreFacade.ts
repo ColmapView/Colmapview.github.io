@@ -19,12 +19,12 @@ import type {
 } from '../../utils/splatBackendPolicy';
 import type { UrlLoadProgress } from '../../types/manifest';
 import type { Reconstruction } from '../../types/colmap';
-import type { MediaLayer } from '../../store/sceneLayers';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
 import { shouldHideSceneAutoHideElement } from './scene3dViewModel';
-import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/reconstructionStore';
+import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/stores/reconstructionStore';
 import { isSplatLoadingProgressForFile } from '../../utils/splatLoadingProgressPolicy';
-import { useSplatFileTransform } from './useTrainingStoreFacade';
+import { useSplatFileTransform } from './shared/useTrainingStoreFacade';
 
 interface SceneContentDataFacade {
   reconstruction: Reconstruction | null;

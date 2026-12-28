@@ -4,7 +4,7 @@ import {
   generatePropertySchema,
   generateSectionSchema,
 } from './schema';
-import type { PropertyDef, SectionDef } from '../types';
+import type { PropertyDef, SectionDef } from '../../types/registry';
 import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../theme/hexColor';
 
 describe('registry schema generator', () => {

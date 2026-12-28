@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 import {
   decodeCameraFromBytes,
   decodeCameraStateBinary,

@@ -11,6 +11,8 @@ import {
 } from './reconstructionProtocol';
 import { appLogger } from '../utils/logger';
 import { createPointMembershipViews } from '../wasm/compactPointMembership';
+import { reconstructionAbortError } from '../wasm/reconstructionLoadLifecycle';
+export { reconstructionAbortError };
 import type { PointViewRequest, PointViewResult } from '../paging/pointView';
 import { shouldPageReconstruction } from '../paging/policy';
 import { awaitWithAbort } from '../utils/awaitWithAbort';
@@ -30,9 +32,6 @@ export interface ReconstructionServiceOptions {
 }
 
 class WorkerTransportError extends Error {}
-export function reconstructionAbortError(): DOMException {
-  return new DOMException('Reconstruction operation cancelled', 'AbortError');
-}
 
 interface PendingRequest {
   operation: ReconstructionOperation;

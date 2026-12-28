@@ -3,22 +3,22 @@ import { computeTrainingSchedule } from './schedule';
 import { DEFAULT_TRAINING_SETTINGS, normalizeTrainingSettings, TRAINING_PRESETS } from './settings';
 
 describe('training settings and schedule', () => {
-  it('matches legacy 3000-step constants bit-for-bit with default settings', () => {
+  it('computes the continuous-decay 3000-step schedule with default settings', () => {
     const s = computeTrainingSchedule(3000);
     expect(s).toEqual({
       densifyFrom: 100,
-      densifyTo: 1600,
+      densifyTo: 1800,
       densifyEvery: 100,
-      resetEvery: 1200,
+      resetEvery: 0,
       structureEvery: 500,
-      blendPruneFrom: 700,
-      sh1Start: 500,
-      sh2Start: 1000,
+      blendPruneFrom: 800,
+      sh1Start: 300,
+      sh2Start: 750,
       shDegree: 2,
       autoLrScale: 1.0,
       effectiveLrScale: 1.0,
-      densifyGradThreshold: 0.0006,
-      ssimWeight: 0.3,
+      densifyGradThreshold: 0.0004,
+      ssimWeight: 0.2,
     });
   });
 
@@ -39,69 +39,69 @@ describe('training settings and schedule', () => {
     expect(TRAINING_PRESETS.ultra.steps).toBe(15000);
   });
 
-  it('scales thresholds proportionally while keeping densifyEvery === 100', () => {
+  it('scales thresholds proportionally while keeping densifyEvery === 100 and resetEvery === 0', () => {
     const s1000 = computeTrainingSchedule(1000);
     expect(s1000).toMatchObject({
       densifyFrom: 100,
-      densifyTo: 500,
+      densifyTo: 600,
       densifyEvery: 100,
-      resetEvery: 400,
+      resetEvery: 0,
       structureEvery: 500,
-      blendPruneFrom: 200,
-      sh1Start: 167,
-      sh2Start: 333,
+      blendPruneFrom: 300,
+      sh1Start: 100,
+      sh2Start: 250,
       autoLrScale: 1.0,
     });
 
-    for (const midSteps of [1500, 2000, 3000]) {
+    for (const [midSteps, densifyTo, blendPruneFrom] of [[1500, 900, 400], [2000, 1200, 500], [3000, 1800, 800]] as const) {
       expect(computeTrainingSchedule(midSteps)).toMatchObject({
         densifyFrom: 100,
-        densifyTo: 1600,
+        densifyTo,
         densifyEvery: 100,
-        resetEvery: 1200,
+        resetEvery: 0,
         structureEvery: 500,
-        blendPruneFrom: 700,
+        blendPruneFrom,
         autoLrScale: 1.0,
       });
     }
 
     const s7000 = computeTrainingSchedule(7000);
     expect(s7000).toMatchObject({
-      densifyFrom: 200,
-      densifyTo: 3700,
+      densifyFrom: 100,
+      densifyTo: 4200,
       densifyEvery: 100,
-      resetEvery: 2800,
+      resetEvery: 0,
       structureEvery: 1000,
-      blendPruneFrom: 1600,
-      sh1Start: 1000,
-      sh2Start: 2000,
+      blendPruneFrom: 1800,
+      sh1Start: 500,
+      sh2Start: 1200,
     });
-    expect(s7000.autoLrScale).toBeCloseTo(Math.sqrt(3000 / 7000), 6);
+    expect(s7000.autoLrScale).toBe(1.0);
 
     const s15000 = computeTrainingSchedule(15000);
     expect(s15000).toMatchObject({
       densifyFrom: 500,
-      densifyTo: 8000,
+      densifyTo: 9000,
       densifyEvery: 100,
-      resetEvery: 3000,
+      resetEvery: 0,
       structureEvery: 1000,
-      blendPruneFrom: 3500,
-      sh1Start: 1000,
-      sh2Start: 2000,
-      autoLrScale: 0.45,
+      blendPruneFrom: 3800,
+      sh1Start: 500,
+      sh2Start: 1200,
     });
+    expect(s15000.autoLrScale).toBeCloseTo(Math.sqrt(7000 / 15000), 6);
 
     const s30000 = computeTrainingSchedule(30000);
     expect(s30000).toMatchObject({
       densifyFrom: 500,
-      densifyTo: 16000,
+      densifyTo: 18000,
       densifyEvery: 100,
-      resetEvery: 3000,
+      resetEvery: 0,
       structureEvery: 1000,
-      blendPruneFrom: 7000,
-      sh1Start: 1000,
-      sh2Start: 2000,
-      autoLrScale: 0.45,
+      blendPruneFrom: 7500,
+      sh1Start: 500,
+      sh2Start: 1200,
+      autoLrScale: 0.6,
     });
   });
 
@@ -112,7 +112,7 @@ describe('training settings and schedule', () => {
     expect(sh0.effectiveLrScale).toBeCloseTo(1.5, 6);
 
     const sh1 = computeTrainingSchedule(3000, { shDegree: 1, lrScale: 0.5 });
-    expect(sh1.sh1Start).toBe(500);
+    expect(sh1.sh1Start).toBe(300);
     expect(sh1.sh2Start).toBe(0xffff_ffff);
     expect(sh1.effectiveLrScale).toBeCloseTo(0.5, 6);
 

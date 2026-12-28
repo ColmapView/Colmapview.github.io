@@ -43,7 +43,7 @@ export async function createMipFilter({ device, frame, params, createBuffer }: K
     'smoothGaussians',
     bindings,
     frame,
-    { sigmaScale: Math.sqrt(0.2) },
+    { sigmaScale: Math.sqrt(0.02) },
     label,
   );
   const dispatchInPass = (pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice) => {

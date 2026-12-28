@@ -174,19 +174,21 @@ export function HotkeyHelpModal() {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const {
     showHotkeyHelp: isOpen,
+    keyboardShortcutsEnabled,
     setShowHotkeyHelp,
     toggleHotkeyHelp,
   } = useHotkeyHelpStoreFacade();
 
-  // Toggle help panel with ? or I (global scope, always available)
+  // Toggle help panel with ? or I (disabled when single-character shortcuts are turned off)
   useHotkeys(
     HOTKEYS.showHelp.keys,
     toggleHotkeyHelp,
     {
+      enabled: keyboardShortcutsEnabled,
       scopes: HOTKEYS.showHelp.scopes,
       preventDefault: HOTKEYS.showHelp.preventDefault,
     },
-    [toggleHotkeyHelp]
+    [keyboardShortcutsEnabled, toggleHotkeyHelp]
   );
 
   return (

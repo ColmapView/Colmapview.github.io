@@ -22,7 +22,7 @@ import {
   getMaskFile,
 } from './imageFileUtils';
 import { getMaskPathVariants } from './imageFileLookupPolicy';
-import { clearUrlImageCache, fetchUrlImage } from '../dataset/urlImageFiles';
+import { clearUrlImageCache, fetchUrlImage } from '../dataset/media/urlImageFiles';
 import {
   fetchZipImage,
   fetchZipMask,
@@ -30,7 +30,7 @@ import {
   removeZipMaskCacheEntries,
   getZipMaskCacheStats,
   clearZipCache,
-} from '../dataset/zipImageFiles';
+} from '../dataset/media/zipImageFiles';
 import { appLogger } from './logger';
 
 let infoLog: ReturnType<typeof vi.spyOn>;

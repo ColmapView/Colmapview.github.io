@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { groupRigImagesByFrame } from '../../utils/rigFrameGroups';
 import type { RigData } from '../../types/rig';
 import type { Image, ImageId } from '../../types/colmap';
-import type { RigColorMode, RigDisplayMode } from '../../store/types';
+import type { RigColorMode, RigDisplayMode } from '../../store/core/types';
 import { getImageWorldPosition } from '../../utils/colmapTransforms';
 import { getCameraColor } from '../../theme';
 import { getMatchesBlinkFactor } from './cameraFrustumStylePolicy';

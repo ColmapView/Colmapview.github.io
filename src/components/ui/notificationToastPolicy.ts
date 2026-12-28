@@ -1,5 +1,5 @@
 import { notificationStyles } from '../../theme/componentStyles';
-import type { Notification } from '../../store/stores/notificationStore';
+import type { Notification } from '../../store/core/notificationStore';
 
 export const NOTIFICATION_EXIT_DELAY_MS = 200;
 

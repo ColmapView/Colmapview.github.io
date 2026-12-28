@@ -1,4 +1,4 @@
-import type { DatasetState } from './types';
+import type { DatasetState } from './media/types';
 
 export function isSameDatasetIdentity(bound: DatasetState, current: DatasetState): boolean {
   if (

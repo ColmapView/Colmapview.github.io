@@ -1,76 +1,67 @@
 import {
   applyTransformToData,
-  confirmReload,
+  usePointPickingStore,
   useReconstructionStore,
   useTransformStore,
   useUIStore,
+  type PointPickingState,
   type TransformState,
   type UIState,
 } from '../../../store';
-import type { Reconstruction } from '../../../types/colmap';
+import { selectHasPendingTransform } from '../shared/transformPanelViewModel';
 
-interface TransformPanelDataFacade {
-  reconstruction: Reconstruction | null;
-  droppedFiles: Map<string, File> | null;
-}
-
-interface TransformPanelTransformFacade {
-  transform: TransformState['transform'];
-  setTransform: TransformState['setTransform'];
+export interface TransformPanelShellStoreFacade {
+  hasReconstruction: boolean;
+  hasPendingTransform: boolean;
   resetTransform: TransformState['resetTransform'];
-}
-
-interface TransformPanelUiFacade {
   showGizmo: boolean;
   toggleGizmo: UIState['toggleGizmo'];
-}
-
-interface TransformPanelActionFacade {
-  /**
-   * The commit. `applyTransformPreset` is deliberately absent: the panel's two
-   * preset buttons moved to Align, which is where a transform gets COMPUTED —
-   * this panel only edits one by hand and commits it.
-   */
+  isPicking: boolean;
+  setPickingMode: PointPickingState['setPickingMode'];
   applyTransformToData: typeof applyTransformToData;
-  /** Asked before Reload, like every other Reload entry point. */
-  confirmReload: typeof confirmReload;
 }
 
-export interface TransformPanelStoreFacade {
-  data: TransformPanelDataFacade;
-  transform: TransformPanelTransformFacade;
-  ui: TransformPanelUiFacade;
-  actions: TransformPanelActionFacade;
+export interface TransformMoveTabStoreFacade {
+  transform: TransformState['transform'];
+  setTransform: TransformState['setTransform'];
 }
 
-export function useTransformPanelStoreFacade(): TransformPanelStoreFacade {
-  const reconstruction = useReconstructionStore((s) => s.reconstruction);
-  const droppedFiles = useReconstructionStore((s) => s.droppedFiles);
-
-  const transform = useTransformStore((s) => s.transform);
-  const setTransform = useTransformStore((s) => s.setTransform);
+/**
+ * Outer Transform panel shell subscriptions. Subscribes only to derived booleans
+ * (`hasPendingTransform`, `isPicking`, `hasReconstruction`) so per-frame gizmo
+ * drags never re-render the shell, tabs, or footer.
+ */
+export function useTransformPanelShellStoreFacade(): TransformPanelShellStoreFacade {
+  const hasReconstruction = useReconstructionStore((s) => s.reconstruction !== null);
+  const hasPendingTransform = useTransformStore(selectHasPendingTransform);
   const resetTransform = useTransformStore((s) => s.resetTransform);
-
   const showGizmo = useUIStore((s) => s.showGizmo);
   const toggleGizmo = useUIStore((s) => s.toggleGizmo);
+  const isPicking = usePointPickingStore((s) => s.pickingMode !== 'off');
+  const setPickingMode = usePointPickingStore((s) => s.setPickingMode);
 
   return {
-    data: {
-      reconstruction,
-      droppedFiles,
-    },
-    transform: {
-      transform,
-      setTransform,
-      resetTransform,
-    },
-    ui: {
-      showGizmo,
-      toggleGizmo,
-    },
-    actions: {
-      applyTransformToData,
-      confirmReload,
-    },
+    hasReconstruction,
+    hasPendingTransform,
+    resetTransform,
+    showGizmo,
+    toggleGizmo,
+    isPicking,
+    setPickingMode,
+    applyTransformToData,
+  };
+}
+
+/**
+ * Isolated transform-slider subscription for the Move tab so gizmo drags only
+ * update the Move tab while it is mounted.
+ */
+export function useTransformMoveTabStoreFacade(): TransformMoveTabStoreFacade {
+  const transform = useTransformStore((s) => s.transform);
+  const setTransform = useTransformStore((s) => s.setTransform);
+
+  return {
+    transform,
+    setTransform,
   };
 }

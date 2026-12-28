@@ -5,10 +5,10 @@ import { hubShareLinks } from './hubShareLinks';
 import { createPublicationController, isPublishing } from '../datasetPublishing/publishDataset';
 import { createDrivePublicationController, isDrivePublishing } from '../googleDrive/publishDataset';
 import { createBucketPublicationController, isBucketPublishing } from '../bucketStorage/publishDataset';
-import type { HubClient } from '../huggingface/hubClient';
-import type { DriveUploadClient } from '../googleDrive/upload';
-import type { BucketSession } from '../bucketStorage/types';
-import type { PreparedPublication, PublicationDetails } from '../datasetPublishing/types';
+import type { HubClient } from '../shared/hubClient';
+import type { DriveUploadClient } from '../shared/googleDriveUpload';
+import type { BucketSession } from '../shared/bucketStorageTypes';
+import type { PreparedPublication, PublicationDetails } from '../shared/types';
 
 const HUB = 'https://hub.invalid/hub';
 const preview = new File(['preview'], 'preview.png', { type: 'image/png' });

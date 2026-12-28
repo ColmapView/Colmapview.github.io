@@ -5,7 +5,7 @@ import { createBucketConnection } from './connection';
 import { createBucketPublicationController } from './publishDataset';
 import { packageZipPublication } from '../datasetPublishing/packagePublicationZip';
 import { unzipSync, strFromU8 } from 'fflate';
-import type { PreparedPublication } from '../datasetPublishing/types';
+import type { PreparedPublication } from '../shared/types';
 import { ColmapManifestSchema } from '../../types/manifest';
 
 beforeEach(() => vi.stubGlobal('Blob', NodeBlob));

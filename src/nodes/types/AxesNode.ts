@@ -1,4 +1,4 @@
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/core/types';
 import type { VisibleNode } from './base';
 
 export interface AxesNode extends VisibleNode {

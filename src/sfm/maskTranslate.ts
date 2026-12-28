@@ -1,4 +1,4 @@
-import type { MaskRole } from '../dataset/importers/types';
+import type { MaskRole } from '../dataset/media/importerTypes';
 import { createCanvas2D, releaseCanvas2D, type Canvas2DLike } from '../utils/canvas2d';
 import { isOrientationSwapped, readPhotoMetadata } from '../utils/imageDimensions';
 import { decodeRasterBitmap, isTiffBlob, mightBeTiffBlob } from '../utils/rasterDecode';

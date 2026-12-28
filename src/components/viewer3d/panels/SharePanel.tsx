@@ -6,7 +6,7 @@
 import { useState, useCallback, useMemo, useRef, memo } from 'react';
 import { controlPanelStyles } from '../../../theme';
 import { ShareIcon, CheckIcon, BucketIcon, GoogleDriveIcon } from '../../../icons';
-import { ControlButton, ToggleRow, type PanelType } from '../ControlComponents';
+import { ControlButton, ToggleRow, type PanelType } from '../shared/ControlComponents';
 import { generateShareableUrl, generateEmbedUrl, generateIframeHtml, copyWithFeedback } from '../../../hooks/useUrlState';
 import {
   buildLinkedInShareContent,
@@ -17,12 +17,12 @@ import {
   resolveShareUrl,
 } from './sharePanelViewModel';
 import { useSharePanelStoreFacade } from './useSharePanelStoreFacade';
-import { getHfAccountConfiguration, getHfConfiguration } from '../../../features/huggingface/config';
+import { getHfAccountConfiguration, getHfConfiguration } from '../../../features/shared/huggingfaceConfig';
 import { getGoogleDriveClientId } from '../../../features/googleDrive/auth';
-import { GOOGLE_DRIVE_ENABLED_ORIGIN, GOOGLE_DRIVE_HANDOFF_TOOLTIP, isGoogleDriveEnabled } from '../../../features/googleDrive/config';
+import { GOOGLE_DRIVE_ENABLED_ORIGIN, GOOGLE_DRIVE_HANDOFF_TOOLTIP, isGoogleDriveEnabled } from '../../../features/shared/googleDriveConfig';
 import { getGoogleDriveHandoffUrl } from '../../../features/googleDrive/handoff';
-import { HuggingFaceAccountDialog } from '../HuggingFaceAccountDialog';
-import { LazyToolModal } from '../LazyToolModal';
+import { HuggingFaceAccountDialog } from '../shared/HuggingFaceAccountDialog';
+import { LazyToolModal } from '../shared/LazyToolModal';
 import { getHubBaseUrl } from '../../../features/colmapviewHub/config';
 
 const actionButton = controlPanelStyles.actionButton;
@@ -30,7 +30,7 @@ const copiedButton = controlPanelStyles.actionButtonPrimary;
 const loadHfPublisher = () => import('../../modals/PublishDatasetModal').then(module => ({ default: module.PublishDatasetModal }));
 const loadDrivePublisher = () => import('../../modals/GoogleDrivePublishModal').then(module => ({ default: module.GoogleDrivePublishModal }));
 const loadBucketPublisher = () => import('../../bucket/BucketPublishModal').then(module => ({ default: module.BucketPublishModal }));
-const loadHubPublisher = () => import('../../modals/ShareOnHubModal').then(module => ({ default: module.ShareOnHubModal }));
+const loadHubPublisher = () => import('../../upload/ShareOnHubModal').then(module => ({ default: module.ShareOnHubModal }));
 type Destination = 'bucket' | 'hf' | 'drive' | 'hub' | null;
 
 export interface SharePanelProps {

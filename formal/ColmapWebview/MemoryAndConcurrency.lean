@@ -533,4 +533,154 @@ theorem sceneHandle_acquire_after_dispose_fails (s : SceneHandleState)
   | inl hp => simp [hp]
   | inr hd => simp [hd]
 
+/-! ## 5. `MatchSession` GPU→CPU Fallback State Machine (`src/sfm/matchSession.ts`) -/
+
+/-- Abstract fallback state for `createMatchSession` (with CPU fallback enabled). -/
+structure MatchSessionState where
+  gpuFailed : Bool
+  inFlightGpu : Nat
+  pendingCpu : Nat
+  cpuActive : Bool
+  deriving Repr, DecidableEq
+
+def MatchSessionState.init (hasWebGpu : Bool) : MatchSessionState :=
+  { gpuFailed := !hasWebGpu
+    inFlightGpu := 0
+    pendingCpu := 0
+    cpuActive := false }
+
+/-- Invariant: whenever CPU fallback work is queued, at least one CPU worker is active.
+    In particular, no reachable state can stall with `inFlightGpu = 0 ∧ pendingCpu > 0 ∧ cpuActive = false`. -/
+def MatchSessionState.WellFormed (s : MatchSessionState) : Prop :=
+  s.pendingCpu > 0 → s.cpuActive = true
+
+inductive MatchSessionOp where
+  | enqueueGpu
+  | enqueueCpu
+  | gpuSucceed
+  | gpuFailTask
+  | gpuFailInit
+  | cpuFinishTask
+  | cpuWorkerExit
+  | drainPendingToCpu (n : Nat)
+  deriving Repr, DecidableEq
+
+/-- Wave 10 fixed transition rules: every failing GPU task or drain pushes onto
+    `pendingCpu` and activates CPU fallback (`cpuActive := true`) whenever `pendingCpu > 0`. -/
+def stepMatchSession (s : MatchSessionState) : MatchSessionOp → MatchSessionState
+  | .enqueueGpu =>
+    if s.gpuFailed then s
+    else { s with inFlightGpu := s.inFlightGpu + 1 }
+  | .enqueueCpu =>
+    { s with pendingCpu := s.pendingCpu + 1, cpuActive := true }
+  | .gpuSucceed =>
+    if s.inFlightGpu = 0 then s
+    else { s with inFlightGpu := s.inFlightGpu - 1 }
+  | .gpuFailTask =>
+    if s.inFlightGpu = 0 then s
+    else
+      { gpuFailed := true
+        inFlightGpu := s.inFlightGpu - 1
+        pendingCpu := s.pendingCpu + 1
+        cpuActive := true }
+  | .gpuFailInit =>
+    { s with
+      gpuFailed := true
+      cpuActive := s.cpuActive || decide (s.pendingCpu > 0) }
+  | .cpuFinishTask =>
+    if s.cpuActive && decide (s.pendingCpu > 0) then
+      let nextPending := s.pendingCpu - 1
+      { s with pendingCpu := nextPending, cpuActive := decide (nextPending > 0) }
+    else s
+  | .cpuWorkerExit =>
+    { s with cpuActive := decide (s.pendingCpu > 0) }
+  | .drainPendingToCpu n =>
+    let nextPending := s.pendingCpu + n
+    { s with
+      gpuFailed := true
+      pendingCpu := nextPending
+      cpuActive := s.cpuActive || decide (nextPending > 0) }
+
+def runMatchSession (s : MatchSessionState) : List MatchSessionOp → MatchSessionState
+  | [] => s
+  | op :: rest => runMatchSession (stepMatchSession s op) rest
+
+theorem matchSession_init_wellFormed (hasWebGpu : Bool) :
+    (MatchSessionState.init hasWebGpu).WellFormed := by
+  intro hp
+  simp [MatchSessionState.init] at hp
+
+theorem stepMatchSession_preserves_wellFormed (s : MatchSessionState) (op : MatchSessionOp)
+    (hwf : s.WellFormed) :
+    (stepMatchSession s op).WellFormed := by
+  cases op with
+  | enqueueGpu =>
+    simp only [stepMatchSession]
+    split
+    · exact hwf
+    · exact hwf
+  | enqueueCpu =>
+    intro _
+    simp [stepMatchSession]
+  | gpuSucceed =>
+    simp only [stepMatchSession]
+    split
+    · exact hwf
+    · exact hwf
+  | gpuFailTask =>
+    simp only [stepMatchSession]
+    split
+    · exact hwf
+    · intro _; rfl
+  | gpuFailInit =>
+    intro hp
+    simp only [stepMatchSession] at hp ⊢
+    simp [hp]
+  | cpuFinishTask =>
+    simp only [stepMatchSession]
+    split
+    · intro hp
+      simp only [decide_eq_true_eq]
+      exact hp
+    · exact hwf
+  | cpuWorkerExit =>
+    intro hp
+    simp only [stepMatchSession] at hp ⊢
+    simp [hp]
+  | drainPendingToCpu n =>
+    intro hp
+    simp only [stepMatchSession] at hp ⊢
+    simp [hp]
+
+theorem matchSession_trace_wellFormed (hasWebGpu : Bool) (ops : List MatchSessionOp) :
+    (runMatchSession (MatchSessionState.init hasWebGpu) ops).WellFormed := by
+  have hgen : ∀ (s : MatchSessionState) (os : List MatchSessionOp),
+      s.WellFormed → (runMatchSession s os).WellFormed := by
+    intro s os
+    induction os generalizing s with
+    | nil => exact id
+    | cons op rest ih =>
+      intro hwf
+      exact ih (stepMatchSession s op) (stepMatchSession_preserves_wellFormed s op hwf)
+  exact hgen (MatchSessionState.init hasWebGpu) ops (matchSession_init_wellFormed hasWebGpu)
+
+/-- No deadlock: no reachable `MatchSession` state has
+    `inFlightGpu = 0 ∧ pendingCpu > 0 ∧ cpuActive = false`. -/
+theorem matchSession_no_deadlock (hasWebGpu : Bool) (ops : List MatchSessionOp) :
+    let s := runMatchSession (MatchSessionState.init hasWebGpu) ops
+    ¬ (s.inFlightGpu = 0 ∧ s.pendingCpu > 0 ∧ s.cpuActive = false) := by
+  intro s ⟨_, hp, hfalse⟩
+  have hactive : s.cpuActive = true := matchSession_trace_wellFormed hasWebGpu ops hp
+  rw [hactive] at hfalse
+  contradiction
+
+/-- Failing an in-flight GPU task always re-queues it onto `pendingCpu`,
+    marks `gpuFailed = true`, and ensures `cpuActive = true`. -/
+theorem matchSession_gpuFailTask_activates_cpu (s : MatchSessionState)
+    (hin : s.inFlightGpu > 0) :
+    let s' := stepMatchSession s .gpuFailTask
+    s'.gpuFailed = true ∧ s'.pendingCpu = s.pendingCpu + 1 ∧ s'.cpuActive = true := by
+  have hne : s.inFlightGpu ≠ 0 := by omega
+  simp [stepMatchSession, hne]
+
 end ColmapWebview.MemoryAndConcurrency

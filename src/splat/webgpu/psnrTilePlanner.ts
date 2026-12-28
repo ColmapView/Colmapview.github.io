@@ -1,11 +1,11 @@
 import type { Camera } from '../../types/colmap';
 import { CameraModelId } from '../../types/colmap';
-import { cameraModelSupportsSplatMetric } from '../splatMetricCapability';
+import { cameraModelSupportsSplatMetric } from '../core/splatMetricCapability';
 import {
   PSNR_METRIC_IMAGE_MISMATCH_MARKER,
   PsnrMetricImageDimensionMismatchError,
 } from './psnrMetricImageError';
-import { requirePositiveInteger as requirePositiveInt } from './webGpuConstants';
+import { requirePositiveInteger as requirePositiveInt } from '../core/webGpuConstants';
 
 export const SSIM_APRON_RADIUS = 5;
 

@@ -4,7 +4,7 @@ import { distortNormalized } from '../../utils/cameraUndistortion';
 import { openSfmPointIds } from './openSfmPoints';
 import { readCameraSourceFile } from './sourceAccess';
 import { leafPath, parentPath } from './sourcePaths';
-import { importError, MAX_CAMERA_METADATA_BYTES, object, type CameraDatasetSource, type NormalizedCameraDataset, type ImportDiagnostic } from './types';
+import { importError, MAX_CAMERA_METADATA_BYTES, object, type CameraDatasetSource, type NormalizedCameraDataset, type ImportDiagnostic } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 /** Native tab-separated tracks, versions 0, 1 and 2 (despite the .csv suffix). */

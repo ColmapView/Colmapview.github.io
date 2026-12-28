@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDeletionStore, useNotificationStore, useReconstructionStore, useTransformStore } from '../../../store';
-import { withTrainedSplat } from '../../../store/trainedSplat';
-import type { MediaLayer } from '../../../store/sceneLayers';
+import { withTrainedSplat } from '../../../store/core/trainedSplat';
+import type { MediaLayer } from '../../../store/core/sceneLayers';
 import { buildLoadedFiles, buildReconstruction } from '../../../test/builders';
 import { assertVfsPath } from '../../../vfs/paths';
 import type { SceneVfs } from '../../../vfs/types';
@@ -181,7 +181,25 @@ describe('ExportPanel', () => {
 
     expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Download COLMAP' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete Images from Model' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Download Images' })).toBeEnabled();
+  });
+
+  it('enables Export and Close scene for pending-video-only scenes', () => {
+    const videoPath = assertVfsPath('clips/scene.mp4');
+    const mediaLayer: MediaLayer = {
+      entries: new Map(),
+      order: [],
+      hasMasks: false,
+      pendingVideos: [{ path: videoPath, name: 'scene.mp4' }],
+    };
+    useReconstructionStore.setState({ reconstruction: null, mediaLayer });
+    renderPanel();
+
+    expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Download COLMAP' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete Images from Model' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Close scene' })).toBeEnabled();
   });
 
   it('retains sfmSessionLayer activeOutputPrefix and synthesizes mask bindings from mediaLayer', async () => {

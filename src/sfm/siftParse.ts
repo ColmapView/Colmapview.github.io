@@ -95,8 +95,21 @@ export function rootSiftRowToU8(
   outOffset: number,
   dim: number = SIFT_DESC_LEN,
 ): void {
+  const lim = dim & ~3;
+  let j = 0;
   let l1 = 0;
-  for (let j = 0; j < dim; j++) {
+  for (; j < lim; j += 4) {
+    const o = descOffset + j;
+    const v0 = flat[o];
+    const v1 = flat[o + 1];
+    const v2 = flat[o + 2];
+    const v3 = flat[o + 3];
+    l1 += v0 < 0 ? -v0 : v0;
+    l1 += v1 < 0 ? -v1 : v1;
+    l1 += v2 < 0 ? -v2 : v2;
+    l1 += v3 < 0 ? -v3 : v3;
+  }
+  for (; j < dim; j++) {
     const v = flat[descOffset + j];
     l1 += v < 0 ? -v : v;
   }
@@ -104,10 +117,26 @@ export function rootSiftRowToU8(
     return;
   }
   const inv = 1 / l1;
-  for (let j = 0; j < dim; j++) {
+  j = 0;
+  for (; j < lim; j += 4) {
+    const o = descOffset + j;
+    const d = outOffset + j;
+    const v0 = flat[o];
+    const v1 = flat[o + 1];
+    const v2 = flat[o + 2];
+    const v3 = flat[o + 3];
+    const q0 = (Math.sqrt((v0 < 0 ? -v0 : v0) * inv) * SIFT_U8_SCALE + 0.5) | 0;
+    const q1 = (Math.sqrt((v1 < 0 ? -v1 : v1) * inv) * SIFT_U8_SCALE + 0.5) | 0;
+    const q2 = (Math.sqrt((v2 < 0 ? -v2 : v2) * inv) * SIFT_U8_SCALE + 0.5) | 0;
+    const q3 = (Math.sqrt((v3 < 0 ? -v3 : v3) * inv) * SIFT_U8_SCALE + 0.5) | 0;
+    out[d] = q0 <= 0 ? 0 : q0 >= 255 ? 255 : q0;
+    out[d + 1] = q1 <= 0 ? 0 : q1 >= 255 ? 255 : q1;
+    out[d + 2] = q2 <= 0 ? 0 : q2 >= 255 ? 255 : q2;
+    out[d + 3] = q3 <= 0 ? 0 : q3 >= 255 ? 255 : q3;
+  }
+  for (; j < dim; j++) {
     const v = flat[descOffset + j];
-    const val = Math.sqrt((v < 0 ? -v : v) * inv);
-    const q = (val * SIFT_U8_SCALE + 0.5) | 0;
+    const q = (Math.sqrt((v < 0 ? -v : v) * inv) * SIFT_U8_SCALE + 0.5) | 0;
     out[outOffset + j] = q <= 0 ? 0 : q >= 255 ? 255 : q;
   }
 }

@@ -1,7 +1,7 @@
 import { getHuggingFaceDatasetTreeRequest, getRelativeHuggingFaceTreePaths, type HuggingFaceDatasetTreeEntry } from './urlLoaderPolicy';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { readBoundedResponseBytes } from '../importers/sourceAccess';
-import { MAX_CAMERA_METADATA_BYTES } from '../importers/types';
+import { MAX_CAMERA_METADATA_BYTES } from '../media/importerTypes';
 import { normalizeSourcePath } from '../importers/sourcePaths';
 
 const HUGGINGFACE_TREE_MAX_PAGES = 50;

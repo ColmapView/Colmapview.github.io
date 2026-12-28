@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DatasetManager } from '../../dataset';
-import type { DatasetAccessOptions } from '../../dataset/types';
+import type { DatasetAccessOptions } from '../../dataset/media/types';
 import { useFileUrl } from '../../hooks/useFileUrl';
 import { decodeRasterToDisplayBlob, mightBeTiffBlob } from '../../utils/rasterDecode';
 

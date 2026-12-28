@@ -1,5 +1,5 @@
 import { rotateVecByQuat, rotationToQuat } from '../../utils/poseMath';
-import { finite, importError } from './types';
+import { finite, importError } from '../media/importerTypes';
 
 export interface ColmapPose {
   qvec: [number, number, number, number];

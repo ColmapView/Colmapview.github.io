@@ -1,10 +1,10 @@
 import { cleanup, render } from '@testing-library/react';
 import { PerspectiveCamera } from 'three';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { isTrainingPreviewBusy, setTrainingPreview } from '../../splat/training/previewChannel';
-import type { GpuGaussianSceneRef } from '../../splat/webgpu/gaussianSceneResourceManager';
+import { isTrainingPreviewBusy, setTrainingPreview } from '../../splat/core/previewChannel';
+import type { GpuGaussianSceneRef } from '../../splat/core/gaussianSceneResourceManager';
 import { createSplatRenderSession, type SplatRenderSession } from '../../splat/webgpu/gaussianRenderer';
-import { attachWebGpuSplatCanvas } from '../../splat/webgpu/webGpuSplatDevice';
+import { attachWebGpuSplatCanvas } from '../../splat/core/webGpuSplatDevice';
 import { TrainingPreviewBridge } from './TrainingPreviewBridge';
 import { WebGpuSplatCanvasBridge } from './WebGpuSplatCanvasLayer';
 import { createWebGpuSplatFrameSnapshot } from './WebGpuSplatCanvasRuntime';
@@ -13,7 +13,7 @@ const invalidate = vi.hoisted(() => vi.fn());
 vi.mock('@react-three/fiber', () => ({ useThree: () => invalidate }));
 vi.mock('./WebGpuSplatCanvasLayer', () => ({ WebGpuSplatCanvasBridge: vi.fn(() => null) }));
 vi.mock('../../splat/webgpu/gaussianRenderer', () => ({ createSplatRenderSession: vi.fn() }));
-vi.mock('../../splat/webgpu/webGpuSplatDevice', () => ({ attachWebGpuSplatCanvas: vi.fn() }));
+vi.mock('../../splat/core/webGpuSplatDevice', () => ({ attachWebGpuSplatCanvas: vi.fn() }));
 
 function makeRenderer() {
   return {

@@ -1,6 +1,6 @@
 import { Vector3 } from 'three';
 import { worldToCameraPose } from './cameraMath';
-import { finite, importError, positive } from './types';
+import { finite, importError, positive } from '../media/importerTypes';
 
 /** RQ via row orthogonalization. Positive focal lengths fix the projective sign. */
 export function decomposePinholeProjection(values: readonly number[], relativeSkewTolerance = 1e-12) {

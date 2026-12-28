@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { STORAGE_KEYS } from '../migration';
-import { migrateUIPersistedState } from '../persistedStoreMigrations';
-import type { MatchesDisplayMode, AxesCoordinateSystem, AxisLabelMode } from '../types';
+import { STORAGE_KEYS } from '../core/migration';
+import { migrateUIPersistedState } from '../core/persistedStoreMigrations';
+import type { MatchesDisplayMode, AxesCoordinateSystem, AxisLabelMode } from '../core/types';
 import {
   DEFAULT_GALLERY_COLUMNS,
   type GalleryBorderColorModeSetting,
@@ -125,6 +125,7 @@ export interface UIState {
   idleHideTimeout: number;
   autoHideElements: Record<AutoHideElement, boolean>;
   isIdle: boolean;
+  keyboardShortcutsEnabled: boolean;
 
   // Layout
   galleryCollapsed: boolean;
@@ -201,6 +202,7 @@ export interface UIState {
   setIdleHideTimeout: (timeout: number) => void;
   setAutoHideElement: (element: AutoHideElement, enabled: boolean) => void;
   setIsIdle: (idle: boolean) => void;
+  setKeyboardShortcutsEnabled: (enabled: boolean) => void;
   resetView: () => void;
   setView: (direction: ViewDirection) => void;
   setGalleryCollapsed: (collapsed: boolean) => void;
@@ -286,6 +288,7 @@ export const useUIStore = create<UIState>()(
       idleHideTimeout: 3,
       autoHideElements: { axes: true, grid: true, gizmo: true, points: false, cameras: false, matches: false, rigs: false, buttons: true },
       isIdle: false,
+      keyboardShortcutsEnabled: true,
       galleryCollapsed: false,
       galleryViewMode: 'auto',
       galleryColumns: DEFAULT_GALLERY_COLUMNS,
@@ -347,6 +350,7 @@ export const useUIStore = create<UIState>()(
         autoHideElements: { ...state.autoHideElements, [element]: enabled },
       })),
       setIsIdle: (isIdle) => set((state) => state.isIdle === isIdle ? state : { isIdle }),
+      setKeyboardShortcutsEnabled: (keyboardShortcutsEnabled) => set({ keyboardShortcutsEnabled }),
       resetView: () => set((state) => ({ viewResetTrigger: state.viewResetTrigger + 1 })),
       setView: (direction) => set((state) => ({
         viewDirection: direction,
@@ -383,7 +387,7 @@ export const useUIStore = create<UIState>()(
 
       // Context menu actions
       openContextMenu: (x, y) => set({ contextMenuPosition: { x, y } }),
-      closeContextMenu: () => set({ contextMenuPosition: null }),
+      closeContextMenu: () => set((state) => (state.contextMenuPosition === null ? state : { contextMenuPosition: null })),
       setContextMenuActions: (contextMenuActions) => set({ contextMenuActions }),
       addContextMenuAction: (action) => set((state) => ({
         contextMenuActions: state.contextMenuActions.includes(action)
@@ -426,6 +430,7 @@ export const useUIStore = create<UIState>()(
         showGizmo: state.showGizmo,
         idleHideTimeout: state.idleHideTimeout,
         autoHideElements: state.autoHideElements,
+        keyboardShortcutsEnabled: state.keyboardShortcutsEnabled,
         galleryCollapsed: state.galleryCollapsed,
         galleryViewMode: state.galleryViewMode,
         galleryColumns: state.galleryColumns,

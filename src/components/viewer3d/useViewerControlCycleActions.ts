@@ -11,9 +11,9 @@ import {
   type MatchesDisplayMode,
   type RigDisplayMode,
   type SelectionColorMode,
-} from '../../store/types';
+} from '../../store/core/types';
 import type { ViewDirection } from '../../store';
-import { getNextCycleValue } from './contextMenu/globalContextMenuActionPolicy';
+import { getNextCycleValue } from './shared/globalContextMenuActionPolicy';
 import {
   getNextAxesGridState,
   getNextCameraDisplayState,
@@ -25,7 +25,7 @@ import {
   type AxesGridState,
   type HslColor,
   type VisibleModeState,
-} from './viewerControlsViewModel';
+} from './shared/viewerControlsViewModel';
 
 type Setter<T> = (value: T) => void;
 

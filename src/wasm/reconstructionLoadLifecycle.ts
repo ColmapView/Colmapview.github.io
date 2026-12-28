@@ -1,4 +1,6 @@
-import { reconstructionAbortError } from '../reconstruction/reconstructionService';
+export function reconstructionAbortError(): DOMException {
+  return new DOMException('Reconstruction operation cancelled', 'AbortError');
+}
 
 let generation = 0;
 let active: AbortController | null = null;

@@ -1,12 +1,12 @@
 import type { DatasetManager } from '../dataset/DatasetManager';
 import { MAX_CAMERA_MEDIA_BYTES } from '../dataset/importers/sourceAccess';
-import type { DatasetAccessError } from '../dataset/types';
+import type { DatasetAccessError } from '../dataset/media/types';
 import {
   getActiveMediaEntries,
   type MediaEntry,
   type MediaLayer,
   type MediaMaskBinding,
-} from '../store/sceneLayers';
+} from '../store/core/sceneLayers';
 import { anySignal, createAbortError as createSharedAbortError, timeoutSignal } from '../utils/abortSignals';
 import { formatMiB } from '../utils/formatBytes';
 import { isTiffBytes, readPhotoMetadata } from '../utils/imageDimensions';
@@ -27,6 +27,65 @@ const HEADER_SLICE_BYTES = 64 * 1024;
 
 function isTiffFileNameOrType(file: File): boolean {
   return /tiff/i.test(file.type ?? '') || /\.tiff?$/i.test(file.name ?? '');
+}
+
+/**
+ * Fast container scan to decide whether EXIF could appear past the header slice.
+ * JPEG APP1 must precede SOS (0xFFDA); WebP marks EXIF in VP8X flags bit 3 (0x08);
+ * PNG checks whether an IEND chunk was reached without an eXIf chunk.
+ */
+function canHaveTrailingExif(head: Uint8Array): boolean {
+  const len = head.length;
+  // JPEG: 0xFF 0xD8
+  if (len >= 4 && head[0] === 0xff && head[1] === 0xd8) {
+    let i = 2;
+    while (i + 1 < len) {
+      if (head[i] !== 0xff) return false;
+      while (i < len && head[i] === 0xff) i += 1;
+      if (i >= len) return true;
+      const marker = head[i++];
+      if (marker === 0xda) return false; // Start Of Scan reached without EXIF.
+      if (marker === 0xd9) return false; // EOI reached.
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (i + 1 >= len) return true;
+      const segLen = (head[i] << 8) | head[i + 1];
+      if (segLen < 2) return false;
+      i += segLen;
+    }
+    return true;
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    len >= 8 &&
+    head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+    head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a
+  ) {
+    let i = 8;
+    while (i + 8 <= len) {
+      const chunkLen = ((head[i] << 24) | (head[i + 1] << 16) | (head[i + 2] << 8) | head[i + 3]) >>> 0;
+      const t0 = head[i + 4], t1 = head[i + 5], t2 = head[i + 6], t3 = head[i + 7];
+      // 'eXIf'
+      if (t0 === 0x65 && t1 === 0x58 && t2 === 0x49 && t3 === 0x66) return true;
+      // 'IEND'
+      if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) return false;
+      i += 12 + chunkLen;
+      if (i > len) break;
+    }
+    return true;
+  }
+  // WebP: 'RIFF' .... 'WEBP'
+  if (
+    len >= 21 &&
+    head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 &&
+    head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50
+  ) {
+    // VP8X extended header stores EXIF presence in bit 3 (0x08) of byte 20.
+    if (head[12] === 0x56 && head[13] === 0x50 && head[14] === 0x38 && head[15] === 0x58) {
+      return (head[20] & 0x08) !== 0;
+    }
+    return false;
+  }
+  return true;
 }
 
 function defaultLocalConcurrency(): number {
@@ -457,7 +516,8 @@ export async function prepareSfmMediaMetadata(
           metadata.make == null &&
           metadata.model == null &&
           metadata.focalLength == null &&
-          metadata.focalLength35 == null
+          metadata.focalLength35 == null &&
+          canHaveTrailingExif(headBytes)
         ) {
           metadata = await extractMetadata(file, '', presetDims);
         }

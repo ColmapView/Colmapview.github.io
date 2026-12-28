@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MatchesDisplayMode, SelectionColorMode } from '../../store/types';
+import type { MatchesDisplayMode, SelectionColorMode } from '../../store/core/types';
 import { RAINBOW } from '../../theme';
 
 export type FrustumLineColorSource = 'deleted' | 'hover' | 'selection' | 'selectionRainbow' | 'matches' | 'base';

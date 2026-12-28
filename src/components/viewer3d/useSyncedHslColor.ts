@@ -1,6 +1,6 @@
 import { useCallback, useReducer } from 'react';
 import { hexToHsl } from '../../utils/colorUtils';
-import type { HslColor } from './viewerControlsViewModel';
+import type { HslColor } from './shared/viewerControlsViewModel';
 import {
   createSyncedHslColorState,
   getHexForHslColor,

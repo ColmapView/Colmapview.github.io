@@ -33,7 +33,7 @@ export function useImagePlaneWorkingSet(
   useLayoutEffect(() => {
     lastCheck.current = null;
     requestSceneRender();
-  }, [prefetch, generation, candidates, selectedImageId, hoveredImageId]);
+  }, [prefetch, generation, candidates, selectedImageId]);
 
   useLayoutEffect(() => {
     const previous = previousItems.current;

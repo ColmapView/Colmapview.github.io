@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GOOGLE_DRIVE_SCOPE, GOOGLE_DRIVE_INSTALL_SCOPE } from './googleDrive/auth';
-import { HF_SCOPES } from './huggingface/auth';
+import { HF_SCOPES } from './shared/huggingfaceAuth';
 
 /** Visible text only: a scope named in markup or a comment is not a disclosure. */
 function privacyPolicyText(): string {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 import { claimUrlLoad } from './urlLoaderLoadGuard';
 
 const cancelled = expect.objectContaining({ name: 'AbortError', message: 'Dataset load cancelled' });

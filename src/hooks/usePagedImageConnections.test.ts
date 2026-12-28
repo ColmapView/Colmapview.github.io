@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { unavailableObservationIntegrity } from '../parsers/observationIntegrity';
-import { selectPagedSnapshot, useReconstructionStore } from '../store/reconstructionStore';
+import { selectPagedSnapshot, useReconstructionStore } from '../store/stores/reconstructionStore';
 import { buildImage, buildImageStats, buildReconstruction } from '../test/builders/colmapBuilders';
 import { buildPagedSnapshot } from '../test/builders/pagedSnapshot';
 import { usePagedImageConnections } from './usePagedImageConnections';

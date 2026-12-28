@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { ScreenshotFormat, ScreenshotSize } from '../../../store/types';
+import type { ScreenshotFormat, ScreenshotSize } from '../../../store/core/types';
 
 export type PanelRecordingFormat = 'gif' | 'webm' | 'mp4';
 export type PanelRecordingQuality = 'low' | 'medium' | 'high' | 'ultra';

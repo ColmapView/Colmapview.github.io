@@ -1,6 +1,6 @@
 import type { ImageId, Reconstruction } from '../../types/colmap';
 import type { NotificationType, SplatPsnrComputeRequest } from '../../store';
-import { cameraModelSupportsSplatMetric } from '../splatMetricCapability';
+import { cameraModelSupportsSplatMetric } from '../core/splatMetricCapability';
 
 /**
  * The image IDs to evaluate for a splat PSNR compute request, plus the

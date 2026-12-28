@@ -14,7 +14,7 @@ import type {
 } from '../../utils/splatBackendPolicy';
 import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
-import { useSplatFileTransform } from './useTrainingStoreFacade';
+import { useSplatFileTransform } from './shared/useTrainingStoreFacade';
 
 import type { SplatPsnrDatasetIdentity } from '../../splat/metrics/splatPsnrTask';
 export type { SplatPsnrDatasetIdentity } from '../../splat/metrics/splatPsnrTask';

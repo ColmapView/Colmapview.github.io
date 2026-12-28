@@ -1,7 +1,7 @@
 import { ThemeSelect } from '../../ui/ThemeSelect';
 import { useCallback } from 'react';
 import { extractConfigurationFromStores, serializeConfigToYaml } from '../../../config/configuration';
-import { clearPersistedSettings } from '../../../store/migration';
+import { clearPersistedSettings } from '../../../store/core/migration';
 import { SettingsIcon } from '../../../icons';
 import { controlPanelStyles } from '../../../theme';
 import { requestConfirmation } from '../../../utils/confirmation';
@@ -10,10 +10,11 @@ import { ProfileSelector } from '../../ui/ProfileSelector';
 import {
   ControlButton,
   SliderRow,
+  ToggleRow,
   type PanelType,
-} from '../ControlComponents';
-import { KeyboardOnly, TouchOnly } from '../keyboardHints';
-import { buildExampleManifestJson } from '../viewerControlsViewModel';
+} from '../shared/ControlComponents';
+import { KeyboardOnly, TouchOnly } from '../shared/keyboardHints';
+import { buildExampleManifestJson } from '../shared/viewerControlsViewModel';
 import {
   CLEAR_SETTINGS_CONFIRMATION,
   EXAMPLE_MANIFEST_DESCRIPTION,
@@ -38,6 +39,8 @@ export function SettingsPanel({ activePanel, setActivePanel }: SettingsPanelProp
       openContextMenuEditor,
       idleHideTimeout,
       setIdleHideTimeout,
+      keyboardShortcutsEnabled,
+      setKeyboardShortcutsEnabled,
       setShowAutoHideEditor,
       setShowHotkeyHelp,
     },
@@ -116,6 +119,13 @@ export function SettingsPanel({ activePanel, setActivePanel }: SettingsPanelProp
           </button>
         </div>}
         <ThemeSelect />
+        <KeyboardOnly>
+          <ToggleRow
+            label="Keyboard shortcuts"
+            checked={keyboardShortcutsEnabled}
+            onChange={setKeyboardShortcutsEnabled}
+          />
+        </KeyboardOnly>
         {/* The custom menu only opens from a right-click. */}
         <KeyboardOnly>
         <div className={styles.actionGroup}>

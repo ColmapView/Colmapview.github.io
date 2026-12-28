@@ -87,6 +87,14 @@ describe('sfmAssembly', () => {
         },
         {
           idA: 'a',
+          idB: 'w',
+          inliers: new Uint32Array([0, 0]),
+          F: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          inlierCount: 1,
+          weak: true,
+        },
+        {
+          idA: 'a',
           idB: 'c',
           inliers: new Uint32Array(0),
           F: null,
@@ -99,7 +107,9 @@ describe('sfmAssembly', () => {
 
     expect(out.webSfmImages).toHaveLength(1);
     expect((out.webSfmImages[0].descU8 as Uint8Array).byteOffset).toBe(0);
-    expect(out.webSfmPairs).toHaveLength(1);
+    expect(out.webSfmPairs).toHaveLength(2);
+    expect(out.webSfmPairs[0].weak).toBeUndefined();
+    expect(out.webSfmPairs[1].weak).toBe(true);
     expect(out.rawKeypointsByUuid.has('a')).toBe(true);
     expect(featureStore.hasFeatures('a')).toBe(false);
     expect(featureStore.hasKeypoints('a')).toBe(false);

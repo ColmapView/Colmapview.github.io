@@ -35,9 +35,9 @@ test('an uncached original read returns the registered export frame while cached
   const frame = page.getByLabel('Video frame a.png', { exact: true });
   await expect.poll(async () => (await frame.evaluate(videoPixel))[1]).toBeGreaterThan(90);
   const pixel = await page.evaluate(async () => {
-    const datasetModule = '/src/dataset/index.ts', storeModule = '/src/store/reconstructionStore.ts';
+    const datasetModule = '/src/dataset/index.ts', storeModule = '/src/store/stores/reconstructionStore.ts';
     const { getDatasetManager } = await import(datasetModule) as typeof import('../src/dataset');
-    const { useReconstructionStore } = await import(storeModule) as typeof import('../src/store/reconstructionStore');
+    const { useReconstructionStore } = await import(storeModule) as typeof import('../src/store/stores/reconstructionStore');
     useReconstructionStore.getState().loadedFiles!.videoFrames!.clear();
     const file = await getDatasetManager().getOriginalImage('a.png');
     if (!file) throw new Error('The matched export frame is unavailable.');

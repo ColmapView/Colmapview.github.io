@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
 import type { ViewDirection } from '../../store/stores/uiStore';
-import type { CameraViewState, HorizonLockMode } from '../../store/types';
+import type { CameraViewState, HorizonLockMode } from '../../store/core/types';
 import { computeCameraRotateCenter, computeDefaultReferenceCameraPose } from './defaultReferenceCameraPolicy';
 import {
   buildCameraViewStateHash,

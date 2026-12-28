@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
-import type { HorizonLockMode } from '../../store/types';
+import type { HorizonLockMode } from '../../store/core/types';
 import { CONTROLS } from '../../theme';
 import { isSphericalCameraModel } from '../../utils/cameraModelRegistry';
 import { getImageWorldPose } from '../../utils/colmapTransforms';

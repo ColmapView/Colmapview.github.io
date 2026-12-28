@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import type { PointPickingMode } from '../../store/stores/pointPickingStore';
-import { needsMoreSelectedPoints } from '../../store/pointPickingPolicy';
+import { needsMoreSelectedPoints } from '../../store/core/pointPickingPolicy';
 import { syncPointRaycasterThreshold } from '../../utils/threeObjectMutations';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import type { Point3DIdLookup, SelectedPointData, ScreenPosition } from './types';

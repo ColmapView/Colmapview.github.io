@@ -151,6 +151,7 @@ export async function refineModel(ctx) {
       return !!intrinsicsRecord.get(img?.sensorId ?? `image:${uuid}`)?.source?.startsWith('default')
     }
     const regUuids = [...cameras.keys()]
+    let focalPreSolved = false
     if (defaultKCount > 0 && selfCalRecord.requested !== 'none' && regUuids.some(focalIsGuess)) {
       const mixed = !regUuids.every(focalIsGuess)
       const pre = await runBundleAdjust(
@@ -162,6 +163,7 @@ export async function refineModel(ctx) {
       if (pre && mixed) {
         await runBundleAdjust('focal pre-solve re-settle (entered calibration kept)', baIterations, 'none')
       }
+      focalPreSolved = !!pre
     }
 
     // Registration can leave a tiny tail of catastrophic observations (the South
@@ -204,7 +206,26 @@ export async function refineModel(ctx) {
 
     // Pre-filter solve stays pinhole ('none'): self-calibration before the tighter
     // cleanup can drift cx/cy badly (R6). Intrinsics are refined only below.
-    await runBundleAdjust('bundle adjustment', baIterations, 'none', { preFilter: true })
+    // Skip when focal pre-solve (or its re-settle) just converged/plateaued on the
+    // exact same points and observations (preClean removed nothing) under the same loss.
+    const preFilterLoss = cfg.baPreFilterLoss && cfg.baPreFilterLoss !== 'huber' ? cfg.baPreFilterLoss : 'huber'
+    const preFilterPrev = lastSolve()
+    if (
+      focalPreSolved &&
+      preClean.obsRemoved === 0 &&
+      preClean.ptsRemoved === 0 &&
+      (preFilterPrev?.converged || preFilterPrev?.plateaued) &&
+      (preFilterPrev.loss ?? 'huber') === preFilterLoss
+    ) {
+      log(
+        `Bundle adjustment skipped — cleanup removed nothing and the preceding focal pre-solve ` +
+          `already ${preFilterPrev.converged ? 'converged' : 'plateaued (<0.5% drop on last 2 iters)'}`,
+        'info',
+        'Sparse',
+      )
+    } else {
+      await runBundleAdjust('bundle adjustment', baIterations, 'none', { preFilter: true })
+    }
     logOutlierShare('pre-filter residuals')
 
     // A3: retriangulate missed matches + merge split tracks under the improved
@@ -481,11 +502,16 @@ export async function refineModel(ctx) {
       // gone. Re-solving it re-ran a full BA for nothing (1,600 cameras: 7 s a pass).
       const prev = lastSolve()
       const unchanged = !merged && !completedObs && !guidedObs && !obsRemoved && !ptsRemoved
-      if (unchanged && prev?.converged && prev.mode === refineMode) {
+      if (
+        unchanged &&
+        (prev?.converged || prev?.plateaued) &&
+        prev.mode === refineMode &&
+        (prev.loss ?? 'huber') === 'huber'
+      ) {
         selfCalRecord.passes.push({ pass: round, mode: refineMode, reducedReason, skipped: 'unchanged' })
         log(
           `Post-filter bundle adjustment ${round} skipped — nothing changed since the last solve, ` +
-            `which converged with the same terms ('${refineMode}')`,
+            `which ${prev.converged ? 'converged' : 'plateaued (<0.5% drop on last 2 iters)'} with the same terms ('${refineMode}')`,
           'info',
           'Sparse',
         )

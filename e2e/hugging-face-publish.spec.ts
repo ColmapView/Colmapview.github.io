@@ -4,7 +4,7 @@ import { createMockHuggingFace } from './fixtures/mock-hugging-face';
 import { readFileSync } from 'node:fs';
 import { unzipSync } from 'fflate';
 import type { BrowserContext, Page } from '@playwright/test';
-import type { PublicationAssetSummary } from '../src/features/datasetPublishing/types';
+import type { PublicationAssetSummary } from '../src/features/shared/types';
 import { mockHubPublication } from './fixtures/mock-hub-publication';
 
 const hubEndpoint = 'https://hub.invalid/hub/api/links';

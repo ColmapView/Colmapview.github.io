@@ -14,6 +14,10 @@ export interface SfmSettings {
   readonly pairing: SfmPairingMode;
   readonly lensModel: SfmLensModel;
   readonly cameraGrouping: SfmCameraGrouping;
+  /** Prefer zero-copy WebGPU SIFT/DoG detection when available (defaults to true). */
+  readonly useGpuSift?: boolean;
+  /** Prefer FastMap WebGPU Global SfM with automatic fallback to incremental WebSfM (defaults to true). */
+  readonly useGpuGlobalSfm?: boolean;
 }
 
 export interface SfmSecondaryModelSummary {

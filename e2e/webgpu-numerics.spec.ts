@@ -6,7 +6,7 @@ import type * as Raster from '../src/splat/training/raster';
 import type * as Structure from '../src/splat/training/structure';
 import type * as Mip from '../src/splat/training/mip';
 import type * as Preview from '../src/splat/training/preview';
-import type * as Channel from '../src/splat/training/previewChannel';
+import type * as Channel from '../src/splat/core/previewChannel';
 import type * as Metric from '../src/components/viewer3d/splatPsnrMetric';
 import type * as TextureMetric from '../src/splat/webgpu/psnrTextureCompute';
 import type * as Resize from '../src/splat/webgpu/psnrGroundTruthTexture';
@@ -110,23 +110,23 @@ const test = base.extend<{ gpu: JSHandle<Probe> }>({
   },
 });
 
-const weights = Array.from({ length: 11 }, (_, k) => Math.exp(-0.5 * ((k - 5) / 1.5) ** 2));
-const normalization = weights.reduce((a, b) => a + b) ** 2;
-
-// Direct 2-D population moments on [0,1] RGB. Training includes zero padding;
-// the comparison metric instead renormalizes over valid in-bounds neighbors.
-function ssimSum(a: number[], b: number[], width: number, height: number, valid?: boolean[]) {
+// Direct 2-D population moments on [0,1] RGB. Training uses 7-tap sigma=1.0
+// with zero padding; the comparison metric uses 11-tap sigma=1.5 renormalized
+// over valid in-bounds neighbors.
+function ssimSum(a: number[], b: number[], width: number, height: number, valid?: boolean[], radius = 5, sigma = 1.5) {
+  const weights = Array.from({ length: 2 * radius + 1 }, (_, k) => Math.exp(-0.5 * ((k - radius) / sigma) ** 2));
+  const normalization = weights.reduce((s, w) => s + w) ** 2;
   let total = 0;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     if (valid && !valid[y * width + x]) continue;
     let score = 0;
     for (let c = 0; c < 3; c++) {
       let mass = 0, u = 0, v = 0, uu = 0, uv = 0, vv = 0;
-      for (let j = Math.max(0, y - 5); j <= Math.min(height - 1, y + 5); j++) {
-        for (let i = Math.max(0, x - 5); i <= Math.min(width - 1, x + 5); i++) {
+      for (let j = Math.max(0, y - radius); j <= Math.min(height - 1, y + radius); j++) {
+        for (let i = Math.max(0, x - radius); i <= Math.min(width - 1, x + radius); i++) {
           const k = j * width + i;
           if (valid && !valid[k]) continue;
-          const w = weights[i - x + 5] * weights[j - y + 5];
+          const w = weights[i - x + radius] * weights[j - y + radius];
           const p = a[3 * k + c], q = b[3 * k + c];
           mass += w;
           u += w * p; v += w * q;
@@ -235,23 +235,27 @@ test('four training phases recover full-image finite differences through occlusi
       g[6] = Math.sqrt(Math.max(0, n11 - g[5] * g[5]));
     }
     const image = render(splats);
-    const color = image.reduce((sum, p, i) => sum + 0.7 * Math.abs(p - target[i]) + 6 * (p - target[i]) ** 2, 0);
-    return color / 3 - 0.3 * ssimSum(image, target, width, height);
+    const color = image.reduce((sum, p, i) => sum + 0.8 * Math.sqrt((p - target[i]) ** 2 + 1e-4) + 0.5 * (p - target[i]) ** 2, 0);
+    return color / 3 - 0.2 * ssimSum(image, target, width, height, undefined, 3, 1.0);
   };
   for (const phase of actual) {
-    expect(phase.stats.slice(1, 4)).toEqual([width * height / 4, 0, 2]);
+    expect(phase.stats.slice(1, 4)).toEqual([width * height, 0, 2]);
     reference.flat().forEach((x, i) => expect(phase.projected[i], `projection ${i}`).toBeCloseTo(x, 4));
     for (const base of [12, 28]) expect(phase.gradients.slice(base, base + 4)).toEqual([0, 0, 0, 0]);
   }
   const absolute = render(reference).reduce((sum, p, i) => sum + Math.abs(p - target[i]), 0) / 3;
-  expect(Math.abs(actual.reduce((s, p) => s + p.stats[0], 0) / 4096 - absolute)).toBeLessThan(width * height / 4096);
+  for (const phase of actual) {
+    expect(Math.abs(phase.stats[0] / 1024 - absolute)).toBeLessThan(width * height / 1024);
+  }
   const h = 1e-5;
   for (let g = 0; g < 2; g++) for (let k = 0; k < 9; k++) {
     const expected = (loss(g, k, h) - loss(g, k, -h)) / (2 * h);
-    const measured = actual.reduce((sum, phase) => sum + phase.gradients[g * 16 + k], 0) / 16384;
-    // Two fixed-point roundings: 48 samples at 2^-18, four tiles at 2^-14.
-    expect(Math.abs(measured - expected), `layer ${g} derivative ${k}: ${measured} vs ${expected}`)
-      .toBeLessThan(0.00065 + 0.00001 * Math.abs(expected));
+    for (const [pIdx, phase] of actual.entries()) {
+      const measured = phase.gradients[g * 16 + k] / 16384;
+      // Two fixed-point roundings: 12 cells at 2^-16, four tiles at 2^-14.
+      expect(Math.abs(measured - expected), `phase ${pIdx + 1} layer ${g} derivative ${k}: ${measured} vs ${expected}`)
+        .toBeLessThan(0.00065 + 0.00001 * Math.abs(expected));
+    }
   }
 });
 
@@ -298,7 +302,7 @@ test('Adam uses SH0 units, packed moments and the global clock on missed and res
       const g = y00 * signals[i][c] / 16384;
       const mean = 0.9 * m[c] + 0.1 * g, variance = 0.999 * v[c] + 0.001 * g * g;
       const corrected = mean / (1 - 0.9 ** t) / (Math.sqrt(variance / (1 - 0.999 ** t)) + 1e-8);
-      colors[c] -= 0.0025 * 0.3 ** (i / 8) * y00 * corrected;
+      colors[c] -= 0.0075 * 0.45 ** (i / 8) * y00 * corrected;
       expect(step.color[c], `step ${t} channel ${c}`).toBeCloseTo(colors[c], 6);
       // Stochastic BF16 rounding may choose either neighboring value. Verify
       // both moments, then use the actual quantized state for the next step.
@@ -326,7 +330,7 @@ test('structure votes follow clamped Sobel tensors and four weighted frequency b
     const views = [{ width, height, camera, rgba }];
     const ctx = createKernelContext(device, 1, views, 100);
     const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, 100);
-    const history = device.createBuffer({ size: 40, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const history = device.createBuffer({ size: 44, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const planes = new Map<string, GPUBuffer>();
     const observe = await createStructure({ ...ctx, createBuffer(desc) {
       if (desc.label !== 'Structure field' && desc.label !== 'Structure base and band') return ctx.createBuffer(desc);
@@ -400,7 +404,7 @@ test('compaction preserves a rotated three-axis split, strict voting threshold a
     const history = new Float32Array(30), words = new Uint32Array(history.buffer);
     const params = new Float32Array(48);
     for (let i = 0; i < 3; i++) {
-      const alpha = [0.03, 0.3, 0.75][i];
+      const alpha = [0.02, 0.2, 0.25][i];
       params.set([...center, Math.log(alpha / (1 - alpha)), ...sigma.map(Math.log), 0,
         Math.cos(angle / 2), 0, 0, Math.sin(angle / 2), i, 0, 0, 0], 16 * i);
       history[10 * i] = 0.002;
@@ -446,7 +450,7 @@ test('compaction preserves a rotated three-axis split, strict voting threshold a
   // eight equally opaque children the lowest pre-prune index must survive.
   expect(result.final.rows).toHaveLength(1);
   expect(result.final.rows[0].slice(0, 3)).toEqual(result.first.rows[0].slice(0, 3));
-  expect(1 / (1 + Math.exp(-result.final.rows[0][3]))).toBeCloseTo(0.075, 6);
+  expect(1 / (1 + Math.exp(-result.final.rows[0][3]))).toBeCloseTo(0.025, 6);
 });
 
 test('a mip-filtered live preview projects normalized axes, opacity and all eight SH bands', async ({ gpu }) => {
@@ -457,7 +461,8 @@ test('a mip-filtered live preview projects normalized axes, opacity and all eigh
     const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
     const { createMipFilter } = await import(`${root}mip.ts`) as typeof Mip;
     const { createTrainingPreview, previewBounds } = await import(`${root}preview.ts`) as typeof Preview;
-    const { getTrainingPreview } = await import(`${root}previewChannel.ts`) as typeof Channel;
+    const coreRoot = '/src/splat/core/';
+    const { getTrainingPreview } = await import(`${coreRoot}previewChannel.ts`) as typeof Channel;
     const path = '/vendor/gs-toolbox/dist/projection/gpu/preprocess.js';
     const { PreprocessProjectionModule } = await import(path) as typeof Preprocess;
     const camera = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 8, 6, 4, 4]);
@@ -501,7 +506,7 @@ test('a mip-filtered live preview projects normalized axes, opacity and all eigh
     }
   }, { scale, xyz, rgb, coefficients });
   const [x, y, z] = xyz;
-  const [sx, sy, sz] = scale.map(s => Math.hypot(s, z * Math.sqrt(0.2) / 8));
+  const [sx, sy, sz] = scale.map(s => Math.hypot(s, z * Math.sqrt(0.02) / 8));
   const alpha = 0.75 * scale.reduce((a, b) => a * b) / (sx * sy * sz);
   // Quarter turn exchanges X/Y variance. The viewer uses a negative camera Z.
   const xx = (8 / z) ** 2 * (sy ** 2 + (x * sz / z) ** 2);
@@ -712,44 +717,307 @@ test('vendor depth sorts preserve key/payload association, stability and indirec
   }
 });
 
-test('lazy Adam coasting (step > 100) matches dense Adam within 0.5%', async ({ gpu }) => {
-  const actual = await gpu.evaluate(async ({ device, read }) => {
+test('lazy Adam coasting (step > 100) matches dense Adam for DC, SH1, and SH2 within BF16 tolerance', async ({ gpu }) => {
+  const pos = [0.2, -0.15, 2.0] as const;
+  const initColor = [0.5, 0.5, 0.5] as const;
+  const dcSignal = [16384, -8192, 4096] as const;
+  const sh1Signal = [12288, -6144, 8192] as const;
+  const sh2Signal = [16384, -12288, 6144] as const;
+  const resumeSignal = [1, 0, 0] as const;
+  const steps = 3000;
+  const actual = await gpu.evaluate(async ({ device, read }, cfg) => {
     const root = '/src/splat/training/';
     const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
     const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
     const views = [{ width: 1, height: 1, camera: new Float32Array(16), rgba: new Uint8Array(4) }];
-    const ctx = createKernelContext(device, 1, views, 3000);
-    const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, 3000);
-    const projection = await createProjection(ctx);
-    device.queue.writeBuffer(ctx.params, 0, new Float32Array([0, 0, 2, 0, -2, -2, -2, 0, 1, 0, 0, 0, 0.5, 0.5, 0.5, 0]));
-    // Hit at step 101, miss steps 102..120, resume at step 121 (exercises coastTable/missedSteps!).
-    device.queue.writeBuffer(ctx.projected, 8, new Float32Array([2]));
-    device.queue.writeBuffer(ctx.gradients, 20, new Int32Array([16384, -8192, 4096]));
-    const e1 = device.createCommandEncoder();
-    batch.beginStep(e1, 0, 101, 1);
-    projection.update(e1, 1);
-    batch.submit(e1, 1);
-    await read(ctx.params);
 
-    // Resume at step 121 with a tiny nonzero gradient to trigger coastTable/missedSteps directly.
-    device.queue.writeBuffer(ctx.projected, 8, new Float32Array([2]));
-    device.queue.writeBuffer(ctx.gradients, 20, new Int32Array([1, 0, 0]));
-    const e2 = device.createCommandEncoder();
-    batch.beginStep(e2, 0, 121, 1);
-    projection.update(e2, 1);
-    batch.submit(e2, 1);
-    const [model, history] = await read(ctx.params, projection.history);
+    async function runCase(hitStep: number, resumeStep: number, signal: readonly number[]) {
+      const ctx = createKernelContext(device, 1, views, cfg.steps);
+      const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, cfg.steps);
+      const projection = await createProjection(ctx);
+      try {
+        device.queue.writeBuffer(
+          ctx.params,
+          0,
+          new Float32Array([...cfg.pos, 0, -2, -2, -2, 0, 1, 0, 0, 0, ...cfg.initColor, 0]),
+        );
+        device.queue.writeBuffer(ctx.projected, 8, new Float32Array([2]));
+        device.queue.writeBuffer(ctx.gradients, 20, new Int32Array(signal));
+        const e1 = device.createCommandEncoder();
+        batch.beginStep(e1, 0, hitStep, 1);
+        projection.update(e1, 1);
+        batch.submit(e1, 1);
+
+        device.queue.writeBuffer(ctx.projected, 8, new Float32Array([2]));
+        device.queue.writeBuffer(ctx.gradients, 20, new Int32Array(cfg.resumeSignal));
+        const e2 = device.createCommandEncoder();
+        batch.beginStep(e2, 0, resumeStep, 1);
+        projection.update(e2, 1);
+        batch.submit(e2, 1);
+
+        const [model, bands, history] = await read(ctx.params, ctx.bands, projection.history);
+        return {
+          color: [...new Float32Array(model, 48, 3)],
+          bands: [...new Float32Array(bands, 0, 24)],
+          last: new Uint32Array(history)[3],
+        };
+      } finally {
+        ctx.destroyScratch();
+        ctx.params.destroy();
+        ctx.bands.destroy();
+      }
+    }
+
     return {
-      color: [...new Float32Array(model, 48, 3)],
-      last: new Uint32Array(history)[3],
+      dc: await runCase(101, 121, cfg.dcSignal),
+      sh1: await runCase(450, 470, cfg.sh1Signal),
+      sh2: await runCase(1050, 1070, cfg.sh2Signal),
     };
+  }, { pos, initColor, dcSignal, sh1Signal, sh2Signal, resumeSignal, steps });
+
+  const SH_C0 = 0.2820947918;
+  const SH_C1 = 0.4886025119;
+  const SH_XY = 1.0925484306;
+  const SH_ZZ = 0.3153915653;
+  const sh1Start = 300;
+  const sh2Start = 750;
+  const invLen = 1 / Math.hypot(...pos);
+  const n = pos.map(v => v * invLen);
+  const b1 = [SH_C1 * -n[1], SH_C1 * n[2], SH_C1 * -n[0]];
+  const b2 = [
+    SH_XY * n[0] * n[1],
+    -SH_XY * n[1] * n[2],
+    SH_ZZ * (3 * n[2] * n[2] - 1),
+    -SH_XY * n[0] * n[2],
+    0.5 * SH_XY * (n[0] * n[0] - n[1] * n[1]),
+  ];
+
+  const shortRamp = (step: number) => {
+    const t = Math.max(0, (step / steps - 0.65) / 0.35);
+    return 0.5 - 0.5 * Math.cos(Math.PI * t);
+  };
+  const adamRates = (step: number) => {
+    const progress = (step - 1) / steps;
+    const ramp = shortRamp(Math.round(step));
+    const root = Math.sqrt(1 - Math.pow(0.999, step));
+    const color = (root / (1 - Math.pow(0.9, step))) * Math.pow(0.45, progress) * Math.pow(0.6, ramp);
+    return {
+      color: SH_C0 * 0.0075 * color,
+      rest: 0.00030 * color,
+      eps: 1e-8 * root,
+    };
+  };
+  const bandWarmup = (stepF: number, startStep: number) => {
+    const age = Math.max(1, stepF - startStep + 1);
+    if (age >= stepF) return 1;
+    const localBias = Math.sqrt(1 - Math.pow(0.999, age)) / (1 - Math.pow(0.9, age));
+    const globalBias = Math.sqrt(1 - Math.pow(0.999, stepF)) / (1 - Math.pow(0.9, stepF));
+    return Math.min(1, localBias / Math.max(globalBias, 1e-12));
+  };
+  const denseScalar = (
+    x0: number,
+    hitStep: number,
+    resumeStep: number,
+    gHit: number,
+    gResume: number,
+    isBand: boolean,
+    startStep: number,
+  ) => {
+    let x = x0, m = 0, v = 0;
+    for (let s = hitStep; s <= resumeStep; s++) {
+      const g = s === hitStep ? gHit : s === resumeStep ? gResume : 0;
+      const r = adamRates(s);
+      const w = isBand ? bandWarmup(s, startStep) : 1;
+      const floor = isBand && s > startStep ? 1e-15 : 0;
+      v = Math.max(v, floor);
+      m = 0.9 * m + 0.1 * g;
+      v = 0.999 * v + 0.001 * g * g;
+      x -= ((isBand ? r.rest : r.color) * w) * m / (Math.sqrt(v) + r.eps);
+    }
+    return x;
+  };
+
+  const lazyScalar = (
+    x0: number,
+    hitStep: number,
+    resumeStep: number,
+    gHit: number,
+    gResume: number,
+    isBand: boolean,
+    startStep: number,
+  ) => {
+    let x = x0, m = 0, v = 0;
+    const r1 = adamRates(hitStep);
+    const w1 = isBand ? bandWarmup(hitStep, startStep) : 1;
+    const f1 = isBand && hitStep > startStep ? 1e-15 : 0;
+    v = Math.max(v, f1);
+    m = 0.9 * m + 0.1 * gHit;
+    v = 0.999 * v + 0.001 * gHit * gHit;
+    x -= ((isBand ? r1.rest : r1.color) * w1) * m / (Math.sqrt(v) + r1.eps);
+
+    const nGap = resumeStep - hitStep - 1;
+    const decayM = Math.pow(0.9, nGap);
+    const decayV = Math.pow(0.999, nGap);
+    const q = 0.9 / Math.sqrt(0.999);
+    const power = decayM / Math.sqrt(decayV);
+    const weight = (q / (1 - q)) * (1 - power);
+    const mean = 1 / (1 - q) - (nGap * power) / (1 - power);
+    const meanStep = hitStep + mean;
+    const rMid = adamRates(meanStep);
+    const invRoot = Math.pow(0.999, -0.5 * mean);
+    const floorFactor = 0.999 * invRoot * invRoot;
+    const f2 = isBand && resumeStep > startStep ? 1e-15 : 0;
+    const mw = isBand ? bandWarmup(meanStep, startStep) : 1;
+    const missLr = weight * (isBand ? rMid.rest : rMid.color) * mw;
+    x -= missLr * m / (Math.sqrt(Math.max(v, f2 * floorFactor)) + rMid.eps * invRoot);
+    m *= decayM;
+    v = Math.max(v * decayV, f2);
+
+    const r2 = adamRates(resumeStep);
+    const w2 = isBand ? bandWarmup(resumeStep, startStep) : 1;
+    m = 0.9 * m + 0.1 * gResume;
+    v = 0.999 * v + 0.001 * gResume * gResume;
+    x -= ((isBand ? r2.rest : r2.color) * w2) * m / (Math.sqrt(v) + r2.eps);
+    return x;
+  };
+
+  expect(actual.dc.last).toBe(121);
+  for (let c = 0; c < 3; c++) {
+    const gHit = SH_C0 * dcSignal[c] / 16384;
+    const gRes = SH_C0 * resumeSignal[c] / 16384;
+    const expectedDense = denseScalar(initColor[c], 101, 121, gHit, gRes, false, 1);
+    const expectedLazy = lazyScalar(initColor[c], 101, 121, gHit, gRes, false, 1);
+    const denseDelta = expectedDense - initColor[c];
+    const lazyDelta = expectedLazy - initColor[c];
+    const actualDelta = actual.dc.color[c] - initColor[c];
+    expect(Math.abs(actualDelta - lazyDelta) / Math.abs(lazyDelta), `DC lazy ch ${c}`).toBeLessThan(0.02);
+    expect(Math.abs(actualDelta - denseDelta) / Math.abs(denseDelta), `DC dense ch ${c}`).toBeLessThan(0.02);
+  }
+
+  expect(actual.sh1.last).toBe(470);
+  for (let k = 0; k < 3; k++) {
+    for (let c = 0; c < 3; c++) {
+      const gHit = b1[k] * sh1Signal[c] / 16384;
+      const gRes = b1[k] * resumeSignal[c] / 16384;
+      const expectedDense = denseScalar(0, 450, 470, gHit, gRes, true, sh1Start);
+      const expectedLazy = lazyScalar(0, 450, 470, gHit, gRes, true, sh1Start);
+      const got = actual.sh1.bands[k * 3 + c];
+      expect(Math.abs(got - expectedLazy) / Math.max(Math.abs(expectedLazy), 1e-9), `SH1 lazy ${k}:${c}`).toBeLessThan(0.025);
+      expect(Math.abs(got - expectedDense) / Math.max(Math.abs(expectedDense), 1e-9), `SH1 dense ${k}:${c}`).toBeLessThan(0.1);
+    }
+  }
+
+  expect(actual.sh2.last).toBe(1070);
+  for (let k = 0; k < 5; k++) {
+    for (let c = 0; c < 3; c++) {
+      const gHit = b2[k] * sh2Signal[c] / 16384;
+      const gRes = b2[k] * resumeSignal[c] / 16384;
+      const expectedDense = denseScalar(0, 1050, 1070, gHit, gRes, true, sh2Start);
+      const expectedLazy = lazyScalar(0, 1050, 1070, gHit, gRes, true, sh2Start);
+      const got = actual.sh2.bands[(3 + k) * 3 + c];
+      expect(Math.abs(got - expectedLazy) / Math.max(Math.abs(expectedLazy), 1e-9), `SH2 lazy ${k}:${c}`).toBeLessThan(0.025);
+      expect(Math.abs(got - expectedDense) / Math.max(Math.abs(expectedDense), 1e-9), `SH2 dense ${k}:${c}`).toBeLessThan(0.1);
+    }
+  }
+});
+
+test('BACKWARD_SUBGROUPS matches scalar backward gradients across occlusion and tracking', async ({ gpu }) => {
+  const hasSubgroups = await gpu.evaluate(async () => {
+    if (!navigator.gpu) return false;
+    const adapter = await navigator.gpu.requestAdapter();
+    return Boolean(adapter?.features.has('subgroups'));
   });
-  expect(actual.last).toBe(121);
-  // Step 101 pushed red down (positive grad) and green up (negative grad);
-  // coasting 19 steps (102..120) must continue moving significantly past step 101!
-  expect(actual.color[0]).toBeLessThan(0.495);
-  expect(actual.color[1]).toBeGreaterThan(0.503);
-  expect(actual.color[2]).toBeLessThan(0.499);
+  test.skip(!hasSubgroups, 'WebGPU adapter does not advertise subgroups feature');
+
+  const result = await gpu.evaluate(async () => {
+    const root = '/src/splat/training/';
+    const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
+    const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
+    const { createRaster } = await import(`${root}raster.ts`) as typeof Raster;
+
+    const adapter = await navigator.gpu!.requestAdapter();
+    if (!adapter || !adapter.features.has('subgroups')) return null;
+    const device = await adapter.requestDevice({ requiredFeatures: ['subgroups'] });
+    device.pushErrorScope('validation');
+    try {
+      const width = 16, height = 16, fx = 18, fy = 16;
+      const count = 4;
+      const layers = [
+        { x: -0.15, y: 0.1, z: 3.0, alpha: 0.45, s: [0.6, 0.45, 0.7], angle: -0.4, rgb: [0.2, 0.8, 0.5] },
+        { x: 0.12, y: -0.12, z: 2.4, alpha: 0.6, s: [0.5, 0.35, 0.6], angle: 0.5, rgb: [0.85, 0.4, 0.15] },
+        { x: 0.0, y: 0.05, z: 2.0, alpha: 0.55, s: [0.4, 0.5, 0.3], angle: 0.15, rgb: [0.3, 0.45, 0.9] },
+        { x: -0.05, y: -0.08, z: 1.7, alpha: 0.5, s: [0.35, 0.3, 0.4], angle: -0.7, rgb: [0.9, 0.8, 0.2] },
+      ];
+      const params = new Float32Array(layers.flatMap(g => [
+        g.x, g.y, g.z, Math.log(g.alpha / (1 - g.alpha)),
+        ...g.s.map(Math.log), 0.05,
+        Math.cos(g.angle / 2), 0, 0, Math.sin(g.angle / 2),
+        ...g.rgb, 0,
+      ]));
+      const rgba = new Uint8Array(Array.from({ length: width * height }, (_, i) => [
+        (i * 37 + 23) & 255, (i * 53 + 111) & 255, (i * 71 + 199) & 255, 255,
+      ]).flat());
+      const camera = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, fx, fy, width / 2, height / 2]);
+      const views = [{ width, height, camera, rgba }];
+
+      async function runOnce(allowSubgroups: boolean) {
+        const wrappedDevice = allowSubgroups ? device : new Proxy(device, {
+          get(target, prop) {
+            if (prop === 'features') {
+              return { has: (name: string) => name !== 'subgroups' && target.features.has(name) };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const ctx = createKernelContext(wrappedDevice, count, views, 500, undefined, adapter!.info);
+        const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(count * 6), extent: 1 }, 500);
+        const [projection, raster] = await Promise.all([createProjection(ctx), createRaster(ctx)]);
+        device.queue.writeBuffer(ctx.params, 0, params);
+        const encoder = device.createCommandEncoder();
+        // Step 150 falls inside densifyFrom..densifyTo (100..1600) so track = true (all 12 words!).
+        batch.beginStep(encoder, 0, 150, count);
+        projection.project(encoder, count);
+        raster(encoder, count, width, height);
+        batch.submit(encoder, 1);
+
+        const size = ctx.gradients.size + ctx.stats.size;
+        const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const copyEnc = device.createCommandEncoder();
+        copyEnc.copyBufferToBuffer(ctx.gradients, 0, staging, 0, ctx.gradients.size);
+        copyEnc.copyBufferToBuffer(ctx.stats, 0, staging, ctx.gradients.size, ctx.stats.size);
+        device.queue.submit([copyEnc.finish()]);
+        await staging.mapAsync(GPUMapMode.READ);
+        const buf = staging.getMappedRange().slice(0);
+        staging.unmap();
+        staging.destroy();
+        ctx.destroyScratch();
+        ctx.params.destroy();
+        ctx.bands.destroy();
+        return {
+          gradients: [...new Int32Array(buf, 0, count * 16)],
+          stats: [...new Uint32Array(buf, count * 64, 4)],
+        };
+      }
+
+      const scalar = await runOnce(false);
+      const subgroups = await runOnce(true);
+      const validationError = await device.popErrorScope();
+      return { scalar, subgroups, validationError: validationError?.message };
+    } finally {
+      device.destroy();
+    }
+  });
+
+  expect(result).not.toBeNull();
+  expect(result!.validationError).toBeUndefined();
+  expect(result!.subgroups.stats).toEqual(result!.scalar.stats);
+  for (let i = 0; i < result!.scalar.gradients.length; i++) {
+    expect(
+      Math.abs(result!.subgroups.gradients[i] - result!.scalar.gradients[i]),
+      `gradient word ${i}`,
+    ).toBeLessThanOrEqual(2);
+  }
 });
 
 test('rgba16float billboard-ftb blending preserves 80 translucent splats without 8-bit underflow', async ({ gpu }) => {
@@ -889,10 +1157,12 @@ test('mid-run resetOpacity and SH2 activation do not surge Adam LR', async ({ gp
     const root = '/src/splat/training/';
     const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
     const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
+    const { computeTrainingSchedule } = await import(`${root}schedule.ts`);
     const camera = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 0.5, 0.5]);
     const views = [{ width: 1, height: 1, camera, rgba: new Uint8Array(4) }];
     const ctx = createKernelContext(device, 1, views, 3000);
-    const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, 3000);
+    const schedule = { ...computeTrainingSchedule(3000), resetEvery: 1200, sh2Start: 1000 };
+    const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, 3000, false, schedule);
     let moments: GPUBuffer | undefined;
     const projection = await createProjection({ ...ctx, createBuffer(desc) {
       if (desc.label !== 'Gaussian packed Adam moments') return ctx.createBuffer(desc);
@@ -952,4 +1222,206 @@ test('mid-run resetOpacity and SH2 activation do not surge Adam LR', async ({ gp
   // Position step at 1201 is smoothly damped (~0.25x nominal step).
   const nomPosLr = 0.00032 * Math.pow(0.01, 1200 / 3000);
   expect(actual.dx1201).toBeLessThan(nomPosLr * 1.2);
+});
+
+test('nonzero background compositing recovers exact finite-difference adjoints', async ({ gpu }) => {
+  const width = 8, height = 6, fx = 14, fy = 12;
+  const bg = [0.7, 0.3, 0.9] as const;
+  const layers = [
+    { x: -0.12, y: 0.09, z: 3, alpha: 0.45, s: [0.72, 0.57, 0.81], mip: 0.08, angle: -0.4, rgb: [0.2, 0.8, 0.6] },
+    { x: 0.08, y: -0.1, z: 2, alpha: 0.65, s: [0.46, 0.36, 0.7], mip: 0.09, angle: 0.6, rgb: [0.85, 0.45, 0.1] },
+  ];
+  const params = layers.flatMap(g => [g.x, g.y, g.z, Math.log(g.alpha / (1 - g.alpha)),
+    ...g.s.map(Math.log), g.mip, Math.cos(g.angle / 2), 0, 0, Math.sin(g.angle / 2), ...g.rgb, 0]);
+  const rgba = Array.from({ length: width * height }, (_, i) =>
+    [205 + i * 7 % 43, 9 + i * 5 % 12, 139 + i * 11 % 99, 255]).flat();
+  const actual = await gpu.evaluate(async ({ device, read }, { width, height, fx, fy, params, rgba, bg }) => {
+    const root = '/src/splat/training/';
+    const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
+    const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
+    const { createRaster } = await import(`${root}raster.ts`) as typeof Raster;
+    const camera = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, fx, fy, width / 2, height / 2]);
+    const views = [{ width, height, camera, rgba: new Uint8Array(rgba) }];
+    const ctx = createKernelContext(device, 2, views, 100);
+    const batch = createFrameBatch(
+      ctx, { views, seeds: new Float32Array(12), extent: 1 }, 100, false, undefined, { bgColorOverride: bg },
+    );
+    const [projection, raster] = await Promise.all([createProjection(ctx), createRaster(ctx)]);
+    device.queue.writeBuffer(ctx.params, 0, new Float32Array(params));
+    const phases = [];
+    for (let step = 1; step <= 4; step++) {
+      const encoder = device.createCommandEncoder();
+      batch.beginStep(encoder, 0, step, 2);
+      projection.project(encoder, 2);
+      raster(encoder, 2, width, height);
+      batch.submit(encoder, 1);
+      const [d] = await read(ctx.gradients);
+      phases.push({ gradients: [...new Int32Array(d)] });
+    }
+    return phases;
+  }, { width, height, fx, fy, params, rgba, bg });
+
+  const reference = layers.map(g => {
+    const [sx, sy, sz] = g.s.map(s => Math.hypot(s, g.mip));
+    const c = Math.cos(g.angle), s = Math.sin(g.angle);
+    const xx = (fx / g.z) ** 2 * ((c * sx) ** 2 + (s * sy) ** 2 + (g.x / g.z * sz) ** 2);
+    const yy = (fy / g.z) ** 2 * ((s * sx) ** 2 + (c * sy) ** 2 + (g.y / g.z * sz) ** 2);
+    const xy = fx * fy / (g.z ** 2) * (s * c * (sx * sx - sy * sy) + g.x * g.y * (sz / g.z) ** 2);
+    const area = xx * yy - xy * xy;
+    const det = (xx + 0.3) * (yy + 0.3) - xy * xy;
+    const peak = g.alpha * g.s.reduce((a, b) => a * b) / (sx * sy * sz) * Math.sqrt(area / det);
+    const radius = (variance: number) => Math.sqrt(2 * Math.log(255 * peak) * (variance + 0.3)) + 0.01;
+    const syy = yy + 0.3;
+    const invSqrtSyy = 1 / Math.sqrt(syy);
+    const invSqrtDet = 1 / Math.sqrt(det);
+    return [width / 2 + fx * g.x / g.z, height / 2 + fy * g.y / g.z, g.z, radius(xx),
+      Math.sqrt(syy / det), -xy * invSqrtSyy * invSqrtDet, invSqrtSyy, radius(yy), ...g.rgb, peak];
+  });
+  const target = rgba.filter((_, k) => k % 4 < 3).map(x => x / 255);
+  const render = (splats: number[][]) => {
+    const image = new Array<number>(target.length).fill(0);
+    const sorted = splats.toSorted((a, b) => a[2] - b[2]);
+    for (let i = 0; i < width * height; i++) {
+      let t = 1;
+      for (const g of sorted) {
+        const dx = i % width + 0.5 - g[0], dy = Math.floor(i / width) + 0.5 - g[1];
+        const q00 = g[4] * g[4], q01 = g[4] * g[5], q11 = g[5] * g[5] + g[6] * g[6];
+        const a = g[11] * Math.exp(-0.5 * (q00 * dx * dx + 2 * q01 * dx * dy + q11 * dy * dy));
+        if (a < 1 / 255) continue;
+        for (let c = 0; c < 3; c++) image[i * 3 + c] += t * a * g[8 + c];
+        t *= 1 - a;
+      }
+      for (let c = 0; c < 3; c++) image[i * 3 + c] += t * bg[c];
+    }
+    return image;
+  };
+  const loss = (layer: number, parameter: number, delta: number) => {
+    const splats = reference.map(g => g.slice());
+    const g = splats[layer];
+    if (parameter < 2) g[parameter] += delta;
+    else if (parameter > 4) g[3 + parameter] += delta;
+    else {
+      const a = g[4], b = g[5], c = g[6];
+      const q00 = a * a, q01 = a * b, q11 = b * b + c * c;
+      const seed = [[a * a, a * b, b * b], [0, a * c, 2 * b * c], [0, 0, c * c]][parameter - 2];
+      const n00 = q00 + delta * seed[0], n01 = q01 + delta * seed[1], n11 = q11 + delta * seed[2];
+      g[4] = Math.sqrt(n00);
+      g[5] = n01 / g[4];
+      g[6] = Math.sqrt(Math.max(0, n11 - g[5] * g[5]));
+    }
+    const image = render(splats);
+    const color = image.reduce((sum, p, i) => sum + 0.8 * Math.sqrt((p - target[i]) ** 2 + 1e-4) + 0.5 * (p - target[i]) ** 2, 0);
+    return color / 3 - 0.2 * ssimSum(image, target, width, height, undefined, 3, 1.0);
+  };
+  const h = 1e-5;
+  for (let g = 0; g < 2; g++) for (let k = 0; k < 9; k++) {
+    const expected = (loss(g, k, h) - loss(g, k, -h)) / (2 * h);
+    const measured = actual[0].gradients[g * 16 + k] / 16384;
+    expect(Math.abs(measured - expected), `bg layer ${g} derivative ${k}: ${measured} vs ${expected}`)
+      .toBeLessThan(0.00065 + 0.00001 * Math.abs(expected));
+  }
+});
+
+test('multi-view B=2 world-space gradient accumulation matches exact average of individual views', async ({ gpu }) => {
+  const canBatch = await gpu.evaluate(async () => {
+    const ad = await navigator.gpu?.requestAdapter();
+    return Boolean(ad && ad.limits.maxStorageBuffersPerShaderStage >= 10);
+  });
+  test.skip(!canBatch, 'Adapter lacks >=10 storage buffers per shader stage for batched world grads');
+
+  const out = await gpu.evaluate(async ({ device }) => {
+    const root = '/src/splat/training/';
+    const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
+    const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
+    const { createRaster } = await import(`${root}raster.ts`) as typeof Raster;
+
+    const width = 8, height = 6, fx = 14, fy = 12;
+    const cam0 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, fx, fy, width / 2, height / 2]);
+    const cam1 = new Float32Array([1, 0, 0, 0.15, 0, 1, 0, -0.08, 0, 0, 1, 0, fx, fy, width / 2, height / 2]);
+    const rgba0 = new Uint8Array(Array.from({ length: width * height }, (_, i) => [40 + i * 3 % 180, 120, 200, 255]).flat());
+    const rgba1 = new Uint8Array(Array.from({ length: width * height }, (_, i) => [210, 60 + i * 5 % 160, 90, 255]).flat());
+    const params = new Float32Array([
+      0.0, 0.0, 2.5, Math.log(0.5 / 0.5),
+      Math.log(0.45), Math.log(0.35), Math.log(0.55), 0.05,
+      1, 0, 0, 0,
+      0.5, 0.4, 0.6, 0,
+    ]);
+
+    const views = [
+      { width, height, camera: cam0, rgba: rgba0 },
+      { width, height, camera: cam1, rgba: rgba1 },
+    ];
+    const ad = await navigator.gpu!.requestAdapter();
+    const dev = await ad!.requestDevice({
+      requiredLimits: { maxStorageBuffersPerShaderStage: Math.min(ad!.limits.maxStorageBuffersPerShaderStage, 12) },
+    });
+    let worldCore: GPUBuffer | undefined;
+    let rawCtx: ReturnType<typeof createKernelContext> | undefined;
+    let staging: GPUBuffer | undefined;
+    try {
+      rawCtx = createKernelContext(dev, 1, views, 50, { batchViews: 2 });
+      const ctx = {
+        ...rawCtx,
+        createBuffer(desc: GPUBufferDescriptor) {
+          if (desc.label === 'Batch world-space core gradients') {
+            worldCore = rawCtx!.createBuffer({
+              ...desc,
+              usage: desc.usage | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+            });
+            return worldCore;
+          }
+          return rawCtx!.createBuffer(desc);
+        },
+      };
+      const [proj, raster] = await Promise.all([createProjection(ctx), createRaster(ctx)]);
+      staging = dev.createBuffer({ size: worldCore!.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+
+      const runCoreGrad = async (runMode: 'first' | 'second' | 'both') => {
+        const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, 50);
+        dev.queue.writeBuffer(ctx.params, 0, params);
+        const enc = dev.createCommandEncoder();
+        enc.clearBuffer(ctx.gradients);
+        enc.clearBuffer(worldCore!);
+        enc.clearBuffer(ctx.stats);
+        const pass = enc.beginComputePass();
+        // Always advance the seeded view sampler in order (0 then 1) so view/phase match identically.
+        const mf0 = batch.beginMicroStep(enc, 0, 1, 0, 2, 1);
+        const mf1 = batch.beginMicroStep(enc, 1, 1, 1, 2, 1);
+        const chosen = runMode === 'first' ? [mf0] : runMode === 'second' ? [mf1] : [mf0, mf1];
+        for (const [k, mf] of chosen.entries()) {
+          if (k === 0) proj.clearBatchActiveInPass(pass, mf.frame);
+          raster.clearBinsInPass(pass, mf.frame);
+          proj.prepareCoastInPass(pass, 1, 50, mf.frame);
+          proj.projectInPass(pass, 1, mf.frame);
+          raster.dispatchInPass(pass, 1, mf.width, mf.height, mf.frame, mf.photo);
+          proj.accumulateWorldGradsInPass(pass, mf.frame);
+        }
+        pass.end();
+        batch.flushUniforms(2);
+        enc.copyBufferToBuffer(worldCore!, 0, staging!, 0, worldCore!.size);
+        dev.queue.submit([enc.finish()]);
+        await staging!.mapAsync(GPUMapMode.READ);
+        const vals = [...new Float32Array(staging!.getMappedRange().slice(0))];
+        staging!.unmap();
+        return vals;
+      };
+
+      const g0 = await runCoreGrad('first');
+      const g1 = await runCoreGrad('second');
+      const gBoth = await runCoreGrad('both');
+      return { g0, g1, gBoth, deviceOk: Boolean(device) };
+    } finally {
+      staging?.destroy();
+      rawCtx?.destroyScratch();
+      rawCtx?.params.destroy();
+      rawCtx?.bands.destroy();
+      dev.destroy();
+    }
+  });
+
+  // Check posLogit (0..3), scale (4..6, skip stamp word 7), rot (8..11), dc (12..14).
+  for (const idx of [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14]) {
+    expect(out.gBoth[idx], `world grad word ${idx}`).toBeCloseTo(out.g0[idx] + out.g1[idx], 4);
+  }
+  expect(new Uint32Array(new Float32Array([out.gBoth[7]]).buffer)[0]).toBe(1);
 });

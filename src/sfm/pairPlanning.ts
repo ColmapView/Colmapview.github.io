@@ -6,24 +6,109 @@ import {
 import { retrievalPairs } from 'websfm-core/features/retrieval';
 import { pairCacheKey } from './cache';
 import type { PreparedSfmPhoto } from './inputs';
+import { topKSimilarSymmetric } from './retrievalMath';
 import {
   SIFT_DESC_LEN,
   planPairStrategy,
   sampleImageRowsU8,
 } from './siftParse';
 import type { SfmPairMatchRecord, SfmProgress } from './types';
+import type { MatchSession } from './matchSession';
 import type { LoadedDescriptors, MatchPairDescriptor, SfmWorkerPool } from './workerPool';
 
-export const DEFAULT_RETRIEVAL_WORDS = 32;
+const GPU_VLAD_BATCH_SIZE = 64;
+const GPU_VLAD_MIN_IMAGES = 16;
+const GPU_VLAD_MAX_TOPK = 64;
+
+export { topKSimilarSymmetric };
+
+let nextCodebookId = 1;
+const MAX_BRIDGE_DOT_PAIRS = 65_536;
+
+export const DEFAULT_RETRIEVAL_WORDS = 64;
 export const DEFAULT_RETRIEVAL_TOP_K = 20;
+export const DEFAULT_RETRIEVAL_SPREAD_OUT = 1;
+export const DEFAULT_RETRIEVAL_DIVERSE_POOL = 200;
 export const DEFAULT_SEQUENTIAL_REVISIT_K = 6;
 export const DEFAULT_RETRIEVAL_TRAIN_SAMPLES = 20_000;
 export const MAX_RETRIEVAL_TRAIN_IMAGES = 128;
 export const DEFAULT_RETRIEVAL_SEED = 1;
 export const BRIDGE_PAIRS_PER_COMPONENT = 8;
+export const MAX_BRIDGE_REPAIR_PAIRS = 128;
 export const LOW_DEGREE_THRESHOLD = 3;
 export const LOW_DEGREE_VLAD_NEIGHBORS = 12;
 export const LOW_DEGREE_SEQ_NEIGHBORS = 10;
+
+function vectorDot(vectors: Float32Array, len: number, a: number, b: number): number {
+  const oa = a * len;
+  const ob = b * len;
+  const lim = len & ~3;
+  let d0 = 0;
+  let d1 = 0;
+  let d2 = 0;
+  let d3 = 0;
+  let d = 0;
+  for (; d < lim; d += 4) {
+    d0 += vectors[oa + d] * vectors[ob + d];
+    d1 += vectors[oa + d + 1] * vectors[ob + d + 1];
+    d2 += vectors[oa + d + 2] * vectors[ob + d + 2];
+    d3 += vectors[oa + d + 3] * vectors[ob + d + 3];
+  }
+  let s = (d0 + d1) + (d2 + d3);
+  for (; d < len; d++) s += vectors[oa + d] * vectors[ob + d];
+  return s;
+}
+
+/**
+ * Apply websfm-core's `diverseSimilar` greedy cross-ring selection over an already
+ * ranked similarity pool (top-`k` kept verbatim, plus up to `extra` spread-out picks
+ * from `rankedIndex[i, k..poolK-1]`).
+ */
+export function selectDiverseRetrievalIndex(
+  vectors: Float32Array,
+  vecLen: number,
+  rankedIndex: Int32Array,
+  rankedScore: Float32Array | null,
+  n: number,
+  k: number,
+  extra: number,
+  poolK: number,
+): { index: Int32Array; width: number } {
+  const width = k + extra;
+  const index = new Int32Array(n * width).fill(-1);
+  if (n <= 0 || width <= 0 || extra <= 0 || poolK <= k) {
+    for (let i = 0; i < n; i++) {
+      const dstBase = i * width;
+      const srcBase = i * poolK;
+      const copyCount = Math.min(k, poolK);
+      for (let q = 0; q < copyCount; q++) index[dstBase + q] = rankedIndex[srcBase + q];
+    }
+    return { index, width };
+  }
+
+  const taken = new Int32Array(extra);
+  const hasScores = rankedScore !== null && rankedScore.length >= n * poolK;
+  for (let i = 0; i < n; i++) {
+    const dstBase = i * width;
+    const srcBase = i * poolK;
+    for (let q = 0; q < k; q++) index[dstBase + q] = rankedIndex[srcBase + q];
+    let have = 0;
+    for (let q = k; q < poolK && have < extra; q++) {
+      const c = rankedIndex[srcBase + q];
+      if (c < 0) break;
+      const sRaw = hasScores ? rankedScore[srcBase + q] : Number.NaN;
+      const toQuery = Number.isFinite(sRaw) ? sRaw : vectorDot(vectors, vecLen, i, c);
+      let covered = false;
+      for (let t = 0; t < have && !covered; t++) {
+        covered = vectorDot(vectors, vecLen, c, taken[t]) > toQuery;
+      }
+      if (covered) continue;
+      taken[have] = c;
+      index[dstBase + k + have++] = c;
+    }
+  }
+  return { index, width };
+}
 
 const FILENAME_NUMBER_RE = /^(.*?)(\d+)([^0-9]*)$/;
 
@@ -196,7 +281,7 @@ export function computeConnectedComponents(
   }
 
   for (const m of verifiedMatches) {
-    if (m.inlierCount <= 0) continue;
+    if (m.inlierCount <= 0 || m.weak) continue;
     const listA = adj.get(m.idA);
     const listB = adj.get(m.idB);
     if (!listA || !listB) continue;
@@ -233,7 +318,7 @@ export function computeConnectedComponents(
 export function planBridgeRepairPairs(
   photos: readonly Pick<PreparedSfmPhoto, 'uuid' | 'registeredName'>[],
   verifiedMatches: readonly SfmPairMatchRecord[],
-  triedPairKeys: ReadonlySet<string>,
+  verifiedPairKeys: ReadonlySet<string>,
   vladVectors: Float32Array | null,
   vladVecLen: number,
   useSequentialOrder: boolean,
@@ -272,9 +357,9 @@ export function planBridgeRepairPairs(
   const addedKeys = new Set<string>();
   const out: MatchPairDescriptor[] = [];
   const pushBridge = (a: string, b: string) => {
-    if (a === b) return;
+    if (a === b || out.length >= MAX_BRIDGE_REPAIR_PAIRS) return;
     const key = pairCacheKey(a, b);
-    if (triedPairKeys.has(key) || addedKeys.has(key)) return;
+    if (verifiedPairKeys.has(key) || addedKeys.has(key)) return;
     addedKeys.add(key);
     out.push(a <= b ? { idA: a, idB: b } : { idA: b, idB: a });
   };
@@ -303,22 +388,25 @@ export function planBridgeRepairPairs(
     for (const u of components[ci]) compOfIdx[indexByUuid.get(u)!] = ci;
   }
 
-  // 1. Bridge every pair of distinct components (largest component vs each smaller first).
-  for (let ci = 0; ci < components.length; ci++) {
-    for (let cj = ci + 1; cj < components.length; cj++) {
-      const compA = components[ci];
+  // 1. Bridge distinct multi-camera components (largest component vs each smaller first).
+  // Isolated cameras (< 2) are handled by section 2 below.
+  for (let ci = 0; ci < components.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; ci++) {
+    const compA = components[ci];
+    if (compA.length < 2) continue;
+    for (let cj = ci + 1; cj < components.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; cj++) {
       const compB = components[cj];
+      if (compB.length < 2) continue;
       let addedForPair = 0;
 
       // Reuse precomputed similarity neighbor lists before falling back to dot products.
       if (hasSimTop) {
         const tryFromComp = (srcComp: string[], targetCompId: number) => {
           for (const a of srcComp) {
-            if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT) break;
+            if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
             const ia = indexByUuid.get(a)!;
             const base = ia * simTopK;
             for (let k = 0; k < simTopK; k++) {
-              if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT) break;
+              if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
               const ib = simTopIndex[base + k];
               if (ib < 0 || ib >= n || compOfIdx[ib] !== targetCompId) continue;
               const before = out.length;
@@ -329,32 +417,45 @@ export function planBridgeRepairPairs(
         };
         tryFromComp(compA, cj);
         tryFromComp(compB, ci);
-        if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT) continue;
+        if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) continue;
       }
 
       const remaining = BRIDGE_PAIRS_PER_COMPONENT - addedForPair;
       if (hasVlad) {
         const top: Array<{ a: string; b: string; score: number }> = [];
-        for (const a of compA) {
+        const totalPairs = compA.length * compB.length;
+        const maxSideA =
+          totalPairs > MAX_BRIDGE_DOT_PAIRS
+            ? Math.max(1, Math.min(compA.length, Math.floor(Math.sqrt(MAX_BRIDGE_DOT_PAIRS * (compA.length / compB.length)))))
+            : compA.length;
+        const maxSideB =
+          totalPairs > MAX_BRIDGE_DOT_PAIRS
+            ? Math.max(1, Math.min(compB.length, Math.floor(MAX_BRIDGE_DOT_PAIRS / maxSideA)))
+            : compB.length;
+        const stepA = compA.length / maxSideA;
+        const stepB = compB.length / maxSideB;
+        for (let si = 0; si < maxSideA; si++) {
+          const a = compA[maxSideA === compA.length ? si : Math.min(compA.length - 1, Math.floor(si * stepA))];
           const ia = indexByUuid.get(a)!;
-          for (const b of compB) {
+          for (let sj = 0; sj < maxSideB; sj++) {
+            const b = compB[maxSideB === compB.length ? sj : Math.min(compB.length - 1, Math.floor(sj * stepB))];
             const key = pairCacheKey(a, b);
-            if (triedPairKeys.has(key) || addedKeys.has(key)) continue;
+            if (verifiedPairKeys.has(key) || addedKeys.has(key)) continue;
             insertTopK(top, remaining, { a, b, score: vladDot(ia, indexByUuid.get(b)!) });
           }
         }
-        for (let k = 0; k < top.length; k++) {
+        for (let k = 0; k < top.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; k++) {
           pushBridge(top[k].a, top[k].b);
         }
       } else {
         for (const a of compA) {
           for (const b of compB) {
-            if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT) break;
+            if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
             const before = out.length;
             pushBridge(a, b);
             if (out.length > before) addedForPair++;
           }
-          if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT) break;
+          if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
         }
       }
     }
@@ -362,11 +463,12 @@ export function planBridgeRepairPairs(
 
   // 2. Rescue low-degree cameras with additional VLAD and sequential ±1..±10 neighbors.
   for (const u of lowDegreeUuids) {
+    if (out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
     const iu = indexByUuid.get(u)!;
     let addedLowDeg = 0;
     if (hasSimTop) {
       const base = iu * simTopK;
-      for (let k = 0; k < simTopK && addedLowDeg < LOW_DEGREE_VLAD_NEIGHBORS; k++) {
+      for (let k = 0; k < simTopK && addedLowDeg < LOW_DEGREE_VLAD_NEIGHBORS && out.length < MAX_BRIDGE_REPAIR_PAIRS; k++) {
         const ib = simTopIndex[base + k];
         if (ib < 0 || ib >= n || ib === iu) continue;
         const before = out.length;
@@ -374,24 +476,24 @@ export function planBridgeRepairPairs(
         if (out.length > before) addedLowDeg++;
       }
     }
-    if (hasVlad && addedLowDeg < LOW_DEGREE_VLAD_NEIGHBORS) {
+    if (hasVlad && addedLowDeg < LOW_DEGREE_VLAD_NEIGHBORS && out.length < MAX_BRIDGE_REPAIR_PAIRS) {
       const remaining = LOW_DEGREE_VLAD_NEIGHBORS - addedLowDeg;
       const top: Array<{ other: string; score: number }> = [];
       for (let j = 0; j < n; j++) {
         if (j === iu) continue;
         const other = photos[j].uuid;
         const key = pairCacheKey(u, other);
-        if (triedPairKeys.has(key) || addedKeys.has(key)) continue;
+        if (verifiedPairKeys.has(key) || addedKeys.has(key)) continue;
         insertTopK(top, remaining, { other, score: vladDot(iu, j) });
       }
-      for (let k = 0; k < top.length; k++) {
+      for (let k = 0; k < top.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; k++) {
         pushBridge(u, top[k].other);
       }
     }
-    if (useSequentialOrder) {
+    if (useSequentialOrder && out.length < MAX_BRIDGE_REPAIR_PAIRS) {
       const pos = seqPosByUuid.get(u);
       if (pos !== undefined) {
-        for (let offset = 1; offset <= LOW_DEGREE_SEQ_NEIGHBORS; offset++) {
+        for (let offset = 1; offset <= LOW_DEGREE_SEQ_NEIGHBORS && out.length < MAX_BRIDGE_REPAIR_PAIRS; offset++) {
           if (pos - offset >= 0) pushBridge(u, photos[seqOrder[pos - offset]].uuid);
           if (pos + offset < seqOrder.length) pushBridge(u, photos[seqOrder[pos + offset]].uuid);
         }
@@ -418,6 +520,7 @@ export async function selectPairs(
   onProgress?: (progress: SfmProgress) => void,
   sequentialOrderHint = false,
   precomputedSamples?: ReadonlyMap<string, Float32Array>,
+  matchSession?: MatchSession | null,
 ): Promise<SelectPairsResult> {
   const n = photos.length;
   if (n < 2) return { pairs: [], vladVectors: null, vladVecLen: 0 };
@@ -527,51 +630,160 @@ export async function selectPairs(
       total: trainIndices.length + n,
     });
 
-    const trained = await pool.runRetrieval<{ codebook: Float32Array; words: number; iterations: number }>({
-      op: 'trainCodebook',
-      samples,
-      dim: SIFT_DESC_LEN,
-      words: DEFAULT_RETRIEVAL_WORDS,
-      seed: DEFAULT_RETRIEVAL_SEED,
-    });
+    const sampleCount = Math.floor(totalSampleFloats / SIFT_DESC_LEN);
+    let trained: { codebook: Float32Array; words: number; iterations: number } | null = null;
+    if (matchSession?.isGpuActive && matchSession.trainCodebookGpu && sampleCount >= 1024) {
+      try {
+        trained = await matchSession.trainCodebookGpu(
+          samples,
+          SIFT_DESC_LEN,
+          DEFAULT_RETRIEVAL_WORDS,
+          undefined,
+          DEFAULT_RETRIEVAL_SEED,
+        );
+      } catch {
+        trained = null;
+      }
+    }
+    if (!trained) {
+      trained =
+        pool.runParallelKmeans && pool.concurrency > 1 && sampleCount >= 1024
+          ? await pool.runParallelKmeans(
+              samples,
+              SIFT_DESC_LEN,
+              DEFAULT_RETRIEVAL_WORDS,
+              undefined,
+              DEFAULT_RETRIEVAL_SEED,
+            )
+          : await pool.runRetrieval<{ codebook: Float32Array; words: number; iterations: number }>({
+              op: 'trainCodebook',
+              samples,
+              dim: SIFT_DESC_LEN,
+              words: DEFAULT_RETRIEVAL_WORDS,
+              seed: DEFAULT_RETRIEVAL_SEED,
+            });
+    }
 
+    const codebookId = nextCodebookId++;
     const vecLen = trained.words * SIFT_DESC_LEN;
     const vectors = new Float32Array(n * vecLen);
     let encodedDone = 0;
-    let encodeCursor = 0;
-    const encodeConcurrency = Math.max(1, Math.min(pool.concurrency, n));
-    await Promise.all(
-      Array.from({ length: encodeConcurrency }, async () => {
-        for (;;) {
-          const i = encodeCursor++;
-          if (i >= n) return;
-          const loaded = await loadDescriptors(uuidByIndex[i]);
-          if (loaded && loaded.desc.length >= SIFT_DESC_LEN) {
-            const desc =
-              loaded.owned &&
-              loaded.desc.byteOffset === 0 &&
-              loaded.desc.byteLength === loaded.desc.buffer.byteLength
-                ? loaded.desc
-                : loaded.desc.slice();
-            const encoded = await pool.runRetrieval<{ vector: Float32Array }>({
-              op: 'vladEncode',
-              desc,
-              dim: SIFT_DESC_LEN,
-              codebook: trained.codebook,
-              words: trained.words,
-            });
-            vectors.set(encoded.vector, i * vecLen);
-          }
-          encodedDone++;
-          onProgress?.({
-            stage: 'selecting-pairs',
-            label: `Encoding visual signatures (${encodedDone}/${n})`,
-            completed: trainIndices.length + encodedDone,
-            total: trainIndices.length + n,
-          });
-        }
-      }),
+    const canGpuVlad = Boolean(
+      matchSession?.isGpuActive &&
+      matchSession.encodeVladBatchGpu &&
+      n >= GPU_VLAD_MIN_IMAGES,
     );
+    let gpuVladFailed = false;
+    if (canGpuVlad) {
+      for (let start = 0; start < n; start += GPU_VLAD_BATCH_SIZE) {
+        const end = Math.min(n, start + GPU_VLAD_BATCH_SIZE);
+        const batchIds = Array.from({ length: end - start }, (_, k) => uuidByIndex[start + k]);
+        const missingOffsets: number[] = [];
+        if (matchSession?.encodeVladResidentBatchGpu) {
+          const residentVecs = await matchSession.encodeVladResidentBatchGpu(
+            batchIds,
+            trained.codebook,
+            SIFT_DESC_LEN,
+            trained.words,
+          );
+          if (residentVecs && residentVecs.length === batchIds.length) {
+            for (let k = 0; k < batchIds.length; k++) {
+              const vec = residentVecs[k];
+              if (vec && vec.length >= vecLen) {
+                vectors.set(vec.subarray(0, vecLen), (start + k) * vecLen);
+              } else {
+                missingOffsets.push(k);
+              }
+            }
+          } else {
+            for (let k = 0; k < batchIds.length; k++) missingOffsets.push(k);
+          }
+        } else {
+          for (let k = 0; k < batchIds.length; k++) missingOffsets.push(k);
+        }
+        if (missingOffsets.length > 0) {
+          const batchIndices: number[] = [];
+          const batchDescs: Uint8Array[] = [];
+          const loadedChunk = await Promise.all(
+            missingOffsets.map((k) => loadDescriptors(uuidByIndex[start + k])),
+          );
+          let allU8 = true;
+          for (let m = 0; m < missingOffsets.length; m++) {
+            const loaded = loadedChunk[m];
+            if (!loaded || loaded.desc.length < SIFT_DESC_LEN) continue;
+            if (!(loaded.desc instanceof Uint8Array)) {
+              allU8 = false;
+              break;
+            }
+            batchIndices.push(start + missingOffsets[m]);
+            batchDescs.push(loaded.desc);
+          }
+          if (!allU8) {
+            gpuVladFailed = true;
+            break;
+          }
+          if (batchDescs.length > 0) {
+            const encodedBatch = await matchSession!.encodeVladBatchGpu!(
+              batchDescs,
+              trained.codebook,
+              SIFT_DESC_LEN,
+              trained.words,
+            );
+            if (!encodedBatch || encodedBatch.length < batchIndices.length * vecLen) {
+              gpuVladFailed = true;
+              break;
+            }
+            for (let b = 0; b < batchIndices.length; b++) {
+              vectors.set(encodedBatch.subarray(b * vecLen, (b + 1) * vecLen), batchIndices[b] * vecLen);
+            }
+          }
+        }
+        encodedDone = end;
+        onProgress?.({
+          stage: 'selecting-pairs',
+          label: `Encoding visual signatures (${encodedDone}/${n})`,
+          completed: trainIndices.length + encodedDone,
+          total: trainIndices.length + n,
+        });
+      }
+    }
+    if (!canGpuVlad || gpuVladFailed) {
+      let encodeCursor = encodedDone;
+      const encodeConcurrency = Math.max(1, Math.min(pool.concurrency, n - encodedDone));
+      await Promise.all(
+        Array.from({ length: encodeConcurrency }, async () => {
+          for (;;) {
+            const i = encodeCursor++;
+            if (i >= n) return;
+            const loaded = await loadDescriptors(uuidByIndex[i]);
+            if (loaded && loaded.desc.length >= SIFT_DESC_LEN) {
+              const desc =
+                loaded.owned &&
+                loaded.desc.byteOffset === 0 &&
+                loaded.desc.byteLength === loaded.desc.buffer.byteLength
+                  ? loaded.desc
+                  : loaded.desc.slice();
+              const encoded = await pool.runRetrieval<{ vector: Float32Array }>({
+                op: 'vladEncode',
+                desc,
+                dim: SIFT_DESC_LEN,
+                codebook: trained.codebook,
+                codebookId,
+                words: trained.words,
+              });
+              vectors.set(encoded.vector, i * vecLen);
+            }
+            encodedDone++;
+            onProgress?.({
+              stage: 'selecting-pairs',
+              label: `Encoding visual signatures (${encodedDone}/${n})`,
+              completed: trainIndices.length + encodedDone,
+              total: trainIndices.length + n,
+            });
+          }
+        }),
+      );
+    }
 
     onProgress?.({
       stage: 'selecting-pairs',
@@ -581,48 +793,85 @@ export async function selectPairs(
     });
 
     const k = Math.min(topKOverride ?? DEFAULT_RETRIEVAL_TOP_K, n - 1);
+    const useDiverse = topKOverride === undefined && n > k + 1;
+    const extra = useDiverse
+      ? Math.min(Math.max(0, Math.round(k * DEFAULT_RETRIEVAL_SPREAD_OUT)), n - 1 - k)
+      : 0;
+    const poolK = extra > 0
+      ? Math.min(Math.max(k + extra, DEFAULT_RETRIEVAL_DIVERSE_POOL), n - 1)
+      : k;
     let topIndex: Int32Array;
-    const sliceCount = n <= 256 || pool.concurrency <= 1
-      ? 1
-      : Math.min(4, pool.concurrency);
-    if (sliceCount > 1) {
-      const sliceSize = Math.ceil(n / sliceCount);
-      topIndex = new Int32Array(n * k);
-      await Promise.all(
-        Array.from({ length: sliceCount }, async (_, s) => {
-          const from = s * sliceSize;
-          const to = Math.min(n, from + sliceSize);
-          if (from >= to) return;
-          const partial = await pool.runRetrieval<{ index: Int32Array; k: number }>({
-            op: 'topKSimilar',
-            vectors,
-            len: vecLen,
-            k,
-            from,
-            to,
-          });
-          topIndex.set(partial.index.subarray(0, (to - from) * k), from * k);
-        }),
-      );
+    let topScore: Float32Array | null = null;
+    const gpuTopK =
+      matchSession?.isGpuActive &&
+      matchSession.topKVladGpu &&
+      poolK <= GPU_VLAD_MAX_TOPK &&
+      n >= GPU_VLAD_MIN_IMAGES
+        ? await matchSession.topKVladGpu(vectors, n, vecLen, poolK)
+        : null;
+    if (gpuTopK) {
+      topIndex = gpuTopK.index;
+      topScore = gpuTopK.score;
     } else {
-      const top = await pool.runRetrieval<{ index: Int32Array; k: number }>({
-        op: 'topKSimilar',
-        vectors,
-        len: vecLen,
-        k,
-        ...(retainVlad ? {} : { transferVectors: true }),
-      });
-      topIndex = top.index;
+      const sliceCount = n <= 256 || pool.concurrency <= 2
+        ? 1
+        : Math.min(4, pool.concurrency);
+      if (sliceCount > 1) {
+        const sliceSize = Math.ceil(n / sliceCount);
+        topIndex = new Int32Array(n * poolK);
+        topScore = extra > 0 ? new Float32Array(n * poolK).fill(Number.NaN) : null;
+        await Promise.all(
+          Array.from({ length: sliceCount }, async (_, s) => {
+            const from = s * sliceSize;
+            const to = Math.min(n, from + sliceSize);
+            if (from >= to) return;
+            const partial = await pool.runRetrieval<{
+              index: Int32Array;
+              score?: Float32Array;
+              k: number;
+            }>({
+              op: 'topKSimilar',
+              vectors,
+              len: vecLen,
+              k: poolK,
+              from,
+              to,
+            });
+            topIndex.set(partial.index.subarray(0, (to - from) * poolK), from * poolK);
+            if (topScore && partial.score && partial.score.length >= (to - from) * poolK) {
+              topScore.set(partial.score.subarray(0, (to - from) * poolK), from * poolK);
+            }
+          }),
+        );
+      } else {
+        const top = await pool.runRetrieval<{
+          index: Int32Array;
+          score?: Float32Array;
+          k: number;
+        }>({
+          op: 'topKSimilar',
+          vectors,
+          len: vecLen,
+          k: poolK,
+          ...(retainVlad || extra > 0 ? {} : { transferVectors: true }),
+        });
+        topIndex = top.index;
+        topScore = top.score ?? null;
+      }
     }
 
     if (retainVlad) {
       retainedVladVectors = vectors;
       retainedVladVecLen = vecLen;
       retainedSimTopIndex = topIndex;
-      retainedSimTopK = k;
+      retainedSimTopK = poolK;
     }
 
-    const pairs = retrievalPairs(topIndex, k);
+    const pairSelection =
+      extra > 0
+        ? selectDiverseRetrievalIndex(vectors, vecLen, topIndex, topScore, n, k, extra, poolK)
+        : { index: topIndex, width: poolK };
+    const pairs = retrievalPairs(pairSelection.index, pairSelection.width);
     for (const [ia, ib] of pairs) {
       const a = uuidByIndex[ia];
       const b = uuidByIndex[ib];

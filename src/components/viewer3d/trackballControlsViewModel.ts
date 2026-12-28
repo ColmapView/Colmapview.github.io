@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraMode } from '../../store/types';
+import type { CameraMode } from '../../store/core/types';
 export {
   buildCameraViewState,
   buildCameraViewStateHash,

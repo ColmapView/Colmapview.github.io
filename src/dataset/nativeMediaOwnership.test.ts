@@ -2,7 +2,7 @@ import { File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildCamera, buildImage } from '../test/builders';
 import type { ArchiveEntry } from '../archive/types';
-import type { CameraDatasetSource } from './importers/types';
+import type { CameraDatasetSource } from './media/importerTypes';
 import { imageResourceUrl } from './importers/sourcePaths';
 import { prepareNativeMedia, rememberNativeMediaSource } from './nativeMedia';
 

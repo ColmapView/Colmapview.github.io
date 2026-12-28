@@ -22,13 +22,13 @@ import {
   getZipImageCacheStats,
   getZipMaskCacheStats,
   removeZipMaskCacheEntries,
-} from '../dataset/zipImageFiles';
+} from '../dataset/media/zipImageFiles';
 import {
   clearUrlImageCache,
   clearUrlMaskCache,
   getUrlImageCacheStats,
   getUrlMaskCacheStats,
-} from '../dataset/urlImageFiles';
+} from '../dataset/media/urlImageFiles';
 import { appLogger } from '../utils/logger';
 import { getActiveZipStats } from '../archive/zipArchiveState';
 import { clearVfsMediaCaches, evictVfsMediaEntries, getVfsMediaCacheStats } from '../dataset/vfsMediaAdapter';
@@ -40,13 +40,13 @@ import { registerSessionCacheClearer } from '../utils/cacheResetRegistry';
 import { registerDatasetRequestProvider } from '../utils/fetchDatasetResource';
 import { fetchBucketDatasetRequest } from '../features/bucketStorage/connection';
 import { discoverBucketFolderLayout } from '../features/bucketStorage/discovery';
-import { fetchHuggingFaceDatasetRequest } from '../features/huggingface/datasetAccess';
-import { classifyPagedSplat } from '../splat/pagedSplat';
+import { fetchHuggingFaceDatasetRequest } from '../features/shared/datasetAccess';
+import { classifyPagedSplat } from '../splat/loaders/pagedSplat';
 import { registerPagedSplatClassifier } from '../utils/splatPagingPolicy';
 
 // Zustand stores
-import { resetSceneDomainStores } from '../store/actions/resetSceneDomainStores';
-import { useReconstructionStore } from '../store/reconstructionStore';
+import { resetSceneDomainStores } from '../store/stores/resetSceneDomainStores';
+import { useReconstructionStore } from '../store/stores/reconstructionStore';
 
 let registered = false;
 

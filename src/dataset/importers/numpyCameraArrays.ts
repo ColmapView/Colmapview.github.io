@@ -1,7 +1,7 @@
 import { unzipSync } from 'fflate';
 import { IndexedZipBackend } from '../../archive/indexedZip';
 import { validateByteRange } from '../../archive/byteSource';
-import { CameraDatasetImportError, importError, MAX_CAMERA_METADATA_BYTES, MAX_CAMERA_FRAMES } from './types';
+import { CameraDatasetImportError, importError, MAX_CAMERA_METADATA_BYTES, MAX_CAMERA_FRAMES } from '../media/importerTypes';
 
 export interface NumpyCameraArray { rows: number; columns: number; values: Float64Array; floatBytes: 4 | 8 }
 

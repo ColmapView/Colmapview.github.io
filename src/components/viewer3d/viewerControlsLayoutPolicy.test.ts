@@ -8,7 +8,7 @@ import {
   shouldShowCameraDependentPanels,
   shouldShowMatchesPanel,
 } from './viewerControlsLayoutPolicy';
-import type { CameraUiContext } from './cameraUiContext';
+import type { CameraUiContext } from './shared/cameraUiContext';
 
 const regular: CameraUiContext = { hasPinholeCameras: true, hasSphericalCameras: false, selectedCameraFamily: null };
 const spherical: CameraUiContext = { hasPinholeCameras: false, hasSphericalCameras: true, selectedCameraFamily: null };

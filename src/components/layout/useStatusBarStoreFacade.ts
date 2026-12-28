@@ -1,5 +1,5 @@
-import { useReconstructionStore } from '../../store/reconstructionStore';
-import { getActiveMediaEntries } from '../../store/sceneLayers';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
+import { getActiveMediaEntries } from '../../store/core/sceneLayers';
 import { useImageMetricsStore } from '../../store/stores/imageMetricsStore';
 import { useUIStore } from '../../store/stores/uiStore';
 

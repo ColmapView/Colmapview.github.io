@@ -15,7 +15,7 @@ import { appLogger } from '../../utils/logger';
 import { WasmReconstructionWrapper } from '../../reconstruction/wasmReconstruction';
 import { isReconstructionSnapshot, ReconstructionService } from '../../reconstruction/reconstructionService';
 import type { ColmapWasmModule } from '../../wasm/types';
-import { useReconstructionStore } from '../reconstructionStore';
+import { useReconstructionStore } from '../stores/reconstructionStore';
 import { useDeletionStore } from '../stores/deletionStore';
 import { useTransformStore } from '../stores/transformStore';
 import { applyDeletionsToData } from './deletionActions';

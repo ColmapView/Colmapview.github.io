@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CloseIcon, InfoIcon, WarningIcon } from '../../icons';
 import { notificationStyles } from '../../theme/componentStyles';
-import type { Notification } from '../../store/stores/notificationStore';
+import type { Notification } from '../../store/core/notificationStore';
 import {
   getNotificationToastVisualState,
   NOTIFICATION_EXIT_DELAY_MS,

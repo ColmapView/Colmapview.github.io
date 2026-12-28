@@ -5,7 +5,7 @@
  */
 
 import { generatedAppConfigurationSchema } from '../registry/generators/schema';
-import type { ConfigValidationResult, PartialAppConfiguration } from './types';
+import type { ConfigValidationResult, PartialAppConfiguration } from '../types/configuration';
 import type { z } from 'zod';
 
 // Re-export the generated schema

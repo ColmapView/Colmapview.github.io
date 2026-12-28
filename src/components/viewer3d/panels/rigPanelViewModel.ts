@@ -1,4 +1,4 @@
-import type { RigColorMode, RigDisplayMode } from '../../../store/types';
+import type { RigColorMode, RigDisplayMode } from '../../../store/core/types';
 
 interface SelectOption<T extends string> {
   value: T;
@@ -9,7 +9,7 @@ export interface DetectedRigHint {
   title: string;
   summary: string;
   statusLine: string;
-  lines: [string, string];
+  lines: string[];
 }
 
 export const RIG_DISPLAY_MODE_OPTIONS: SelectOption<RigDisplayMode>[] = [
@@ -42,7 +42,11 @@ export function getDetectedRigHint(
   return {
     title: 'Detected Rig:',
     summary: `${pluralize(cameraCount, 'camera')}, ${pluralize(frameCount, 'frame')}`,
-    statusLine: showRig ? 'Lines connect cameras in' : 'Connection lines hidden.',
-    lines: ['shared frame groups', '(COLMAP rigs/frames or matching names)'],
+    statusLine: showRig
+      ? 'Lines connect cameras in shared frame groups.'
+      : 'Connection lines hidden.',
+    lines: showRig
+      ? ['(COLMAP rigs/frames or matching names)']
+      : ['Toggle Show Rig to connect cameras in shared frame groups.'],
   };
 }

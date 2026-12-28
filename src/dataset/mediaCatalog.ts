@@ -1,5 +1,5 @@
-import type { ImportedFileMask, ImportedImageBinding } from './importers/types';
-import type { MediaEntry, MediaLayer, MediaMaskBinding, PendingVideoEntry } from '../store/sceneLayers';
+import type { ImportedFileMask, ImportedImageBinding } from './media/importerTypes';
+import type { MediaEntry, MediaLayer, MediaMaskBinding, PendingVideoEntry } from '../store/core/sceneLayers';
 import {
   CANONICAL_MASK_DIRS,
   getMaskFilenameVariants,

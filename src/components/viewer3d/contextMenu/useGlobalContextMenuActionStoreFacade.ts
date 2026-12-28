@@ -11,7 +11,7 @@ import {
 } from '../../../store';
 import { useFileDropzone } from '../../../hooks/useFileDropzone';
 import { loadedFilesHaveSplatData } from '../../../utils/splatFileSourcePolicy';
-import { reconstructionHasPinholeCameras } from '../viewerControlsViewModel';
+import { reconstructionHasPinholeCameras } from '../shared/viewerControlsViewModel';
 import type { GlobalContextMenuActionExecutorDeps } from './globalContextMenuActionExecutor';
 
 type GlobalContextMenuActionStoreFacade = Pick<

@@ -2,7 +2,7 @@ import { getHubBaseUrl, getHubCatalogUrl } from './config';
 import { buildHubPayload, type HubMetadata } from './payload';
 import { toBase64Url } from '../../utils/urlCameraStateCodec';
 import { anySignal, timeoutSignal } from '../../utils/abortSignals';
-import { PUBLICATION_LICENSES } from '../datasetPublishing/publicationMetadata';
+import { PUBLICATION_LICENSES } from '../shared/publicationMetadata';
 
 export interface HubPublicationConfiguration { enabled: boolean; siteKey?: string }
 export type HubCatalogReceipt = { status: 'published'; id: string; shareUrl: string; catalogUrl: string }

@@ -6,9 +6,11 @@ const GPU_BATCH_MS = 120;
 // Without timestamps we also pay for preview and map delivery. Leave enough
 // headroom to grow past one step even when the callback alone takes ~100 ms.
 const WALL_BATCH_MS = 200;
+const MOBILE_WALL_BATCH_MS = 60;
 
-export function createBatchSizer(capacity: number, interactive = false) {
-  const gpuTarget = interactive ? INTERACTIVE_BATCH_MS : GPU_BATCH_MS;
+export function createBatchSizer(capacity: number, interactive = false, mobile = false) {
+  const gpuTarget = interactive || mobile ? INTERACTIVE_BATCH_MS : GPU_BATCH_MS;
+  const wallTarget = mobile ? MOBILE_WALL_BATCH_MS : WALL_BATCH_MS;
   let size = 1;
   let previousSteps = 0;
   let previousMs = 0;
@@ -24,9 +26,10 @@ export function createBatchSizer(capacity: number, interactive = false) {
 
     // Warm up quickly with real GPU timings, probe more gradually without
     // them, and never let one unusually expensive view empty the pipeline.
-    const wanted = Math.round((timed ? gpuTarget : WALL_BATCH_MS) / msPerStep);
+    const wanted = Math.round((timed ? gpuTarget : wallTarget) / msPerStep);
     const minimum = Math.max(1, Math.floor(size / 2));
-    size = Math.min(capacity, size * (timed ? 4 : 2), Math.max(minimum, wanted));
+    const growthCap = timed && !mobile ? 4 : 2;
+    size = Math.min(capacity, size * growthCap, Math.max(minimum, wanted));
     return size;
   };
 }

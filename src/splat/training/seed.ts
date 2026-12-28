@@ -6,12 +6,15 @@ export const SH_FLOATS = GAUSSIAN_FLOATS - CORE_FLOATS;
 export const SH_DEGREE = 2;
 const SEED_FLOATS = 6;
 const INITIAL_LOGIT = Math.log(0.1 / 0.9);
+const SHELL_INITIAL_LOGIT = Math.log(0.85 / 0.15);
 const LEAF_SIZE = 16;
 
 export interface SeedRequest {
   seeds: Float32Array;
   extent: number;
   stereoRadii?: Float32Array;
+  sceneCenter?: readonly [number, number, number];
+  shellCount?: number;
 }
 
 /** Materialize raw optimizer rows in one pass, preserving every float's bits. */
@@ -112,14 +115,124 @@ function buildFlatBvh(seeds: Float32Array, order: Uint32Array, count: number): F
   return { bounds, nodeA, nodeB };
 }
 
+function expandBits10(v: number): number {
+  let x = v & 0x3ff;
+  x = (x | (x << 16)) & 0x030000ff;
+  x = (x | (x << 8)) & 0x0300f00f;
+  x = (x | (x << 4)) & 0x030c30c3;
+  x = (x | (x << 2)) & 0x09249249;
+  return x >>> 0;
+}
+
+function mortonOrderRange(seeds: Float32Array, start: number, count: number): Uint32Array {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < count; i++) {
+    const o = (start + i) * SEED_FLOATS;
+    const x = seeds[o], y = seeds[o + 1], z = seeds[o + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+  const invX = dx > 0 && Number.isFinite(dx) ? 1023.999999 / dx : 0;
+  const invY = dy > 0 && Number.isFinite(dy) ? 1023.999999 / dy : 0;
+  const invZ = dz > 0 && Number.isFinite(dz) ? 1023.999999 / dz : 0;
+  const codes = new Uint32Array(count);
+  const order = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    const o = (start + i) * SEED_FLOATS;
+    const qx = Math.min(1023, Math.max(0, Math.floor((seeds[o] - minX) * invX)));
+    const qy = Math.min(1023, Math.max(0, Math.floor((seeds[o + 1] - minY) * invY)));
+    const qz = Math.min(1023, Math.max(0, Math.floor((seeds[o + 2] - minZ) * invZ)));
+    codes[i] = ((expandBits10(qx) << 2) | (expandBits10(qy) << 1) | expandBits10(qz)) >>> 0;
+    order[i] = i;
+  }
+  order.sort((a, b) => codes[a] - codes[b]);
+  return order;
+}
+
+/**
+ * Reorder sparse seeds and non-shell stereo seeds independently into 30-bit
+ * Morton Z-order for GPU L2 locality, preserving the sparse/stereo boundary,
+ * stereoRadii correspondence, and background shell tail.
+ */
+export function mortonReorderSeeds(
+  seeds: Float32Array,
+  stereoRadii?: Float32Array,
+  shellCount = 0,
+): { seeds: Float32Array; stereoRadii?: Float32Array } {
+  const count = seeds.length / SEED_FLOATS;
+  if (!count || !Number.isInteger(count) || count <= 1) return { seeds, stereoRadii };
+  const stereoCount = stereoRadii?.length ?? 0;
+  const sparseCount = count - stereoCount;
+  if (sparseCount < 0) return { seeds, stereoRadii };
+  const safeShell = Math.min(stereoCount, Math.max(0, shellCount));
+  const stereoNonShell = stereoCount - safeShell;
+  if (sparseCount <= 1 && stereoNonShell <= 1) return { seeds, stereoRadii };
+
+  const outSeeds = new Float32Array(seeds.length);
+  const outRadii = stereoRadii ? new Float32Array(stereoRadii.length) : undefined;
+
+  if (sparseCount > 1) {
+    const order = mortonOrderRange(seeds, 0, sparseCount);
+    for (let i = 0; i < sparseCount; i++) {
+      const src = order[i] * SEED_FLOATS;
+      const dst = i * SEED_FLOATS;
+      outSeeds[dst] = seeds[src];
+      outSeeds[dst + 1] = seeds[src + 1];
+      outSeeds[dst + 2] = seeds[src + 2];
+      outSeeds[dst + 3] = seeds[src + 3];
+      outSeeds[dst + 4] = seeds[src + 4];
+      outSeeds[dst + 5] = seeds[src + 5];
+    }
+  } else if (sparseCount === 1) {
+    outSeeds.set(seeds.subarray(0, SEED_FLOATS), 0);
+  }
+
+  if (stereoRadii && outRadii) {
+    if (stereoNonShell > 1) {
+      const order = mortonOrderRange(seeds, sparseCount, stereoNonShell);
+      for (let i = 0; i < stereoNonShell; i++) {
+        const srcIdx = order[i];
+        const src = (sparseCount + srcIdx) * SEED_FLOATS;
+        const dst = (sparseCount + i) * SEED_FLOATS;
+        outSeeds[dst] = seeds[src];
+        outSeeds[dst + 1] = seeds[src + 1];
+        outSeeds[dst + 2] = seeds[src + 2];
+        outSeeds[dst + 3] = seeds[src + 3];
+        outSeeds[dst + 4] = seeds[src + 4];
+        outSeeds[dst + 5] = seeds[src + 5];
+        outRadii[i] = stereoRadii[srcIdx];
+      }
+    } else if (stereoNonShell === 1) {
+      const off = sparseCount * SEED_FLOATS;
+      outSeeds.set(seeds.subarray(off, off + SEED_FLOATS), off);
+      outRadii[0] = stereoRadii[0];
+    }
+    if (safeShell > 0) {
+      const shellOff = (count - safeShell) * SEED_FLOATS;
+      outSeeds.set(seeds.subarray(shellOff), shellOff);
+      outRadii.set(stereoRadii.subarray(stereoNonShell), stereoNonShell);
+    }
+  }
+
+  return { seeds: outSeeds, stereoRadii: outRadii };
+}
+
 /** Sparse seeds use their three nearest sparse neighbors; stereo already has a world-space footprint. */
 export function seedGaussians(
   seeds: Float32Array, extent: number, stereoRadii?: Float32Array,
+  sceneCenter?: readonly [number, number, number],
+  shellCount = 0,
 ): Float32Array<ArrayBuffer> {
   const count = seeds.length / SEED_FLOATS;
   if (!count || !Number.isInteger(count)) throw new Error('Expected non-empty XYZRGB seed records.');
+  if (!Number.isInteger(shellCount) || shellCount < 0) throw new Error('Invalid background shell count.');
   const sparseCount = count - (stereoRadii?.length ?? 0);
   if (sparseCount < 0) throw new Error('More stereo radii than Gaussian seeds.');
+  const safeShell = Math.min(stereoRadii?.length ?? 0, shellCount);
+  const shellStart = count - safeShell;
   if (!(extent > 0 && Number.isFinite(extent))) throw new Error('Invalid training scene extent.');
   for (let i = 0; i < seeds.length; i++) {
     if (!Number.isFinite(seeds[i])) throw new Error('Non-finite Gaussian seed.');
@@ -138,16 +251,30 @@ export function seedGaussians(
   const params = new Float32Array(count * CORE_FLOATS);
 
   // Query in spatial order for locality, but preserve the input order on GPU.
+  // Keep initialization radius caps separate from optimizer MAX_SCALE so
+  // isolated sparse kNN outliers and distant shell seeds do not blanket every tile.
+  // When sceneCenter is provided, allow distant background/sky shell seeds to
+  // scale with distance from the camera centroid.
+  const MAX_SPARSE_INIT_RADIUS_FACTOR = sceneCenter ? 0.15 : 0.1;
+  const MAX_STEREO_INIT_RADIUS_FACTOR = sceneCenter ? 0.45 : 0.5;
   const minRadius = extent * 1e-6;
-  const maxRadius = extent * 16;
+  const baseSparseRadius = extent * MAX_SPARSE_INIT_RADIUS_FACTOR;
+  const baseStereoRadius = extent * MAX_STEREO_INIT_RADIUS_FACTOR;
+  const capRadius = extent * 16;
+  const cx = sceneCenter?.[0] ?? 0;
+  const cy = sceneCenter?.[1] ?? 0;
+  const cz = sceneCenter?.[2] ?? 0;
   for (let i = 0; i < count; i++) {
     const source = i < sparseCount ? order[i] : i * SEED_FLOATS;
     const x = seeds[source], y = seeds[source + 1], z = seeds[source + 2];
+    const dist = sceneCenter ? Math.hypot(x - cx, y - cy, z - cz) : 0;
+    const maxSparseRadius = sceneCenter ? Math.min(capRadius, Math.max(baseSparseRadius, 0.08 * dist)) : baseSparseRadius;
+    const maxStereoRadius = sceneCenter ? Math.min(capRadius, Math.max(baseStereoRadius, 0.12 * dist)) : baseStereoRadius;
     let radius: number;
     if (stereoRadii && i >= sparseCount) {
       radius = stereoRadii[i - sparseCount];
       if (!(radius > 0 && Number.isFinite(radius))) throw new Error('Invalid stereo seed radius.');
-      radius = Math.min(maxRadius, Math.max(minRadius, radius));
+      radius = Math.min(maxStereoRadius, Math.max(minRadius, radius));
     } else {
       let first = Infinity, second = Infinity, third = Infinity;
       if (bvh) {
@@ -210,13 +337,12 @@ export function seedGaussians(
       const rms = sparseCount >= 4 ? Math.sqrt((first + second + third) / 3)
         : sparseCount === 3 ? Math.sqrt((first + second) / 2)
         : sparseCount === 2 ? Math.sqrt(first) : extent * 0.01;
-      // Keep broad distant seeds eligible for subdivision before floater pruning.
-      radius = Math.min(maxRadius, Math.max(minRadius, rms));
+      radius = Math.min(maxSparseRadius, Math.max(minRadius, rms));
     }
     const scale = Math.log(radius);
     const p = source / SEED_FLOATS * CORE_FLOATS;
     params[p] = x; params[p + 1] = y; params[p + 2] = z;
-    params[p + 3] = INITIAL_LOGIT;
+    params[p + 3] = i >= shellStart ? SHELL_INITIAL_LOGIT : INITIAL_LOGIT;
     params[p + 4] = params[p + 5] = params[p + 6] = scale;
     params[p + 8] = 1; // scalar-first identity quaternion; mip sigma starts at zero
     params[p + 12] = seeds[source + 3];

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { getTrainingPreview } from '../../splat/training/previewChannel';
-import { getTrainedScene } from '../../splat/training/resident';
+import { getTrainingPreview } from '../../splat/core/previewChannel';
+import { getTrainedScene } from '../../splat/core/resident';
 import { getSfmPreview, subscribeSfmPreview } from '../../sfm/previewChannel';
 import { useAxesNode, useCamerasNode, useGizmoNode, useGridNode } from '../../nodes';
 import { useIsAlignmentMode } from '../../hooks/useAlignmentMode';
@@ -29,13 +29,13 @@ import { TransformGizmo } from './TransformGizmo';
 import { SelectedPointMarkers } from './SelectedPointMarkers';
 import { FloorPlaneWidget } from './FloorPlaneWidget';
 import { computePreviewBounds, SfmLivePreview } from './SfmLivePreview';
-import type { PagedSplatView } from './pagedSplatView';
+import type { PagedSplatView } from './shared/pagedSplatView';
 import type { TrainingPreviewTarget } from './TrainingPreviewBridge';
 import {
   shouldMountWebGpuSplatCanvas,
   shouldRenderWebGpuSplatCanvas,
   shouldSyncWebGpuSplatCanvasFrame,
-} from './WebGpuSplatCanvasLayerPolicy';
+} from './shared/WebGpuSplatCanvasLayerPolicy';
 import {
   buildSceneBounds,
   getSceneLayerVisibility,

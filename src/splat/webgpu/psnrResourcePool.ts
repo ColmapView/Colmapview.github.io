@@ -3,13 +3,13 @@ import {
   createPsnrComputeResources,
   type WebGpuPsnrComputeResources,
 } from './psnrTextureCompute';
-import { trackWebGpuSplatDebugCounter } from './webGpuSplatDebugCounters';
+import { trackWebGpuSplatDebugCounter } from '../core/webGpuSplatDebugCounters';
 import {
   GPU_TEXTURE_USAGE_COPY_DST,
   GPU_TEXTURE_USAGE_COPY_SRC,
   GPU_TEXTURE_USAGE_RENDER_ATTACHMENT,
   GPU_TEXTURE_USAGE_TEXTURE_BINDING,
-} from './webGpuConstants';
+} from '../core/webGpuConstants';
 
 export const WEBGPU_PSNR_FORMAT: GPUTextureFormat = 'rgba16float';
 export const WEBGPU_PSNR_GROUND_TRUTH_FORMAT: GPUTextureFormat = 'rgba8unorm';

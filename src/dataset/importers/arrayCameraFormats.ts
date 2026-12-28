@@ -4,7 +4,7 @@ import { emptyCameraDataset, addCameraFrame, finishCameraDataset } from './camer
 import type { ResolveCameraFrame } from './nerfTransforms';
 import type { NumpyCameraArray } from './numpyCameraArrays';
 import { decomposePinholeProjection } from './projectionCamera';
-import { dimension, finite, importError, positive } from './types';
+import { dimension, finite, importError, positive } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 export async function normalizeLlff(array: NumpyCameraArray, names: readonly string[], resolve: ResolveCameraFrame, signal?: AbortSignal) {

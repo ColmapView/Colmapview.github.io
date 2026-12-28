@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CameraModelId } from '../types/colmap';
 import { getDefaultConfiguration } from '../config/configuration';
-import { STORAGE_KEYS } from '../store/migration';
-import { DEFAULT_PROFILE_NAME, DEFAULT_PROFILES_DATA } from '../store/profileTypes';
+import { STORAGE_KEYS } from '../store/core/migration';
+import { DEFAULT_PROFILE_NAME, DEFAULT_PROFILES_DATA } from '../store/core/profileTypes';
 import {
   loadProfilesData,
   normalizeProfilesData,

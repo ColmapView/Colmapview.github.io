@@ -5,38 +5,60 @@ import {
   usePointPickingStore,
   useReconstructionStore,
   useTransformStore,
+  useUIStore,
 } from '../../../store';
 import {
   buildReconstruction,
   buildWasmReconstructionWrapper,
 } from '../../../test/builders';
 import { createIdentityEuler } from '../../../utils/sim3dTransforms';
-import { AlignPanel, type AlignPanelProps } from './AlignPanel';
-import { ALIGN_GOALS, ALIGN_TOOLS } from './alignPanelViewModel';
-import { TRANSFORM_PENDING_HINT } from './transformPanelViewModel';
+import { TransformPanel, type TransformPanelProps } from './TransformPanel';
+import { ALIGN_GOALS, ALIGN_TOOLS } from '../shared/alignPanelViewModel';
+import { TRANSFORM_PENDING_HINT } from '../shared/transformPanelViewModel';
 
-function renderPanel(overrides: Partial<AlignPanelProps> = {}) {
-  const props: AlignPanelProps = {
-    activePanel: 'align',
+function renderPanel(overrides: Partial<TransformPanelProps> = {}, openAlignTab = true) {
+  const props: TransformPanelProps = {
+    activePanel: 'transform',
     setActivePanel: vi.fn(),
     onOpenFloorModal: vi.fn(),
     ...overrides,
   };
 
-  return render(<AlignPanel {...props} />);
+  const rendered = render(<TransformPanel {...props} />);
+  if (openAlignTab && useReconstructionStore.getState().reconstruction) {
+    fireEvent.click(screen.getByRole('tab', { name: 'Align' }));
+  }
+  return rendered;
 }
 
-describe('AlignPanel', () => {
+describe('TransformPanel (Move & Align tabs)', () => {
   beforeEach(() => {
     useReconstructionStore.setState(useReconstructionStore.getInitialState(), true);
     usePointPickingStore.setState(usePointPickingStore.getInitialState(), true);
     usePointCloudStore.setState(usePointCloudStore.getInitialState(), true);
     useTransformStore.setState(useTransformStore.getInitialState(), true);
+    useUIStore.setState(useUIStore.getInitialState(), true);
     useReconstructionStore.setState({ reconstruction: buildReconstruction() });
   });
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('defaults to the Move tab with Gizmo and transform sliders, and switches cleanly to Align', () => {
+    renderPanel({}, false);
+
+    expect(screen.getByRole('tab', { name: 'Move' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('switch', { name: 'Gizmo (T)' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Scale')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Align' }));
+    expect(screen.getByRole('tab', { name: 'Align' })).toHaveAttribute('aria-selected', 'true');
+    for (const tool of ALIGN_TOOLS) {
+      expect(screen.getByText(tool.label)).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('switch', { name: 'Gizmo (T)' })).toBeNull();
   });
 
   it('arms a picking tool and makes the point cloud pickable', () => {
@@ -74,24 +96,16 @@ describe('AlignPanel', () => {
     expect(usePointPickingStore.getState().pickingMode).toBe('off');
   });
 
-  it('turns the toolbar button into the cancel affordance while a tool is armed', () => {
+  it('cancels picking when clicking the Transform toolbar button while preserving Transform (T) aria-label', () => {
     usePointPickingStore.setState({ pickingMode: 'origin-1pt' });
     renderPanel();
 
-    fireEvent.click(screen.getByLabelText('Align: 1-Point Origin (click to cancel)'));
+    const trigger = screen.getByRole('button', { name: 'Transform (T): Off' });
+    expect(trigger).toHaveAttribute('aria-description', 'Point picking active (click to cancel)');
+    fireEvent.click(trigger);
 
     expect(usePointPickingStore.getState().pickingMode).toBe('off');
-    expect(screen.queryByLabelText('Align tools')).not.toBeNull();
-  });
-
-  it('shows the picking tools and leaves the gizmo to the transform panel', () => {
-    renderPanel();
-
-    for (const tool of ALIGN_TOOLS) {
-      expect(screen.getByText(tool.label)).toBeInTheDocument();
-    }
-    expect(screen.queryByText('Gizmo (T)')).toBeNull();
-    expect(screen.queryByRole('switch')).toBeNull();
+    expect(trigger).not.toHaveAttribute('aria-description');
   });
 
   it('groups each automatic operation with the pick tool that reaches the same goal', () => {
@@ -102,7 +116,6 @@ describe('AlignPanel', () => {
       const group = caption.parentElement;
       const labels = [...(group?.querySelectorAll('button') ?? [])].map((b) => b.textContent);
 
-      // The automatic half first, then the by-picking half, under one caption.
       expect(labels).toEqual(
         goal.automatic ? [goal.automatic.label, goal.pick.label] : [goal.pick.label]
       );
@@ -114,7 +127,6 @@ describe('AlignPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Center at Origin' }));
 
-    // The preset writes the same pending transform the pick tools do.
     expect(useTransformStore.getState().transform).not.toEqual(createIdentityEuler());
   });
 
@@ -124,9 +136,6 @@ describe('AlignPanel', () => {
 
     const disabledFloor = screen.getByRole('button', { name: 'Floor Detection' });
     expect(disabledFloor).toBeDisabled();
-    // A gated preset stays in the preset family (`w-full`) instead of borrowing
-    // actionButtonDisabled's action-row geometry (`flex-1`). The two render the
-    // same today; this pins which family it belongs to, not a visual difference.
     expect(disabledFloor.className).toContain('w-full');
     expect(disabledFloor.className).not.toContain('flex-1');
     fireEvent.click(disabledFloor);
@@ -144,13 +153,11 @@ describe('AlignPanel', () => {
     expect(onOpenFloorModal).toHaveBeenCalledTimes(1);
   });
 
-  it('offers the same Reset/Apply the transform panel does, on the shared transform', () => {
+  it('offers a shared Reset/Apply footer across both tabs on the shared transform', () => {
     useTransformStore.setState({ transform: { ...createIdentityEuler(), translationX: 2 } });
     renderPanel();
 
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
-    // Same constant TransformPanel.test.tsx asserts — the two panels must not
-    // drift into describing the same pending state differently.
     expect(screen.getByText(TRANSFORM_PENDING_HINT)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
@@ -163,15 +170,14 @@ describe('AlignPanel', () => {
 
     expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
-    // Reload re-reads the dropped files; it is not an alignment and stays in Transform.
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
   });
 
   it('stays disabled with no reconstruction loaded', () => {
     useReconstructionStore.setState({ reconstruction: null });
-    renderPanel();
+    renderPanel({}, false);
 
-    expect(screen.getByLabelText('Align tools (no data loaded)')).toBeDisabled();
+    expect(screen.getByLabelText('Transform (T): Off (no data loaded)')).toBeDisabled();
     expect(screen.queryByText('1-Point Origin')).toBeNull();
   });
 });

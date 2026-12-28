@@ -1,17 +1,9 @@
 import { parseWithWasm } from './wasmParser';
-import { parseCamerasBinary, parseCamerasText } from '../parsers/cameras';
-import { parseImagesBinary, parseImagesText } from '../parsers/images';
-import { isPhotometricImagesText, PHOTOMETRIC_COLMAP_WARNING } from '../parsers/photometricColmap';
-import { parsePoints3DBinary, parsePoints3DText } from '../parsers/points3d';
-import { parsePointCloudPlyBuffer } from '../parsers/plyPointCloud';
+import { parseCamerasFile, parseImagesFile, parseOptionalRigFiles, parsePoints3DFile } from './jsReconstructionParser';
+import { exportNonPagedFiles } from './nonPagedExport';
 import { detachUntrackedCloudObservations } from '../parsers/untrackedCloudObservations';
-import { assertObservationIntegrity, checkReconstructionObservations, observationIntegrityWarning, unavailableObservationIntegrity, type ObservationIntegrity } from '../parsers/observationIntegrity';
-import { parseRigsBinary, parseRigsText } from '../parsers/rigs';
-import { parseFramesBinary, parseFramesText } from '../parsers/frames';
+import { checkReconstructionObservations, observationIntegrityWarning, unavailableObservationIntegrity, type ObservationIntegrity } from '../parsers/observationIntegrity';
 import { computeImageStats, computeImageStatsFromWasm } from '../parsers/imageStats';
-import { writeCamerasBinary, writeImagesBinary, writePoints3DBinary, writeRigsBinary, writeFramesBinary } from '../parsers/colmapBinaryWriters';
-import { writeCamerasText, writeImagesText, writePoints3DText, writeRigsText, writeFramesText } from '../parsers/colmapTextWriters';
-import { writePointsPLY } from '../parsers/colmapPlyWriter';
 import type { Reconstruction, Point2D, Image } from '../types/colmap';
 import type { WasmReconstructionWrapper } from './wasmReconstruction';
 import type { BoundingBox } from '../wasm/types';
@@ -19,13 +11,12 @@ import { getWasmMemoryStats, releaseColmapWasmModuleCache } from '../wasm/init';
 import { buildPointMembershipFromWasm, packPointMembership } from '../wasm/compactPointMembership';
 import { createSim3dFromEuler, transformReconstruction } from '../utils/sim3dTransforms';
 import { filterReconstructionByImageIds } from '../utils/filterReconstruction';
-import { awaitWithAbort } from '../utils/awaitWithAbort';
 import { detectFloorPlaneFromPositions, getFloorNormalFlippedForCameraDownSide } from '../utils/floorPlaneAlignment';
 import { computeHistogramFromMap, computeHistogramFromWasm } from '../utils/histogram';
 import { shouldPageReconstruction } from '../paging/policy';
+import { PagedBackend } from '../paging/pagedBackend';
 import { editPagedModel, PagedReconstruction, type PagedModel } from '../paging/pagedReconstruction';
-import { analyzePoints, pagedConnections, pagedHistogram } from '../paging/pointStats';
-import { exportPagedModel } from '../paging/pointExport';
+import { analyzePoints, pagedConnections } from '../paging/pointStats';
 import type {
   ReconstructionExportFiles, ReconstructionExportPayload, ReconstructionLoadFiles,
   ReconstructionPhase, ReconstructionRequest, ReconstructionOperationResults, ReconstructionSnapshotData,
@@ -59,62 +50,6 @@ function serializePoints3DPositions(data: Reconstruction): Float32Array {
 function requireDataset(backend: ReconstructionBackend | null): Reconstruction {
   if (!backend?.data) throw new Error('Reconstruction service has no loaded dataset');
   return backend.data;
-}
-
-function exportNonPagedFiles(
-  data: Reconstruction,
-  wasm: WasmReconstructionWrapper | null,
-  integrity: ObservationIntegrity | null,
-  payload: ReconstructionExportPayload,
-): ReconstructionExportFiles {
-  if (payload.format !== 'ply') assertObservationIntegrity(integrity ?? unavailableObservationIntegrity('No integrity check has completed.'));
-  // Export realization is temporary. Loaded datasets remain in WASM lazy mode until edited.
-  const target = payload.transform ? transformReconstruction(createSim3dFromEuler(payload.transform), data, wasm) : data;
-  const points = target.points3D ?? wasm!.buildPoints3DMap();
-  const encoder = new TextEncoder();
-  if (payload.format === 'ply') return { 'points.ply': encoder.encode(writePointsPLY(points)) };
-  const binary = payload.format === 'binary';
-  const extension = binary ? 'bin' : 'txt';
-  const bytes = (value: ArrayBuffer | string) => typeof value === 'string' ? encoder.encode(value) : new Uint8Array(value);
-  const files: ReconstructionExportFiles = {
-    [`cameras.${extension}`]: bytes(binary ? writeCamerasBinary(target.cameras) : writeCamerasText(target.cameras)),
-    [`images.${extension}`]: bytes(binary ? writeImagesBinary(target.images, wasm) : writeImagesText(target.images, wasm)),
-    [`points3D.${extension}`]: bytes(binary ? writePoints3DBinary(points) : writePoints3DText(points)),
-  };
-  if (target.rigData?.rigs.size) files[`rigs.${extension}`] = bytes(binary ? writeRigsBinary(target.rigData.rigs) : writeRigsText(target.rigData.rigs));
-  if (target.rigData?.frames.size) files[`frames.${extension}`] = bytes(binary ? writeFramesBinary(target.rigData.frames) : writeFramesText(target.rigData.frames));
-  return files;
-}
-
-class PagedBackend implements ReconstructionBackend {
-  readonly kind = 'paged' as const;
-  readonly parser = 'paged' as const;
-  readonly retainedImageBufferBytes = 0;
-  readonly wasmWrapper = null;
-  readonly pagedInstance: PagedReconstruction;
-  data: Reconstruction | null = null;
-  observationIntegrity: ObservationIntegrity | null = null;
-  constructor(pagedInstance: PagedReconstruction) {
-    this.pagedInstance = pagedInstance;
-  }
-
-  observations(imageIds: number[], signal?: AbortSignal): Promise<Map<number, Point2D[]>> {
-    return this.pagedInstance.observations(imageIds, signal);
-  }
-  exportFiles(payload: ReconstructionExportPayload, signal?: AbortSignal): Promise<ReconstructionExportFiles> {
-    return this.pagedInstance.forRequest(signal, model => exportPagedModel(model, payload));
-  }
-  histogram(type: 'error' | 'trackLength', signal?: AbortSignal): Promise<ReturnType<typeof computeHistogramFromMap>> {
-    return this.pagedInstance.forRequest(signal, model => pagedHistogram(model, type));
-  }
-  floorPositions(): Float32Array {
-    return this.pagedInstance.current.floorPositions ?? new Float32Array(0);
-  }
-  async dispose(): Promise<void> {
-    this.data = null;
-    this.observationIntegrity = null;
-    await this.pagedInstance.dispose();
-  }
 }
 
 class WasmBackend implements ReconstructionBackend {
@@ -305,11 +240,7 @@ export class ReconstructionAuthority {
       cameras = parsed.cameras;
       images = parsed.images;
     } else {
-      const cameraData = files.camerasFile.name.toLowerCase().endsWith('.bin')
-        ? awaitWithAbort(files.camerasFile.arrayBuffer(), signal).then(parseCamerasBinary)
-        : awaitWithAbort(files.camerasFile.text(), signal).then(text => parseCamerasText(text, {
-          onSkip: camera => this.warnings.push(`Skipped camera with unsupported model: ${camera.modelName}`),
-        }));
+      const cameraData = parseCamerasFile(files.camerasFile, this.warnings, signal);
       if (incomingPaged) {
         activeBackend = incomingPaged;
         [cameras, { images, source }] = await Promise.all([cameraData, incomingPaged.pagedInstance.open(files, this.warnings)]);
@@ -319,21 +250,8 @@ export class ReconstructionAuthority {
         // Ordinary fallback editing/export needs all records in this owner.
         [cameras, images, points3D] = await Promise.all([
           cameraData,
-          files.imagesFile.name.toLowerCase().endsWith('.bin')
-            ? files.imagesFile.arrayBuffer().then(buffer => parseImagesBinary(buffer, Boolean(files.cameraOnly)))
-            : files.imagesFile.text().then(text => {
-              if (isPhotometricImagesText(text)) this.warnings.push(PHOTOMETRIC_COLMAP_WARNING);
-              const result = parseImagesText(text, Boolean(files.cameraOnly));
-              if (!result.size && text.split(/\r?\n/).some(line => line.trim() && !line.trimStart().startsWith('#'))) {
-                throw new Error('No valid image poses were recognized in images.txt. Check the text schema and camera IDs; convert custom formats to COLMAP first.');
-              }
-              return result;
-            }),
-          files.points3DFile.name.toLowerCase().endsWith('.bin')
-            ? files.points3DFile.arrayBuffer().then(parsePoints3DBinary)
-            : files.points3DFile.name.toLowerCase().endsWith('.ply')
-              ? files.points3DFile.arrayBuffer().then(parsePointCloudPlyBuffer)
-              : files.points3DFile.text().then(parsePoints3DText),
+          parseImagesFile(files.imagesFile, Boolean(files.cameraOnly), this.warnings),
+          parsePoints3DFile(files.points3DFile),
         ]);
       }
     }
@@ -345,21 +263,8 @@ export class ReconstructionAuthority {
       const detached = detachUntrackedCloudObservations(images);
       if (detached) this.warnings.push(`XYZ PLY has no COLMAP point IDs. Preserved feature coordinates and disconnected ${detached.toLocaleString()} source 3D references; no matches were inferred.`);
     }
-    if (!rigData && files.rigsFile && files.framesFile) {
-      try {
-        const [rigs, frames] = await Promise.all([
-          files.rigsFile.name.toLowerCase().endsWith('.bin')
-            ? awaitWithAbort(files.rigsFile.arrayBuffer(), signal).then(parseRigsBinary)
-            : awaitWithAbort(files.rigsFile.text(), signal).then(parseRigsText),
-          files.framesFile.name.toLowerCase().endsWith('.bin')
-            ? awaitWithAbort(files.framesFile.arrayBuffer(), signal).then(parseFramesBinary)
-            : awaitWithAbort(files.framesFile.text(), signal).then(parseFramesText),
-        ]);
-        rigData = { rigs, frames };
-      } catch (error) {
-        signal?.throwIfAborted();
-        this.warnings.push(`Could not load optional rigs/frames: ${error instanceof Error ? error.message : String(error)}`);
-      }
+    if (!rigData) {
+      rigData = await parseOptionalRigFiles(files.rigsFile, files.framesFile, this.warnings, signal);
     }
     signal?.throwIfAborted();
     activeBackend.data = {

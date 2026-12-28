@@ -17,7 +17,7 @@ import {
   getFixedContextMenuHtmlStyle,
   getFixedCursorHtmlStyle,
   getPointerEnabledHtmlStyle,
-} from '../viewer3d/htmlOverlayStylePolicy';
+} from '../viewer3d/shared/htmlOverlayStylePolicy';
 import { notificationStyles } from '../../theme/componentStyles';
 import { getConfirmationOverlayStyle } from './confirmationHostPolicy';
 import { getMouseTooltipStyle } from './mouseTooltipPolicy';

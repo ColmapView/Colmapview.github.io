@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { runStartupLoadPlan, type StartupLoaders } from '../../features/startup/startupLoad';
 import { getAppStartupLoadPlan } from '../../features/startup/startupPolicy';
 import { googleDriveAuth } from '../../features/googleDrive/auth';
-import { getGoogleDriveHostingConfig } from '../../features/googleDrive/config';
+import { getGoogleDriveHostingConfig } from '../../features/shared/googleDriveConfig';
 import { googleDriveOpenWithHandoff, googleDriveOpenWithViewerUrl, parseGoogleDriveOpenWith } from '../../features/googleDrive/openWith';
 import { getButtonClass } from '../../theme';
 import { AccountDialog } from '../ui/AccountDialog';

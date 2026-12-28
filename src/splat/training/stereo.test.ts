@@ -70,7 +70,7 @@ describe('stereo overlap', () => {
 describe('stereo texture layers', () => {
   it('uploads a photo only once across role changes and reuses dead layers for unrelated views', () => {
     const a = photo(140, 80), b = photo(60, 160), c = photo(), d = photo(), e = photo(), f = photo();
-    const bytes = 140 * 160 * 4;
+    const bytes = 140 * 160 * 6;
     const { plan, uploads } = replay([[a, b, c], [d, e, b], [c, d, a], [f, a, d]], 20 * bytes);
     expect(plan).toMatchObject({ width: 140, height: 160, layerBytes: bytes, layers: 5, uniquePhotos: 6 });
     expect(uploads).toHaveLength(6);
@@ -79,7 +79,7 @@ describe('stereo texture layers', () => {
 
   it('evicts the farthest future photo rather than re-uploading a nearer one', () => {
     const a = photo(), b = photo(), c = photo(), d = photo(), e = photo();
-    const { plan, uploads } = replay([[a, b, c], [d, a, e], [b, d, e], [c, b, d]], 80 * 60 * 4 * 20, 4);
+    const { plan, uploads } = replay([[a, b, c], [d, a, e], [b, d, e], [c, b, d]], 80 * 60 * 6 * 20, 4);
     expect(plan.layers).toBe(4);
     expect(uploads).toHaveLength(6);
     expect(uploads[5]).toBe(c);
@@ -87,7 +87,7 @@ describe('stereo texture layers', () => {
 
   it('pins pending partner and witness layers even when the new anchor misses in a three-layer cache', () => {
     const a = photo(60, 80), b = photo(), c = photo(), d = photo(), e = photo();
-    const { plan, uploads } = replay([[a, b, c], [d, c, a], [a, e, d], [b, d, e]], 80 * 80 * 4 * 4 - 1);
+    const { plan, uploads } = replay([[a, b, c], [d, c, a], [a, e, d], [b, d, e]], 80 * 80 * 6 * 4 - 1);
     expect(plan.layers).toBe(3);
     expect(uploads).toHaveLength(6);
     expect(uploads[5]).toBe(b);
@@ -95,13 +95,13 @@ describe('stereo texture layers', () => {
 
   it('does not allocate one layer per photograph for disjoint triplets', () => {
     const triplets = Array.from({ length: 28 }, (): Triplet => [photo(), photo(), photo()]);
-    const { plan } = replay(triplets, 80 * 60 * 4 * 100);
+    const { plan } = replay(triplets, 80 * 60 * 6 * 100);
     expect(plan.layers).toBe(3);
   });
 
   it('rejects a budget that fits the source pixels but not even one padded rig', () => {
     const pair = { anchor: photo(60, 80), partner: photo(), witness: photo() };
-    expect(() => planStereoPhotos([pair], 80 * 60 * 4 * 3, 256)).toThrow(/budget/);
+    expect(() => planStereoPhotos([pair], 80 * 60 * 6 * 3, 256)).toThrow(/budget/);
   });
 });
 
@@ -250,5 +250,91 @@ describe('runStereo multi-batch flush ordering', () => {
     expect(writeTextureCount).toBeGreaterThan(12);
     expect(lumaPassCount).toBe(writeTextureCount);
     expect(violations).toEqual([]);
+  });
+
+  it('caps mobile anchors to 16, flushes at most every 2 triplets, and respects maxAdded', async ({ onTestFinished }) => {
+    const GPUBufferUsageMock = {
+      MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256,
+    };
+    const GPUTextureUsageMock = {
+      COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16,
+    };
+    vi.stubGlobal('performance', timing);
+    vi.stubGlobal('GPUBufferUsage', GPUBufferUsageMock);
+    vi.stubGlobal('GPUTextureUsage', GPUTextureUsageMock);
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUMapMode', { READ: 1, WRITE: 2 });
+    vi.stubGlobal('navigator', { userAgent: 'iPhone OS 26_0 Mobile' });
+    onTestFinished(() => {
+      timing.clearMeasures('colmap-gaussian-stereo');
+      vi.unstubAllGlobals();
+    });
+
+    let coveredBuffer: unknown;
+    let tripletsSinceSubmit = 0;
+    let maxTripletsInSubmit = 0;
+    let totalTriplets = 0;
+    const device = {
+      limits: { maxTextureArrayLayers: 64, minUniformBufferOffsetAlignment: 256 },
+      queue: {
+        writeBuffer: vi.fn(),
+        writeTexture: vi.fn(),
+        submit: vi.fn(() => {
+          maxTripletsInSubmit = Math.max(maxTripletsInSubmit, tripletsSinceSubmit);
+          tripletsSinceSubmit = 0;
+        }),
+        onSubmittedWorkDone: vi.fn(() => Promise.resolve(undefined)),
+      },
+      createBuffer: vi.fn((desc: { label?: string; size: number }) => {
+        const backing = new ArrayBuffer(desc.size);
+        const buf = {
+          label: desc.label,
+          size: desc.size,
+          destroy: vi.fn(),
+          mapAsync: vi.fn(() => Promise.resolve()),
+          getMappedRange: vi.fn(() => backing),
+        };
+        if (desc.label === 'Sparse coverage') coveredBuffer = buf;
+        return buf;
+      }),
+      createTexture: vi.fn(() => ({ createView: vi.fn(() => ({})), destroy: vi.fn() })),
+      createSampler: vi.fn(() => ({})),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(async () => ({})),
+      createComputePipelineAsync: vi.fn(async () => ({})),
+      createCommandEncoder: vi.fn(() => ({
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(), setBindGroup: vi.fn(), setViewport: vi.fn(), setScissorRect: vi.fn(), draw: vi.fn(), end: vi.fn(),
+        })),
+        clearBuffer: vi.fn((target: unknown) => {
+          if (target === coveredBuffer) {
+            tripletsSinceSubmit++;
+            totalTriplets++;
+          }
+        }),
+        beginComputePass: vi.fn(() => ({
+          setPipeline: vi.fn(), setBindGroup: vi.fn(), dispatchWorkgroups: vi.fn(), dispatchWorkgroupsIndirect: vi.fn(), end: vi.fn(),
+        })),
+        copyBufferToBuffer: vi.fn(),
+        finish: vi.fn(() => ({})),
+      })),
+    } as unknown as GPUDevice;
+
+    const views = Array.from({ length: 24 }, (_, i) => ({
+      width: 8, height: 8, rgba: new Uint8Array(8 * 8 * 4),
+      camera: new Float32Array([1, 0, 0, -i * 0.1, 0, 1, 0, 0, 0, 0, 1, 0, 8, 8, 4, 4]),
+    }));
+    const sparse = new Float32Array([0, 0, 10, 1, 1, 1]);
+    const skipped = await augmentSeeds(device, { views, seeds: sparse, extent: 2 }, new AbortController().signal, 0);
+    expect(skipped.seeds).toBe(sparse);
+    expect(totalTriplets).toBe(0);
+
+    await augmentSeeds(device, { views, seeds: sparse, extent: 2 }, new AbortController().signal, 50);
+    expect(totalTriplets).toBeLessThanOrEqual(16);
+    expect(totalTriplets).toBeGreaterThan(2);
+    expect(maxTripletsInSubmit).toBeLessThanOrEqual(2);
   });
 });

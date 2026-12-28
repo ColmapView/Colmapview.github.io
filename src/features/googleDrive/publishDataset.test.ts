@@ -5,12 +5,12 @@ import { stubStreamStorage } from '../../test/streamStorage';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HfError } from '../huggingface/http';
+import { HfError } from '../shared/http';
 import { buildCamera, buildDatasetState, buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 import { prepareDriveArchive } from './prepareArchive';
 import { createDrivePublicationController } from './publishDataset';
-import { DRIVE_UPLOAD_CHUNK_BYTES, GoogleDrivePublishError, type DrivePublishedFile } from './upload';
+import { DRIVE_UPLOAD_CHUNK_BYTES, GoogleDrivePublishError, type DrivePublishedFile } from '../shared/googleDriveUpload';
 
 beforeEach(() => { vi.stubGlobal('Blob', NodeBlob); });
 afterEach(() => { vi.unstubAllGlobals(); });

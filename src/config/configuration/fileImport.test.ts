@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { importConfigFile, formatConfigValidationErrors, type ConfigFileLike } from './fileImport';
-import type { PartialAppConfiguration } from './types';
+import type { PartialAppConfiguration } from '../types/configuration';
 
 function configFile(name: string, content: string): ConfigFileLike {
   return {

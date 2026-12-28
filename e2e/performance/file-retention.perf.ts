@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { STORAGE_KEYS } from '../../src/store/core/migration';
 import { generateFileRetentionFixture } from '../../scripts/performance/memory-fixture';
 import { sampleMemoryProcesses } from '../../scripts/performance/memory-processes';
 

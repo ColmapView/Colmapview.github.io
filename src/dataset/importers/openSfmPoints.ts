@@ -1,5 +1,5 @@
 import type { Point3D, Point3DId } from '../../types/colmap';
-import { importError, object, type NormalizedCameraDataset } from './types';
+import { importError, object, type NormalizedCameraDataset } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 export function openSfmPointIds(value: unknown): Map<string, bigint> {

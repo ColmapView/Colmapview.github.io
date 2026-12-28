@@ -12,12 +12,12 @@ export function BucketIcon({ className = 'w-4 h-4' }: IconProps) {
   </svg>;
 }
 
-// Icon wrapper that shows text abbreviation on hover (uses CSS group-hover from parent button)
+// Icon wrapper that shows text abbreviation on hover (gated behind @media (hover: hover) in index.css)
 export function HoverIcon({ icon, label }: HoverIconProps) {
   return (
     <span className="relative w-6 h-6 flex items-center justify-center">
-      <span className="absolute inset-0 flex items-center justify-center opacity-100 group-hover:opacity-0">{icon}</span>
-      <span className="absolute inset-0 flex items-center justify-center text-2xs font-bold tracking-tight opacity-0 group-hover:opacity-100">
+      <span className="absolute inset-0 flex items-center justify-center hover-icon-glyph">{icon}</span>
+      <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center text-2xs font-bold tracking-tight hover-icon-label">
         {label}
       </span>
     </span>

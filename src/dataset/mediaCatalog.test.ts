@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ImportedFileMask, ImportedImageBinding } from './importers/types';
+import type { ImportedFileMask, ImportedImageBinding } from './media/importerTypes';
 import {
   appendMediaToLayer,
   buildMediaLayerFromBindings,
   buildMediaLayerFromVfs,
 } from './mediaCatalog';
-import { createEmptyMediaLayer } from '../store/sceneLayers';
+import { createEmptyMediaLayer } from '../store/core/sceneLayers';
 import type { SceneVfs, VfsPath, VfsStat } from '../vfs/types';
 
 function makeFileStat(path: string, size = 1024): VfsStat {

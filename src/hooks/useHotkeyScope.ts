@@ -14,6 +14,7 @@ import { getOpenModalCount, subscribeOpenModalCount } from '../utils/modalDialog
 export function useHotkeyScope() {
   const { enableScope, disableScope } = useHotkeysContext();
   const imageDetailId = useUIStore((s) => s.imageDetailId);
+  const keyboardShortcutsEnabled = useUIStore((s) => s.keyboardShortcutsEnabled);
   const openModalCount = useSyncExternalStore(
     subscribeOpenModalCount,
     getOpenModalCount,
@@ -30,9 +31,13 @@ export function useHotkeyScope() {
       enableScope('modal');
     } else {
       disableScope('modal');
-      enableScope('viewer');
+      if (keyboardShortcutsEnabled) {
+        enableScope('viewer');
+      } else {
+        disableScope('viewer');
+      }
     }
-  }, [imageDetailId, openModalCount, enableScope, disableScope]);
+  }, [imageDetailId, openModalCount, keyboardShortcutsEnabled, enableScope, disableScope]);
 
   return { isModalOpen };
 }

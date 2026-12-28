@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { clearUrlLoadRequestFromLocation, hasUrlToLoad, useReconstructionStore } from '../store/reconstructionStore';
+import { clearUrlLoadRequestFromLocation, hasUrlToLoad, useReconstructionStore } from '../store/stores/reconstructionStore';
 import { HUB_VIEWER_LAUNCH_ID, getViewerStartupUrl, readHubViewerUrl } from './hubViewerLaunch';
 
 const target = 'https://colmapview.opsiclear.com/?url=https%3A%2F%2Fexample.com%2Fscene.json#c=saved';

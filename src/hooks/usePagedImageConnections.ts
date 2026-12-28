@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { useNotificationStore } from '../store/stores/notificationStore';
+import { useNotificationStore } from '../store/core/notificationStore';
 import type { ImageId, Reconstruction } from '../types/colmap';
 import { buildMatchedImageIds } from '../utils/imageNavigationPolicy';
 import { appLogger } from '../utils/logger';

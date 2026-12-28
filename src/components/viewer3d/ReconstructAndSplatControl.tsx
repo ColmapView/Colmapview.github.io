@@ -1,23 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ReloadIcon, SfmReconstructIcon, SplatTrainingIcon } from '../../icons';
 import { DEFAULT_SFM_SETTINGS, canExtendSfmSession } from '../../sfm/settings';
-import { DEFAULT_TRAINING_SETTINGS } from '../../splat/training/settings';
+import { getDefaultTrainingSettings } from '../../splat/training/settings';
 import type { trainGaussians } from '../../splat/training/train';
 import {
   getLiveReconstructionState,
   subscribeReconstructionState,
 } from '../../store/selectors/reconstructionSelectors';
-import { ControlButton } from './ControlComponents';
-import { ReconstructAndSplatPanel, type ReconstructTab } from './panels/ReconstructAndSplatPanel';
+import { ControlButton, PanelTabs } from './shared/ControlComponents';
+import { ReconstructAndSplatPanel } from './panels/ReconstructAndSplatPanel';
+import {
+  buildReconstructTabs,
+  resolveEffectiveReconstructTab,
+  type ReconstructTab,
+} from './panels/reconstructPanelViewModel';
 import { registerSfmTrigger } from './sfmTrigger';
-import { requestOpenAndStartTraining, subscribeOpenAndStartTraining } from './trainingTrigger';
-import { useSfmStoreFacade } from './useSfmStoreFacade';
-import { useTrainingStoreFacade } from './useTrainingStoreFacade';
+import { requestOpenAndStartTraining, subscribeOpenAndStartTraining } from './shared/trainingTrigger';
+import { useSfmStoreFacade } from './shared/useSfmStoreFacade';
+import { useTrainingStoreFacade } from './shared/useTrainingStoreFacade';
 import type { ViewerControlPanelState } from './useViewerControlPanelState';
 
 const trainLocally: typeof trainGaussians = async (scene, signal, report, settings) => {
   if (!navigator.gpu) {
-    throw new Error('WebGPU is unavailable. Open the viewer over HTTPS or localhost in a WebGPU-capable browser with hardware acceleration enabled.');
+    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    throw new Error(isIos
+      ? 'WebGPU is unavailable on this iOS browser. Update to Safari on iOS 26+ (or enable WebGPU in Settings → Apps → Safari → Advanced → Feature Flags) and open the viewer over HTTPS.'
+      : 'WebGPU is unavailable. Open the viewer over HTTPS or localhost in a WebGPU-capable browser with hardware acceleration enabled.');
   }
   const { trainGaussians } = await import('../../splat/training/train');
   signal.throwIfAborted();
@@ -28,13 +37,23 @@ const reconstructGlyph = <SplatTrainingIcon className="w-6 h-6" />;
 const sfmGlyph = <SfmReconstructIcon className="w-6 h-6" />;
 
 export function ReconstructAndSplatControl({ activePanel, setActivePanel }: ViewerControlPanelState) {
+  const tabsId = useId();
   const sfm = useSfmStoreFacade();
   const training = useTrainingStoreFacade();
   const [sfmSettings, setSfmSettings] = useState(DEFAULT_SFM_SETTINGS);
-  const [trainingSettings, setTrainingSettings] = useState(DEFAULT_TRAINING_SETTINGS);
-  const [userTab, setUserTab] = useState<ReconstructTab | null>(null);
+  const [trainingSettings, setTrainingSettings] = useState(() => getDefaultTrainingSettings());
+  const [userTabSelection, setUserTabSelection] = useState<{
+    sceneGeneration: number;
+    tab: ReconstructTab;
+  } | null>(null);
+  const [chainedPipelineGeneration, setChainedPipelineGeneration] = useState<number | null>(null);
+  const [pipelineTimingState, setPipelineTimingState] = useState<{
+    sceneGeneration: number;
+    totalMs: number;
+  } | null>(null);
   const [pendingAutoStart, setPendingAutoStart] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const chainedStartedAtRef = useRef<number | null>(null);
   const pendingAnchorRef = useRef<{
     sceneGeneration: number;
     vfs: ReturnType<typeof getLiveReconstructionState>['sceneVfs'];
@@ -45,19 +64,36 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
     setActivePanelRef.current = setActivePanel;
   });
 
+  // Reset userTab automatically whenever sceneGeneration changes without setState-in-effect.
+  const userTab: ReconstructTab | null =
+    userTabSelection?.sceneGeneration === sfm.sceneGeneration ? userTabSelection.tab : null;
+  const setUserTab = useCallback((tab: ReconstructTab | null) => {
+    setUserTabSelection(
+      tab === null ? null : { sceneGeneration: getLiveReconstructionState().sceneGeneration, tab },
+    );
+  }, []);
+
+  const pipelineChained = chainedPipelineGeneration === sfm.sceneGeneration;
+  const pipelineTotalMs =
+    pipelineTimingState?.sceneGeneration === sfm.sceneGeneration
+      ? pipelineTimingState.totalMs
+      : null;
+
   const sfmBusy = sfm.job?.status === 'running';
   const trainingBusy = training.job?.status === 'running' || training.job?.status === 'preparing';
   const defaultTab: ReconstructTab =
     !sfmBusy && sfm.hasSparseModel && training.available
-      ? 'training'
+      ? '3dgs'
       : sfm.available
         ? 'sfm'
-        : 'training';
+        : sfm.hasSparseModel
+          ? 'refine'
+          : '3dgs';
   const activeTab: ReconstructTab = userTab ?? defaultTab;
 
   const extendCheck = canExtendSfmSession(sfm.sfmSessionLayer, sfmSettings);
-  const defaultSfmMode: 'fresh' | 'extend' =
-    sfm.sfmSessionLayer && extendCheck.ok && sfm.unregisteredCount > 0 ? 'extend' : 'fresh';
+  const canExtend = Boolean(sfm.sfmSessionLayer && extendCheck.ok && sfm.unregisteredCount > 0);
+  const defaultSfmMode: 'fresh' | 'extend' = canExtend ? 'extend' : 'fresh';
 
   const cancelPendingAutoStart = useCallback(() => {
     pendingAnchorRef.current = null;
@@ -86,7 +122,11 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
   useEffect(() => {
     registerSfmTrigger((options) => {
       const current = triggerStateRef.current;
-      setUserTab('sfm');
+      const gen = getLiveReconstructionState().sceneGeneration;
+      setUserTabSelection({ sceneGeneration: gen, tab: 'sfm' });
+      setChainedPipelineGeneration(options?.chainTraining ? gen : null);
+      chainedStartedAtRef.current = options?.chainTraining ? performance.now() : null;
+      setPipelineTimingState(null);
       setActivePanelRef.current('reconstruct');
       if (current.sfmAvailable && !current.sfmLoading) {
         void current.runSfm(
@@ -97,8 +137,13 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
             : undefined,
         ).then((ok) => {
           if (ok && options?.chainTraining) {
-            setUserTab('training');
+            const nextGen = getLiveReconstructionState().sceneGeneration;
+            setUserTabSelection({ sceneGeneration: nextGen, tab: '3dgs' });
+            setChainedPipelineGeneration(nextGen);
             requestOpenAndStartTraining();
+          } else if (options?.chainTraining) {
+            chainedStartedAtRef.current = null;
+            setChainedPipelineGeneration(null);
           }
         });
       }
@@ -114,7 +159,7 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
         vfs: state.sceneVfs,
         rec: state.reconstruction,
       };
-      setUserTab('training');
+      setUserTabSelection({ sceneGeneration: state.sceneGeneration, tab: '3dgs' });
       setPendingAutoStart(true);
       setActivePanelRef.current('reconstruct');
     });
@@ -123,10 +168,14 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
       if (!anchor) return;
       if (state.sceneGeneration !== anchor.sceneGeneration || (anchor.vfs !== null && state.sceneVfs !== anchor.vfs)) {
         cancelPendingAutoStart();
+        chainedStartedAtRef.current = null;
+        setChainedPipelineGeneration(null);
         return;
       }
       if (anchor.rec !== null && state.reconstruction !== anchor.rec) {
         cancelPendingAutoStart();
+        chainedStartedAtRef.current = null;
+        setChainedPipelineGeneration(null);
       }
     });
     return () => {
@@ -147,14 +196,25 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
     queueMicrotask(() => {
       if (!active) return;
       cancelPendingAutoStart();
-      setUserTab('training');
+      setUserTab('3dgs');
       setActivePanelRef.current('reconstruct');
-      void training.run(trainLocally, trainingSettings);
+      void training.run(trainLocally, trainingSettings).finally(() => {
+        const startedAt = chainedStartedAtRef.current;
+        chainedStartedAtRef.current = null;
+        if (startedAt !== null) {
+          setPipelineTimingState({
+            sceneGeneration: getLiveReconstructionState().sceneGeneration,
+            totalMs: Math.max(0, performance.now() - startedAt),
+          });
+        }
+        setChainedPipelineGeneration(null);
+      });
     });
     return () => { active = false; };
   }, [
     cancelPendingAutoStart,
     pendingAutoStart,
+    setUserTab,
     training,
     trainingSettings,
   ]);
@@ -194,10 +254,19 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
     icon = (
       <>
         {icon}
-        <span aria-hidden="true" className="absolute right-1 bottom-1 w-1.5 h-1.5 rounded-full bg-ds-error" />
+        <span aria-hidden="true" className="control-button-dot bg-ds-error" />
       </>
     );
   }
+
+  const tabs = buildReconstructTabs({
+    sfmAvailable: sfm.available,
+    trainingAvailable: training.available,
+    hasSparseModel: sfm.hasSparseModel,
+    canExtend,
+    unregisteredCount: sfm.unregisteredCount,
+  });
+  const effectiveTab = resolveEffectiveReconstructTab(activeTab, tabs);
 
   return (
     <ControlButton
@@ -211,71 +280,113 @@ export function ReconstructAndSplatControl({ activePanel, setActivePanel }: View
       isActive={busy}
       onClick={() => setActivePanel('reconstruct')}
       panelTitle="Reconstruct & 3DGS"
+      panelHeader={!busy ? (
+        <PanelTabs
+          tabs={tabs}
+          activeTab={effectiveTab}
+          onChange={setUserTab}
+          ariaLabel="Reconstruction stage"
+          idPrefix={tabsId}
+        />
+      ) : undefined}
     >
-      <ReconstructAndSplatPanel
-        activeTab={activeTab}
-        onTabChange={setUserTab}
-        sfmAvailable={sfm.available}
-        trainingAvailable={training.available}
-        hasSparseModel={sfm.hasSparseModel}
-        sfmBusy={sfmBusy}
-        trainingBusy={trainingBusy}
-        onOneClick3dgs={() => {
-          trigger.current?.focus({ preventScroll: true });
-          void sfm.run(sfmSettings, defaultSfmMode, {
-            chainTraining: true,
-            maxTrainingImageSize: trainingSettings.maxImageSize,
-          }).then((ok) => {
-            if (ok) {
-              setUserTab('training');
-              requestOpenAndStartTraining();
-            }
-          });
-        }}
-        sfmPanelProps={{
-          settings: sfmSettings,
-          onSettingsChange: setSfmSettings,
-          job: sfm.job,
-          loading: sfm.loading,
-          hasSparseModel: sfm.hasSparseModel,
-          sfmSessionLayer: sfm.sfmSessionLayer,
-          isImportedSparseModel: sfm.isImportedSparseModel,
-          unregisteredCount: sfm.unregisteredCount,
-          secondaryModelCount: sfm.secondaryModels.length,
-          pendingVideos: sfm.pendingVideos,
-          onRun: (mode) => {
+      <div
+        role={!busy ? 'tabpanel' : undefined}
+        id={!busy ? `${tabsId}-tabpanel` : undefined}
+        aria-labelledby={!busy ? `${tabsId}-tab-${effectiveTab}` : undefined}
+      >
+        <ReconstructAndSplatPanel
+          activeTab={effectiveTab}
+          sfmAvailable={sfm.available}
+          trainingAvailable={training.available}
+          hasSparseModel={sfm.hasSparseModel}
+          canExtend={canExtend}
+          unregisteredCount={sfm.unregisteredCount}
+          sfmBusy={sfmBusy}
+          trainingBusy={trainingBusy}
+          pipelineChained={pipelineChained}
+          lastRefineTiming={sfm.lastRefineTiming}
+          onOneClick3dgs={() => {
             trigger.current?.focus({ preventScroll: true });
-            void sfm.run(sfmSettings, mode);
-          },
-          onRefineKeystone: () => {
+            const gen = getLiveReconstructionState().sceneGeneration;
+            chainedStartedAtRef.current = performance.now();
+            setPipelineTimingState(null);
+            setChainedPipelineGeneration(gen);
+            void sfm.run(sfmSettings, defaultSfmMode, {
+              chainTraining: true,
+              maxTrainingImageSize: trainingSettings.maxImageSize,
+            }).then((ok) => {
+              if (ok) {
+                const nextGen = getLiveReconstructionState().sceneGeneration;
+                setUserTabSelection({ sceneGeneration: nextGen, tab: '3dgs' });
+                setChainedPipelineGeneration(nextGen);
+                requestOpenAndStartTraining();
+              } else {
+                chainedStartedAtRef.current = null;
+                setChainedPipelineGeneration(null);
+              }
+            });
+          }}
+          onRefineKeystone={sfm.hasSparseModel ? () => {
             trigger.current?.focus({ preventScroll: true });
+            chainedStartedAtRef.current = null;
+            setPipelineTimingState(null);
+            setChainedPipelineGeneration(null);
             void sfm.runKeystone();
-          },
-          onCancel: () => {
-            trigger.current?.focus({ preventScroll: true });
-            sfm.cancel();
-          },
-          onSwitchComponent: () => {
-            trigger.current?.focus({ preventScroll: true });
-            void sfm.switchSecondaryModel();
-          },
-        }}
-        trainingPanelProps={{
-          settings: trainingSettings,
-          onSettingsChange: setTrainingSettings,
-          job: training.job,
-          loading: training.loading,
-          onTrain: () => {
-            trigger.current?.focus({ preventScroll: true });
-            void training.run(trainLocally, trainingSettings);
-          },
-          onCancel: () => {
-            trigger.current?.focus({ preventScroll: true });
-            cancelPendingAutoStart();
-            training.reset();
-          },
-        }}
-      />
+          } : undefined}
+          sfmPanelProps={{
+            settings: sfmSettings,
+            onSettingsChange: setSfmSettings,
+            job: sfm.job,
+            lastTiming: sfm.lastSfmTiming,
+            loading: sfm.loading,
+            sfmSessionLayer: sfm.sfmSessionLayer,
+            isImportedSparseModel: sfm.isImportedSparseModel,
+            unregisteredCount: sfm.unregisteredCount,
+            secondaryModelCount: sfm.secondaryModels.length,
+            pendingVideos: sfm.pendingVideos,
+            onRun: (mode) => {
+              trigger.current?.focus({ preventScroll: true });
+              chainedStartedAtRef.current = null;
+              setPipelineTimingState(null);
+              setChainedPipelineGeneration(null);
+              void sfm.run(sfmSettings, mode);
+            },
+            onCancel: () => {
+              trigger.current?.focus({ preventScroll: true });
+              chainedStartedAtRef.current = null;
+              setChainedPipelineGeneration(null);
+              sfm.cancel();
+            },
+            onSwitchComponent: () => {
+              trigger.current?.focus({ preventScroll: true });
+              void sfm.switchSecondaryModel();
+            },
+          }}
+          trainingPanelProps={{
+            settings: trainingSettings,
+            onSettingsChange: setTrainingSettings,
+            job: training.job,
+            lastTiming: training.lastTiming,
+            pipelineTotalMs,
+            loading: training.loading,
+            onTrain: () => {
+              trigger.current?.focus({ preventScroll: true });
+              chainedStartedAtRef.current = null;
+              setPipelineTimingState(null);
+              setChainedPipelineGeneration(null);
+              void training.run(trainLocally, trainingSettings);
+            },
+            onCancel: () => {
+              trigger.current?.focus({ preventScroll: true });
+              cancelPendingAutoStart();
+              chainedStartedAtRef.current = null;
+              setChainedPipelineGeneration(null);
+              training.reset();
+            },
+          }}
+        />
+      </div>
     </ControlButton>
   );
 }

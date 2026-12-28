@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PointViewRequest, PointViewResult } from '../../paging/pointView';
 import { sceneBudget } from '../../paging/policy';
 import { previewOrdinal } from '../../paging/previewOrdinal';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { useNotificationStore } from '../../store/core/notificationStore';
 import { buildReconstruction, buildWasmReconstructionWrapper } from '../../test/builders';
 import { subscribeSceneRenderInvalidation } from '../../utils/sceneRenderInvalidation';
 import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';

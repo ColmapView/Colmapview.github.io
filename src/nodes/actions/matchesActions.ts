@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useUIStore } from '../../store';
-import type { MatchesDisplayMode } from '../../store/types';
+import type { MatchesDisplayMode } from '../../store/core/types';
 
 export interface MatchesNodeActions {
   setVisible: (visible: boolean) => void;

@@ -2,8 +2,8 @@ import type {
   CameraDisplayMode,
   CameraScaleFactor,
   FrustumColorMode,
-} from '../../../store/types';
-import type { CameraUiContext } from '../cameraUiContext';
+} from '../../../store/core/types';
+import type { CameraUiContext } from '../shared/cameraUiContext';
 
 interface SelectOption<T extends string> {
   value: T;

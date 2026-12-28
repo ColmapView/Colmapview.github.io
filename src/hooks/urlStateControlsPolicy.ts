@@ -1,4 +1,4 @@
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 
 function hasCurrentViewStateReader(value: unknown): value is {
   getCurrentViewState: () => CameraViewState;

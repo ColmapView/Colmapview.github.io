@@ -14,11 +14,11 @@
  */
 
 import { useMemo } from 'react';
-import { useReconstructionStore } from '../store/reconstructionStore';
-import { getActiveMediaEntries } from '../store/sceneLayers';
+import { useReconstructionStore } from '../store/stores/reconstructionStore';
+import { getActiveMediaEntries } from '../store/core/sceneLayers';
 import { DatasetManager } from './DatasetManager';
 import { DatasetDiagnostics } from './DatasetDiagnostics';
-import type { DatasetState } from './types';
+import type { DatasetState } from './media/types';
 
 // Re-export types and class
 export { DatasetManager, isSameDatasetIdentity } from './DatasetManager';
@@ -38,7 +38,7 @@ export type {
   MemoryItem,
   LoadStrategy,
   MemoryType,
-} from './types';
+} from './media/types';
 
 // ===========================================================================
 // Singleton Instance

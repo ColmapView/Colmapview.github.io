@@ -7,14 +7,14 @@ import { findNativePhotoCollections } from './nativePhotoCollections';
 import { hasCameraDatasetSelector, requestCameraDatasetSelection, type SelectCameraDataset } from './importers/selection';
 import { readCameraSourceFile } from './importers/sourceAccess';
 import { imageResourceUrl, normalizeSourceIndex } from './importers/sourcePaths';
-import type { CameraDatasetImportContext, ImportDiagnostic, ImportedImageBinding, ImportedFileMask } from './importers/types';
+import type { CameraDatasetImportContext, ImportDiagnostic, ImportedImageBinding, ImportedFileMask } from './media/importerTypes';
 import {
   attachNativeMediaHint,
   getStagedFiles,
   readNativeMediaHint,
   type NativeMediaHint,
   type StagedDatasetTarget,
-} from './stagedDatasetPayload';
+} from './media/stagedDatasetPayload';
 
 export type NativeMediaSource = NativeMediaHint;
 

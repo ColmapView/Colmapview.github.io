@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createVideoFrameQueue } from './videoFrameQueue';
 import type { FileRequestContext } from '../../utils/imageFileRequestState';
-import type { MediaPriority } from '../types';
+import type { MediaPriority } from '../media/types';
 
 const context = (priority: MediaPriority, controller = new AbortController()): FileRequestContext => ({
   token: Symbol(), generation: 0, signal: controller.signal, getPriority: () => priority,

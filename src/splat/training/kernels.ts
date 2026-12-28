@@ -1,8 +1,10 @@
-import { sceneBudget } from '../../paging/policy';
+import { hasMobileSceneBudget, sceneBudget } from '../../paging/policy';
+import { WEBGPU_PORTABLE_DEFAULT_LIMITS } from '../core/webGpuSplatLimits';
 import type { TrainingData, TrainingView } from './types';
 import { trainingPhotoBytes } from './photoBudget';
 import { computeTrainingSchedule, type TrainingSchedule } from './schedule';
 import { CORE_FLOATS, GAUSSIAN_FLOATS, SH_FLOATS } from './seed';
+import { trainingSceneCenter } from './trainingPoints';
 import { normalizeTrainingSettings, type TrainingSettings } from './settings';
 
 export type KernelContext = {
@@ -13,13 +15,19 @@ export type KernelContext = {
   maxTiles: number;
   shDegree: 0 | 1 | 2;
   ssimWeight: number;
+  batchViews: 1 | 2 | 4;
   frame: GPUBuffer;
   params: GPUBuffer;
   bands: GPUBuffer;
   projected: GPUBuffer;
   gradients: GPUBuffer;
   target: GPUBuffer;
+  photoBytes: number;
   stats: GPUBuffer;
+  activeIds: GPUBuffer;
+  activeDispatch: GPUBuffer;
+  subgroupMinSize: number;
+  subgroupMaxSize: number;
 };
 
 export const DENSIFY_FROM = 100;
@@ -39,7 +47,8 @@ struct Frame {
   steps: u32, phase: u32, extent: f32, count: u32,
   densifyFrom: u32, densifyTo: u32, resetEvery: u32, structureEvery: u32,
   blendPruneFrom: u32, sh1Start: u32, sh2Start: u32, maxShDegree: u32,
-  lrScale: f32, densifyGradThresh: f32, ssimWeight: f32, _pad0: f32,
+  lrScale: f32, densifyGradThresh: f32, ssimWeight: f32, growthBudget: u32,
+  sceneCenter: vec4f, bgColor: vec4f,
 }
 struct Gaussian {
   position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f,
@@ -52,7 +61,7 @@ const GRADIENT_WORDS = ${GRADIENT_WORDS}u;
 struct Gradient { values: array<atomic<i32>, GRADIENT_WORDS> }
 
 fn shortRamp(step: u32, steps: u32) -> f32 {
-  let t = max(0.0, (f32(step) / f32(steps) - 0.73) / 0.27);
+  let t = clamp((f32(step) / f32(steps) - 0.65) / 0.35, 0.0, 1.0);
   return 0.5 - 0.5 * cos(3.14159265359 * t);
 }
 `;
@@ -64,11 +73,14 @@ export const GAUSSIAN_BYTES = GAUSSIAN_FLOATS * 4;
 // The following three words are the GPU's dispatchWorkgroupsIndirect command.
 export const STATS_BYTES = 16;
 const DISPATCH_BYTES = 3 * 4;
-export const FRAME_BYTES = 36 * 4;
+export const FRAME_BYTES = 44 * 4;
 export const FRAME_COUNT_OFFSET = 23 * 4;
 const GRADIENT_BYTES = GRADIENT_WORDS * 4;
 const MAX_GAUSSIANS = 1_850_000;
+const MOBILE_MAX_GAUSSIANS = 250_000;
 const STREAMING_BATCH_STEPS = 8;
+const MOBILE_MAX_BATCH_STEPS = 8;
+const WEBGPU_PORTABLE_MAX_STORAGE_BUFFERS = 8;
 export const MAX_BATCH_STEPS = 50;
 
 export type BufferSlice = {
@@ -198,21 +210,40 @@ export function dispatchGaussians(pass: GPUComputePassEncoder, count: Population
   else pass.dispatchWorkgroupsIndirect(count, STATS_BYTES);
 }
 
+export function modelMaxGaussians(mobile = hasMobileSceneBudget()): number {
+  return mobile ? MOBILE_MAX_GAUSSIANS : MAX_GAUSSIANS;
+}
+
 // WebGPU defaults to 128 MiB per storage binding even on much larger adapters.
 // Request only the model/photo sizes the trainer can use. Both parameter arrays
 // together account for about a quarter of per-splat storage with a live preview.
 function modelBudget() {
+  if (hasMobileSceneBudget()) {
+    return MOBILE_MAX_GAUSSIANS * GAUSSIAN_BYTES;
+  }
   return Math.min(MAX_GAUSSIANS * GAUSSIAN_BYTES, 4 * sceneBudget().cacheBytes);
 }
 
 export function trainingDeviceDescriptor(limits: GPUSupportedLimits): GPUDeviceDescriptor {
   const bytes = modelBudget();
-  return {
-    requiredLimits: {
-      maxBufferSize: Math.min(limits.maxBufferSize, Math.max(trainingPhotoBytes(), bytes)),
-      maxStorageBufferBindingSize: Math.min(limits.maxStorageBufferBindingSize, bytes),
-    },
-  };
+  const requiredLimits: Record<string, number> = {};
+  const wantedBuffer = Math.min(limits.maxBufferSize, Math.max(trainingPhotoBytes(), bytes));
+  if (wantedBuffer > WEBGPU_PORTABLE_DEFAULT_LIMITS.maxBufferSize) {
+    requiredLimits.maxBufferSize = wantedBuffer;
+  }
+  const wantedStorage = Math.min(limits.maxStorageBufferBindingSize, bytes);
+  if (wantedStorage > WEBGPU_PORTABLE_DEFAULT_LIMITS.maxStorageBufferBindingSize) {
+    requiredLimits.maxStorageBufferBindingSize = wantedStorage;
+  }
+  if (
+    !hasMobileSceneBudget()
+    && typeof limits.maxStorageBuffersPerShaderStage === 'number'
+    && limits.maxStorageBuffersPerShaderStage >= 10
+    && limits.maxStorageBuffersPerShaderStage > WEBGPU_PORTABLE_MAX_STORAGE_BUFFERS
+  ) {
+    requiredLimits.maxStorageBuffersPerShaderStage = Math.min(limits.maxStorageBuffersPerShaderStage, 12);
+  }
+  return Object.keys(requiredLimits).length > 0 ? { requiredLimits } : {};
 }
 
 export function createKernelContext(
@@ -221,6 +252,7 @@ export function createKernelContext(
   views: TrainingView[],
   steps = DENSIFY_TO,
   settings?: Partial<TrainingSettings>,
+  adapterInfo?: GPUAdapterInfo,
 ): KernelContext {
   if (!Number.isInteger(count) || count < 1 || !views.length) {
     throw new Error('Training requires a sparse point cloud and registered photos.');
@@ -243,10 +275,8 @@ export function createKernelContext(
   // Tiny captures and runs ending before the first split need much less space.
   const normalized = normalizeTrainingSettings(settings ? { ...settings, steps } : { steps });
   const schedule = computeTrainingSchedule(steps, normalized);
-  // SSIM derivatives are the largest per-pixel storage binding. The normal
-  // decoder fits the WebGPU defaults; direct optimization can pass larger views.
   const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
-  if ((schedule.ssimWeight > 0 && photoBytes / 4 * 36 > bindingLimit) || maxTiles * 64 * 32 > bindingLimit) {
+  if (maxTiles * 64 * 96 > bindingLimit) {
     throw new Error('Training photos exceed this GPU’s raster buffer limit. Downsample them without cropping.');
   }
   const requested = Math.min(steps, schedule.densifyTo) < schedule.densifyFrom + schedule.densifyEvery
@@ -257,6 +287,19 @@ export function createKernelContext(
   const bytes = Math.min(modelBudget(), bindingLimit);
   const capacity = Math.min(requested, maxAllowed, Math.floor(bytes / GAUSSIAN_BYTES));
   if (count > capacity) throw new Error(`This GPU can train at most ${capacity} Gaussians. Reduce the initial point cloud.`);
+  const maxStoragePerStage = device.limits?.maxStorageBuffersPerShaderStage ?? 8;
+  const canBatch = maxStoragePerStage >= 10 && capacity * SH_BYTES <= bindingLimit;
+  const reqBatch = normalized.batchViews ?? 0;
+  let batchViews: 1 | 2 | 4 = 1;
+  if (canBatch) {
+    if (reqBatch === 0) {
+      // Auto resolves to B=1: after Wave 6 fused kernels, view passes dominate runtime,
+      // so B=1 delivers more Adam steps per second than B=4 on desktop WebGPU.
+      batchViews = 1;
+    } else if (reqBatch > 1 && views.length >= reqBatch) {
+      batchViews = reqBatch;
+    }
+  }
   // The model alone survives optimization long enough for a final GPU pack.
   // All other kernel allocations can go before the viewer takes the device.
   const scratch: GPUBuffer[] = [];
@@ -268,8 +311,17 @@ export function createKernelContext(
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const storage = (label: string, size: number) => createBuffer({ label, size, usage });
   const bandsBytes = normalized.shDegree === 0 ? SH_BYTES : capacity * SH_BYTES;
+  // Multi-view runs that span more than one epoch use the batched photoCache path,
+  // so ctx.target is never bound directly; keep a tiny 64 B placeholder instead.
+  const info = adapterInfo ?? (device as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
+  const subgroupMinSize = typeof info?.subgroupMinSize === 'number' ? info.subgroupMinSize : 0;
+  const subgroupMaxSize = typeof info?.subgroupMaxSize === 'number' ? info.subgroupMaxSize : 0;
+  const activeIdsCapacity = Math.ceil(capacity / PROJECTION_GROUP) * PROJECTION_GROUP;
+  const batchedMultiView = views.length > 1 && steps * batchViews > views.length;
   return {
-    device, capacity, maxTiles, shDegree: normalized.shDegree, ssimWeight: schedule.ssimWeight, createBuffer,
+    device, capacity, maxTiles, shDegree: normalized.shDegree, ssimWeight: schedule.ssimWeight, batchViews, photoBytes, createBuffer,
+    subgroupMinSize,
+    subgroupMaxSize,
     destroyScratch() {
       for (const buffer of scratch) buffer.destroy();
       scratch.length = 0;
@@ -285,10 +337,20 @@ export function createKernelContext(
     }),
     projected: storage('Projected Gaussians', capacity * 48),
     gradients: storage('Screen gradients', capacity * GRADIENT_BYTES),
-    target: storage('Training target', photoBytes),
+    target: storage(batchedMultiView ? 'Training target (unused)' : 'Training target', batchedMultiView ? 64 : photoBytes),
     stats: createBuffer({
       label: 'Training statistics and live dispatch', size: STATS_BYTES + DISPATCH_BYTES,
       usage: usage | GPUBufferUsage.INDIRECT,
+    }),
+    activeIds: createBuffer({
+      label: 'Active projected Gaussian indices',
+      size: activeIdsCapacity * 4,
+      usage: GPUBufferUsage.STORAGE,
+    }),
+    activeDispatch: createBuffer({
+      label: 'Active projected Gaussian indirect dispatch',
+      size: 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
     }),
   };
 }
@@ -318,7 +380,7 @@ function alignUp(value: number, alignment: number) {
 
 // Pack resident photos at 256 B aligned offsets inside STORAGE-capable pages
 // so the batched training path binds them directly without per-step copies.
-function photoCache({ device, target, createBuffer }: KernelContext, views: TrainingView[], steps: number) {
+function photoCache({ device, target, photoBytes, createBuffer, batchViews }: KernelContext, views: TrainingView[], steps: number) {
   const budget = trainingPhotoBytes();
   const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
   const storageAlign = Math.max(256, device.limits.minStorageBufferOffsetAlignment);
@@ -326,11 +388,14 @@ function photoCache({ device, target, createBuffer }: KernelContext, views: Trai
   let bytes = 0;
   for (let i = 0; i < cached; i++) bytes += alignUp(views[i].rgba.byteLength, storageAlign);
   const streaming = !cached || bytes > budget;
-  const alignedTarget = alignUp(target.size, storageAlign);
-  const maxBatchSteps = streaming
-    ? Math.min(steps, STREAMING_BATCH_STEPS, Math.max(1, Math.floor(budget / alignedTarget)))
-    : Math.min(steps, MAX_BATCH_STEPS);
-  const scratch = streaming ? maxBatchSteps : 0;
+  const alignedTarget = alignUp(photoBytes, storageAlign);
+  const batchCap = hasMobileSceneBudget() ? MOBILE_MAX_BATCH_STEPS : MAX_BATCH_STEPS;
+  const maxBatchSteps = Math.max(1, Math.floor(
+    (streaming
+      ? Math.min(steps * batchViews, STREAMING_BATCH_STEPS, Math.max(1, Math.floor(budget / alignedTarget)))
+      : Math.min(steps * batchViews, batchCap)) / batchViews,
+  ));
+  const scratch = streaming ? maxBatchSteps * batchViews : 0;
   while (cached && bytes + scratch * alignedTarget > budget) {
     bytes -= alignUp(views[--cached].rgba.byteLength, storageAlign);
   }
@@ -338,22 +403,22 @@ function photoCache({ device, target, createBuffer }: KernelContext, views: Trai
   const slots = cached + scratch;
   const pages = new Array<GPUBuffer>(slots);
   const offsets = new Uint32Array(slots);
-  if (slots === 1) {
+  if (slots === 1 && target.size >= photoBytes) {
     pages[0] = target;
   } else {
     let start = 0;
     while (start < slots) {
       let end = start, cursor = 0;
       while (end < slots) {
-        const length = end < cached ? views[end].rgba.byteLength : target.size;
+        const length = end < cached ? views[end].rgba.byteLength : photoBytes;
         const offset = alignUp(cursor, storageAlign);
-        // Reserve target.size from the final offset so dynamic bindings of size target.size stay in bounds.
-        if (offset + Math.max(length, target.size) > bindingLimit) break;
+        // Reserve photoBytes from the final offset so dynamic bindings of size photoBytes stay in bounds.
+        if (offset + Math.max(length, photoBytes) > bindingLimit) break;
         offsets[end++] = offset;
         cursor = offset + length;
       }
-      const lastLength = end - 1 < cached ? views[end - 1].rgba.byteLength : target.size;
-      const pageSize = offsets[end - 1] + Math.max(lastLength, target.size);
+      const lastLength = end - 1 < cached ? views[end - 1].rgba.byteLength : photoBytes;
+      const pageSize = offsets[end - 1] + Math.max(lastLength, photoBytes);
       const page = createBuffer({
         label: 'Training photos', size: pageSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
@@ -370,22 +435,49 @@ export type BatchedStepFrame = TrainingView & {
   photo: BufferSlice;
 };
 
+function wangHashU32(x: number): number {
+  let h = x >>> 0;
+  h = ((h ^ 61) ^ (h >>> 16)) >>> 0;
+  h = Math.imul(h, 9) >>> 0;
+  h = (h ^ (h >>> 4)) >>> 0;
+  h = Math.imul(h, 0x27d4eb2d) >>> 0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  return h;
+}
+
+export type FrameBatchOptions = {
+  readonly bgColorOverride?: readonly [number, number, number];
+};
+
 // writeBuffer snapshots the CPU input immediately. On the GPU timeline, the
 // writes follow the previous submit and precede this one, so in-flight batches
 // can share upload slots (unlike their independently mapped readbacks).
 export function createFrameBatch(
   ctx: KernelContext,
-  { views, extent }: TrainingData,
+  { views, extent, seeds }: TrainingData,
   steps: number,
   releasePhotos = false,
   schedule: TrainingSchedule = computeTrainingSchedule(steps),
+  options?: FrameBatchOptions,
 ) {
   const { device, target } = ctx;
+  const initialCount = Math.floor(seeds.length / 6);
+  const hasMultiViewCenter = views.length > 1;
+  const sceneCenter = hasMultiViewCenter ? trainingSceneCenter(views) : ([0, 0, 0] as const);
+  const randomBg = hasMultiViewCenter && steps >= 200;
+  const bgOverride = options?.bgColorOverride;
+  const avgViewPixels = views.reduce((sum, v) => sum + v.width * v.height, 0) / Math.max(1, views.length);
+  const viewMul = Math.min(steps >= 5000 ? 4.8 : 3.4, 0.35 + 0.34 * Math.sqrt(views.length));
+  const targetCap = Math.min(
+    ctx.capacity,
+    Math.max(initialCount, initialCount + Math.round(avgViewPixels * viewMul)),
+  );
   const sampleView = createViewSampler(views.length);
   const { cached, maxBatchSteps, pages, offsets } = photoCache(ctx, views, steps);
   const frameStride = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
   const released = releasePhotos ? new Uint8Array(0) : undefined;
-  const frames = new ArrayBuffer(frameStride * maxBatchSteps);
+  const batchViews = ctx.batchViews;
+  const frames = new ArrayBuffer(frameStride * maxBatchSteps * batchViews);
   const floats = new Float32Array(frames);
   const words = new Uint32Array(frames);
   const usage = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
@@ -396,7 +488,33 @@ export function createFrameBatch(
   function beginStep(encoder: GPUCommandEncoder, slot: number, step: number, count: Population): TrainingView;
   function beginStep(encoder: GPUCommandEncoder, slot: number, step: number, count: Population, batched: true): BatchedStepFrame;
   function beginStep(encoder: GPUCommandEncoder, slot: number, step: number, count: Population, batched = false): TrainingView | BatchedStepFrame {
-    const index = sampleView(step);
+    return encodeStep(encoder, slot, step, (step - 1) * batchViews + 1, 1.0, count, batched);
+  }
+
+  function beginMicroStep(
+    encoder: GPUCommandEncoder,
+    slot: number,
+    optStep: number,
+    microIdx: number,
+    microCount: number,
+    count: Population,
+  ): BatchedStepFrame {
+    return encodeStep(encoder, slot, optStep, (optStep - 1) * microCount + microIdx + 1, 1 / microCount, count, true) as BatchedStepFrame;
+  }
+
+  function encodeStep(
+    encoder: GPUCommandEncoder,
+    slot: number,
+    step: number,
+    sampleTick: number,
+    batchWeight: number,
+    count: Population,
+    batched: boolean,
+  ): TrainingView | BatchedStepFrame {
+    if (!batched && target.size < ctx.photoBytes) {
+      throw new Error('Non-batched beginStep requires a full-size target buffer.');
+    }
+    const index = sampleView(sampleTick);
     const view = views[index];
     const { width, height, camera, rgba } = view;
     const isResident = index < cached;
@@ -405,7 +523,7 @@ export function createFrameBatch(
       const page = pages[source], offset = offsets[source];
       // Resident views are uploaded once in epoch 1; streaming views always write their own batch slot
       // so later writeBuffer() calls in the same batch cannot clobber an earlier slot's photo.
-      if (!isResident || (index !== previousView && step <= views.length)) {
+      if (!isResident || (index !== previousView && sampleTick <= views.length)) {
         device.queue.writeBuffer(page, offset, rgba.buffer, rgba.byteOffset, rgba.byteLength);
         if (released && isResident) view.rgba = released;
       }
@@ -425,7 +543,7 @@ export function createFrameBatch(
     words[base + 19] = step;
     words[base + 20] = steps;
     // Rotate each view through all four pixel subsets, even for 4n views.
-    words[base + 21] = (Math.floor((step - 1) / views.length) + index) & 3;
+    words[base + 21] = (Math.floor((sampleTick - 1) / views.length) + index) & 3;
     floats[base + 22] = extent;
     words[base + 24] = schedule.densifyFrom;
     words[base + 25] = schedule.densifyTo;
@@ -438,7 +556,35 @@ export function createFrameBatch(
     floats[base + 32] = schedule.effectiveLrScale;
     floats[base + 33] = schedule.densifyGradThreshold;
     floats[base + 34] = schedule.ssimWeight;
-    floats[base + 35] = 0;
+    let growthBudget = 0;
+    if (ctx.capacity > 4096 && schedule.densifyTo > schedule.densifyFrom
+        && step > schedule.densifyFrom && step <= schedule.densifyTo) {
+      const totalTicks = Math.max(1, Math.floor((schedule.densifyTo - schedule.densifyFrom) / schedule.densifyEvery));
+      const tick = Math.min(totalTicks, Math.max(1, Math.ceil((step - schedule.densifyFrom) / schedule.densifyEvery)));
+      const frac = tick / totalTicks;
+      const concave = 1 - (1 - frac) * (1 - frac);
+      const rampFrac = 0.5 * frac + 0.5 * concave;
+      growthBudget = Math.min(ctx.capacity, Math.max(initialCount, Math.round(initialCount + (targetCap - initialCount) * rampFrac)));
+    }
+    words[base + 35] = growthBudget;
+    floats[base + 36] = sceneCenter[0];
+    floats[base + 37] = sceneCenter[1];
+    floats[base + 38] = sceneCenter[2];
+    floats[base + 39] = hasMultiViewCenter ? 1.0 : 0.0;
+    if (bgOverride) {
+      floats[base + 40] = bgOverride[0];
+      floats[base + 41] = bgOverride[1];
+      floats[base + 42] = bgOverride[2];
+    } else if (randomBg && step <= Math.max(schedule.densifyTo, Math.floor(steps * 0.80))) {
+      floats[base + 40] = wangHashU32(step * 3 + 1) / 4294967296;
+      floats[base + 41] = wangHashU32(step * 3 + 2) / 4294967296;
+      floats[base + 42] = wangHashU32(step * 3 + 3) / 4294967296;
+    } else {
+      floats[base + 40] = 0.0;
+      floats[base + 41] = 0.0;
+      floats[base + 42] = 0.0;
+    }
+    floats[base + 43] = batchWeight;
     // Keep word 23 (count) written by growth until that batch's statistics retire.
     const known = typeof count === 'number';
     if (known) {
@@ -461,10 +607,18 @@ export function createFrameBatch(
     return { ...view, frame: frameSlice, photo: activePhoto };
   }
 
-  function submit(encoder: GPUCommandEncoder, length: number) {
+  function flushUniforms(length: number) {
     device.queue.writeBuffer(uniforms, 0, frames, 0, length * frameStride);
-    device.queue.submit([encoder.finish()]);
   }
 
-  return { beginStep, submit, maxBatchSteps };
+  function submitCommands(commands: GPUCommandBuffer, length: number) {
+    flushUniforms(length);
+    device.queue.submit([commands]);
+  }
+
+  function submit(encoder: GPUCommandEncoder, length: number) {
+    submitCommands(encoder.finish(), length);
+  }
+
+  return { beginStep, beginMicroStep, submit, submitCommands, flushUniforms, maxBatchSteps };
 }

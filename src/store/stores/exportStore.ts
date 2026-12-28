@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { STORAGE_KEYS } from '../migration';
-import type { ScreenshotSize, ScreenshotFormat, ExportFormat } from '../types';
+import { STORAGE_KEYS } from '../core/migration';
+import type { ScreenshotSize, ScreenshotFormat, ExportFormat } from '../core/types';
 import { buildTimestampedFilename, downloadUrl } from '../../utils/download';
 
 // Callback type for getting screenshot blob

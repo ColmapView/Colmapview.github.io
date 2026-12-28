@@ -1,6 +1,6 @@
 import { parseConfigYaml } from './serializer';
 import { applyConfigurationToStores } from './storeAdapter';
-import type { ConfigValidationError, PartialAppConfiguration } from './types';
+import type { ConfigValidationError, PartialAppConfiguration } from '../types/configuration';
 
 export interface ConfigFileLike {
   name: string;

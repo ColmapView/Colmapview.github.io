@@ -6,7 +6,7 @@ import {
 import {
   ControlButton,
   type PanelType,
-} from '../ControlComponents';
+} from '../shared/ControlComponents';
 import { getGalleryToggleButtonState } from './galleryToggleButtonViewModel';
 import { useGalleryToggleButtonStoreFacade } from './useGalleryToggleButtonStoreFacade';
 

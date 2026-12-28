@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { CopyableField } from '../ui/CopyableField';
-import { usePublicationPreview } from '../modals/usePublicationPreview';
+import { usePublicationPreview } from '../upload/usePublicationPreview';
 import { PendingDeletionsNotice, UploadDialog, UploadFormatField, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, UploadViewPreview, PreviousUpload } from '../upload/UploadParts';
 import { useApplyPendingDeletions, useDatasetScopedValue, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
 import { BucketConnectionForm } from './BucketConnectionForm';
@@ -8,8 +8,8 @@ import { BucketFileList } from './BucketFileBrowser';
 import { useBucketBrowser } from './useBucketBrowser';
 import { useBucketPublishStoreFacade } from './useBucketPublishStoreFacade';
 import { isBucketPublishing } from '../../features/bucketStorage/publishDataset';
-import { bucketErrorMessage } from '../../features/bucketStorage/types';
-import type { PublicationFormat, PublicationImageFormat } from '../../features/datasetPublishing/types';
+import { bucketErrorMessage } from '../../features/shared/bucketStorageTypes';
+import type { PublicationFormat, PublicationImageFormat } from '../../features/shared/types';
 import { BucketIcon } from '../../icons';
 import { getButtonClass, inputStyles } from '../../theme';
 import { useHubLink } from '../upload/useHubLink';

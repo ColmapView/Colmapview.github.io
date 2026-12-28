@@ -1,5 +1,5 @@
-import type { CameraDisplayMode } from '../../store/types';
-import { cameraDisplaySupportsMatches, type CameraUiContext } from './cameraUiContext';
+import type { CameraDisplayMode } from '../../store/core/types';
+import { cameraDisplaySupportsMatches, type CameraUiContext } from './shared/cameraUiContext';
 
 export interface ViewerControlsContainerClassOptions {
   baseClassName: string;
@@ -18,8 +18,8 @@ export function getViewerControlsContainerClassName({
 /**
  * Accessible names for the four toolbar clusters the hairline dividers separate.
  * The dividers are decorative (aria-hidden), so without these names a screen
- * reader hears sixteen sibling controls with no structure; the group wrappers
- * announce "View", "Data", "Capture", "App" instead.
+ * reader hears sibling controls with no structure; the group wrappers announce
+ * "View", "Data", "Capture", "App" instead.
  */
 export const TOOLBAR_GROUP_LABELS = {
   view: 'View',
@@ -41,15 +41,12 @@ export function shouldShowEditingPanels(touchMode: boolean): boolean {
   return !touchMode;
 }
 
-/** A disabled rig button only takes space on a phone toolbar. */
-export function shouldShowRigPanel(touchMode: boolean, hasRigData: boolean): boolean {
-  return !touchMode || hasRigData;
-}
-
+/** The Cameras panel exposes Match/Select/Rig tabs only while cameras are visible. */
 export function shouldShowCameraDependentPanels(showCameras: boolean): boolean {
   return showCameras;
 }
 
+/** Whether the Match tab in the Cameras panel is enabled for the active display mode. */
 export function shouldShowMatchesPanel(
   showCameras: boolean,
   cameraDisplayMode: CameraDisplayMode,

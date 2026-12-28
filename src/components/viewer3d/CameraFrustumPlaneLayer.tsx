@@ -3,7 +3,7 @@ import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { VIZ_COLORS } from '../../theme';
 import type { ImageId } from '../../types/colmap';
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 import type { DatasetManager } from '../../dataset';
 import { buildImagePlaneCandidates } from './imagePlaneWorkingSet';
 import { useImagePlaneWorkingSet } from './useImagePlaneWorkingSet';
@@ -215,8 +215,8 @@ export function ImagePlaneFrustumPlanes({
   onLongPress: _onLongPress,
 }: ImagePlaneFrustumPlanesProps) {
   const candidates = useMemo(
-    () => buildImagePlaneCandidates(frustums, cameraScale, dataset, selectedImageId),
-    [frustums, cameraScale, dataset, selectedImageId],
+    () => buildImagePlaneCandidates(frustums, cameraScale, dataset, null),
+    [frustums, cameraScale, dataset],
   );
   const items = useMemo(() => buildImagePlaneRenderItems(candidates, {
     frustums,

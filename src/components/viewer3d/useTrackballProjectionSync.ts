@@ -1,6 +1,6 @@
 import { useEffect, type MutableRefObject } from 'react';
 import * as THREE from 'three';
-import type { CameraProjection } from '../../store/types';
+import type { CameraProjection } from '../../store/core/types';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import {
   createTrackballProjectionCamera,

@@ -1,14 +1,14 @@
-import type { DatasetSourceAdapter } from '../datasetSourceAdapters';
-import type { DatasetAccessOptions, DatasetState } from '../types';
-import type { CameraDatasetImportContext, ImportedImageBinding } from './types';
-import { importError } from './types';
+import type { DatasetSourceAdapter } from '../media/datasetSourceAdapters';
+import type { DatasetAccessOptions, DatasetState } from '../media/types';
+import type { CameraDatasetImportContext, ImportedImageBinding } from '../media/importerTypes';
+import { importError } from '../media/importerTypes';
 import { imageResourceUrl } from './sourcePaths';
 import { cameraSourceArchiveEntry, readCameraSourceFile, MAX_CAMERA_MEDIA_BYTES } from './sourceAccess';
 import { readImageDimensions, readImageOrientation } from '../../utils/imageDimensions';
 import { decodeRasterBitmap } from '../../utils/rasterDecode';
-import { fetchUrlImage, fetchUrlImageRaw, getUrlImageCached, fetchUrlMask } from '../urlImageFiles';
-import { fetchZipImage, getZipImageCached, fetchZipMask } from '../zipImageFiles';
-import { createUrlFileCache } from '../urlFileCache';
+import { fetchUrlImage, fetchUrlImageRaw, getUrlImageCached, fetchUrlMask } from '../media/urlImageFiles';
+import { fetchZipImage, getZipImageCached, fetchZipMask } from '../media/zipImageFiles';
+import { createUrlFileCache } from '../media/urlFileCache';
 
 const contexts = new WeakMap<CameraDatasetImportContext, {
   validated: Set<string>; opaque: Set<string>; masks: ReturnType<ReturnType<typeof createUrlFileCache>['scope']>;

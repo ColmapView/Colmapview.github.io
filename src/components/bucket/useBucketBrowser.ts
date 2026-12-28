@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bucketConnection } from '../../features/bucketStorage/connection';
 import { listBucketPage } from '../../features/bucketStorage/client';
-import { bucketErrorMessage, type BucketPage } from '../../features/bucketStorage/types';
+import { bucketErrorMessage, type BucketPage } from '../../features/shared/bucketStorageTypes';
 
 export const isBucketDatasetKey = (key: string) => /\.(?:zip|tar|tgz|tar\.gz|json|spz|sog|ply|splat|ksplat)$/i.test(key);
 export const bucketFolderPath = (value: string) => value && !value.endsWith('/') ? value + '/' : value;

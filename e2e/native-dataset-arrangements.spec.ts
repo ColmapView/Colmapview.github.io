@@ -54,8 +54,8 @@ async function fixture(page: Page, layout: typeof layouts[number]) {
 }
 async function loaded(page: Page) {
   return page.evaluate(async () => {
-    const path = '/src/store/reconstructionStore.ts';
-    const { useReconstructionStore } = await import(path) as typeof import('../src/store/reconstructionStore');
+    const path = '/src/store/stores/reconstructionStore.ts';
+    const { useReconstructionStore } = await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const state = useReconstructionStore.getState();
     return { native: state.loadedFiles?.nativeMedia?.selection.schema, count: state.reconstruction?.images.size, error: state.error };
   });

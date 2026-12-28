@@ -20,7 +20,7 @@ import type {
   SplatBackendResolution,
   SplatMetricCapability,
 } from '../../utils/splatBackendPolicy';
-import type { CameraDisplayMode } from '../../store/types';
+import type { CameraDisplayMode } from '../../store/core/types';
 import type { Reconstruction } from '../../types/colmap';
 
 interface Scene3DE2EProbeDataFacade {

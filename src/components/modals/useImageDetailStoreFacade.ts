@@ -1,6 +1,6 @@
 import { useDataset, type DatasetManager } from '../../dataset';
 import { useReconstructionStore, useUIStore, type UIState } from '../../store';
-import type { MediaLayer } from '../../store/sceneLayers';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import type { ImageId, Reconstruction } from '../../types/colmap';
 import type { ReconstructionSource } from '../../reconstruction/reconstructionService';
 

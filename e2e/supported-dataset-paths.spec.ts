@@ -79,8 +79,8 @@ async function routeFiles(page: Page, files: TestDatasetFileEntry[], requests: s
 
 async function inspectMedia(page: Page) {
   return page.evaluate(async () => {
-    const sp = '/src/store/reconstructionStore.ts', dp = '/src/dataset/index.ts';
-    const { useReconstructionStore } = await import(sp) as typeof import('../src/store/reconstructionStore');
+    const sp = '/src/store/stores/reconstructionStore.ts', dp = '/src/dataset/index.ts';
+    const { useReconstructionStore } = await import(sp) as typeof import('../src/store/stores/reconstructionStore');
     const { getDatasetManager } = await import(dp) as typeof import('../src/dataset');
     const s = useReconstructionStore.getState(), context = s.loadedFiles?.cameraImport;
     const manager = getDatasetManager();
@@ -222,7 +222,7 @@ for (const encoding of ['binary','text'] as const) for (const cameraOnly of [fal
       } else await dropDatasetFiles(page,transport==='folder' ? files : [{relativePath:'native.'+transport,name:'native.'+transport,
         base64:(transport==='zip' ? fixtureZip(files) : fixtureTar(files)).toString('base64')}]);
       await expect.poll(()=>page.evaluate(async()=>{
-        const path='/src/store/reconstructionStore.ts';const{useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+        const path='/src/store/stores/reconstructionStore.ts';const{useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
         const s=useReconstructionStore.getState();return {error:s.error,count:s.reconstruction?.images.size,points:s.wasmReconstruction?.pointCount};
       })).toEqual({error:null,count:2,points:cameraOnly ? 0 : 1});
       const media=await page.evaluate(async names=>{

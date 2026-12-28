@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpus, platform, release } from 'node:os';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { STORAGE_KEYS } from '../../src/store/core/migration';
 
 const repetitions = Number(process.env.PERF_REPETITIONS || 5);
 const output = resolve('.tmp/performance/render-runs', process.env.PERF_RUN || 'demand');

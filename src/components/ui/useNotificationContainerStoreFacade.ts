@@ -1,7 +1,7 @@
 import {
   useNotificationStore,
   type Notification,
-} from '../../store/stores/notificationStore';
+} from '../../store/core/notificationStore';
 import { useUIStore } from '../../store/stores/uiStore';
 
 export interface NotificationContainerStoreFacade {

@@ -320,7 +320,7 @@ test.describe('WebGPU splat render validation', () => {
   test('renders a synthetic Gaussian to an offscreen texture', async ({ gpu }) => {
     const result = await gpu.evaluate<WebGpuRenderBrowserResult>(async device => {
       const rendererModulePath = '/src/splat/webgpu/gaussianRenderer.ts';
-      const sceneModulePath = '/src/splat/webgpu/gaussianSceneResourceManager.ts';
+      const sceneModulePath = '/src/splat/core/gaussianSceneResourceManager.ts';
       const cameraModulePath = '/src/splat/webgpu/cameraFrames.ts';
       // Color/offset diagnostic exports were removed in 9db7ce3. Exercise the
       // supported PSNR API below, including color-space and pixel-offset errors.

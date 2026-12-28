@@ -19,7 +19,7 @@ import {
   stopContextMenuSurfaceMouseEvent,
   stopContextMenuSurfacePointerEvent,
   suppressContextMenuSurfaceContextMenu,
-} from './contextMenuDomEvents';
+} from '../shared/contextMenuDomEvents';
 
 interface ContextMenuEditorProps {
   popupRef: RefObject<HTMLDivElement | null>;

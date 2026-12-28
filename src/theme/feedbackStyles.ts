@@ -16,7 +16,7 @@ export const loadingStyles = {
 } as const;
 
 export const emptyStateStyles = {
-  container: 'h-full flex items-center justify-center text-ds-muted bg-ds-secondary',
+  container: 'h-full flex items-center justify-center p-4 text-center text-ds-muted bg-ds-secondary',
   containerFull: 'flex flex-col items-center justify-center h-full p-8 text-center bg-ds-secondary',
   icon: 'text-ds-error text-6xl mb-4',
   title: 'm-0 text-xl font-semibold text-ds-primary mb-2',

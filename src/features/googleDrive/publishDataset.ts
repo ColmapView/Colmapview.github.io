@@ -1,10 +1,10 @@
-import { HfError } from '../huggingface/http';
+import { HfError } from '../shared/http';
 import { disposeExport } from '../../archive/exportStorage';
-import { normalizeDriveArchiveName } from './archivePolicy';
+import { normalizeDriveArchiveName } from '../shared/archivePolicy';
 import type { DriveArchive, DriveArchiveProgress } from './prepareArchive';
-import { DRIVE_OPERATION_KEY, DRIVE_UPLOAD_CHUNK_BYTES, driveSharingUrl, GoogleDrivePublishError, type DrivePublishedFile, type DriveUploadClient } from './upload';
-import { makePublicationViewerLink } from '../datasetPublishing/publicationLinks';
-import type { PublicationAssetSummary } from '../datasetPublishing/types';
+import { DRIVE_OPERATION_KEY, DRIVE_UPLOAD_CHUNK_BYTES, driveSharingUrl, GoogleDrivePublishError, type DrivePublishedFile, type DriveUploadClient } from '../shared/googleDriveUpload';
+import { makePublicationViewerLink } from '../shared/publicationLinks';
+import type { PublicationAssetSummary } from '../shared/types';
 
 export type DrivePublicationPhase = 'idle' | 'preparing' | 'uploading' | 'verifying' | 'sharing' | 'cancelling' | 'cancelled' | 'failed' | 'completed';
 export interface DrivePublicationReceipt { fileId: string; driveUrl: string; viewerUrl: string; shared: boolean; assets?: PublicationAssetSummary }

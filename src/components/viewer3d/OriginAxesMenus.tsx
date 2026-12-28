@@ -4,19 +4,19 @@ import { useAxesNodeActions } from '../../nodes';
 import { useClickOutside } from '../../hooks/useClickOutside';
 import { contextMenuStyles } from '../../theme';
 import { CheckIcon, HideIcon } from '../../icons';
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/core/types';
 import {
   ALL_COORDINATE_SYSTEMS,
   ALL_LABEL_MODES,
   checkIconClass,
   COORDINATE_SYSTEM_NAMES,
 } from './originAxesConstants';
-import { calculateFixedHtmlPosition, getFixedContextMenuHtmlStyle } from './htmlOverlayStylePolicy';
+import { calculateFixedHtmlPosition, getFixedContextMenuHtmlStyle } from './shared/htmlOverlayStylePolicy';
 import {
   stopContextMenuSurfaceMouseEvent,
   stopContextMenuSurfacePointerEvent,
   suppressContextMenuSurfaceContextMenu,
-} from './contextMenu/contextMenuDomEvents';
+} from './shared/contextMenuDomEvents';
 
 export interface MenuPosition {
   x: number;

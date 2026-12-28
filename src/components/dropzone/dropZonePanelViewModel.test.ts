@@ -47,7 +47,7 @@ describe('drop zone panel view model', () => {
       explore: 'Explore Hub',
       dismiss: 'Dismiss',
     });
-    expect(DROP_ZONE_BROWSE_LABEL).toBe('Browse for a COLMAP dataset folder');
+    expect(DROP_ZONE_BROWSE_LABEL).toBe('Browse folder for a COLMAP dataset');
     expect(DROP_ZONE_UPLOAD_CONFIG_TOOLTIP).toBe('Upload configuration file (.yaml)');
     expect(DROP_ZONE_RESET_CONFIG_TOOLTIP).toBe('Reset all settings to defaults');
   });

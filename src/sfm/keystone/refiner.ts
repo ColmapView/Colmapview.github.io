@@ -1,5 +1,6 @@
 import { refinePoseCauchy, solvePnpPose } from './pnp';
-import { bundleAdjust } from './schurBa';
+import { bundleAdjust, type BundleAdjustOptions } from './schurBa';
+import { bundleAdjustGpu, isGpuBaModelSupported, shouldUseGpuBa } from './gpuSchurBa';
 import {
   computeViewingRaysForImage,
   getCameraFxFyCxCy,
@@ -342,12 +343,14 @@ const MAX_COVIS_TRACK_VIEWS = 64;
 function buildCovisibilityCounts(
   state: KeystoneSceneState,
   existingCsr?: PointObsCSR,
-): Map<number, number> {
+): Map<number, number> | Int32Array {
   const csr = existingCsr ?? buildPointObsCSR(state);
   const { obsKp, ptPtr } = csr;
   const { imageOf, registered, alive, pointOf } = state;
   const n = state.numImages;
-  const counts = new Map<number, number>();
+  const useFlat = n <= 1024;
+  const flat = useFlat ? new Int32Array(n * n) : null;
+  const counts = useFlat ? null : new Map<number, number>();
   const regImages: number[] = [];
 
   for (let p = 0; p < state.pointCount; p++) {
@@ -375,7 +378,11 @@ function buildCovisibilityCounts(
           const lo = ia < ib ? ia : ib;
           const hi = ia < ib ? ib : ia;
           const key = lo * n + hi;
-          counts.set(key, (counts.get(key) ?? 0) + 1);
+          if (flat !== null) {
+            flat[key] += 1;
+          } else {
+            counts!.set(key, (counts!.get(key) ?? 0) + 1);
+          }
         }
       }
       continue;
@@ -389,11 +396,40 @@ function buildCovisibilityCounts(
         const lo = ia < ib ? ia : ib;
         const hi = ia < ib ? ib : ia;
         const key = lo * n + hi;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (flat !== null) {
+          flat[key] += 1;
+        } else {
+          counts!.set(key, (counts!.get(key) ?? 0) + 1);
+        }
       }
     }
   }
-  return counts;
+  return flat ?? counts!;
+}
+
+function buildConstantCameraMask(
+  state: KeystoneSceneState,
+  includeImages?: Uint8Array,
+): Uint8Array | undefined {
+  const regPerCam = new Int32Array(state.numCameras);
+  for (let i = 0; i < state.numImages; i++) {
+    if (!state.registered[i]) continue;
+    if (includeImages && !includeImages[i]) continue;
+    regPerCam[state.imageCamera[i]] += 1;
+  }
+  let anyLocked = false;
+  for (let c = 0; c < state.numCameras; c++) {
+    if (regPerCam[c] < 3) {
+      anyLocked = true;
+      break;
+    }
+  }
+  if (!anyLocked) return undefined;
+  const mask = new Uint8Array(state.numCameras);
+  for (let c = 0; c < state.numCameras; c++) {
+    if (regPerCam[c] < 3) mask[c] = 1;
+  }
+  return mask;
 }
 
 function hasAnyBogusCameras(state: KeystoneSceneState): boolean {
@@ -446,6 +482,11 @@ function hasNonFiniteState(state: KeystoneSceneState): boolean {
 // Unposed image registration (6-level visibility pyramid + PnP + Cauchy LM)
 // ---------------------------------------------------------------------------
 
+interface MatchStampState {
+  stamp: Int32Array;
+  lastStamp: number;
+}
+
 /**
  * Collect unique `(kpIdx, ptId)` 2D-3D correspondences for an unposed image
  * from its verified correspondence edges pointing at live 3D points observed
@@ -454,14 +495,24 @@ function hasNonFiniteState(state: KeystoneSceneState): boolean {
 function gather2D3DMatches(
   state: KeystoneSceneState,
   imgIdx: number,
+  stampState: MatchStampState,
 ): { kpIdx: number[]; ptId: number[] } {
   const startKp = state.imageOffset[imgIdx];
   const endKp = state.imageOffset[imgIdx + 1];
   const kpIdx: number[] = [];
   const ptId: number[] = [];
-  const seenKey = new Set<number>();
+
+  if (stampState.stamp.length < state.pointCount) {
+    stampState.stamp = new Int32Array(Math.max(state.pointCount, stampState.stamp.length * 2));
+    stampState.lastStamp = 0;
+  } else if (startKp < endKp && startKp + 1 <= stampState.lastStamp) {
+    stampState.stamp.fill(0, 0, state.pointCount);
+    stampState.lastStamp = 0;
+  }
+  const seenPtStamp = stampState.stamp;
 
   for (let kp = startKp; kp < endKp; kp++) {
+    const stamp = kp + 1;
     const cStart = state.corrPtr[kp];
     const cEnd = state.corrPtr[kp + 1];
     for (let e = cStart; e < cEnd; e++) {
@@ -470,26 +521,46 @@ function gather2D3DMatches(
       if (!state.registered[tImg]) continue;
       const p = state.pointOf[tgt];
       if (p < 0 || !state.alive[p]) continue;
-      const dedupKey = kp * (state.pointCount + 1) + p;
-      if (seenKey.has(dedupKey)) continue;
-      seenKey.add(dedupKey);
+      if (seenPtStamp[p] === stamp) continue;
+      seenPtStamp[p] = stamp;
       kpIdx.push(kp);
       ptId.push(p);
     }
   }
+  if (endKp > startKp) {
+    stampState.lastStamp = endKp;
+  }
   return { kpIdx, ptId };
+}
+
+function popcount32(v: number): number {
+  let x = v - ((v >>> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function collapseBits32(v: number): number {
+  // OR adjacent pairs of bits (2k, 2k+1) into bit k for k = 0..15.
+  let x = (v | (v >>> 1)) & 0x55555555;
+  x = (x | (x >>> 1)) & 0x33333333;
+  x = (x | (x >>> 2)) & 0x0f0f0f0f;
+  x = (x | (x >>> 4)) & 0x00ff00ff;
+  x = (x | (x >>> 8)) & 0x0000ffff;
+  return x;
 }
 
 /**
  * Score unposed images using COLMAP/Keystone's 6-level 2D-3D visibility pyramid:
  * untried images first, then descending pyramid cell-coverage score.
+ * Uses a single 512-byte 64×64 bitset downsampled 2×2 via bit-OR across levels 5..0.
  */
 export function rankUnposedImages(
   state: KeystoneSceneState,
   trials: Int32Array,
   minVisiblePoints = MIN_REG_INLIERS_DEFAULT,
 ): number[] {
-  const finest = 1 << PYRAMID_LEVELS;
+  const finest = 1 << PYRAMID_LEVELS; // 64
+  const grid = new Uint32Array(128); // 64 * 64 bits = 512 bytes
   const scored: Array<{ readonly img: number; readonly tried: boolean; readonly score: number }> = [];
 
   for (let img = 0; img < state.numImages; img++) {
@@ -502,8 +573,9 @@ export function rankUnposedImages(
     const width = Math.max(1, state.cameraWidth[cam] || 1000);
     const height = Math.max(1, state.cameraHeight[cam] || 1000);
 
-    // Collect keypoints that see at least one live 3D point in a registered image.
-    const visKp: number[] = [];
+    // Mark finest 64×64 visibility cells directly while counting visible keypoints.
+    let visCount = 0;
+    grid.fill(0);
     for (let kp = startKp; kp < endKp; kp++) {
       const cStart = state.corrPtr[kp];
       const cEnd = state.corrPtr[kp + 1];
@@ -517,22 +589,43 @@ export function rankUnposedImages(
           break;
         }
       }
-      if (seesPoint) visKp.push(kp);
-    }
-    if (visKp.length < minVisiblePoints) continue;
-
-    let score = 0;
-    for (let level = 0; level < PYRAMID_LEVELS; level++) {
-      const shift = PYRAMID_LEVELS - 1 - level;
-      const dim = 1 << (level + 1);
-      const cellSet = new Set<number>();
-      for (let i = 0; i < visKp.length; i++) {
-        const kp = visKp[i];
+      if (seesPoint) {
+        visCount += 1;
         const gx = Math.max(0, Math.min(finest - 1, Math.floor((finest * state.xy[kp * 2]) / width)));
         const gy = Math.max(0, Math.min(finest - 1, Math.floor((finest * state.xy[kp * 2 + 1]) / height)));
-        cellSet.add((gy >> shift) * dim + (gx >> shift));
+        grid[(gy << 1) + (gx >>> 5)] |= 1 << (gx & 31);
       }
-      score += cellSet.size * dim * dim;
+    }
+    if (visCount < minVisiblePoints) continue;
+
+    // Level 5 (dim = 64).
+    let count = 0;
+    for (let w = 0; w < 128; w++) {
+      count += popcount32(grid[w]);
+    }
+    let score = count * 4096;
+
+    // Level 4 (dim = 32): downsample 2×2 from 2 words/row into 1 word/row.
+    count = 0;
+    for (let y = 0; y < 32; y++) {
+      const r0 = y * 4;
+      const lo = grid[r0] | grid[r0 + 2];
+      const hi = grid[r0 + 1] | grid[r0 + 3];
+      const word = collapseBits32(lo) | (collapseBits32(hi) << 16);
+      grid[y] = word;
+      count += popcount32(word);
+    }
+    score += count * 1024;
+
+    // Levels 3..0 (dim = 16, 8, 4, 2).
+    for (let dim = 16; dim >= 2; dim >>>= 1) {
+      count = 0;
+      for (let y = 0; y < dim; y++) {
+        const word = collapseBits32(grid[y * 2] | grid[y * 2 + 1]);
+        grid[y] = word;
+        count += popcount32(word);
+      }
+      score += count * dim * dim;
     }
 
     scored.push({ img, tried: trials[img] > 0, score });
@@ -560,6 +653,10 @@ export function registerUnposedImages(
   for (let i = 0; i < state.numImages; i++) {
     if (state.registered[i]) regPerCam[state.imageCamera[i]] += 1;
   }
+  const matchStampState: MatchStampState = {
+    stamp: new Int32Array(Math.max(64, state.pointCount)),
+    lastStamp: 0,
+  };
 
   let registeredCount = 0;
   for (;;) {
@@ -568,7 +665,7 @@ export function registerUnposedImages(
 
     for (const imgIdx of candidates) {
       trials[imgIdx] += 1;
-      const { kpIdx, ptId } = gather2D3DMatches(state, imgIdx);
+      const { kpIdx, ptId } = gather2D3DMatches(state, imgIdx, matchStampState);
       if (kpIdx.length < minInliers) continue;
 
       const count = kpIdx.length;
@@ -629,7 +726,7 @@ export function registerUnposedImages(
           state.cameraWidth[cam],
           state.cameraHeight[cam],
         );
-      const refined = refinePoseCauchy(
+      let refined = refinePoseCauchy(
         state,
         imgIdx,
         inlW,
@@ -654,7 +751,30 @@ export function registerUnposedImages(
         state.rotation.set(prevR, imgIdx * 9);
         state.translation.set(prevT, imgIdx * 3);
         state.cameraParams.set(prevP, cam * CAMERA_PARAM_STRIDE);
-        continue;
+
+        if (canRefineCam && (refineFocal || refineExtra)) {
+          // Retry pose-only refinement from the PnP solution before giving up.
+          state.rotation.set(pnp.R, imgIdx * 9);
+          state.translation.set(pnp.t, imgIdx * 3);
+          refined = refinePoseCauchy(
+            state,
+            imgIdx,
+            inlW,
+            inlI,
+            pnp.inlierCount,
+            false,
+            false,
+            100,
+          );
+          if (!refined.ok) {
+            state.rotation.set(prevR, imgIdx * 9);
+            state.translation.set(prevT, imgIdx * 3);
+            state.cameraParams.set(prevP, cam * CAMERA_PARAM_STRIDE);
+            continue;
+          }
+        } else {
+          continue;
+        }
       }
 
       // Re-evaluate 2D-3D reprojection error with the refined pose to compute post-refinement
@@ -810,8 +930,69 @@ export function runKeystoneRounds(
   const totalRounds = Math.max(1, options.numRounds);
   let roundsCompleted = 0;
   let aborted = false;
+  let bestSnapshot: SceneSnapshot | null = null;
+  let bestRoundsCompleted = 0;
+  let rollbackReason: string | undefined;
 
-  const hasUnposed = initialRegistered < state.numImages;
+  const runPosePointBa = (): void => {
+    const csr = buildPointObsCSR(state);
+    if (csr.numLivePoints === 0) return;
+    filterNegativeDepth(state, csr);
+    const covis = buildCovisibilityCounts(state, csr);
+    if (components.length === 0) {
+      const allObs = buildObservedMask(state);
+      const tempComp = new Int32Array(state.numImages).fill(0);
+      const gauge = selectGlobalGauge(
+        state.numImages,
+        tempComp,
+        allObs,
+        state.rotation,
+        state.translation,
+        covis,
+      );
+      const baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR } = {
+        refineFocalLength: false,
+        refinePrincipalPoint: false,
+        refineExtraParams: false,
+        maxIterations: options.baMaxIterations,
+        functionTolerance: options.baFunctionTolerance,
+        existingCsr: csr,
+      };
+      bundleAdjust(state, gauge, baOpts);
+    } else {
+      for (const compImages of components) {
+        const include = new Uint8Array(state.numImages);
+        let regInComp = 0;
+        for (const img of compImages) {
+          if (state.registered[img]) {
+            include[img] = 1;
+            regInComp += 1;
+          }
+        }
+        if (regInComp < 2) continue;
+        const obs = buildObservedMask(state, include);
+        const gauge = selectGlobalGauge(
+          state.numImages,
+          state.component,
+          obs,
+          state.rotation,
+          state.translation,
+          covis,
+        );
+        const baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR } = {
+          refineFocalLength: false,
+          refinePrincipalPoint: false,
+          refineExtraParams: false,
+          maxIterations: options.baMaxIterations,
+          functionTolerance: options.baFunctionTolerance,
+          includeImages: include,
+          existingCsr: csr,
+        };
+        bundleAdjust(state, gauge, baOpts);
+      }
+    }
+    filterPoints(state, undefined, undefined, csr);
+  };
 
   for (let round = 0; round < totalRounds; round++) {
     if (hooks.signal?.aborted) {
@@ -851,8 +1032,9 @@ export function runKeystoneRounds(
           aborted = true;
           break;
         }
-        const { numObservations } = countLivePointsAndObservations(state);
         const csr = buildPointObsCSR(state);
+        const numPoints = csr.numLivePoints;
+        const numObservations = csr.obsKp.length;
         filterNegativeDepth(state, csr);
 
         hooks.onProgress?.({
@@ -862,7 +1044,7 @@ export function runKeystoneRounds(
           progress: roundBaseProgress + roundSpan * (0.2 + 0.6 * ((inner + 1) / Math.max(1, options.numInnerIterations))),
           message: `Round ${round + 1}/${totalRounds}: bundle adjustment (${inner + 1}/${options.numInnerIterations})…`,
           registeredCameras: countRegistered(state),
-          pointCount: countLivePointsAndObservations(state).numPoints,
+          pointCount: numPoints,
         });
 
         const covis = buildCovisibilityCounts(state, csr);
@@ -878,13 +1060,17 @@ export function runKeystoneRounds(
             state.translation,
             covis,
           );
-          bundleAdjust(state, gauge, {
+          const constantCamera = buildConstantCameraMask(state);
+          const baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR } = {
             refineFocalLength: innerRefineFocal,
             refinePrincipalPoint: innerRefinePrincipal,
             refineExtraParams: innerRefineExtra,
             maxIterations: options.baMaxIterations,
             functionTolerance: options.baFunctionTolerance,
-          });
+            ...(constantCamera ? { constantCamera } : {}),
+            existingCsr: csr,
+          };
+          bundleAdjust(state, gauge, baOpts);
         } else {
           for (const compImages of components) {
             const include = new Uint8Array(state.numImages);
@@ -905,23 +1091,31 @@ export function runKeystoneRounds(
               state.translation,
               covis,
             );
-            bundleAdjust(state, gauge, {
+            const constantCamera = buildConstantCameraMask(state, include);
+            const baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR } = {
               refineFocalLength: innerRefineFocal,
               refinePrincipalPoint: innerRefinePrincipal,
               refineExtraParams: innerRefineExtra,
               maxIterations: options.baMaxIterations,
               functionTolerance: options.baFunctionTolerance,
+              ...(constantCamera ? { constantCamera } : {}),
               includeImages: include,
-            });
+              existingCsr: csr,
+            };
+            bundleAdjust(state, gauge, baOpts);
           }
         }
 
-        let changed = 0;
+        let completed = 0;
+        let merged = 0;
         if (state.corrTarget.length > 0) {
-          changed += completeTracks(state);
-          changed += mergeTracks(state);
+          completed = completeTracks(state);
+          merged = mergeTracks(state, completed === 0 ? csr : undefined);
         }
-        changed += filterPoints(state);
+        const changed =
+          completed +
+          merged +
+          filterPoints(state, undefined, undefined, completed === 0 && merged === 0 ? csr : undefined);
 
         if (numObservations === 0 || changed / numObservations < options.minObservationChange) {
           break;
@@ -931,8 +1125,14 @@ export function runKeystoneRounds(
 
     if (aborted) break;
 
-    // 3. Register unposed images at the end of round 0.
-    if (round === 0 && options.registerUnposed && hasUnposed && state.corrTarget.length > 0) {
+    // 3. Register unposed images on rounds 0..totalRounds-2 (or round 0 if totalRounds === 1)
+    // whenever unposed images remain, so multi-hop cameras can be rescued after BA sharpens intrinsics.
+    if (
+      options.registerUnposed &&
+      state.corrTarget.length > 0 &&
+      countRegistered(state) < state.numImages &&
+      (totalRounds === 1 || round < totalRounds - 1)
+    ) {
       hooks.onProgress?.({
         phase: 'registration',
         round: round + 1,
@@ -942,38 +1142,71 @@ export function runKeystoneRounds(
         registeredCameras: countRegistered(state),
         pointCount: countLivePointsAndObservations(state).numPoints,
       });
-      registerUnposedImages(
+      const added = registerUnposedImages(
         state,
         options.refineFocalLength,
         options.refineExtraParams,
         hooks.minRegInliers ?? MIN_REG_INLIERS_DEFAULT,
       );
+      if (totalRounds === 1 && added > 0) {
+        runPosePointBa();
+      }
     }
 
     // 4. Shared-intrinsics cross-component BA (if cameras are shared across components).
-    if (sharedIntrinsics && countLivePointsAndObservations(state).numPoints > 0) {
-      const obs = buildObservedMask(state);
-      const covis = buildCovisibilityCounts(state);
-      const gauge = selectSharedIntrinsicsGauge(
-        state.numImages,
-        state.component,
-        obs,
-        state.rotation,
-        state.translation,
-        covis,
-      );
-      bundleAdjust(state, gauge, {
-        refineFocalLength: options.refineFocalLength,
-        refinePrincipalPoint: options.refinePrincipalPoint,
-        refineExtraParams: options.refineExtraParams,
-        maxIterations: options.baMaxIterations,
-        functionTolerance: options.baFunctionTolerance,
-      });
-      filterPoints(state);
+    if (sharedIntrinsics) {
+      const csr = buildPointObsCSR(state);
+      if (csr.numLivePoints > 0) {
+        const obs = buildObservedMask(state);
+        const covis = buildCovisibilityCounts(state, csr);
+        const gauge = selectSharedIntrinsicsGauge(
+          state.numImages,
+          state.component,
+          obs,
+          state.rotation,
+          state.translation,
+          covis,
+        );
+        const constantCamera = buildConstantCameraMask(state);
+        const baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR } = {
+          refineFocalLength: options.refineFocalLength,
+          refinePrincipalPoint: options.refinePrincipalPoint,
+          refineExtraParams: options.refineExtraParams,
+          maxIterations: options.baMaxIterations,
+          functionTolerance: options.baFunctionTolerance,
+          ...(constantCamera ? { constantCamera } : {}),
+          existingCsr: csr,
+        };
+        bundleAdjust(state, gauge, baOpts);
+        filterPoints(state, undefined, undefined, csr);
+      }
     }
 
-    roundsCompleted = round + 1;
-    hooks.onLiveSnapshot?.(stateToLiveSnapshot(state));
+    // Transactional per-round validation: save valid rounds as bestSnapshot, or revert on divergence.
+    const roundCounts = countLivePointsAndObservations(state);
+    const roundInvalidReason =
+      roundCounts.numPoints === 0
+        ? '0 triangulated 3D points'
+        : hasNonFiniteState(state)
+          ? 'non-finite pose or point coordinates'
+          : !initialBogus && hasAnyBogusCameras(state)
+            ? 'diverged camera intrinsics'
+            : undefined;
+    if (!roundInvalidReason) {
+      bestSnapshot = captureSnapshot(state);
+      bestRoundsCompleted = round + 1;
+      roundsCompleted = round + 1;
+      hooks.onLiveSnapshot?.(stateToLiveSnapshot(state));
+    } else {
+      if (bestSnapshot !== null) {
+        restoreSnapshot(state, bestSnapshot);
+        roundsCompleted = bestRoundsCompleted;
+      } else {
+        rollbackReason = roundInvalidReason;
+        roundsCompleted = round + 1;
+      }
+      break;
+    }
   }
 
   // Finalize & rollback check.
@@ -989,20 +1222,27 @@ export function runKeystoneRounds(
 
   const finalCounts = countLivePointsAndObservations(state);
   let rolledBack = false;
-  let rollbackReason: string | undefined;
   if (aborted) {
     restoreSnapshot(state, initialSnapshot);
   } else {
-    if (finalCounts.numPoints === 0) {
-      rollbackReason = '0 triangulated 3D points';
-    } else if (hasNonFiniteState(state)) {
-      rollbackReason = 'non-finite pose or point coordinates';
-    } else if (!initialBogus && hasAnyBogusCameras(state)) {
-      rollbackReason = 'diverged camera intrinsics';
+    if (!rollbackReason) {
+      if (finalCounts.numPoints === 0) {
+        rollbackReason = '0 triangulated 3D points';
+      } else if (hasNonFiniteState(state)) {
+        rollbackReason = 'non-finite pose or point coordinates';
+      } else if (!initialBogus && hasAnyBogusCameras(state)) {
+        rollbackReason = 'diverged camera intrinsics';
+      }
     }
     if (rollbackReason) {
-      restoreSnapshot(state, initialSnapshot);
-      rolledBack = true;
+      if (bestSnapshot !== null) {
+        restoreSnapshot(state, bestSnapshot);
+        roundsCompleted = bestRoundsCompleted;
+        rollbackReason = undefined;
+      } else {
+        restoreSnapshot(state, initialSnapshot);
+        rolledBack = true;
+      }
     }
   }
 
@@ -1028,5 +1268,329 @@ export function runKeystoneRounds(
     cameras: stateToSerializedCameras(state),
     points: stateToPackedPoints(state),
     report,
+  };
+}
+
+/**
+ * Async Keystone refinement loop with optional WebGPU resident-PCG Schur BA
+ * acceleration (`bundleAdjustGpu`). Falls back transparently to CPU `bundleAdjust`
+ * when no GPU device is supplied, camera models are unsupported, problem size is
+ * below the measured GPU crossover, or a GPU call returns `null`.
+ */
+export async function runKeystoneRoundsAsync(
+  state: KeystoneSceneState,
+  rawOptions?: KeystoneOptions,
+  hooks: RunKeystoneRoundsHooks & { readonly gpuDevice?: GPUDevice | null } = {},
+): Promise<KeystoneResult> {
+  const gpuDevice = hooks.gpuDevice ?? null;
+  if (!gpuDevice || !isGpuBaModelSupported(state)) {
+    return runKeystoneRounds(state, rawOptions, hooks);
+  }
+
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const options = resolveKeystoneOptions(rawOptions);
+  state.maxAngleErrorRad = (options.maxAngleErrorDeg * Math.PI) / 180.0;
+  state.minTriangulationAngleRad = (options.minTriangulationAngleDeg * Math.PI) / 180.0;
+  state.maxReprojectionErrorPx = options.maxReprojectionErrorPx;
+
+  const initialRegistered = countRegistered(state);
+  const initialPoints = countLivePointsAndObservations(state).numPoints;
+  const initialReprojErrorPx = computeMeanReprojectionError(state);
+  const initialBogus = hasAnyBogusCameras(state);
+  const initialSnapshot = captureSnapshot(state);
+
+  const components = getComponentsList(state);
+  const sharedIntrinsics =
+    (options.refineFocalLength || options.refinePrincipalPoint || options.refineExtraParams) &&
+    hasSharedCameraAcrossComponents(state);
+
+  const innerRefineFocal = sharedIntrinsics ? false : options.refineFocalLength;
+  const innerRefinePrincipal = sharedIntrinsics ? false : options.refinePrincipalPoint;
+  const innerRefineExtra = sharedIntrinsics ? false : options.refineExtraParams;
+
+  const totalRounds = Math.max(1, options.numRounds);
+  let roundsCompleted = 0;
+  let aborted = false;
+  let bestSnapshot: SceneSnapshot | null = null;
+  let bestRoundsCompleted = 0;
+  let rollbackReason: string | undefined;
+
+  const solveBa = async (
+    gauge: ReturnType<typeof selectGlobalGauge>,
+    baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR },
+  ): Promise<void> => {
+    const numObs = baOpts.existingCsr?.obsKp.length ?? 0;
+    const estY = state.numImages * 6 + state.numCameras * 8;
+    if (shouldUseGpuBa(numObs, estY)) {
+      const gpuStats = await bundleAdjustGpu(gpuDevice, state, gauge, baOpts);
+      if (gpuStats) return;
+    }
+    bundleAdjust(state, gauge, baOpts);
+  };
+
+  const runPosePointBa = async (): Promise<void> => {
+    const csr = buildPointObsCSR(state);
+    if (csr.numLivePoints === 0) return;
+    filterNegativeDepth(state, csr);
+    const covis = buildCovisibilityCounts(state, csr);
+    if (components.length === 0) {
+      const allObs = buildObservedMask(state);
+      const tempComp = new Int32Array(state.numImages).fill(0);
+      const gauge = selectGlobalGauge(state.numImages, tempComp, allObs, state.rotation, state.translation, covis);
+      await solveBa(gauge, {
+        refineFocalLength: false,
+        refinePrincipalPoint: false,
+        refineExtraParams: false,
+        maxIterations: options.baMaxIterations,
+        functionTolerance: options.baFunctionTolerance,
+        existingCsr: csr,
+      });
+    } else {
+      for (const compImages of components) {
+        const include = new Uint8Array(state.numImages);
+        let regInComp = 0;
+        for (const img of compImages) {
+          if (state.registered[img]) {
+            include[img] = 1;
+            regInComp += 1;
+          }
+        }
+        if (regInComp < 2) continue;
+        const obs = buildObservedMask(state, include);
+        const gauge = selectGlobalGauge(state.numImages, state.component, obs, state.rotation, state.translation, covis);
+        await solveBa(gauge, {
+          refineFocalLength: false,
+          refinePrincipalPoint: false,
+          refineExtraParams: false,
+          maxIterations: options.baMaxIterations,
+          functionTolerance: options.baFunctionTolerance,
+          includeImages: include,
+          existingCsr: csr,
+        });
+      }
+    }
+    filterPoints(state, undefined, undefined, csr);
+  };
+
+  for (let round = 0; round < totalRounds; round++) {
+    if (hooks.signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    const roundBaseProgress = round / totalRounds;
+    const roundSpan = 1 / totalRounds;
+    hooks.onProgress?.({
+      phase: 'triangulation',
+      round: round + 1,
+      totalRounds,
+      progress: roundBaseProgress + roundSpan * 0.1,
+      message: `Round ${round + 1}/${totalRounds}: triangulating tracks…`,
+      registeredCameras: countRegistered(state),
+      pointCount: countLivePointsAndObservations(state).numPoints,
+    });
+    if (state.corrTarget.length > 0) triangulateImages(state);
+
+    const countsBeforeRef = countLivePointsAndObservations(state);
+    if (countsBeforeRef.numPoints > 0) {
+      if (state.corrTarget.length > 0) {
+        completeTracks(state);
+        mergeTracks(state);
+        retriangulate(state);
+      }
+      for (let inner = 0; inner < options.numInnerIterations; inner++) {
+        if (hooks.signal?.aborted) {
+          aborted = true;
+          break;
+        }
+        const csr = buildPointObsCSR(state);
+        const numPoints = csr.numLivePoints;
+        const numObservations = csr.obsKp.length;
+        filterNegativeDepth(state, csr);
+        hooks.onProgress?.({
+          phase: 'refinement',
+          round: round + 1,
+          totalRounds,
+          progress: roundBaseProgress + roundSpan * (0.2 + 0.6 * ((inner + 1) / Math.max(1, options.numInnerIterations))),
+          message: `Round ${round + 1}/${totalRounds}: bundle adjustment (${inner + 1}/${options.numInnerIterations})…`,
+          registeredCameras: countRegistered(state),
+          pointCount: numPoints,
+        });
+        const covis = buildCovisibilityCounts(state, csr);
+        if (components.length === 0) {
+          const allObs = buildObservedMask(state);
+          const tempComp = new Int32Array(state.numImages).fill(0);
+          const gauge = selectGlobalGauge(state.numImages, tempComp, allObs, state.rotation, state.translation, covis);
+          const constantCamera = buildConstantCameraMask(state);
+          await solveBa(gauge, {
+            refineFocalLength: innerRefineFocal,
+            refinePrincipalPoint: innerRefinePrincipal,
+            refineExtraParams: innerRefineExtra,
+            maxIterations: options.baMaxIterations,
+            functionTolerance: options.baFunctionTolerance,
+            ...(constantCamera ? { constantCamera } : {}),
+            existingCsr: csr,
+          });
+        } else {
+          for (const compImages of components) {
+            const include = new Uint8Array(state.numImages);
+            let regInComp = 0;
+            for (const img of compImages) {
+              if (state.registered[img]) {
+                include[img] = 1;
+                regInComp += 1;
+              }
+            }
+            if (regInComp < 2) continue;
+            const obs = buildObservedMask(state, include);
+            const gauge = selectGlobalGauge(state.numImages, state.component, obs, state.rotation, state.translation, covis);
+            const constantCamera = buildConstantCameraMask(state, include);
+            await solveBa(gauge, {
+              refineFocalLength: innerRefineFocal,
+              refinePrincipalPoint: innerRefinePrincipal,
+              refineExtraParams: innerRefineExtra,
+              maxIterations: options.baMaxIterations,
+              functionTolerance: options.baFunctionTolerance,
+              ...(constantCamera ? { constantCamera } : {}),
+              includeImages: include,
+              existingCsr: csr,
+            });
+          }
+        }
+        let completed = 0;
+        let merged = 0;
+        if (state.corrTarget.length > 0) {
+          completed = completeTracks(state);
+          merged = mergeTracks(state, completed === 0 ? csr : undefined);
+        }
+        const changed =
+          completed +
+          merged +
+          filterPoints(state, undefined, undefined, completed === 0 && merged === 0 ? csr : undefined);
+        if (numObservations === 0 || changed / numObservations < options.minObservationChange) break;
+      }
+    }
+    if (aborted) break;
+
+    if (
+      options.registerUnposed &&
+      state.corrTarget.length > 0 &&
+      countRegistered(state) < state.numImages &&
+      (totalRounds === 1 || round < totalRounds - 1)
+    ) {
+      hooks.onProgress?.({
+        phase: 'registration',
+        round: round + 1,
+        totalRounds,
+        progress: roundBaseProgress + roundSpan * 0.85,
+        message: 'Registering unposed images…',
+        registeredCameras: countRegistered(state),
+        pointCount: countLivePointsAndObservations(state).numPoints,
+      });
+      const added = registerUnposedImages(
+        state,
+        options.refineFocalLength,
+        options.refineExtraParams,
+        hooks.minRegInliers ?? MIN_REG_INLIERS_DEFAULT,
+      );
+      if (totalRounds === 1 && added > 0) await runPosePointBa();
+    }
+
+    if (sharedIntrinsics) {
+      const csr = buildPointObsCSR(state);
+      if (csr.numLivePoints > 0) {
+        const obs = buildObservedMask(state);
+        const covis = buildCovisibilityCounts(state, csr);
+        const gauge = selectSharedIntrinsicsGauge(state.numImages, state.component, obs, state.rotation, state.translation, covis);
+        const constantCamera = buildConstantCameraMask(state);
+        await solveBa(gauge, {
+          refineFocalLength: options.refineFocalLength,
+          refinePrincipalPoint: options.refinePrincipalPoint,
+          refineExtraParams: options.refineExtraParams,
+          maxIterations: options.baMaxIterations,
+          functionTolerance: options.baFunctionTolerance,
+          ...(constantCamera ? { constantCamera } : {}),
+          existingCsr: csr,
+        });
+        filterPoints(state, undefined, undefined, csr);
+      }
+    }
+
+    const roundCounts = countLivePointsAndObservations(state);
+    const roundInvalidReason =
+      roundCounts.numPoints === 0
+        ? '0 triangulated 3D points'
+        : hasNonFiniteState(state)
+          ? 'non-finite pose or point coordinates'
+          : !initialBogus && hasAnyBogusCameras(state)
+            ? 'diverged camera intrinsics'
+            : undefined;
+    if (!roundInvalidReason) {
+      bestSnapshot = captureSnapshot(state);
+      bestRoundsCompleted = round + 1;
+      roundsCompleted = round + 1;
+      hooks.onLiveSnapshot?.(stateToLiveSnapshot(state));
+    } else {
+      if (bestSnapshot !== null) {
+        restoreSnapshot(state, bestSnapshot);
+        roundsCompleted = bestRoundsCompleted;
+      } else {
+        rollbackReason = roundInvalidReason;
+        roundsCompleted = round + 1;
+      }
+      break;
+    }
+  }
+
+  hooks.onProgress?.({
+    phase: 'finalize',
+    round: roundsCompleted,
+    totalRounds,
+    progress: 1,
+    message: aborted ? 'Keystone refinement aborted.' : 'Finalizing refined scene…',
+    registeredCameras: countRegistered(state),
+    pointCount: countLivePointsAndObservations(state).numPoints,
+  });
+
+  const finalCounts = countLivePointsAndObservations(state);
+  let rolledBack = false;
+  if (aborted) {
+    restoreSnapshot(state, initialSnapshot);
+  } else {
+    if (!rollbackReason) {
+      if (finalCounts.numPoints === 0) rollbackReason = '0 triangulated 3D points';
+      else if (hasNonFiniteState(state)) rollbackReason = 'non-finite pose or point coordinates';
+      else if (!initialBogus && hasAnyBogusCameras(state)) rollbackReason = 'diverged camera intrinsics';
+    }
+    if (rollbackReason) {
+      if (bestSnapshot !== null) {
+        restoreSnapshot(state, bestSnapshot);
+        roundsCompleted = bestRoundsCompleted;
+        rollbackReason = undefined;
+      } else {
+        restoreSnapshot(state, initialSnapshot);
+        rolledBack = true;
+      }
+    }
+  }
+
+  const endCounts = countLivePointsAndObservations(state);
+  const meanReprojErrorPx = computeMeanReprojectionError(state);
+  const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  return {
+    status: aborted ? 'aborted' : rolledBack ? 'rollback' : 'ok',
+    cameras: stateToSerializedCameras(state),
+    points: stateToPackedPoints(state),
+    report: {
+      roundsCompleted,
+      initialRegistered,
+      finalRegistered: countRegistered(state),
+      initialPoints,
+      finalPoints: endCounts.numPoints,
+      initialReprojErrorPx,
+      meanReprojErrorPx,
+      rolledBack,
+      ...(rollbackReason ? { rollbackReason } : {}),
+      elapsedMs,
+    },
   };
 }

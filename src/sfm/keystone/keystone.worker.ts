@@ -2,7 +2,7 @@ import { ensureOwnTransferable } from '../../utils/transferables';
 import type { LiveSnapshotPayload } from '../sfmReconstructProtocol';
 import { toErrorMessage } from '../workerUtils';
 import { tryInitReconstructionWasm } from './pnp';
-import { runKeystoneRounds } from './refiner';
+import { runKeystoneRoundsAsync } from './refiner';
 import {
   createKeystoneSceneState,
   type KeystoneOptions,
@@ -53,12 +53,23 @@ workerScope.onmessage = (event: MessageEvent<KeystoneWorkerRequest>) => {
 
 async function handleRequest(msg: KeystoneWorkerRequest): Promise<void> {
   if (!msg || msg.type !== 'refine') return;
+  let gpuDevice: GPUDevice | null = null;
   try {
     // Opportunistically load websfm-core's WASM reconstruction module for P3P solve_pnp.
     await tryInitReconstructionWasm();
 
+    if (typeof navigator !== 'undefined' && navigator.gpu) {
+      try {
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        if (adapter) gpuDevice = await adapter.requestDevice();
+      } catch {
+        gpuDevice = null;
+      }
+    }
+
     const state = createKeystoneSceneState(msg.state, msg.options);
-    const result = runKeystoneRounds(state, msg.options, {
+    const result = await runKeystoneRoundsAsync(state, msg.options, {
+      gpuDevice,
       minRegInliers: msg.minRegInliers,
       onProgress: (progress) => {
         workerScope.postMessage({ id: msg.id, type: 'progress', progress });
@@ -108,5 +119,11 @@ async function handleRequest(msg: KeystoneWorkerRequest): Promise<void> {
       ok: false,
       error: toErrorMessage(error),
     });
+  } finally {
+    try {
+      gpuDevice?.destroy();
+    } catch {
+      // Ignore destroy errors during worker teardown.
+    }
   }
 }

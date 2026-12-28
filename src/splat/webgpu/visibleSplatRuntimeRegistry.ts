@@ -1,9 +1,9 @@
-import type { GaussianSceneResourceManager } from './gaussianSceneResourceManager';
+import type { GaussianSceneResourceManager } from '../core/gaussianSceneResourceManager';
 
 export interface VisibleWebGpuSplatSharedRuntime {
   sceneId: string;
   device: GPUDevice;
-  sceneResourceManager: Pick<GaussianSceneResourceManager, 'acquire'>;
+  sceneResourceManager: Pick<GaussianSceneResourceManager, 'acquire'> & Partial<Pick<GaussianSceneResourceManager, 'acquireExisting'>>;
 }
 
 const visibleRuntimes = new Map<string, VisibleWebGpuSplatSharedRuntime>();

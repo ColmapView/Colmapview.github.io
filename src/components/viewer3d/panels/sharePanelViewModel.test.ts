@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CameraViewState } from '../../../store/types';
+import type { CameraViewState } from '../../../store/core/types';
 import type { ColmapManifest } from '../../../types/manifest';
 import { buildCamera, buildImage, buildReconstruction } from '../../../test/builders';
 import {

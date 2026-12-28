@@ -1,4 +1,4 @@
-import { importError } from './types';
+import { importError } from '../media/importerTypes';
 import { isCameraImagePath, leafPath } from './sourcePaths';
 
 /** IDR mask and image stems may use different zero padding, e.g. 000000.png / 000.png. */

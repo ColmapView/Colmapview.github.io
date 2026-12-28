@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { hfAuth } from '../../features/huggingface/auth';
-import { describeHfAccess, getHfAccountConfiguration } from '../../features/huggingface/config';
+import { hfAuth } from '../../features/shared/huggingfaceAuth';
+import { describeHfAccess, getHfAccountConfiguration } from '../../features/shared/huggingfaceConfig';
 import { startupLinkRetry } from '../../features/startup/startupRetry';
 import { googleDriveAuth, loadGoogleOAuthSdk, type GoogleOAuthSdk } from '../../features/googleDrive/auth';
 import { chooseGoogleDriveArchive, getGoogleDrivePickerConfig } from '../../features/googleDrive/picker';
-import { getGoogleDriveConfiguration, isGoogleDriveEnabled } from '../../features/googleDrive/config';
+import { getGoogleDriveConfiguration, isGoogleDriveEnabled } from '../../features/shared/googleDriveConfig';
 import { getButtonClass, Z_INDEX } from '../../theme';
 import { AccountDialog } from '../ui/AccountDialog';
 

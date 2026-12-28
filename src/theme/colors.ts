@@ -129,7 +129,7 @@ export const CANVAS_COLORS = {
   bgTertiary: '#1e1e1e',        // --bg-tertiary
   textPrimary: '#e8e8e8',       // --text-primary
   textSecondary: '#a8a8a8',     // --text-secondary
-  textMuted: '#858585',         // --text-muted
+  textMuted: '#909090',         // --text-muted
   outline: '#000000',
   white: '#ffffff',
 } as const;

@@ -152,6 +152,7 @@ export function Scene3D() {
         hasSparseScene={Boolean(reconstruction)}
         hasSplat={Boolean(splatFile)}
         embedMode={embedMode}
+        touchMode={sceneContextMenu.touchMode}
       />
       <ViewerControls />
       <FooterBranding />

@@ -44,7 +44,7 @@ export function TouchStatusBar() {
   if (shouldHideChromeWithButtons({ autoHideButtons, isIdle, showAutoHideEditor })) return null;
 
   return (
-    <footer className="h-11 border-t border-ds bg-ds-tertiary text-ds-secondary text-xs px-3 flex items-center justify-between">
+    <footer className="h-11 box-content border-t border-ds bg-ds-tertiary text-ds-secondary text-xs px-3 flex items-center justify-between">
       <span className="text-ds-muted">
         {emptyStatusText}
       </span>
@@ -54,8 +54,11 @@ export function TouchStatusBar() {
           purely decorative. */}
       <button
         type="button"
-        onClick={() => setShowHotkeyHelp(true, 'about')}
-        className={`${TOUCH_STATUS_BAR_HELP_BUTTON_CLASS} self-stretch`}
+        onClick={(e) => {
+          e.currentTarget.focus({ preventScroll: true });
+          setShowHotkeyHelp(true, 'about');
+        }}
+        className={`${TOUCH_STATUS_BAR_HELP_BUTTON_CLASS} self-stretch px-2 min-w-[44px]`}
         title={TOUCH_STATUS_BAR_HELP_TITLE}
         aria-label={TOUCH_STATUS_BAR_HELP_TITLE}
       >

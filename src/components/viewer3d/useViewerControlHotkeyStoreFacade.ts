@@ -5,7 +5,10 @@ import {
   type GuideState,
   type NotificationState,
   type PointPickingState,
+  type ViewDirection,
 } from '../../store';
+
+export type { ViewDirection };
 
 interface ViewerControlHotkeyDataFacade {
   pickingModeActive: boolean;

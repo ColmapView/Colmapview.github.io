@@ -6,7 +6,7 @@ import { applySavedViewerState } from '../../hooks/useUrlState';
 import {
   useCameraStore, usePointCloudStore, usePointPickingStore, useReconstructionStore, useTransformStore, useUIStore,
 } from '../../store';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import { buildCamera, buildImage, buildLoadedFiles, buildReconstruction } from '../../test/builders';
 import { CameraModelId, type LoadedFiles } from '../../types/colmap';
 import type { PublishedViewerState } from '../../config/publishedViewerState';

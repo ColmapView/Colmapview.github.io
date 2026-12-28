@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { prioritizeFrustumTexture } from '../../hooks/useFrustumTexture';
 import { useMatchedImageIds } from '../../hooks/usePagedImageConnections';
-import { getUnmatchedActiveMediaEntries } from '../../store/sceneLayers';
+import { getUnmatchedActiveMediaEntries } from '../../store/core/sceneLayers';
 import { COLUMNS } from '../../theme';
 import { parseSafeIntegerString } from '../../utils/numberParsing';
 import { shouldHideChromeWithButtons } from '../../utils/autoHideChromePolicy';
@@ -110,7 +110,6 @@ export function useImageGalleryViewModel() {
       splatPsnrFrameReady,
       splatPsnrByImage,
       selectedImageId,
-      currentViewState,
       navigationHistory,
     },
     actions: {
@@ -130,6 +129,7 @@ export function useImageGalleryViewModel() {
       popNavigationHistory,
       peekNavigationHistory,
       flyToState,
+      getCurrentViewState,
     },
   } = useImageGalleryStoreFacade();
   const cameras = useMemo(() => buildGalleryCameras(reconstruction), [reconstruction]);
@@ -212,7 +212,7 @@ export function useImageGalleryViewModel() {
       imageId,
       selectedImageId,
       isMatchedImage: matchedImageIds.has(imageId),
-      currentViewState,
+      currentViewState: getCurrentViewState(),
       lastNavigationEntry: peekNavigationHistory(),
     });
 
@@ -254,11 +254,11 @@ export function useImageGalleryViewModel() {
   }, [
     setSelectedImageId,
     flyToImage,
-    currentViewState,
     peekNavigationHistory,
     popNavigationHistory,
     pushNavigationHistory,
     flyToState,
+    getCurrentViewState,
     selectedImageId,
     matchedImageIds,
     loadingConnections,
@@ -281,6 +281,7 @@ export function useImageGalleryViewModel() {
     sortField: effectiveSortField,
   }, 50);
 
+  const sortSplatPsnrByImage = showSplatMetrics && isSplatMetricSort ? splatPsnrByImage : undefined;
   const images = useMemo(() => {
     void imageCacheVersion;
     void hasMasks;
@@ -288,7 +289,7 @@ export function useImageGalleryViewModel() {
       reconstruction,
       mediaLayer,
       imageSource: dataset,
-      splatPsnrByImage: showSplatMetrics ? splatPsnrByImage : undefined,
+      splatPsnrByImage: sortSplatPsnrByImage,
       cameraFilter,
       sortField: effectiveSortField,
       sortDirection: gallerySortDirection,
@@ -298,8 +299,7 @@ export function useImageGalleryViewModel() {
     mediaLayer,
     dataset,
     hasMasks,
-    showSplatMetrics,
-    splatPsnrByImage,
+    sortSplatPsnrByImage,
     cameraFilter,
     effectiveSortField,
     gallerySortDirection,

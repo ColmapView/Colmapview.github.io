@@ -27,8 +27,8 @@ function constant(code, node) {
 }
 
 const mediaReaders = new Set([
-  'src/utils/imageFileUtils', 'src/utils/imageFileLookupPolicy', 'src/dataset/urlImageFiles', 'src/dataset/zipImageFiles',
-  'src/utils/fetchDatasetResource', 'src/dataset/datasetSourceAdapters',
+  'src/utils/imageFileUtils', 'src/utils/imageFileLookupPolicy', 'src/dataset/media/urlImageFiles', 'src/dataset/media/zipImageFiles',
+  'src/utils/fetchDatasetResource', 'src/dataset/media/datasetSourceAdapters',
   'src/dataset/importers/importedMedia', 'src/dataset/importers/sourceAccess',
 ]);
 
@@ -85,12 +85,12 @@ const moduleBoundaries = {
 const property = node => node.property ?? node.key;
 const propertyName = node => node.computed ? property(node).value : property(node).name ?? property(node).value;
 const keyMethods = new Set(['getItem', 'setItem', 'removeItem']);
-const migration = 'src/store/migration';
+const migration = 'src/store/core/migration';
 const middleware = 'zustand/middleware';
 
 const storageKeys = {
   meta: { type: 'problem', schema: [], messages: {
-    registry: 'Use STORAGE_KEYS from src/store/migration so settings can be migrated and reset together.',
+    registry: 'Use STORAGE_KEYS from src/store/core/migration so settings can be migrated and reset together.',
   } },
   create(context) {
     const code = context.sourceCode;

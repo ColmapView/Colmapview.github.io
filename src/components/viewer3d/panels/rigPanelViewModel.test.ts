@@ -36,8 +36,8 @@ describe('rig panel view-model helpers', () => {
     expect(getDetectedRigHint(2, 3, true)).toEqual({
       title: 'Detected Rig:',
       summary: '2 cameras, 3 frames',
-      statusLine: 'Lines connect cameras in',
-      lines: ['shared frame groups', '(COLMAP rigs/frames or matching names)'],
+      statusLine: 'Lines connect cameras in shared frame groups.',
+      lines: ['(COLMAP rigs/frames or matching names)'],
     });
   });
 
@@ -46,7 +46,7 @@ describe('rig panel view-model helpers', () => {
       title: 'Detected Rig:',
       summary: '1 camera, 1 frame',
       statusLine: 'Connection lines hidden.',
-      lines: ['shared frame groups', '(COLMAP rigs/frames or matching names)'],
+      lines: ['Toggle Show Rig to connect cameras in shared frame groups.'],
     });
   });
 });

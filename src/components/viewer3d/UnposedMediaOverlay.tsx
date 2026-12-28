@@ -5,14 +5,14 @@ import {
   dismissPendingVideoFromCurrentScene,
   extractPendingVideoFromCurrentScene,
 } from '../../dataset/sceneMediaActions';
-import { CheckIcon, CloseIcon, PlayIcon, PlusIcon, ReloadIcon, SfmReconstructIcon } from '../../icons';
+import { CloseIcon, PlayIcon, PlusIcon, ReloadIcon, SfmReconstructIcon } from '../../icons';
 import { getSfmPreview, subscribeSfmPreview } from '../../sfm/previewChannel';
-import { getActiveMediaEntries, type MediaLayer, type PendingVideoEntry } from '../../store/sceneLayers';
+import { getActiveMediaEntries, type MediaLayer, type PendingVideoEntry } from '../../store/core/sceneLayers';
 import { notifyUser } from '../../store/selectors/notificationSelectors';
 import { actionButtonStyles, buttonStyles, floatingPanelStyles, Z_INDEX } from '../../theme';
 import { getActiveGpuJob, subscribeActiveGpuJob } from '../../utils/gpuJobLock';
 import type { VfsPath } from '../../vfs/types';
-import { getPendingVideoDisplayLabels } from './pendingVideoLabels';
+import { getPendingVideoDisplayLabels } from './shared/pendingVideoLabels';
 import { requestOpenAndStartSfm } from './sfmTrigger';
 
 const EMPTY_PENDING_VIDEOS: readonly PendingVideoEntry[] = [];
@@ -23,6 +23,7 @@ export interface UnposedMediaOverlayProps {
   hasSplat: boolean;
   embedMode?: boolean;
   sfmRunning?: boolean;
+  touchMode?: boolean;
 }
 
 export function UnposedMediaOverlay({
@@ -31,19 +32,29 @@ export function UnposedMediaOverlay({
   hasSplat,
   embedMode = false,
   sfmRunning,
+  touchMode = false,
 }: UnposedMediaOverlayProps) {
   const preview = useSyncExternalStore(subscribeSfmPreview, getSfmPreview);
   const activeGpuJob = useSyncExternalStore(subscribeActiveGpuJob, getActiveGpuJob);
   const isSfmRunning = sfmRunning ?? activeGpuJob === 'sfm';
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [extractingPath, setExtractingPath] = useState<VfsPath | null>(null);
+  const [dismissedLayer, setDismissedLayer] = useState<MediaLayer | null>(null);
   const pendingVideos = mediaLayer?.pendingVideos ?? EMPTY_PENDING_VIDEOS;
   const pendingVideoLabels = useMemo(
     () => getPendingVideoDisplayLabels(pendingVideos),
     [pendingVideos],
   );
 
-  if (embedMode || isSfmRunning || !mediaLayer || hasSparseScene || hasSplat || preview !== null) {
+  if (
+    embedMode
+    || isSfmRunning
+    || !mediaLayer
+    || dismissedLayer === mediaLayer
+    || hasSparseScene
+    || hasSplat
+    || preview !== null
+  ) {
     return null;
   }
 
@@ -58,7 +69,7 @@ export function UnposedMediaOverlay({
   const oneClickTooltip = !canReconstruct
     ? 'Add at least 2 photos to reconstruct and train 3DGS'
     : !hasWebGpu
-      ? 'WebGPU is unavailable in this browser — use Reconstruct 3D (SfM) instead'
+      ? 'WebGPU is unavailable in this browser — use Reconstruct poses instead'
       : 'Run SfM reconstruction and automatically start 3DGS training';
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -88,48 +99,41 @@ export function UnposedMediaOverlay({
 
   return (
     <div
-      className="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
+      className={`pointer-events-none absolute inset-0 flex items-center justify-center unposed-media-overlay${touchMode ? ' unposed-media-overlay-touch' : ''}`}
       style={{ zIndex: Z_INDEX.controls }}
       data-testid="unposed-media-overlay"
     >
       <div className={`${floatingPanelStyles.dialog} startup-panel pointer-events-auto w-full max-w-md text-left`}>
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h2 className="m-0 text-base font-semibold text-ds-primary" style={{ fontVariantNumeric: 'tabular-nums' }}>
               {heading}
             </h2>
             <p className="mt-1 mb-0 text-xs text-ds-secondary">
-              In-browser SfM (inspired by WebSfM) &amp; 3D Gaussian Splatting.
+              Estimate camera poses and train 3D Gaussian Splats in your browser.
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="unposed-add-media-btn"
-            onClick={() => fileInputRef.current?.click()}
-            className={`${buttonStyles.base} ${buttonStyles.sizes.sm} ${buttonStyles.variants.tertiary} flex-shrink-0 whitespace-nowrap`}
-          >
-            <PlusIcon className="w-3.5 h-3.5" />
-            Add media
-          </button>
-        </div>
-
-        <div
-          className="mt-4 px-3 py-2 rounded-md bg-ds-primary border border-ds flex items-center justify-between gap-1.5 text-xs"
-          aria-label="Pose-free reconstruction pipeline"
-          data-testid="unposed-pipeline-steps"
-        >
-          <span className={`flex items-center gap-1.5 min-w-0 ${count > 0 ? 'text-ds-primary font-medium' : 'text-ds-muted'}`}>
-            {count > 0 && <CheckIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-            <span className="truncate">1. Photos / Video</span>
-          </span>
-          <span className="text-ds-muted flex-shrink-0" aria-hidden="true">→</span>
-          <span className={`truncate ${canReconstruct ? 'text-ds-primary' : 'text-ds-muted'}`}>
-            2. SfM Poses
-          </span>
-          <span className="text-ds-muted flex-shrink-0" aria-hidden="true">→</span>
-          <span className={`truncate ${canOneClick ? 'text-ds-primary' : 'text-ds-muted'}`}>
-            3. 3DGS Splats
-          </span>
+          <div className="flex items-center gap-1 flex-shrink-0">
+            <button
+              type="button"
+              data-testid="unposed-add-media-btn"
+              onClick={() => fileInputRef.current?.click()}
+              className={`${buttonStyles.base} ${buttonStyles.sizes.sm} ${buttonStyles.variants.tertiary} whitespace-nowrap`}
+            >
+              <PlusIcon className="w-3.5 h-3.5" />
+              Add media
+            </button>
+            <button
+              type="button"
+              data-testid="unposed-dismiss-btn"
+              aria-label="Dismiss reconstruction prompt"
+              title="Dismiss"
+              onClick={() => setDismissedLayer(mediaLayer)}
+              className={buttonStyles.close}
+            >
+              <CloseIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="mt-4 flex flex-col gap-2">
@@ -149,10 +153,10 @@ export function UnposedMediaOverlay({
             data-testid="unposed-reconstruct-btn"
             disabled={!canReconstruct}
             onClick={() => requestOpenAndStartSfm()}
-            className={`${buttonStyles.base} ${buttonStyles.sizes.md} ${buttonStyles.variants.secondary} w-full${!canReconstruct ? ` ${buttonStyles.disabled}` : ''}`}
+            className={`${buttonStyles.base} ${buttonStyles.sizes.md} ${buttonStyles.variants.secondary} w-full py-2${!canReconstruct ? ` ${buttonStyles.disabled}` : ''}`}
           >
             <SfmReconstructIcon className="w-4 h-4" />
-            Reconstruct 3D (SfM)
+            Reconstruct poses
           </button>
         </div>
 

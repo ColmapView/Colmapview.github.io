@@ -1,5 +1,5 @@
 import type { Camera, ImageId } from '../../types/colmap';
-import type { CameraScaleFactor } from '../../store/types';
+import type { CameraScaleFactor } from '../../store/core/types';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { isSphericalCameraModel } from '../../utils/cameraModelRegistry';
 

@@ -48,3 +48,10 @@ it('does not mistake paired map callbacks for a fast GPU without timestamps', ()
     expect(next(1, 0)).toBe(1);
   }
 });
+
+it('uses tighter wall targets and 2x growth cap on mobile', () => {
+  const next = createBatchSizer(8, false, true);
+  expect(next(1, 15, undefined)).toBe(2);
+  expect(next(2, 15, 2)).toBe(4);
+  expect(next(1, 200, undefined)).toBe(2);
+});

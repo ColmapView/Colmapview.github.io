@@ -1,4 +1,4 @@
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 import { decodeShareData } from '../utils/shareDataCodec';
 import {
   decodeCameraStateBinary,

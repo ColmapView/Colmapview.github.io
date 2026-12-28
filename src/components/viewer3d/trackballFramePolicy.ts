@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AutoRotateMode, HorizonLockMode } from '../../store/types';
+import type { AutoRotateMode, HorizonLockMode } from '../../store/core/types';
 
 export interface XYVelocity {
   x: number;

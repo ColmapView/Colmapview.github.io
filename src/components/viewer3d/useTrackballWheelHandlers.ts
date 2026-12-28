@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { getCameraScale, getPointSize } from '../../store/selectors/cameraSelectors';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { CONTROLS } from '../../theme';
-import type { CameraMode } from '../../store/types';
+import type { CameraMode } from '../../store/core/types';
 import {
   getFlyWheelMoveAmount,
   getOrthoWheelZoom,

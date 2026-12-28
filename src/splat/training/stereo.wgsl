@@ -71,14 +71,17 @@ fn gather(cam: Camera, p: vec2f, x: vec2f, y: vec2f, invDims: vec2f) -> Window {
           grayScaled(cam, p - x + y, invDims), grayScaled(cam, p + x + y, invDims)),
     grayScaled(cam, p, invDims));
 }
+const INV_9 = 1.0 / 9.0;
+const COMP_OVER_9 = 0.7 / 9.0;
+
 // Partial mean subtraction tolerates exposure differences without making
 // unrelated flat patches appear to be perfect matches.
-fn energy(a: Window, b: Window, compensation: f32) -> f32 {
+fn energy(a: Window, b: Window, compOver9: f32) -> f32 {
   let x = a.axial - b.axial;
   let y = a.diagonal - b.diagonal;
   let z = a.mid - b.mid;
   let sum = dot(x + y, vec4f(1.0)) + z;
-  return dot(x, x) + dot(y, y) + z * z - compensation * sum * sum / 9.0;
+  return dot(x, x) + dot(y, y) + z * z - compOver9 * sum * sum;
 }
 
 // Search along the actual epipolar line, not the horizontal image row. For a
@@ -89,16 +92,28 @@ fn search(src: Camera, dst: Camera, p: vec2f) -> vec2f {
   let r = rotate(dst, ray(src, p));
   if (r.z <= 0.0) { return vec2f(0.0); }
   let t = rotate(dst, center(src) - center(dst));
-  let slope = r.xy / r.z;
+  let safeRz = max(r.z, 1e-8);
+  let slope = r.xy / safeRz;
   let epipolar = dst.lens.xy * (t.xy - slope * t.z);
   let span = length(epipolar);
   if (span <= 0.0) { return vec2f(0.0); }
-  let direction = epipolar / span;
+  let direction = epipolar / max(span, 1e-8);
   let start = dst.lens.zw + dst.lens.xy * slope;
   let invDims = invLumaDims();
-  let a = gather(src, p, vec2f(1.5, 0.0), vec2f(0.0, 1.5), invDims);
-  let contrast = energy(a, Window(), 1.0);
-  if (contrast < 0.0006 || a.mid < 3.0 / 255.0) { return vec2f(0.0); }
+  // Early-reject dark pixels before sampling the 8 surrounding patch taps.
+  let mid = grayScaled(src, p, invDims);
+  if (mid < 3.0 / 255.0) { return vec2f(0.0); }
+  let xOff = vec2f(1.5, 0.0);
+  let yOff = vec2f(0.0, 1.5);
+  let a = Window(
+    vec4f(grayScaled(src, p - xOff, invDims), grayScaled(src, p + xOff, invDims),
+          grayScaled(src, p - yOff, invDims), grayScaled(src, p + yOff, invDims)),
+    vec4f(grayScaled(src, p - xOff - yOff, invDims), grayScaled(src, p + xOff - yOff, invDims),
+          grayScaled(src, p - xOff + yOff, invDims), grayScaled(src, p + xOff + yOff, invDims)),
+    mid);
+  let aSum = dot(a.axial + a.diagonal, vec4f(1.0)) + mid;
+  let contrast = dot(a.axial, a.axial) + dot(a.diagonal, a.diagonal) + mid * mid - INV_9 * aSum * aSum;
+  if (contrast < 0.0006) { return vec2f(0.0); }
   let du = rotate(dst, src.right.xyz) * (1.5 / src.lens.x);
   let dv = rotate(dst, src.down.xyz) * (1.5 / src.lens.y);
   let limit = u32(clamp(max(dst.size.x, dst.size.y) / 6.0, 24.0, 128.0));
@@ -141,16 +156,16 @@ fn search(src: Camera, dst: Camera, p: vec2f) -> vec2f {
   var best = 10.0;
   var second = 10.0;
   var disparity = 0.0;
+  var q = start + f32(firstD) * direction;
+  var ratio = ratio0 + f32(firstD) * ratioStep;
   for (var d = firstD; d <= lastD; d++) {
     let fd = f32(d);
-    let q = start + fd * direction;
     // First-order fronto-parallel warp of the support window at this depth.
-    let ratio = ratio0 + fd * ratioStep;
     let dx = (Au - fd * Bu) * ratio;
     let dy = (Av - fd * Bv) * ratio;
     var cost = 10.0;
     if (ratio > 0.0 && inside(dst, q, abs(dx) + abs(dy) + 0.5)) {
-      cost = energy(a, gather(dst, q, dx, dy, invDims), 0.7);
+      cost = energy(a, gather(dst, q, dx, dy, invDims), COMP_OVER_9);
     }
     // Compare distinct valid local minima, then fit a subpixel parabola.
     if (d >= 2u && older < 10.0 && previous < 10.0 && cost < 10.0
@@ -159,13 +174,15 @@ fn search(src: Camera, dst: Camera, p: vec2f) -> vec2f {
         second = best;
         best = previous;
         let curvature = max(older + cost - 2.0 * previous, 1e-8);
-        disparity = f32(d) - 1.0 + 0.5 * (older - cost) / curvature;
+        disparity = fd - 1.0 + 0.5 * (older - cost) / curvature;
       } else {
         second = min(second, previous);
       }
     }
     older = previous;
     previous = cost;
+    q += direction;
+    ratio += ratioStep;
   }
   if (disparity <= 3.0 || best >= 0.81 * second || best > 0.015 + 0.5 * contrast) { return vec2f(0.0); }
   return vec2f((span / disparity - t.z) / r.z, disparity);
@@ -179,7 +196,8 @@ fn matchForward(@builtin(global_invocation_id) id: vec3u) {
   if (rig.maxDepth == 0.0) { return; }
   let p = pixelAt(id.xy);
   let f = search(rig.anchor, rig.partner, p);
-  if (f.x <= 0.0 || f.x >= rig.maxDepth) { return; }
+  let minDepth = max(1e-4, 0.00025 * rig.maxDepth);
+  if (f.x < minDepth || f.x >= rig.maxDepth) { return; }
   let world = center(rig.anchor) + f.x * ray(rig.anchor, p);
   let q = project(rig.partner, world);
   let w = project(rig.witness, world);
@@ -192,8 +210,9 @@ fn matchForward(@builtin(global_invocation_id) id: vec3u) {
   candidates[idx] = Candidate(f.x, f.y, q.x, q.y, (id.y << 16u) | id.x);
 }
 
-@compute @workgroup_size(1)
-fn prepareBackward() {
+@compute @workgroup_size(64)
+fn prepareBackward(@builtin(local_invocation_index) lane: u32) {
+  if (lane > 0u) { return; }
   let n = candidateCountRead;
   indirectArgs[0] = (n + 63u) / 64u;
   indirectArgs[1] = 1u;
@@ -210,7 +229,8 @@ fn matchBackward(@builtin(global_invocation_id) id: vec3u) {
   let p = pixelAt(vec2u(x, y));
   let q = vec2f(cand.qx, cand.qy);
   let back = search(rig.partner, rig.anchor, q);
-  if (back.x <= 0.0) { return; }
+  let minDepth = max(1e-4, 0.00025 * rig.maxDepth);
+  if (back.x < minDepth) { return; }
   let reprojection = project(rig.anchor, center(rig.partner) + back.x * ray(rig.partner, q));
   if (reprojection.z <= 0.0 || distance(reprojection.xy, p) >= 1.2) { return; }
   matches[y * rig.grid.x + x] = vec2f(cand.fx, cand.fy);
@@ -229,8 +249,8 @@ fn colorError(cam: Camera, world: vec3f, color: vec3f) -> f32 {
   return dot(abs(color - localColor(cam, q.xy)), vec3f(1.0 / 3.0));
 }
 // Low-parallax/textureless sky and foliage are poor triangulation targets.
-// Intersect the ray with a common distant shell, accepting it only when a
-// second photograph closely agrees, or both neighbors support the local color.
+// Intersect the ray with a common distant shell, accepting it only when
+// both neighboring photographs are in-bounds and agree on the local color.
 fn distantDepth(p: vec2f) -> f32 {
   let origin = center(rig.anchor);
   let delta = origin - rig.sphere.xyz;
@@ -238,12 +258,16 @@ fn distantDepth(p: vec2f) -> f32 {
   let a = dot(direction, direction);
   let b = dot(delta, direction);
   let c = dot(delta, delta) - rig.sphere.w * rig.sphere.w;
-  let z = (sqrt(b * b - a * c) - b) / a;
+  let z = (sqrt(max(0.0, b * b - a * c)) - b) / max(a, 1e-8);
   let world = origin + z * direction;
   let color = localColor(rig.anchor, p);
   let left = colorError(rig.partner, world, color);
   let right = colorError(rig.witness, world, color);
-  if (min(left, right) < 18.0 / 255.0 || max(left, right) < 32.0 / 255.0) { return -z; }
+  let bothIn = left < 1.0 && right < 1.0;
+  if ((bothIn && min(left, right) < 24.0 / 255.0 && max(left, right) < 55.0 / 255.0)
+      || (!bothIn && min(left, right) < 20.0 / 255.0)) {
+    return -z;
+  }
   return 0.0;
 }
 

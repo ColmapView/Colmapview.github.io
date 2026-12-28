@@ -23,6 +23,7 @@ fn smoothGaussians(@builtin(global_invocation_id) id: vec3u,
   let total = arrayLength(&cameras);
   // Every lane in a wave visits the same camera. Reject worse z/f before
   // checking its frustum; an unseen splat needs no smoothing.
+  let near = max(1e-4, 0.005 * frame.extent);
   var nearest = 1e30;
   for (var base = 0u; base < total; base += PROJECTION_GROUP) {
     let tileCount = min(PROJECTION_GROUP, total - base);
@@ -34,7 +35,7 @@ fn smoothGaussians(@builtin(global_invocation_id) id: vec3u,
       for (var i = 0u; i < tileCount; i++) {
         let cam = cameraTile[i];
         let z = dot(cam.rowZ, point);
-        if (z < 0.1) { continue; }
+        if (z < near) { continue; }
         let scaled = z * cam.invFocal.x;
         if (scaled >= nearest) { continue; }
         let xy = vec2f(dot(cam.rowX, point), dot(cam.rowY, point));
@@ -42,9 +43,18 @@ fn smoothGaussians(@builtin(global_invocation_id) id: vec3u,
         if (all(xy >= bounds.xy) && all(xy <= bounds.zw)) { nearest = scaled; }
       }
     }
-    if (base + PROJECTION_GROUP < total) { workgroupBarrier(); }
+    workgroupBarrier();
   }
   if (isLive) {
-    params[id.x].scale.w = select(0.0, nearest * sigmaScale, nearest < 1e30);
+    let newW = select(0.0, nearest * sigmaScale, nearest < 1e30);
+    let oldW = params[id.x].scale.w;
+    if (frame.step > 1u && oldW > 0.0 && newW != oldW) {
+      let clampedW = select(oldW * 0.8, clamp(newW, oldW * 0.8, oldW * 1.25), newW > 0.0);
+      let delta2 = oldW * oldW - clampedW * clampedW;
+      let s2 = exp(2.0 * params[id.x].scale.xyz) + vec3f(delta2);
+      params[id.x].scale = vec4f(0.5 * log(max(vec3f(1e-12), s2)), clampedW);
+    } else {
+      params[id.x].scale.w = newW;
+    }
   }
 }

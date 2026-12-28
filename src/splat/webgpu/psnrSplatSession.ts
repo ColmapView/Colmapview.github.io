@@ -2,9 +2,9 @@ import type { Camera, Image } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
 import {
   loadGaussianCloudFromFile as defaultLoadGaussianCloudFromFile,
-} from '../gaussianCloudLoader';
-import type { LoadedGaussianCloud } from '../gaussianCloud';
-import { shouldPageSplat } from '../pagedSplat';
+} from '../loaders/gaussianCloudLoader';
+import type { LoadedGaussianCloud } from '../core/gaussianCloud';
+import { shouldPageSplat } from '../loaders/pagedSplat';
 import { PAGED_SPLAT_METRIC_REASON } from '../../utils/splatBackendPolicy';
 import {
   createColmapMetricWebGpuSplatFrame as defaultCreateMetricFrame,
@@ -17,7 +17,7 @@ import {
 import {
   GaussianSceneResourceManager,
   type GpuGaussianSceneRef,
-} from './gaussianSceneResourceManager';
+} from '../core/gaussianSceneResourceManager';
 import {
   createWebGpuPsnrGroundTruthTextureFromBitmap as defaultCreateGroundTruthTexture,
   type WebGpuPsnrGroundTruthTexture,
@@ -51,7 +51,7 @@ import {
 } from './psnrTilePlanner';
 import {
   trackWebGpuSplatDebugCounter,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 import {
   getWebGpuSplatDefaultBackgroundColor,
   type WebGpuSplatBackgroundColor,
@@ -61,14 +61,14 @@ import {
   getWebGpuSplatTelemetryElapsedMs,
   nowWebGpuSplatTelemetryMs,
   recordWebGpuSplatTelemetryEvent,
-} from './webGpuSplatTelemetry';
+} from '../core/webGpuSplatTelemetry';
 
-export interface WebGpuSplatPsnrSession {
-  computeImageMetric: (options: WebGpuSplatPsnrImageMetricOptions) => Promise<WebGpuPsnrTextureResult>;
-  submitImageMetric: (options: WebGpuSplatPsnrImageMetricOptions) => Promise<WebGpuSubmittedSplatPsnrImageMetric>;
+export type WebGpuSplatPsnrSession = Pick<
+  DefaultWebGpuSplatPsnrSession,
+  'computeImageMetric' | 'submitImageMetric' | 'dispose'
+> & {
   trimPools?: () => void;
-  dispose: () => void;
-}
+};
 
 export interface WebGpuSubmittedSplatPsnrImageMetric {
   result: Promise<WebGpuPsnrTextureResult>;
@@ -170,7 +170,7 @@ export async function createWebGpuSplatPsnrSession(
   }
 }
 
-class DefaultWebGpuSplatPsnrSession implements WebGpuSplatPsnrSession {
+class DefaultWebGpuSplatPsnrSession {
   private readonly device: GPUDevice;
   private readonly renderSession: SplatRenderSession;
   private readonly ownedManager?: Pick<GaussianSceneResourceManager, 'dispose'>;

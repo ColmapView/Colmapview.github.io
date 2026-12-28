@@ -1,4 +1,4 @@
-import type { ReconstructionSourceType } from '../../store/reconstructionStore';
+import type { ReconstructionSourceType } from '../../store/stores/reconstructionStore';
 import { appLogger } from '../../utils/logger';
 
 export interface MissingImageDiagnosticSummary {

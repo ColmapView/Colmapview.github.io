@@ -61,7 +61,12 @@ export function useBatchedFrustumInteractions<T extends BatchedFrustumInteractio
   onLongPress,
 }: BatchedFrustumInteractionsOptions<T>) {
   const [tooltipData, setTooltipData] = useState<BatchedFrustumTooltipData | null>(null);
+  const tooltipDataRef = useRef<BatchedFrustumTooltipData | null>(null);
   const touchDownRef = useRef<{ instanceId: number; x: number; y: number; longPress: FrustumLongPressHandle | null } | null>(null);
+
+  useEffect(() => {
+    tooltipDataRef.current = tooltipData;
+  }, [tooltipData]);
 
   useEffect(() => {
     return () => {
@@ -83,13 +88,16 @@ export function useBatchedFrustumInteractions<T extends BatchedFrustumInteractio
   }, [frustums, selectedImageId]);
 
   const clearHover = useCallback(() => {
+    tooltipDataRef.current = null;
     setTooltipData(null);
     onHover(null);
     clearBodyCursor(CAMERA_FRUSTUM_CURSOR_OWNER);
   }, [onHover]);
 
   const updateHover = useCallback((frustum: T, instanceId: number, x: number, y: number) => {
-    setTooltipData({ instanceId, x, y });
+    const next = { instanceId, x, y };
+    tooltipDataRef.current = next;
+    setTooltipData(next);
     onHover(frustum.image.imageId);
     setBodyCursor(CAMERA_FRUSTUM_CURSOR_OWNER, 'pointer');
   }, [onHover]);
@@ -105,24 +113,27 @@ export function useBatchedFrustumInteractions<T extends BatchedFrustumInteractio
   }, [getInteractiveFrustum, isDragging, updateHover]);
 
   const onPointerMove = useCallback((e: BatchedFrustumEvent<BatchedFrustumPointerNativeEvent>) => {
+    const current = tooltipDataRef.current;
     if (isDragging()) {
-      if (tooltipData !== null) clearHover();
+      if (current !== null) clearHover();
       return;
     }
 
-    if (tooltipData !== null) {
-      if (e.instanceId !== undefined && e.instanceId !== tooltipData.instanceId) {
+    if (current !== null) {
+      if (e.instanceId !== undefined && e.instanceId !== current.instanceId) {
         const frustum = getInteractiveFrustum(e.instanceId);
         if (frustum) {
           updateHover(frustum, e.instanceId, e.nativeEvent.clientX, e.nativeEvent.clientY);
           return;
         }
       }
-      setTooltipData({
-        instanceId: tooltipData.instanceId,
+      const next = {
+        instanceId: current.instanceId,
         x: e.nativeEvent.clientX,
         y: e.nativeEvent.clientY,
-      });
+      };
+      tooltipDataRef.current = next;
+      setTooltipData(next);
       return;
     }
 
@@ -130,7 +141,7 @@ export function useBatchedFrustumInteractions<T extends BatchedFrustumInteractio
     if (!frustum || e.instanceId === undefined) return;
 
     updateHover(frustum, e.instanceId, e.nativeEvent.clientX, e.nativeEvent.clientY);
-  }, [clearHover, getInteractiveFrustum, isDragging, tooltipData, updateHover]);
+  }, [clearHover, getInteractiveFrustum, isDragging, updateHover]);
 
   const onPointerDownForTouch = useCallback((e: BatchedFrustumEvent<BatchedFrustumPointerNativeEvent>) => {
     if (e.instanceId === undefined) return;

@@ -1,13 +1,13 @@
 import { create } from 'zustand';
 import * as THREE from 'three';
-import type { AxesCoordinateSystem } from '../types';
+import type { AxesCoordinateSystem } from '../core/types';
 import {
   getRequiredPointCount,
   type PointPickingMode,
-} from '../pointPickingPolicy';
+} from '../core/pointPickingPolicy';
 
 export type TargetAxis = 'X' | 'Y' | 'Z';
-export type { PointPickingMode } from '../pointPickingPolicy';
+export type { PointPickingMode } from '../core/pointPickingPolicy';
 
 const DEFAULT_TARGET_AXIS: TargetAxis = 'Y';
 

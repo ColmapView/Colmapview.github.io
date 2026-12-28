@@ -44,18 +44,28 @@ const MONOMIALS = [
 const monoKey = (a, b, c) => a * 16 + b * 4 + c
 const MONO_INDEX = new Map(MONOMIALS.map((m, i) => [monoKey(...m), i]))
 const BASIS = MONOMIALS.slice(10)
+const POLY_MUL_IDX = new Int8Array(400).fill(-1)
+for (let i = 0; i < 20; i++) {
+  const [a, b, c] = MONOMIALS[i]
+  for (let j = 0; j < 20; j++) {
+    const [d, e, f] = MONOMIALS[j]
+    const k = MONO_INDEX.get(monoKey(a + d, b + e, c + f))
+    if (k !== undefined) POLY_MUL_IDX[i * 20 + j] = k
+  }
+}
 
 function polyMul(p, q) {
   const out = new Float64Array(20)
   for (let i = 0; i < 20; i++) {
-    if (p[i] === 0) continue
-    const [a, b, c] = MONOMIALS[i]
+    const pi = p[i]
+    if (pi === 0) continue
+    const row = i * 20
     for (let j = 0; j < 20; j++) {
-      if (q[j] === 0) continue
-      const [d, e, f] = MONOMIALS[j]
-      const k = MONO_INDEX.get(monoKey(a + d, b + e, c + f))
-      if (k === undefined) throw new Error('five-point: degree overflow')
-      out[k] += p[i] * q[j]
+      const qj = q[j]
+      if (qj === 0) continue
+      const k = POLY_MUL_IDX[row + j]
+      if (k < 0) throw new Error('five-point: degree overflow')
+      out[k] += pi * qj
     }
   }
   return out
@@ -356,9 +366,92 @@ function realEigenvalues(Min) {
   return out
 }
 
-// Right null vector of (M − λI) (10×10): smallest-eigenvalue eigenvector of BᵀB.
+// Right null vector of (M − λI) (10×10): Gaussian elimination with complete
+// (row + column) pivoting (~330 flops vs ~30,000 flops for Jacobi on BᵀB).
+// Falls back to jacobiEig(BᵀB) only if degenerate or non-finite.
 function nullVector(M, lambda) {
   const n = M.length
+  const A = Array.from({ length: n }, (_, i) => {
+    const row = new Float64Array(n)
+    for (let j = 0; j < n; j++) row[j] = M[i][j] - (i === j ? lambda : 0)
+    return row
+  })
+  const colPerm = new Int32Array(n)
+  for (let i = 0; i < n; i++) colPerm[i] = i
+
+  const last = n - 1
+  let ok = true
+  for (let k = 0; k < last; k++) {
+    let pivR = k
+    let pivC = k
+    let maxAbs = 0
+    for (let r = k; r < n; r++) {
+      const Ar = A[r]
+      for (let c = k; c < n; c++) {
+        const v = Math.abs(Ar[c])
+        if (v > maxAbs) {
+          maxAbs = v
+          pivR = r
+          pivC = c
+        }
+      }
+    }
+    if (!(maxAbs > 1e-14) || !Number.isFinite(maxAbs)) {
+      ok = false
+      break
+    }
+    if (pivR !== k) {
+      const tmp = A[k]
+      A[k] = A[pivR]
+      A[pivR] = tmp
+    }
+    if (pivC !== k) {
+      for (let r = 0; r < n; r++) {
+        const tmp = A[r][k]
+        A[r][k] = A[r][pivC]
+        A[r][pivC] = tmp
+      }
+      const tp = colPerm[k]
+      colPerm[k] = colPerm[pivC]
+      colPerm[pivC] = tp
+    }
+    const Ak = A[k]
+    const piv = Ak[k]
+    for (let r = k + 1; r < n; r++) {
+      const Ar = A[r]
+      const f = Ar[k] / piv
+      if (f === 0) continue
+      Ar[k] = 0
+      for (let c = k + 1; c < n; c++) Ar[c] -= f * Ak[c]
+    }
+  }
+  if (ok) {
+    const xPerm = new Float64Array(n)
+    xPerm[last] = 1
+    for (let r = last - 1; r >= 0; r--) {
+      const Ar = A[r]
+      let s = 0
+      for (let c = r + 1; c < n; c++) s += Ar[c] * xPerm[c]
+      xPerm[r] = -s / Ar[r]
+    }
+    const out = new Float64Array(n)
+    let normSq = 0
+    for (let i = 0; i < n; i++) {
+      const v = xPerm[i]
+      if (!Number.isFinite(v)) {
+        ok = false
+        break
+      }
+      out[colPerm[i]] = v
+      normSq += v * v
+    }
+    if (ok && normSq > 0 && Number.isFinite(normSq)) {
+      const inv = 1 / Math.sqrt(normSq)
+      for (let i = 0; i < n; i++) out[i] *= inv
+      return out
+    }
+  }
+
   const B = M.map((r, i) => r.map((v, j) => v - (i === j ? lambda : 0)))
   const BtB = Array.from({ length: n }, (_, i) => {
     const r = new Float64Array(n)
@@ -487,12 +580,46 @@ export function fivePoint(x1, x2) {
 
 /** Squared Sampson distance of one normalised correspondence to E. */
 export function sampsonSq(E, p1, p2) {
-  const [x1, y1] = p1,
-    [x2, y2] = p2
-  const Ex1 = [E[0] * x1 + E[1] * y1 + E[2], E[3] * x1 + E[4] * y1 + E[5], E[6] * x1 + E[7] * y1 + E[8]]
-  const Etx2 = [E[0] * x2 + E[3] * y2 + E[6], E[1] * x2 + E[4] * y2 + E[7], E[2] * x2 + E[5] * y2 + E[8]]
-  const r = x2 * Ex1[0] + y2 * Ex1[1] + Ex1[2]
-  const d = Ex1[0] * Ex1[0] + Ex1[1] * Ex1[1] + Etx2[0] * Etx2[0] + Etx2[1] * Etx2[1]
+  const x1 = p1[0],
+    y1 = p1[1],
+    x2 = p2[0],
+    y2 = p2[1]
+  const e0 = E[0],
+    e1 = E[1],
+    e2 = E[2],
+    e3 = E[3],
+    e4 = E[4],
+    e5 = E[5],
+    e6 = E[6],
+    e7 = E[7],
+    e8 = E[8]
+  const ex0 = e0 * x1 + e1 * y1 + e2
+  const ex1 = e3 * x1 + e4 * y1 + e5
+  const ex2 = e6 * x1 + e7 * y1 + e8
+  const etx0 = e0 * x2 + e3 * y2 + e6
+  const etx1 = e1 * x2 + e4 * y2 + e7
+  const r = x2 * ex0 + y2 * ex1 + ex2
+  const d = ex0 * ex0 + ex1 * ex1 + etx0 * etx0 + etx1 * etx1
+  return d > 0 ? (r * r) / d : Infinity
+}
+
+function sampsonSqFlat(E, x1, y1, x2, y2) {
+  const e0 = E[0],
+    e1 = E[1],
+    e2 = E[2],
+    e3 = E[3],
+    e4 = E[4],
+    e5 = E[5],
+    e6 = E[6],
+    e7 = E[7],
+    e8 = E[8]
+  const ex0 = e0 * x1 + e1 * y1 + e2
+  const ex1 = e3 * x1 + e4 * y1 + e5
+  const ex2 = e6 * x1 + e7 * y1 + e8
+  const etx0 = e0 * x2 + e3 * y2 + e6
+  const etx1 = e1 * x2 + e4 * y2 + e7
+  const r = x2 * ex0 + y2 * ex1 + ex2
+  const d = ex0 * ex0 + ex1 * ex1 + etx0 * etx0 + etx1 * etx1
   return d > 0 ? (r * r) / d : Infinity
 }
 
@@ -518,6 +645,16 @@ export function ransacEssential(
   const n = Math.min(x1.length, x2.length)
   if (n < 5) return null
   const t2 = thresh * thresh
+  const fx1 = new Float64Array(n)
+  const fy1 = new Float64Array(n)
+  const fx2 = new Float64Array(n)
+  const fy2 = new Float64Array(n)
+  for (let i = 0; i < n; i++) {
+    fx1[i] = x1[i][0]
+    fy1[i] = x1[i][1]
+    fx2[i] = x2[i][0]
+    fy2[i] = x2[i][1]
+  }
   let seed = (0x2545f491 ^ n) >>> 0
   const rnd = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0
@@ -535,20 +672,30 @@ export function ransacEssential(
     top.sort((a, b) => b.count - a.count)
     if (top.length > maxAlternatives * 2) top.length = maxAlternatives * 2
   }
+  const idx = new Int32Array(5)
   const s1 = new Array(5),
     s2 = new Array(5)
   for (let it = 0; it < iters; it++) {
-    const idx = new Set()
-    while (idx.size < 5) idx.add(Math.floor(rnd() * n))
-    let k = 0
-    for (const i of idx) {
-      s1[k] = x1[i]
-      s2[k] = x2[i]
-      k++
+    let filled = 0
+    while (filled < 5) {
+      const k = Math.floor(rnd() * n)
+      let dup = false
+      for (let j = 0; j < filled; j++) {
+        if (idx[j] === k) {
+          dup = true
+          break
+        }
+      }
+      if (!dup) {
+        idx[filled] = k
+        s1[filled] = x1[k]
+        s2[filled] = x2[k]
+        filled++
+      }
     }
     for (const E of fivePoint(s1, s2)) {
       let c = 0
-      for (let i = 0; i < n; i++) if (sampsonSq(E, x1[i], x2[i]) <= t2) c++
+      for (let i = 0; i < n; i++) if (sampsonSqFlat(E, fx1[i], fy1[i], fx2[i], fy2[i]) <= t2) c++
       if (c >= altFrac * bestCount) note(E, c)
       if (c > bestCount) {
         bestCount = c
@@ -564,7 +711,7 @@ export function ransacEssential(
   if (!top.length) return null
   const best = top[0].E
   const inliers = new Uint8Array(n)
-  for (let i = 0; i < n; i++) inliers[i] = sampsonSq(best, x1[i], x2[i]) <= t2 ? 1 : 0
+  for (let i = 0; i < n; i++) inliers[i] = sampsonSqFlat(best, fx1[i], fy1[i], fx2[i], fy2[i]) <= t2 ? 1 : 0
   const alternatives = top.filter((t) => t.count >= altFrac * bestCount).slice(0, maxAlternatives)
   return { E: best, inliers, count: bestCount, alternatives }
 }

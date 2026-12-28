@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { RootState } from '@react-three/fiber';
 import { CAMERA, CONTROLS } from '../../theme';
-import type { CameraMode, CameraProjection } from '../../store/types';
+import type { CameraMode, CameraProjection } from '../../store/core/types';
 import type { ViewVectors } from './trackballControlsViewModel';
 
 export interface AngularVelocity {

@@ -48,4 +48,18 @@ describe('CameraModePanel speed sliders', () => {
     renderPanel({ flySpeed: 2.5 });
     expect((screen.getByLabelText('Fly Speed') as HTMLInputElement).value).toBe('2.5');
   });
+
+  it('splits Controls and Shortcuts into tabs with Horizon (H) and Pointer Lock toggle', () => {
+    const props = renderPanel();
+    expect(screen.getByRole('tab', { name: 'Controls' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('combobox', { name: 'Horizon (H)' })).toBeInTheDocument();
+    expect(screen.queryByText('Mouse:')).toBeNull();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Pointer Lock' }));
+    expect(props.setPointerLock).toHaveBeenCalledWith(false);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Shortcuts' }));
+    expect(screen.getByText('Mouse:')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Horizon (H)' })).toBeNull();
+  });
 });

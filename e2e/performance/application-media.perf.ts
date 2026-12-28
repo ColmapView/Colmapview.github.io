@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { STORAGE_KEYS } from '../../src/store/core/migration';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 interface RequestRecord { key: string; attempt: number; start: number; end: number | null; status: number }

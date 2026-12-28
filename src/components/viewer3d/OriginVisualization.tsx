@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { type ThreeEvent } from '@react-three/fiber';
 import { VIZ_COLORS, hoverCardStyles, ICON_SIZES } from '../../theme';
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/core/types';
 import { clearBodyCursor, setBodyCursor } from '../../utils/bodyCursor';
 import { HoverCard3D } from './HoverCard3D';
 import { AxisCylinder, AxisLabel } from './OriginAxisPrimitives';

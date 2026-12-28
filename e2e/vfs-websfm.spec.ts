@@ -344,9 +344,9 @@ async function renderSyntheticMultiViewScene(
 
 async function readSceneSnapshot(page: Page) {
   return page.evaluate(async () => {
-    const storePath = '/src/store/reconstructionStore.ts';
+    const storePath = '/src/store/stores/reconstructionStore.ts';
     const transformPath = '/src/store/stores/transformStore.ts';
-    const { useReconstructionStore } = await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const { useReconstructionStore } = await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const { useTransformStore } = await import(transformPath) as typeof import('../src/store/stores/transformStore');
     const s = useReconstructionStore.getState();
     const entries = s.mediaLayer ? [...s.mediaLayer.entries.values()] : [];
@@ -470,8 +470,8 @@ test.describe('VFS & in-browser WebSfM', () => {
 
     const reconstructButton = page.getByRole('button', { name: 'Reconstruct & 3DGS' });
     await reconstructButton.click();
-    await page.getByRole('tab', { name: 'SfM & Poses' }).click();
-    const extendButton = page.getByRole('button', { name: /Extend model/i });
+    await page.getByRole('tab', { name: 'SfM' }).click();
+    const extendButton = page.getByTestId('sfm-extend-btn');
     await expect(extendButton).toBeVisible({ timeout: 10_000 });
     await extendButton.click();
 
@@ -487,10 +487,10 @@ test.describe('VFS & in-browser WebSfM', () => {
     // --- Deletion pruning removes deleted image UUID from sfmSessionLayer ---
     const beforeDelete = await readSceneSnapshot(page);
     await page.evaluate(async () => {
-      const rp = '/src/store/reconstructionStore.ts';
+      const rp = '/src/store/stores/reconstructionStore.ts';
       const dp = '/src/store/stores/deletionStore.ts';
       const ap = '/src/store/actions/deletionActions.ts';
-      const { useReconstructionStore } = await import(rp) as typeof import('../src/store/reconstructionStore');
+      const { useReconstructionStore } = await import(rp) as typeof import('../src/store/stores/reconstructionStore');
       const { useDeletionStore } = await import(dp) as typeof import('../src/store/stores/deletionStore');
       const { applyDeletionsToData } = await import(ap) as typeof import('../src/store/actions/deletionActions');
       const firstId = [...useReconstructionStore.getState().reconstruction!.images.keys()][0];

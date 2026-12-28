@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 import { useSplatBackendStore } from '../../store/stores/splatBackendStore';
 import { useUIStore } from '../../store/stores/uiStore';
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice';

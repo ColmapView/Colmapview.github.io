@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 import { useUIStore } from '../../store/stores/uiStore';
 import { buildReconstruction } from '../../test/builders';
 import { TouchStatusBar } from './TouchStatusBar';

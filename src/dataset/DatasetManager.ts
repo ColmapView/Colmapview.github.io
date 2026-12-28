@@ -14,13 +14,13 @@ import type {
   DatasetSource,
   DatasetState,
   DatasetStateReader,
-} from './types';
-import type { MediaEntry } from '../store/sceneLayers';
+} from './media/types';
+import type { MediaEntry } from '../store/core/sceneLayers';
 import type { ArchiveEntry } from '../archive/types';
 import type { SceneVfs, VfsPath, VfsStat } from '../vfs/types';
 import { buildImageUrl, getMaskPathVariants } from '../utils/imageFileLookupPolicy';
 import { findZipEntry, getActiveZipImageIndex } from '../archive/zipArchiveState';
-import { getDatasetSourceAdapter } from './datasetSourceAdapters';
+import { getDatasetSourceAdapter } from './media/datasetSourceAdapters';
 import { importedSourceAdapter } from './importers/importedMedia';
 import { getVfsMediaEntry, hasVfsMediaEntry, vfsMediaAdapter } from './vfsMediaAdapter';
 import type { CameraVideoSource } from './video/types';

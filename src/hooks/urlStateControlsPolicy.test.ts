@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 import { getControlsViewState } from './urlStateControlsPolicy';
 
 const viewState: CameraViewState = {

@@ -9,8 +9,8 @@ import { parseImagesBinary } from '../src/parsers/images';
 const schemas = ['gaussian-splatting', 'llff', 'dtu'] as const;
 async function loadedSchema(page: import('@playwright/test').Page) {
   return page.evaluate(async () => {
-    const path = '/src/store/reconstructionStore.ts';
-    const { useReconstructionStore } = await import(path) as typeof import('../src/store/reconstructionStore');
+    const path = '/src/store/stores/reconstructionStore.ts';
+    const { useReconstructionStore } = await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return useReconstructionStore.getState().loadedFiles?.cameraImport?.selection.schema;
   });
 }
@@ -68,7 +68,7 @@ test('an incomplete implicit LLFF order cannot replace the current scene', async
   const files = await cameraFixture(page, 'llff');
   await dropDatasetFiles(page, files.filter(file => file.relativePath !== 'scene/images/a.png'));
   await expect.poll(async () => page.evaluate(async () => {
-    const path = '/src/store/reconstructionStore.ts'; const { useReconstructionStore } = await import(path) as typeof import('../src/store/reconstructionStore');
+    const path = '/src/store/stores/reconstructionStore.ts'; const { useReconstructionStore } = await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return useReconstructionStore.getState().error;
   })).toMatch(/ordered image paths/);
   expect(await loadedSchema(page)).toBe('nerfstudio');

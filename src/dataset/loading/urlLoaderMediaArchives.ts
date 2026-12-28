@@ -10,7 +10,7 @@ import {
   attachMediaArchives,
   readMediaArchives,
   type StagedDatasetPayload,
-} from '../stagedDatasetPayload';
+} from '../media/stagedDatasetPayload';
 
 export interface ManifestMediaArchives {
   reader: ArchiveReader;

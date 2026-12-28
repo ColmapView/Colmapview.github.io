@@ -2,10 +2,10 @@ import { devices, expect, test, type Page } from '@playwright/test';
 import { zipSync } from 'fflate';
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import type * as GaussianDecoder from '../src/splat/gaussianCloudDecode';
-import { gaussianPlyStride } from '../src/splat/gaussianPlyBatch';
-import type * as Paging from '../src/splat/pagedSplat';
-import { PAGED_COMPRESSED_SPLAT_BYTES } from '../src/splat/pagedSplatLimits';
+import type * as GaussianDecoder from '../src/splat/loaders/gaussianCloudDecode';
+import { gaussianPlyStride } from '../src/splat/core/gaussianPlyBatch';
+import type * as Paging from '../src/splat/loaders/pagedSplat';
+import { PAGED_COMPRESSED_SPLAT_BYTES } from '../src/splat/loaders/pagedSplatLimits';
 import type * as ViewerStore from '../src/store';
 import type * as CameraStore from '../src/store/stores/cameraStore';
 import { loadTestDataset } from './fixtures/load-test-data';
@@ -96,7 +96,7 @@ async function queryViews(page: Page, name: string, bytes: Uint8Array,
     .then(worker => worker.waitForEvent('close'));
   const [result] = await Promise.all([page.evaluate(async ({ name, base64, views }) => {
     // Static imports run in Node; these modules must execute inside the Vite page.
-    const sourcePath = '/src/splat/pagedSplat.ts', decodePath = '/src/splat/gaussianCloudDecode.ts';
+    const sourcePath = '/src/splat/loaders/pagedSplat.ts', decodePath = '/src/splat/loaders/gaussianCloudDecode.ts';
     const { PagedSplatSource, classifyPagedSplat }: typeof Paging = await import(/* @vite-ignore */ sourcePath);
     const { decodeGaussianCloudBuffer }: typeof GaussianDecoder = await import(/* @vite-ignore */ decodePath);
     const file = new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], name);
@@ -286,7 +286,7 @@ test.describe('Phone SOG without WebCodecs', () => {
       // Inspect the File selected by discovery. Static imports would read the
       // Playwright process's store and classification cache, not the viewer's.
       await expect.poll(() => page.evaluate(async () => {
-        const store = '/src/store/index.ts', paging = '/src/splat/pagedSplat.ts';
+        const store = '/src/store/index.ts', paging = '/src/splat/loaders/pagedSplat.ts';
         const { useReconstructionStore } = await import(store) as typeof ViewerStore;
         const { shouldPageSplat } = await import(paging) as typeof Paging;
         const file = useReconstructionStore.getState().loadedFiles?.splatFile;

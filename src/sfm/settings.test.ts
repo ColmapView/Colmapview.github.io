@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SfmSessionLayer } from '../store/sceneLayers';
+import type { SfmSessionLayer } from '../store/core/sceneLayers';
 import type { VfsPath } from '../vfs/types';
 import {
   DEFAULT_SFM_SETTINGS,

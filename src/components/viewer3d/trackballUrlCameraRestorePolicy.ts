@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 
 interface MutableValue<T> {
   current: T;

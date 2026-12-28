@@ -1,4 +1,4 @@
-import type { ColorMode } from '../../store/types';
+import type { ColorMode } from '../../store/core/types';
 import type { VisualNode } from './base';
 
 export interface PointsNode extends VisualNode {

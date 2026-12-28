@@ -230,32 +230,45 @@ export function projectCamPoint(
 
   if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE) {
     fx = params[o];
+    if (!(fx > 0)) return false;
     fy = fx;
     cx = params[o + 1];
     cy = params[o + 2];
   } else if (kind === KEYSTONE_CAMERA_MODEL.PINHOLE) {
     fx = params[o];
     fy = params[o + 1];
+    if (!(fx > 0) || !(fy > 0)) return false;
     cx = params[o + 2];
     cy = params[o + 3];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+    fx = params[o];
+    if (!(fx > 0)) return false;
+    fy = fx;
+    cx = params[o + 1];
+    cy = params[o + 2];
+    const k1 = params[o + 3];
+    const r2 = a * a + b * b;
+    const radial = 1.0 + k1 * r2;
+    mx = a * radial;
+    my = b * radial;
+  } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+    fx = params[o];
+    if (!(fx > 0)) return false;
+    fy = fx;
+    cx = params[o + 1];
+    cy = params[o + 2];
+    const k1 = params[o + 3];
+    const k2 = params[o + 4];
+    const r2 = a * a + b * b;
+    const radial = 1.0 + k1 * r2 + k2 * r2 * r2;
+    mx = a * radial;
+    my = b * radial;
   } else {
     let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
-    if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
-      fx = params[o];
-      fy = fx;
-      cx = params[o + 1];
-      cy = params[o + 2];
-      k1 = params[o + 3];
-    } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
-      fx = params[o];
-      fy = fx;
-      cx = params[o + 1];
-      cy = params[o + 2];
-      k1 = params[o + 3];
-      k2 = params[o + 4];
-    } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+    if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
       fx = params[o];
       fy = params[o + 1];
+      if (!(fx > 0) || !(fy > 0)) return false;
       cx = params[o + 2];
       cy = params[o + 3];
       k1 = params[o + 4];
@@ -265,6 +278,7 @@ export function projectCamPoint(
     } else {
       fx = params[o];
       fy = params[o + 1];
+      if (!(fx > 0) || !(fy > 0)) return false;
       cx = params[o + 2];
       cy = params[o + 3];
       k1 = params[o + 4];
@@ -326,44 +340,98 @@ export function projectCamPointWithJacobian(
   let cx: number;
   let cy: number;
 
-  dParams.fill(0);
-
   if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE) {
     fx = params[o];
+    if (!(fx > 0)) return false;
     fy = fx;
     cx = params[o + 1];
     cy = params[o + 2];
     dParams[0] = mx;
     dParams[1] = 1.0;
+    dParams[2] = 0.0;
     dParams[rowStride] = my;
+    dParams[rowStride + 1] = 0.0;
     dParams[rowStride + 2] = 1.0;
   } else if (kind === KEYSTONE_CAMERA_MODEL.PINHOLE) {
     fx = params[o];
     fy = params[o + 1];
+    if (!(fx > 0) || !(fy > 0)) return false;
     cx = params[o + 2];
     cy = params[o + 3];
     dParams[0] = mx;
+    dParams[1] = 0.0;
     dParams[2] = 1.0;
+    dParams[3] = 0.0;
+    dParams[rowStride] = 0.0;
     dParams[rowStride + 1] = my;
+    dParams[rowStride + 2] = 0.0;
     dParams[rowStride + 3] = 1.0;
+  } else if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+    fx = params[o];
+    if (!(fx > 0)) return false;
+    fy = fx;
+    cx = params[o + 1];
+    cy = params[o + 2];
+    const k1 = params[o + 3];
+    const r2 = a * a + b * b;
+    const radial = 1.0 + k1 * r2;
+    mx = a * radial;
+    my = b * radial;
+    j00 = radial + 2.0 * a * a * k1;
+    j01 = 2.0 * a * b * k1;
+    j10 = j01;
+    j11 = radial + 2.0 * b * b * k1;
+    const det = j00 * j11 - j01 * j01;
+    if (!Number.isFinite(mx) || !Number.isFinite(my) || !(det > 0) || !(j00 > 0) || !(j11 > 0)) {
+      return false;
+    }
+    dParams[0] = mx;
+    dParams[1] = 1.0;
+    dParams[2] = 0.0;
+    dParams[3] = fx * a * r2;
+    dParams[rowStride] = my;
+    dParams[rowStride + 1] = 0.0;
+    dParams[rowStride + 2] = 1.0;
+    dParams[rowStride + 3] = fy * b * r2;
+  } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+    fx = params[o];
+    if (!(fx > 0)) return false;
+    fy = fx;
+    cx = params[o + 1];
+    cy = params[o + 2];
+    const k1 = params[o + 3];
+    const k2 = params[o + 4];
+    const r2 = a * a + b * b;
+    const r4 = r2 * r2;
+    const radial = 1.0 + k1 * r2 + k2 * r4;
+    const rp = k1 + 2.0 * k2 * r2;
+    mx = a * radial;
+    my = b * radial;
+    j00 = radial + 2.0 * a * a * rp;
+    j01 = 2.0 * a * b * rp;
+    j10 = j01;
+    j11 = radial + 2.0 * b * b * rp;
+    const det = j00 * j11 - j01 * j01;
+    if (!Number.isFinite(mx) || !Number.isFinite(my) || !(det > 0) || !(j00 > 0) || !(j11 > 0)) {
+      return false;
+    }
+    dParams[0] = mx;
+    dParams[1] = 1.0;
+    dParams[2] = 0.0;
+    dParams[3] = fx * a * r2;
+    dParams[4] = fx * a * r4;
+    dParams[rowStride] = my;
+    dParams[rowStride + 1] = 0.0;
+    dParams[rowStride + 2] = 1.0;
+    dParams[rowStride + 3] = fy * b * r2;
+    dParams[rowStride + 4] = fy * b * r4;
   } else {
+    dParams.fill(0);
     let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
-    if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
-      fx = params[o];
-      fy = fx;
-      cx = params[o + 1];
-      cy = params[o + 2];
-      k1 = params[o + 3];
-    } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
-      fx = params[o];
-      fy = fx;
-      cx = params[o + 1];
-      cy = params[o + 2];
-      k1 = params[o + 3];
-      k2 = params[o + 4];
-    } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+    if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
       fx = params[o];
       fy = params[o + 1];
+      if (!(fx > 0) || !(fy > 0)) return false;
       cx = params[o + 2];
       cy = params[o + 3];
       k1 = params[o + 4];
@@ -373,6 +441,7 @@ export function projectCamPointWithJacobian(
     } else {
       fx = params[o];
       fy = params[o + 1];
+      if (!(fx > 0) || !(fy > 0)) return false;
       cx = params[o + 2];
       cy = params[o + 3];
       k1 = params[o + 4];
@@ -384,8 +453,9 @@ export function projectCamPointWithJacobian(
       k5 = params[o + 10];
       k6 = params[o + 11];
     }
-    evalBrownConradyForwardAndJacobian(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch);
-    if (!Number.isFinite(_bcScratch.x) || !Number.isFinite(_bcScratch.y)) return false;
+    if (!evalBrownConradyForwardAndJacobian(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch) || !_bcScratch.valid) {
+      return false;
+    }
     mx = _bcScratch.x;
     my = _bcScratch.y;
     j00 = _bcScratch.j11;
@@ -395,23 +465,7 @@ export function projectCamPointWithJacobian(
 
     const r2 = a * a + b * b;
     const r4 = r2 * r2;
-    if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
-      dParams[0] = mx;
-      dParams[1] = 1.0;
-      dParams[3] = fx * a * r2;
-      dParams[rowStride] = my;
-      dParams[rowStride + 2] = 1.0;
-      dParams[rowStride + 3] = fy * b * r2;
-    } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
-      dParams[0] = mx;
-      dParams[1] = 1.0;
-      dParams[3] = fx * a * r2;
-      dParams[4] = fx * a * r4;
-      dParams[rowStride] = my;
-      dParams[rowStride + 2] = 1.0;
-      dParams[rowStride + 3] = fy * b * r2;
-      dParams[rowStride + 4] = fy * b * r4;
-    } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+    if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
       const ab2 = 2.0 * a * b;
       dParams[0] = mx;
       dParams[2] = 1.0;

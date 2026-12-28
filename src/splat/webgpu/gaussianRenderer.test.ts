@@ -11,15 +11,15 @@ import {
   type SplatCameraFrame,
   type SplatRenderSessionDeps,
 } from './gaussianRenderer';
-import type { GpuGaussianSceneRef } from './gaussianSceneResourceManager';
+import type { GpuGaussianSceneRef } from '../core/gaussianSceneResourceManager';
 import {
   getWebGpuSplatDebugCounters,
   resetWebGpuSplatDebugCountersForTests,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 import {
   getWebGpuSplatTelemetryEvents,
   resetWebGpuSplatTelemetryEventsForTests,
-} from './webGpuSplatTelemetry';
+} from '../core/webGpuSplatTelemetry';
 
 type ProjectionModuleFactory = NonNullable<SplatRenderSessionDeps['createProjectionModule']>;
 type SortModuleFactory = NonNullable<SplatRenderSessionDeps['createSortModule']>;

@@ -1,13 +1,13 @@
 import { useId, useRef, useState } from 'react';
-import { getHfConfiguration } from '../../features/huggingface/config';
-import { PUBLICATION_LICENSE_NAME_LIMIT, PUBLICATION_LICENSE_URL_LIMIT, PUBLICATION_LICENSES, stripControlCharacters, validatePublicationDetails } from '../../features/datasetPublishing/publicationMetadata';
+import { getHfConfiguration } from '../../features/shared/huggingfaceConfig';
+import { PUBLICATION_LICENSE_NAME_LIMIT, PUBLICATION_LICENSE_URL_LIMIT, PUBLICATION_LICENSES, stripControlCharacters, validatePublicationDetails } from '../../features/shared/publicationMetadata';
 import { isPublishing } from '../../features/datasetPublishing/publishDataset';
-import { publicationErrorMessage } from '../../features/huggingface/http';
+import { publicationErrorMessage } from '../../features/shared/http';
 import { usePublishDatasetStoreFacade } from './usePublishDatasetStoreFacade';
 import { PendingDeletionsNotice, UploadAccessField, UploadDialog, UploadFormatField, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, PreviousUpload } from '../upload/UploadParts';
 import { useApplyPendingDeletions, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
-import type { PublicationFormat, PublicationVisibility, PublicationImageFormat } from '../../features/datasetPublishing/types';
-import { usePublicationPreview } from './usePublicationPreview';
+import type { PublicationFormat, PublicationVisibility, PublicationImageFormat } from '../../features/shared/types';
+import { usePublicationPreview } from '../upload/usePublicationPreview';
 import { getButtonClass, inputStyles } from '../../theme';
 import { useHubLink } from '../upload/useHubLink';
 import { hubDisclosure } from '../../features/colmapviewHub/disclosure';

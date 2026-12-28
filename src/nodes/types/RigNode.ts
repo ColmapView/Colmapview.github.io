@@ -1,4 +1,4 @@
-import type { RigDisplayMode, RigColorMode } from '../../store/types';
+import type { RigDisplayMode, RigColorMode } from '../../store/core/types';
 import type { VisualNode } from './base';
 
 export interface RigNode extends VisualNode {

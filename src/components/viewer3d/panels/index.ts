@@ -14,8 +14,8 @@ export type { ExportPanelProps } from './ExportPanel';
 export { TransformPanel } from './TransformPanel';
 export type { TransformPanelProps } from './TransformPanel';
 
-export { AlignPanel } from './AlignPanel';
-export type { AlignPanelProps } from './AlignPanel';
+export { TransformAlignTab } from './AlignPanel';
+export type { TransformAlignTabProps } from './AlignPanel';
 
 export { ViewPanel } from './ViewPanel';
 export type { ViewPanelProps } from './ViewPanel';
@@ -41,11 +41,11 @@ export type { PointCloudPanelProps } from './PointCloudPanel';
 export { CameraDisplayPanel } from './CameraDisplayPanel';
 export type { CameraDisplayPanelProps } from './CameraDisplayPanel';
 
-export { MatchesPanel } from './MatchesPanel';
-export type { MatchesPanelProps } from './MatchesPanel';
+export { MatchesTabContent } from './MatchesPanel';
+export type { MatchesTabProps } from './MatchesPanel';
 
-export { SelectionHighlightPanel } from './SelectionHighlightPanel';
-export type { SelectionHighlightPanelProps } from './SelectionHighlightPanel';
+export { SelectionHighlightTabContent } from './SelectionHighlightPanel';
+export type { SelectionHighlightTabProps } from './SelectionHighlightPanel';
 
-export { RigPanel } from './RigPanel';
-export type { RigPanelProps } from './RigPanel';
+export { RigTabContent } from './RigPanel';
+export type { RigTabProps } from './RigPanel';

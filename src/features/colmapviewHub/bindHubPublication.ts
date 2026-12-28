@@ -1,7 +1,7 @@
-import type { PublicationAssetSummary } from '../datasetPublishing/types';
+import type { PublicationAssetSummary } from '../shared/types';
 import type { HubPublication } from './publication';
 import { useDeletionStore, useReconstructionStore } from '../../store';
-import { getPublicationSourceKey } from '../datasetPublishing/publicationSnapshot';
+import { getPublicationSourceKey } from '../shared/publicationSnapshot';
 
 export interface CompletedUpload { viewerUrl: string; assets?: PublicationAssetSummary }
 interface UploadController<S> { getSnapshot(): S; subscribe(listener: () => void): () => void }

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { STORAGE_KEYS } from '../migration';
+import { STORAGE_KEYS } from '../core/migration';
 
 export type UITheme = 'dark' | 'light' | 'system';
 export function parseUITheme(value: unknown): UITheme {

@@ -406,9 +406,12 @@ def i32F (name : String) : FieldSpec := ⟨name, 4, 4⟩
 def vec2fF (name : String) : FieldSpec := ⟨name, 8, 8⟩
 def vec2uF (name : String) : FieldSpec := ⟨name, 8, 8⟩
 def vec3fF (name : String) : FieldSpec := ⟨name, 12, 16⟩
+def vec3uF (name : String) : FieldSpec := ⟨name, 12, 16⟩
 def vec4fF (name : String) : FieldSpec := ⟨name, 16, 16⟩
 def vec4uF (name : String) : FieldSpec := ⟨name, 16, 16⟩
 def vec4iF (name : String) : FieldSpec := ⟨name, 16, 16⟩
+def arrayF (name : String) (elemSize elemAlign count : Nat) : FieldSpec :=
+  ⟨name, alignUp elemSize elemAlign * count, elemAlign⟩
 def subF (name : String) (l : StructLayout) : FieldSpec := ⟨name, l.structSize, l.structAlign⟩
 
 -- `Camera` (`src/splat/training/stereo.wgsl`)
@@ -438,17 +441,18 @@ theorem rig_offsets :
        ("grid", 256), ("start", 264), ("maxDepth", 268)] := by
   decide
 
--- `Frame` (`src/splat/training/kernels.ts`, `FRAME_BYTES = 36 * 4 = 144`)
+-- `Frame` (`src/splat/training/kernels.ts`, `FRAME_BYTES = 44 * 4 = 176`)
 def frameLayout : StructLayout := computeLayout [
   vec4fF "row0", vec4fF "row1", vec4fF "row2", vec4fF "intrinsics",
   u32F "width", u32F "height", u32F "capacity", u32F "step",
   u32F "steps", u32F "phase", f32F "extent", u32F "count",
   u32F "densifyFrom", u32F "densifyTo", u32F "resetEvery", u32F "structureEvery",
   u32F "blendPruneFrom", u32F "sh1Start", u32F "sh2Start", u32F "maxShDegree",
-  f32F "lrScale", f32F "densifyGradThresh", f32F "ssimWeight", f32F "_pad0"
+  f32F "lrScale", f32F "densifyGradThresh", f32F "ssimWeight", u32F "growthBudget",
+  vec4fF "sceneCenter", vec4fF "bgColor"
 ]
 
-theorem frame_size_144 : frameLayout.structSize = 144 := by decide
+theorem frame_size_176 : frameLayout.structSize = 176 := by decide
 theorem frame_align_16 : frameLayout.structAlign = 16 := by decide
 theorem frame_offsets :
     frameLayout.offsets =
@@ -457,7 +461,8 @@ theorem frame_offsets :
        ("steps", 80), ("phase", 84), ("extent", 88), ("count", 92),
        ("densifyFrom", 96), ("densifyTo", 100), ("resetEvery", 104), ("structureEvery", 108),
        ("blendPruneFrom", 112), ("sh1Start", 116), ("sh2Start", 120), ("maxShDegree", 124),
-       ("lrScale", 128), ("densifyGradThresh", 132), ("ssimWeight", 136), ("_pad0", 140)] := by
+       ("lrScale", 128), ("densifyGradThresh", 132), ("ssimWeight", 136), ("growthBudget", 140),
+       ("sceneCenter", 144), ("bgColor", 160)] := by
   decide
 
 -- `Gaussian` (`src/splat/training/kernels.ts`, `CORE_FLOATS = 16`)
@@ -572,5 +577,271 @@ theorem tileSplat_offsets :
       [("center", 0), ("halfLimit", 8), ("qLimit", 12),
        ("lower", 16), ("id", 28), ("color", 32)] := by
   decide
+
+-- `FilterCamera` (`src/splat/training/mip.wgsl`, `CAMERA_FLOATS = 20`)
+def filterCameraLayout : StructLayout := computeLayout [
+  vec4fF "rowX", vec4fF "rowY", vec4fF "rowZ", vec4fF "slopes", vec4fF "invFocal"
+]
+
+theorem filterCamera_size_80 : filterCameraLayout.structSize = 80 := by decide
+theorem filterCamera_align_16 : filterCameraLayout.structAlign = 16 := by decide
+theorem filterCamera_offsets :
+    filterCameraLayout.offsets =
+      [("rowX", 0), ("rowY", 16), ("rowZ", 32), ("slopes", 48), ("invFocal", 64)] := by
+  decide
+
+-- `StructureFilter` (`src/splat/training/structure.wgsl`, `ST_TAPS = 42`)
+def ST_TAPS : Nat := 42
+
+def structureFilterLayout : StructLayout := computeLayout [
+  u32F "stage", u32F "radius", u32F "level", f32F "frequency2",
+  arrayF "taps" 16 16 ST_TAPS
+]
+
+theorem structureFilter_size_688 : structureFilterLayout.structSize = 688 := by decide
+theorem structureFilter_align_16 : structureFilterLayout.structAlign = 16 := by decide
+theorem structureFilter_offsets :
+    structureFilterLayout.offsets =
+      [("stage", 0), ("radius", 4), ("level", 8), ("frequency2", 12), ("taps", 16)] := by
+  decide
+
+-- `Candidate` (`src/splat/training/projectionGrowth.wgsl`, aliases `Projected` slot)
+def candidateLayout : StructLayout := computeLayout [
+  u32F "action", u32F "levels", u32F "priority", u32F "seed", vec3uF "tickets"
+]
+
+theorem candidate_size_32 : candidateLayout.structSize = 32 := by decide
+theorem candidate_align_16 : candidateLayout.structAlign = 16 := by decide
+theorem candidate_offsets :
+    candidateLayout.offsets =
+      [("action", 0), ("levels", 4), ("priority", 8), ("seed", 12), ("tickets", 16)] := by
+  decide
+
+theorem candidate_fits_projected : candidateLayout.structSize ≤ projectedLayout.structSize := by
+  decide
+
+-- `Growth` (`src/splat/training/projectionGrowth.wgsl`, `SCORE_BINS = 256`,
+-- `bins: array<array<atomic<u32>, 3>, 256>` = 3072 B, header = 24 B → 3096 B)
+def SCORE_BINS : Nat := 256
+
+def growthLayout : StructLayout := computeLayout [
+  u32F "count", u32F "retained", u32F "pruned",
+  u32F "vacancies", u32F "moves", u32F "survivor",
+  arrayF "bins" (3 * 4) 4 SCORE_BINS
+]
+
+theorem growth_size_3096 : growthLayout.structSize = 3096 := by decide
+theorem growth_align_4 : growthLayout.structAlign = 4 := by decide
+theorem growth_offsets :
+    growthLayout.offsets =
+      [("count", 0), ("retained", 4), ("pruned", 8),
+       ("vacancies", 12), ("moves", 16), ("survivor", 20), ("bins", 24)] := by
+  decide
+
+-- `ViewerGaussian` (`src/splat/training/preview.wgsl`)
+def viewerGaussianLayout : StructLayout := computeLayout [
+  vec4fF "position", vec4fF "scale", vec4fF "rotation", vec4fF "sh0"
+]
+
+theorem viewerGaussian_size_64 : viewerGaussianLayout.structSize = 64 := by decide
+theorem viewerGaussian_align_16 : viewerGaussianLayout.structAlign = 16 := by decide
+theorem viewerGaussian_offsets :
+    viewerGaussianLayout.offsets =
+      [("position", 0), ("scale", 16), ("rotation", 32), ("sh0", 48)] := by
+  decide
+
+-- `Ray` (`src/splat/training/raster.ts`: `xy` packed into free 4-byte slot after `gradient`)
+def rayLayout : StructLayout := computeLayout [
+  vec2uF "mask", u32F "base", f32F "t", vec3fF "gradient", u32F "xy"
+]
+
+theorem ray_size_32 : rayLayout.structSize = 32 := by decide
+theorem ray_align_16 : rayLayout.structAlign = 16 := by decide
+theorem ray_offsets :
+    rayLayout.offsets =
+      [("mask", 0), ("base", 8), ("t", 12), ("gradient", 16), ("xy", 28)] := by
+  decide
+
+-- `SortJob` (`src/splat/training/bins.wgsl`, host allocates 16 B/entry)
+def sortJobLayout : StructLayout := computeLayout [
+  u32F "start", u32F "length", u32F "offset", u32F "level"
+]
+
+theorem sortJob_size_16 : sortJobLayout.structSize = 16 := by decide
+theorem sortJob_align_4 : sortJobLayout.structAlign = 4 := by decide
+theorem sortJob_offsets :
+    sortJobLayout.offsets =
+      [("start", 0), ("length", 4), ("offset", 8), ("level", 12)] := by
+  decide
+
+/-! ## 6. `projectionGrowth.wgsl` Budget Slot Conservation & Binary-Split Variance -/
+
+structure BudgetEntry where
+  demand : Nat
+  level : Nat
+  deriving Repr, DecidableEq
+
+structure BudgetState where
+  slots : Nat
+  admittedCost : Nat
+  admittedCount : Nat
+  deriving Repr, DecidableEq
+
+/-- Exact model of one `(bin, level)` iteration inside `budgetGrowth`
+    (`src/splat/training/projectionGrowth.wgsl`). -/
+def budgetStep (st : BudgetState) (e : BudgetEntry) : BudgetState :=
+  let admitted := min e.demand (st.slots >>> e.level)
+  let cost := admitted <<< e.level
+  if admitted < e.demand then
+    { slots := 0
+      admittedCost := st.admittedCost + cost
+      admittedCount := st.admittedCount + admitted }
+  else
+    { slots := st.slots - cost
+      admittedCost := st.admittedCost + cost
+      admittedCount := st.admittedCount + admitted }
+
+def budgetLoop (entries : List BudgetEntry) (st : BudgetState) : BudgetState :=
+  entries.foldl budgetStep st
+
+private theorem admitted_cost_le_slots (slots demand level : Nat) :
+    (min demand (slots >>> level)) <<< level ≤ slots := by
+  rw [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
+  have hmin : min demand (slots / 2 ^ level) ≤ slots / 2 ^ level := Nat.min_le_right _ _
+  calc min demand (slots / 2 ^ level) * 2 ^ level
+      ≤ (slots / 2 ^ level) * 2 ^ level := Nat.mul_le_mul_right _ hmin
+    _ ≤ slots := Nat.div_mul_le_self slots (2 ^ level)
+
+private theorem admitted_le_cost (admitted level : Nat) :
+    admitted ≤ admitted <<< level := by
+  rw [Nat.shiftLeft_eq]
+  have hpow : 1 ≤ 2 ^ level := Nat.succ_le_of_lt (Nat.pow_pos (by omega))
+  calc admitted = admitted * 1 := (Nat.mul_one admitted).symm
+    _ ≤ admitted * 2 ^ level := Nat.mul_le_mul_left admitted hpow
+
+theorem budgetStep_preserves_conservation (budget : Nat) (st : BudgetState) (e : BudgetEntry)
+    (hslot : st.slots + st.admittedCost ≤ budget)
+    (hcnt : st.admittedCount ≤ st.admittedCost) :
+    let st' := budgetStep st e
+    st'.slots + st'.admittedCost ≤ budget ∧ st'.admittedCount ≤ st'.admittedCost := by
+  have hcost := admitted_cost_le_slots st.slots e.demand e.level
+  have hle := admitted_le_cost (min e.demand (st.slots >>> e.level)) e.level
+  simp only [budgetStep]
+  split <;> dsimp only <;> constructor <;> omega
+
+theorem budgetLoop_preserves_conservation (budget : Nat)
+    (entries : List BudgetEntry) (st : BudgetState)
+    (hslot : st.slots + st.admittedCost ≤ budget)
+    (hcnt : st.admittedCount ≤ st.admittedCost) :
+    let st' := budgetLoop entries st
+    st'.slots + st'.admittedCost ≤ budget ∧ st'.admittedCount ≤ st'.admittedCost := by
+  induction entries generalizing st with
+  | nil => exact ⟨hslot, hcnt⟩
+  | cons e rest ih =>
+    have hstep := budgetStep_preserves_conservation budget st e hslot hcnt
+    exact ih (budgetStep st e) hstep.1 hstep.2
+
+/-- Slot conservation for `budgetGrowth`: starting with `slots = capacity - count`,
+    total admitted extra slots (and ticket count) never exceed `capacity - retained`. -/
+theorem budgetGrowth_slot_conservation
+    (retained count capacity : Nat) (entries : List BudgetEntry)
+    (hret : retained ≤ count) (hcap : count ≤ capacity) :
+    let init : BudgetState := { slots := capacity - count, admittedCost := 0, admittedCount := 0 }
+    let final := budgetLoop entries init
+    retained + final.admittedCost ≤ capacity ∧
+    retained + final.admittedCount ≤ capacity := by
+  intro init final
+  have h := budgetLoop_preserves_conservation (capacity - count) entries init
+    (by simp [init]) (by simp [init])
+  dsimp only [final] at h ⊢
+  constructor <;> omega
+
+/-- Binary-split variance preservation factor:
+    placing halved-sigma children at `±a·σ` with `a² = 3/4` preserves total variance. -/
+theorem binary_split_variance_factor (a : Rat) (ha : a * a = 3 / 4) :
+    ((1 : Rat) / 2) * ((1 : Rat) / 2) + a * a = 1 := by
+  rw [ha]
+  grind
+
+/-- Full 2-component equal-weight Gaussian mixture mean and variance preservation
+    under binary split (`σ' = σ / 2`, `μ± = μ ± a·σ` with `a² = 3/4`). -/
+theorem binary_split_mixture_preserves_variance (μ σ a : Rat) (ha : a * a = 3 / 4) :
+    let μL := μ - a * σ
+    let μR := μ + a * σ
+    let σ' := σ / 2
+    (μL + μR) / 2 = μ ∧
+    ((σ' * σ' + (μL - μ) * (μL - μ)) + (σ' * σ' + (μR - μ) * (μR - μ))) / 2 = σ * σ := by
+  intro μL μR σ'
+  constructor
+  · grind
+  · simp only [σ', μL, μR]
+    have hfac : ((1 : Rat) / 2) * ((1 : Rat) / 2) + a * a = 1 := binary_split_variance_factor a ha
+    have hrew : ((σ / 2) * (σ / 2) + (μ - a * σ - μ) * (μ - a * σ - μ)
+        + ((σ / 2) * (σ / 2) + (μ + a * σ - μ) * (μ + a * σ - μ))) / 2
+        = σ * σ * (((1 : Rat) / 2) * ((1 : Rat) / 2) + a * a) := by
+      simp only [Rat.div_def]
+      grind
+    rw [hrew, hfac]
+    grind
+
+/-! ## 7. Lazy-Adam Coast Flush Gap Bound (`src/splat/training/projection.ts`) -/
+
+def DENSIFY_EVERY : Nat := 100
+
+def flushEvery (steps : Nat) : Nat :=
+  min DENSIFY_EVERY (max 1 (steps / 30))
+
+theorem flushEvery_pos (steps : Nat) : 0 < flushEvery steps := by
+  simp only [flushEvery, DENSIFY_EVERY]
+  omega
+
+theorem flushEvery_le_densifyEvery (steps : Nat) : flushEvery steps ≤ DENSIFY_EVERY := by
+  simp only [flushEvery, DENSIFY_EVERY]
+  omega
+
+/-- Every lazy-Adam coast gap `(step - 1) % flushEvery` is strictly less than `DENSIFY_EVERY` (100),
+    guaranteeing the 99-entry `coastTable` (`size = 99 * COAST_ENTRY_BYTES`) never overflows. -/
+theorem lazyAdam_gap_lt_densifyEvery (steps step : Nat) :
+    (step - 1) % flushEvery steps < DENSIFY_EVERY := by
+  have hlt : (step - 1) % flushEvery steps < flushEvery steps :=
+    Nat.mod_lt (step - 1) (flushEvery_pos steps)
+  exact Nat.lt_of_lt_of_le hlt (flushEvery_le_densifyEvery steps)
+
+/-! ## 8. Cancellation-Free `geometryGradient` Algebraic Identities (`projection.wgsl`) -/
+
+/-- Exact 3D BAC-CAB identity used to compute `l.x * u + l.y * v` without subtracting
+    nearly equal products on thin oblique splats: `v × (u × v) = (v · v) u - (u · v) v`. -/
+theorem bac_cab_v_cross_area
+    (ux uy uz vx vy vz : Rat) :
+    let ax := uy * vz - uz * vy
+    let ay := uz * vx - ux * vz
+    let az := ux * vy - uy * vx
+    let vdotv := vx * vx + vy * vy + vz * vz
+    let udotv := ux * vx + uy * vy + uz * vz
+    (vy * az - vz * ay, vz * ax - vx * az, vx * ay - vy * ax)
+    = (vdotv * ux - udotv * vx, vdotv * uy - udotv * vy, vdotv * uz - udotv * vz) := by
+  dsimp only
+  grind
+
+/-- Exact 3D componentwise identity behind the subtraction-free `dLogSigma` update:
+    for `a = u × v` and every axis `k ∈ {x, y, z}`,
+    `u_k * (v × a)_k + v_k * (a × u)_k = |a|² - a_k²`. -/
+theorem dLogSigma_area_identity
+    (ux uy uz vx vy vz : Rat) :
+    let ax := uy * vz - uz * vy
+    let ay := uz * vx - ux * vz
+    let az := ux * vy - uy * vx
+    let det := ax * ax + ay * ay + az * az
+    let vxa_x := vy * az - vz * ay
+    let vxa_y := vz * ax - vx * az
+    let vxa_z := vx * ay - vy * ax
+    let axu_x := ay * uz - az * uy
+    let axu_y := az * ux - ax * uz
+    let axu_z := ax * uy - ay * ux
+    ux * vxa_x + vx * axu_x = det - ax * ax ∧
+    uy * vxa_y + vy * axu_y = det - ay * ay ∧
+    uz * vxa_z + vz * axu_z = det - az * az := by
+  dsimp only
+  grind
 
 end ColmapWebview.KernelFusion

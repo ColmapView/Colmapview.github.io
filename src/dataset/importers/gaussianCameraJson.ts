@@ -2,7 +2,7 @@ import { CameraModelId } from '../../types/cameraModelId';
 import { worldToCameraFromCenter, validateRotation } from './cameraMath';
 import { emptyCameraDataset, addCameraFrame, finishCameraDataset } from './cameraDatasetBuilder';
 import type { ResolveCameraFrame } from './nerfTransforms';
-import { dimension, finite, importError, object, positive } from './types';
+import { dimension, finite, importError, object, positive } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 export function isGaussianCameraJson(value: unknown): boolean {

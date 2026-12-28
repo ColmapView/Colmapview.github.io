@@ -263,3 +263,27 @@ declare module 'websfm-core/wasm/imagecodec' {
   export function decode_tiff(bytes: Uint8Array): DecodedTiff;
   export default function init(moduleOrPath?: unknown): Promise<unknown>;
 }
+
+declare module 'websfm-core/src/core/sfm/essential.js' {
+  export function fivePoint(
+    x1: readonly (readonly [number, number])[],
+    x2: readonly (readonly [number, number])[],
+  ): Float64Array[];
+  export function ransacEssential(
+    x1: readonly (readonly [number, number])[],
+    x2: readonly (readonly [number, number])[],
+    options?: {
+      thresh?: number;
+      maxIters?: number;
+      minIters?: number;
+      confidence?: number;
+      altFrac?: number;
+      maxAlternatives?: number;
+    },
+  ): {
+    readonly E: Float64Array;
+    readonly inliers: Uint8Array;
+    readonly count: number;
+    readonly alternatives: readonly { readonly E: Float64Array; readonly count: number }[];
+  } | null;
+}

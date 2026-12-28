@@ -7,8 +7,8 @@ import { writeCamerasBinary,writeImagesBinary,writePoints3DBinary } from '../src
 
 async function state(page: import('@playwright/test').Page) {
   return page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';
-    const {useReconstructionStore} = await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';
+    const {useReconstructionStore} = await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const store=useReconstructionStore.getState();
     return {schema:store.loadedFiles?.cameraImport?.selection.schema,names:[...store.reconstruction?.images.values() ?? []].map(image=>image.name),points:store.reconstruction?.globalStats.totalPoints,error:store.error};
   });
@@ -60,8 +60,8 @@ test('loads one native model and its own RGB from an archive containing two scen
   await dropDatasetFiles(page,[{relativePath:'native-scenes.zip',name:'native-scenes.zip',base64:archive.toString('base64')}]);
   await expect.poll(async()=> (await state(page)).names).toEqual(['a.png']);
   const result=await page.evaluate(async()=>{
-    const storePath='/src/store/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
-    const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const storePath='/src/store/stores/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
+    const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const {getDatasetManager}=await import(datasetPath) as typeof import('../src/dataset');
     const manager=getDatasetManager(),file=await manager.getOriginalImage('a.png');
     return {translation:useReconstructionStore.getState().reconstruction!.images.get(1)!.tvec,
@@ -80,8 +80,8 @@ test('keeps per-photo calibration for a variable-resolution legacy FOV scene',as
   });
   await dropDatasetFiles(page,files);await expect.poll(async()=> (await state(page)).schema).toBe('instant-ngp');
   const result=await page.evaluate(async()=>{
-    const storePath='/src/store/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
-    const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const storePath='/src/store/stores/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
+    const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const {getDatasetManager}=await import(datasetPath) as typeof import('../src/dataset');
     return {widths:[...useReconstructionStore.getState().reconstruction!.cameras.values()].map(camera=>camera.width),usable:Boolean(await getDatasetManager().getOriginalImage('b.png'))};
   });
@@ -131,14 +131,14 @@ test('chooses one scene and cancels a replacement without losing the current sce
   await dropDatasetFiles(page,multi);
   await page.getByRole('button',{name:'two/transforms.json',exact:true}).click();
   await expect.poll(async()=>page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return useReconstructionStore.getState().loadedFiles?.cameraImport?.selection.metadataPath;
   })).toBe('two/transforms.json');
   const exportButton=page.locator('button[aria-label*="Export" i], button[data-tooltip*="Export" i]').first();
   await exportButton.hover();
   await page.getByRole('button',{name:'Reload',exact:true}).click();
   await expect.poll(async()=>page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const store=useReconstructionStore.getState();return {loading:store.urlLoading,path:store.loadedFiles?.cameraImport?.selection.metadataPath};
   })).toEqual({loading:false,path:'two/transforms.json'});
   await expect(page.getByRole('dialog',{name:'Choose a camera dataset'})).toBeHidden();
@@ -177,8 +177,8 @@ if(publicFixture) test('loads the downloaded complete GrowSplat quinoa capture',
   await expect.poll(async()=> (await state(page)).names.length,{timeout:45000}).toBe(15);
   expect((await state(page)).points).toBe(16315);
   const result=await page.evaluate(async()=>{
-    const storePath='/src/store/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
-    const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const storePath='/src/store/stores/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
+    const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const {getDatasetManager}=await import(datasetPath) as typeof import('../src/dataset');
     const cameras=[...useReconstructionStore.getState().reconstruction!.cameras.values()];
     const photo=await getDatasetManager().getOriginalImage('frame_00001.png');const mask=await getDatasetManager().getMask('frame_00001.png');

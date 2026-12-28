@@ -12,7 +12,7 @@ import {
   stopContextMenuSurfaceMouseEvent,
   stopContextMenuSurfacePointerEvent,
   suppressContextMenuSurfaceContextMenu,
-} from './contextMenuDomEvents';
+} from '../shared/contextMenuDomEvents';
 
 interface ContextMenuListProps {
   menuRef: RefObject<HTMLDivElement | null>;

@@ -1,7 +1,7 @@
 import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { CAMERA, CONTROLS, TOUCH } from '../../theme';
-import type { CameraMode } from '../../store/types';
+import type { CameraMode } from '../../store/core/types';
 import {
   getPanMultiplier,
   getPanOffset,

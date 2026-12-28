@@ -1,6 +1,6 @@
 import type { ClearAllOptions } from '../../cache';
-import type { ReconstructionSourceType } from '../../store/reconstructionStore';
-import type { MediaLayer } from '../../store/sceneLayers';
+import type { ReconstructionSourceType } from '../../store/stores/reconstructionStore';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import type { LoadedFiles } from '../../types/colmap';
 import type { UrlLoadProgress } from '../../types/manifest';
 import { collectImageFiles } from '../../utils/imageFileUtils';

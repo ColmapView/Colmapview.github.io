@@ -2,7 +2,7 @@ import { memo, useId } from 'react';
 import { ExportIcon } from '../../../icons';
 import { controlPanelStyles, loadingStyles } from '../../../theme';
 import { getSplatFileExtension } from '../../../utils/splatFilePolicy';
-import { SelectRow, SliderRow } from '../ControlComponents';
+import { SelectRow, SliderRow } from '../shared/ControlComponents';
 import {
   EXPORT_FORMAT_DESCRIPTIONS,
   EXPORT_FORMAT_OPTIONS,
@@ -73,6 +73,7 @@ export const ExportReconstructionSection = memo(function ExportReconstructionSec
       <div className={`${styles.panelSectionLabel} mb-2`}>Reconstruction</div>
       <SelectRow
         label="Format"
+        labelAutoWidth
         value={exportFormat}
         onChange={onExportFormatChange}
         options={EXPORT_FORMAT_OPTIONS}
@@ -92,7 +93,8 @@ export const ExportReconstructionSection = memo(function ExportReconstructionSec
         )}
         <button
           onClick={onOpenDeletionModal}
-          className={styles.actionButton}
+          disabled={!hasReconstruction}
+          className={hasReconstruction ? styles.actionButton : styles.actionButtonDisabled}
         >
           Delete Images from Model{hasPendingDeletions ? ` (${pendingDeletionCount})` : ''}
         </button>
@@ -211,24 +213,27 @@ export const ExportReloadSection = memo(function ExportReloadSection({
   onCloseScene,
 }: ExportReloadSectionProps) {
   return (
-    <div className="flex flex-col gap-2 mt-3">
-      <button
-        onClick={onReload}
-        disabled={!canReload}
-        className={canReload ? styles.actionButton : styles.actionButtonDisabled}
-      >
-        Reload
-      </button>
-      {onCloseScene && (
+    <>
+      <div className={`${styles.panelSectionLabel} mb-2 mt-4`}>Scene</div>
+      <div className="flex flex-col gap-2">
         <button
-          type="button"
-          onClick={onCloseScene}
-          className={styles.actionButton}
+          onClick={onReload}
+          disabled={!canReload}
+          className={canReload ? styles.actionButton : styles.actionButtonDisabled}
         >
-          Close scene
+          Reload
         </button>
-      )}
-    </div>
+        {onCloseScene && (
+          <button
+            type="button"
+            onClick={onCloseScene}
+            className={styles.actionButton}
+          >
+            Close scene
+          </button>
+        )}
+      </div>
+    </>
   );
 });
 

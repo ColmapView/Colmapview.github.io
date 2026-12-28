@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { buildFile, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders';
 import { createSim3dFromEuler, transformPoint } from '../../utils/sim3dTransforms';
 import { useFloorPlaneStore } from '../stores/floorPlaneStore';
-import { useReconstructionStore } from '../reconstructionStore';
+import { useReconstructionStore } from '../stores/reconstructionStore';
 import { useTransformStore } from '../stores/transformStore';
 import { applyTransformPreset, applyTransformToData } from './transformActions';
 

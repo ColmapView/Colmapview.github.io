@@ -1,4 +1,4 @@
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 
 /** Explicit continuous fallbacks. Extend demand rendering only after auditing a consumer. */
 export interface SceneContinuousActivity {

@@ -8,18 +8,18 @@ import {
   createLoadedVisibleWebGpuSplatRendererAdapter,
   createVisibleWebGpuSplatRendererAdapter,
 } from '../../splat/webgpu/visibleSplatRendererAdapter';
-import { loadGaussianCloudFromFile } from '../../splat/gaussianCloudLoader';
+import { loadGaussianCloudFromFile } from '../../splat/loaders/gaussianCloudLoader';
 import {
   shouldClearUnavailableForcedWebGpuSplatLoading,
   shouldMountWebGpuSplatCanvas,
   shouldRenderWebGpuSplatCanvas,
   shouldSyncWebGpuSplatCanvasFrame,
-} from './WebGpuSplatCanvasLayerPolicy';
+} from './shared/WebGpuSplatCanvasLayerPolicy';
 import {
   WebGpuSplatCanvasLayer,
 } from './WebGpuSplatCanvasLayer';
 import { waitForWebGpuSplatViewIdle } from './webGpuSplatViewIdle';
-import { createPagedSplatView, type SplatPageDisplay } from './pagedSplatView';
+import { createPagedSplatView, type SplatPageDisplay } from './shared/pagedSplatView';
 import {
   createWebGpuSplatFrameSnapshot,
   syncWebGpuSplatFrameSnapshot,
@@ -32,8 +32,7 @@ import type {
   SplatBackendAvailability,
   SplatBackendResolution,
 } from '../../utils/splatBackendPolicy';
-import type { GaussianCloud } from '../../splat';
-import type { LoadedGaussianCloud } from '../../splat/gaussianCloud';
+import type { GaussianCloud, LoadedGaussianCloud } from '../../splat/core/gaussianCloud';
 import type { UrlLoadProgress } from '../../types/manifest';
 import type { NotificationState } from '../../store';
 import type {
@@ -43,10 +42,10 @@ import type {
 } from '../../splat/webgpu/visibleSplatRendererAdapter';
 import { appLogger } from '../../utils/logger';
 import { useDeletionStore, useNotificationStore, useReconstructionStore, useSplatBackendStore, useTransformStore } from '../../store';
-import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/reconstructionStore';
+import { isDatasetLoadPendingForSplat, isSplatDownloadPending } from '../../store/stores/reconstructionStore';
 import { beginReconstructionLoad, isReconstructionLoadPending, markReconstructionSceneCommitted } from '../../wasm/reconstructionLoadLifecycle';
 import { processFileDropzoneFiles } from '../../dataset/loading/fileDropzoneWorkflow';
-import type { GaussianCloudLoadProgress } from '../../splat/gaussianCloudLoader';
+import type { GaussianCloudLoadProgress } from '../../splat/loaders/gaussianCloudLoader';
 import { getSplatLoadingProgress } from '../../utils/splatLoadingProgressPolicy';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 import { buildPendingFetch, buildReconstruction } from '../../test/builders';
@@ -57,7 +56,7 @@ vi.mock('../../splat/webgpu/visibleSplatRendererAdapter', () => ({
   createVisibleWebGpuSplatRendererAdapter: vi.fn(),
 }));
 
-vi.mock('../../splat/gaussianCloudLoader', () => ({
+vi.mock('../../splat/loaders/gaussianCloudLoader', () => ({
   loadGaussianCloudFromFile: vi.fn(),
 }));
 

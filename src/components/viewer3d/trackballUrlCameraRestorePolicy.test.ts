@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import {
   applyTrackballUrlCameraState,
   shouldApplyTrackballUrlCameraState,

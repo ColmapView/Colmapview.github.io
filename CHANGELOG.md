@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-28
+
+### Added
+
+- Add WebGPU SIFT, VLAD, Global SfM, and GPU Schur bundle adjustment for Keystone pose refinement.
+- Add live elapsed time, ETA, and per-stage timing summaries across SfM, Refine (Keystone), 3DGS training, completion notices, and chained one-click pipelines.
+- Enable iOS Safari WebGPU 3DGS training with mobile memory/batch/stereo/export budgets, portable-default WebGPU limit negotiation, recoverable `requestDevice` feature fallback, WebKit canvas/bitmap fallbacks, best-effort screen wake lock, and mobile-safe `Fast` defaults.
+
+### Changed
+
+- Redesign viewer controls with horizontal `PanelTabs` across camera, align, screenshot, and reconstruct hover panels, unifying `SfM`, `Refine`, and `3DGS` with one-click `Reconstruct & Train 3DGS` and overlapped photo prewarming.
+- Upgrade 3DGS rasterization, lazy-Adam updates, and error-guided densification for higher speed and reconstruction quality.
+- Debloat dead legacy shims, unused barrel exports, and external verification scaffolding.
+
+### Fixed
+
+- Add tightly packed SH1 live preview shader (`packPreviewSh1`) matching the 36 B/splat viewer SH1 layout.
+- Fix WebKit SfM raster/concurrency stability and hover-panel focus/blur click handling.
+
 ## [0.27.5] - 2026-12-24
 
 ### Changed

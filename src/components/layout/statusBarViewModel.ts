@@ -20,7 +20,7 @@ export const STATUS_BAR_SHORTCUTS_BUTTON_CLASS =
 // that nothing on a touch device can press.
 export const TOUCH_STATUS_BAR_HELP_LABEL = 'About';
 // Aliased, not re-typed: renaming the panel must rename this tooltip with it.
-export const TOUCH_STATUS_BAR_HELP_TITLE = HOTKEY_HELP_TITLE;
+export const TOUCH_STATUS_BAR_HELP_TITLE = `About & ${HOTKEY_HELP_TITLE}`;
 // No synthetic tap box: the touch bar is a 44px border box (h-11 in
 // TouchStatusBar) whose 1px border-t leaves a 43px content box, and the button
 // stretches to fill that (self-stretch, applied at the usage site) — its real

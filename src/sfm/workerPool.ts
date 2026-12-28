@@ -6,6 +6,7 @@ import type {
   DetectWorkerRequest,
   DetectWorkerResponse,
 } from './detect.worker';
+import { rasterizeDetectBlobOnMainThread } from './detectRaster';
 import type {
   MatchVerifyWorkerRequest,
   MatchVerifyWorkerResponse,
@@ -30,6 +31,12 @@ import type {
   MatchPairsSummary,
   RawPairMatchResult,
 } from './matchTypes';
+import {
+  DEFAULT_KMEANS_ITERATIONS,
+  initCodebookKmeansPP,
+  reduceKmeansLloydPartials,
+  unscaleCodebookU8,
+} from './retrievalMath';
 import type { SfmFeatureRecord } from './types';
 
 export type {
@@ -55,6 +62,7 @@ export interface SfmWorkerPoolOptions {
   readonly concurrency?: number;
   readonly signal?: AbortSignal;
   readonly hasWebGpu?: boolean;
+  readonly rasterizeOnMainThread?: boolean;
   readonly createDetectWorker?: () => WorkerLike;
   readonly createCpuWorker?: () => WorkerLike;
   readonly createReconstructWorker?: () => WorkerLike;
@@ -175,6 +183,13 @@ export interface SfmWorkerPool {
   ): MatchSession;
   runVerifyPair(task: VerifyPairInput): Promise<VerifyPairOutput | null>;
   runRetrieval<T extends Record<string, unknown>>(task: RetrievalTaskRequest): Promise<T>;
+  runParallelKmeans?(
+    samples: Float32Array | Uint8Array,
+    dim: number,
+    words: number,
+    maxIter?: number,
+    seed?: number,
+  ): Promise<{ codebook: Float32Array; words: number; iterations: number }>;
   runSparseReconstruct(
     input: Record<string, unknown>,
     hooks?: SparseReconstructHooks,
@@ -184,12 +199,30 @@ export interface SfmWorkerPool {
   terminateAll(): void;
 }
 
-function defaultConcurrency(): number {
-  const hw =
-    typeof navigator !== 'undefined' && Number.isFinite(navigator.hardwareConcurrency)
-      ? navigator.hardwareConcurrency
-      : 4;
-  return Math.min(32, Math.max(1, hw - 1));
+const WEBKIT_MAX_WASM_CONCURRENCY = 2;
+
+export function isWebKitBrowser(ua?: string): boolean {
+  const agent =
+    ua ??
+    (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
+      ? navigator.userAgent
+      : '');
+  if (!/AppleWebKit/i.test(agent)) return false;
+  if (/iPhone|iPad|iPod/i.test(agent)) return true;
+  return !/Chrome|Chromium|Edg|OPR|Firefox|jsdom|HeadlessChrome/i.test(agent);
+}
+
+export function defaultConcurrency(
+  hw: number = typeof navigator !== 'undefined' && Number.isFinite(navigator.hardwareConcurrency)
+    ? navigator.hardwareConcurrency
+    : 4,
+  ua?: string,
+): number {
+  // JavaScriptCore reserves multi-GiB fast-memory guard regions per WebAssembly.Memory;
+  // capping concurrent detect + matchVerify workers keeps simultaneous WASM instances <= 6
+  // while leaving Chromium/Firefox concurrency untouched.
+  const cap = isWebKitBrowser(ua) ? WEBKIT_MAX_WASM_CONCURRENCY : 32;
+  return Math.min(cap, Math.max(1, hw - 1));
 }
 
 function detectHasWebGpu(): boolean {
@@ -213,7 +246,7 @@ function defaultCreateReconstructWorker(): WorkerLike {
 }
 
 function defaultCreateGpuWorker(): WorkerLike {
-  return new Worker(new URL('./matchGpu.worker.ts', import.meta.url), { type: 'module' });
+  return new Worker(new URL('./workers/matchGpu.worker.ts', import.meta.url), { type: 'module' });
 }
 
 interface PendingCall<T> {
@@ -225,6 +258,7 @@ interface PendingCall<T> {
 class ManagedWorker {
   readonly worker: WorkerLike;
   private readonly pending = new Map<number, PendingCall<unknown>>();
+  cachedCodebookId: number | null = null;
   dead = false;
 
   constructor(worker: WorkerLike) {
@@ -400,6 +434,12 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
   const concurrency = Math.max(1, Math.min(32, Math.round(options.concurrency ?? defaultConcurrency())));
   const signal = options.signal;
   const hasWebGpu = options.hasWebGpu ?? detectHasWebGpu();
+  const shouldRasterizeOnMainThread =
+    options.rasterizeOnMainThread ??
+    (!options.createDetectWorker &&
+      typeof OffscreenCanvas !== 'function' &&
+      typeof document !== 'undefined' &&
+      typeof createImageBitmap === 'function');
   const createDetectWorker = options.createDetectWorker ?? defaultCreateDetectWorker;
   const createCpuWorker = options.createCpuWorker ?? defaultCreateCpuWorker;
   const createReconstructWorker = options.createReconstructWorker ?? defaultCreateReconstructWorker;
@@ -486,33 +526,93 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
   }
 
   const runDetect = async (task: DetectTaskInput): Promise<DetectTaskOutput> => {
+    const raster = shouldRasterizeOnMainThread
+      ? await (async () => {
+          ensureAlive();
+          const decoded = await rasterizeDetectBlobOnMainThread({
+            blob: task.blob,
+            maxImageSize: task.maxImageSize,
+            width: task.width,
+            height: task.height,
+            maskLut: task.maskLut,
+            mask: task.mask,
+            prewarmTraining: task.prewarmTraining,
+          });
+          ensureAlive();
+          return decoded;
+        })()
+      : null;
+
     return withDetectWorker(async (worker) => {
       const id = allocId();
-      const request: DetectWorkerRequest = {
-        id,
-        type: 'detect',
-        uuid: task.uuid,
-        blob: task.blob,
-        maxImageSize: task.maxImageSize,
-        width: task.width,
-        height: task.height,
-        contrastThreshold: task.contrastThreshold,
-        maxKeypoints: task.maxKeypoints,
-        maxOrientations: task.maxOrientations,
-        subpixel: task.subpixel,
-        faintRetry: task.faintRetry,
-        maskLut: task.maskLut ?? null,
-        mask: task.mask ?? null,
-        sampleForCodebook: task.sampleForCodebook ?? null,
-        cacheDirect: task.cacheDirect ?? null,
-        prewarmTraining: task.prewarmTraining ?? null,
-      };
       const transferSet = new Set<ArrayBuffer>();
-      addTransferableIfOwned(task.maskLut, true, transferSet);
+      let request: DetectWorkerRequest;
+      if (raster) {
+        addTransferableIfOwned(raster.rgba, true, transferSet);
+        addTransferableIfOwned(raster.maskLut, true, transferSet);
+        request = {
+          id,
+          type: 'detect',
+          uuid: task.uuid,
+          blob: null,
+          preDecoded: {
+            rgba: raster.rgba,
+            width: raster.width,
+            height: raster.height,
+            nativeWidth: raster.nativeWidth,
+            nativeHeight: raster.nativeHeight,
+            detectScale: raster.detectScale,
+            detectScaleX: raster.detectScaleX,
+            detectScaleY: raster.detectScaleY,
+            maskLut: raster.maskLut,
+            ...(raster.maskWidth !== undefined ? { maskWidth: raster.maskWidth } : {}),
+            ...(raster.maskHeight !== undefined ? { maskHeight: raster.maskHeight } : {}),
+            ...(raster.skippedMaskReason ? { skippedMaskReason: raster.skippedMaskReason } : {}),
+          },
+          maxImageSize: task.maxImageSize,
+          width: task.width,
+          height: task.height,
+          contrastThreshold: task.contrastThreshold,
+          maxKeypoints: task.maxKeypoints,
+          maxOrientations: task.maxOrientations,
+          subpixel: task.subpixel,
+          faintRetry: task.faintRetry,
+          maskLut: null,
+          mask: null,
+          sampleForCodebook: task.sampleForCodebook ?? null,
+          cacheDirect: task.cacheDirect ?? null,
+          prewarmTraining: null,
+        };
+      } else {
+        request = {
+          id,
+          type: 'detect',
+          uuid: task.uuid,
+          blob: task.blob,
+          maxImageSize: task.maxImageSize,
+          width: task.width,
+          height: task.height,
+          contrastThreshold: task.contrastThreshold,
+          maxKeypoints: task.maxKeypoints,
+          maxOrientations: task.maxOrientations,
+          subpixel: task.subpixel,
+          faintRetry: task.faintRetry,
+          maskLut: task.maskLut ?? null,
+          mask: task.mask ?? null,
+          sampleForCodebook: task.sampleForCodebook ?? null,
+          cacheDirect: task.cacheDirect ?? null,
+          prewarmTraining: task.prewarmTraining ?? null,
+        };
+        addTransferableIfOwned(task.maskLut, true, transferSet);
+      }
       const response = await worker.request<DetectWorkerResponse>(id, request, [...transferSet]);
       if (!response.ok) {
         throw new Error(response.error);
       }
+      const prewarmRgba = raster?.prewarmRgba ?? response.prewarmRgba;
+      const prewarmWidth = raster?.prewarmWidth ?? response.prewarmWidth;
+      const prewarmHeight = raster?.prewarmHeight ?? response.prewarmHeight;
+      const skippedMaskReason = raster?.skippedMaskReason ?? response.skippedMaskReason;
       if (response.storedDirect) {
         return {
           uuid: response.uuid,
@@ -524,14 +624,10 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
           storedDirect: true,
           ...(response.xyScaleRespAngle ? { xyScaleRespAngle: response.xyScaleRespAngle } : {}),
           ...(response.rgb ? { rgb: response.rgb } : {}),
-          ...(response.skippedMaskReason ? { skippedMaskReason: response.skippedMaskReason } : {}),
+          ...(skippedMaskReason ? { skippedMaskReason } : {}),
           ...(response.codebookSample ? { codebookSample: response.codebookSample } : {}),
-          ...(response.prewarmRgba && response.prewarmWidth && response.prewarmHeight
-            ? {
-                prewarmRgba: response.prewarmRgba,
-                prewarmWidth: response.prewarmWidth,
-                prewarmHeight: response.prewarmHeight,
-              }
+          ...(prewarmRgba && prewarmWidth && prewarmHeight
+            ? { prewarmRgba, prewarmWidth, prewarmHeight }
             : {}),
         };
       }
@@ -540,14 +636,10 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
         features: response.features,
         ms: response.ms,
         storedDirect: false,
-        ...(response.skippedMaskReason ? { skippedMaskReason: response.skippedMaskReason } : {}),
+        ...(skippedMaskReason ? { skippedMaskReason } : {}),
         ...(response.codebookSample ? { codebookSample: response.codebookSample } : {}),
-        ...(response.prewarmRgba && response.prewarmWidth && response.prewarmHeight
-          ? {
-              prewarmRgba: response.prewarmRgba,
-              prewarmWidth: response.prewarmWidth,
-              prewarmHeight: response.prewarmHeight,
-            }
+        ...(prewarmRgba && prewarmWidth && prewarmHeight
+          ? { prewarmRgba, prewarmWidth, prewarmHeight }
           : {}),
       };
     });
@@ -627,25 +719,163 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
   const runRetrieval = async <T extends Record<string, unknown>>(task: RetrievalTaskRequest): Promise<T> => {
     return withCpuWorker(async (worker) => {
       const id = allocId();
+      let effectiveTask: RetrievalTaskRequest = task;
+      const shouldCacheCodebook =
+        task.op === 'vladEncode' && task.codebookId !== undefined && task.codebook !== undefined;
+      if (shouldCacheCodebook && worker.cachedCodebookId === task.codebookId) {
+        const { codebook: _omitted, ...withoutCodebook } = task;
+        void _omitted;
+        effectiveTask = withoutCodebook;
+      }
       const req: MatchVerifyWorkerRequest = {
         id,
         type: 'retrieval',
-        task,
+        task: effectiveTask,
       };
       const transferSet = new Set<ArrayBuffer>();
-      if (task.op === 'trainCodebook') {
-        addTransferableIfOwned(task.samples, true, transferSet);
-      } else if (task.op === 'vladEncode') {
-        addTransferableIfOwned(task.desc, true, transferSet);
-      } else if (task.op === 'topKSimilar' && task.transferVectors === true) {
-        addTransferableIfOwned(task.vectors, true, transferSet);
+      if (effectiveTask.op === 'trainCodebook') {
+        addTransferableIfOwned(effectiveTask.samples, true, transferSet);
+      } else if (effectiveTask.op === 'vladEncode') {
+        addTransferableIfOwned(effectiveTask.desc, true, transferSet);
+      } else if (effectiveTask.op === 'topKSimilar' && effectiveTask.transferVectors === true) {
+        addTransferableIfOwned(effectiveTask.vectors, true, transferSet);
+      } else if (effectiveTask.op === 'kmeansLoadSlice') {
+        addTransferableIfOwned(effectiveTask.samples, true, transferSet);
       }
       const resp = await worker.request<MatchVerifyWorkerResponse>(id, req, [...transferSet]);
       if (!('ok' in resp) || !resp.ok || resp.type !== 'retrieval') {
         throw new Error('ok' in resp && !resp.ok ? resp.error : 'Unexpected retrieval response.');
       }
+      if (shouldCacheCodebook) {
+        worker.cachedCodebookId = task.codebookId!;
+      }
       return resp.result as T;
     });
+  };
+
+  let nextKmeansSliceId = 1;
+  const runParallelKmeans = async (
+    samples: Float32Array | Uint8Array,
+    dim: number,
+    wordsRequested: number,
+    maxIter: number = DEFAULT_KMEANS_ITERATIONS,
+    seed = 1,
+  ): Promise<{ codebook: Float32Array; words: number; iterations: number }> => {
+    const totalRows = dim > 0 ? Math.floor(samples.length / dim) : 0;
+    const workerCount = Math.min(concurrency, 8, Math.max(1, Math.floor(totalRows / 256)));
+    if (workerCount <= 1 || totalRows < 1024) {
+      return runRetrieval<{ codebook: Float32Array; words: number; iterations: number }>({
+        op: 'trainCodebook',
+        samples,
+        dim,
+        words: wordsRequested,
+        iterations: maxIter,
+        seed,
+      });
+    }
+
+    const { codebook, words } = initCodebookKmeansPP(samples, dim, wordsRequested, seed);
+    if (words === 0) return { codebook, words: 0, iterations: 0 };
+
+    const sliceId = nextKmeansSliceId++;
+    const rowsPerWorker = Math.ceil(totalRows / workerCount);
+    const sendTask = async <T extends Record<string, unknown>>(
+      worker: ManagedWorker,
+      task: RetrievalTaskRequest,
+      transfer: Transferable[] = [],
+    ): Promise<T> => {
+      const id = allocId();
+      const resp = await worker.request<MatchVerifyWorkerResponse>(id, { id, type: 'retrieval', task }, transfer);
+      if (!('ok' in resp) || !resp.ok || resp.type !== 'retrieval') {
+        throw new Error('ok' in resp && !resp.ok ? resp.error : 'Unexpected retrieval response.');
+      }
+      return resp.result as T;
+    };
+
+    const workers: ManagedWorker[] = [];
+    let releaseGateFn!: () => void;
+    let released = false;
+    const releaseGate = new Promise<void>((resolve) => {
+      releaseGateFn = resolve;
+    });
+    let allAcquiredFn!: () => void;
+    let allAcquiredErr!: (err: unknown) => void;
+    const allAcquired = new Promise<void>((resolve, reject) => {
+      allAcquiredFn = resolve;
+      allAcquiredErr = reject;
+    });
+    const acquirePromises = Array.from({ length: workerCount }, () =>
+      withCpuWorker(async (worker) => {
+        workers.push(worker);
+        if (workers.length === workerCount) allAcquiredFn();
+        await releaseGate;
+      }).catch((err: unknown) => {
+        allAcquiredErr(err);
+        throw err;
+      }),
+    );
+
+    try {
+      await allAcquired;
+    } catch (err) {
+      released = true;
+      releaseGateFn();
+      await Promise.allSettled(acquirePromises);
+      throw err;
+    }
+
+    let iterations = 0;
+    try {
+      await Promise.all(
+        workers.map((worker, s) => {
+          const start = s * rowsPerWorker;
+          const end = Math.min(totalRows, start + rowsPerWorker);
+          const slice = samples.slice(start * dim, end * dim);
+          return sendTask(worker, { op: 'kmeansLoadSlice', sliceId, samples: slice, dim }, [slice.buffer]);
+        }),
+      );
+
+      for (; iterations < maxIter; iterations++) {
+        const partials = await Promise.all(
+          workers.map((worker) =>
+            sendTask<{ sums: Float64Array; counts: Int32Array; changed: number }>(
+              worker,
+              { op: 'kmeansLloydStep', sliceId, codebook, words },
+            ),
+          ),
+        );
+        const reduced = reduceKmeansLloydPartials(partials, words, dim, codebook);
+        if (reduced.changed === 0) break;
+        for (const emptyWord of reduced.emptyWords) {
+          const farthests = await Promise.all(
+            workers.map((worker) =>
+              sendTask<{ row: Float32Array; dist: number }>(worker, { op: 'kmeansFarthest', sliceId, codebook }),
+            ),
+          );
+          let bestDist = -1;
+          let bestRow: Float32Array | null = null;
+          for (let s = 0; s < farthests.length; s++) {
+            if (farthests[s].dist > bestDist) {
+              bestDist = farthests[s].dist;
+              bestRow = farthests[s].row;
+            }
+          }
+          if (bestRow) codebook.set(bestRow, emptyWord * dim);
+        }
+      }
+    } finally {
+      await Promise.allSettled(
+        workers.map((worker) => sendTask(worker, { op: 'kmeansFreeSlice', sliceId })),
+      );
+      if (!released) {
+        released = true;
+        releaseGateFn();
+      }
+      await Promise.allSettled(acquirePromises);
+    }
+
+    if (samples instanceof Uint8Array) unscaleCodebookU8(codebook);
+    return { codebook, words, iterations };
   };
 
   const runSparseReconstruct = async (
@@ -743,6 +973,7 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
     openMatchSession,
     runVerifyPair,
     runRetrieval,
+    runParallelKmeans,
     runSparseReconstruct,
     retireDetectWorkers,
     retireSurplusCpuWorkers,

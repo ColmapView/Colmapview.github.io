@@ -1,17 +1,21 @@
 import { getDatasetManager, isSameDatasetIdentity, readCurrentDatasetState, type DatasetManager } from '../../dataset';
 import { MAX_CAMERA_MEDIA_BYTES } from '../../dataset/importers/sourceAccess';
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
+import { hasMobileSceneBudget } from '../../paging/policy';
 import { previewOrdinal } from '../../paging/previewOrdinal';
-import { useReconstructionStore } from '../../store/reconstructionStore';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
+import { useNotificationStore } from '../../store/core/notificationStore';
 import type { Camera, Image, Reconstruction } from '../../types/colmap';
 import { anySignal, timeoutSignal } from '../../utils/abortSignals';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
+import { createCanvas2D, releaseCanvas2D } from '../../utils/canvas2d';
+import { readPhotoMetadata } from '../../utils/imageDimensions';
+import { decodeRasterBitmap, isTiffBlob } from '../../utils/rasterDecode';
 import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
-import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
-import { getCameraModelDescriptor } from '../../utils/cameraModelRegistry';
+import { modelMaxGaussians } from './kernels';
 import { localPhotoWorkers, trainingPhotoBytes } from './photoBudget';
 import {
+  MAX_RASTER_PIXELS,
   MAX_TRAINING_VIEWS,
   clearTrainingPhotoPrewarm,
   hasPrewarmedPhoto,
@@ -21,7 +25,15 @@ import {
 } from './photoPrewarm';
 import { DEFAULT_TRAINING_SETTINGS } from './settings';
 import { type Augmented, augmentSeeds, isStereoView, planStereoOverlap } from './stereo';
-import { computeTrainingTargetSize, packCamera, type PhotoPlan, planPhoto } from './trainingCamera';
+import {
+  cameraNeedsRectification,
+  computeTrainingTargetSize,
+  packCamera,
+  type PhotoPlan,
+  planPhoto,
+  rectifyPhoto,
+} from './trainingCamera';
+import { createTrainingBitmap } from './trainingJpeg';
 import { trainingExtent, trainingSeeds } from './trainingPoints';
 import type { PhotoRequest, PhotoResponse, RectifyPhotoRequest, TrainingData, TrainingProgress, TrainingView } from './types';
 
@@ -60,6 +72,8 @@ async function selectPhotos(scene: Reconstruction, dataset: DatasetManager, sign
   return images;
 }
 
+class MainThreadDecodeFallbackError extends Error {}
+
 function decodePhoto(
   worker: Worker,
   request: PhotoRequest | RectifyPhotoRequest,
@@ -72,8 +86,13 @@ function decodePhoto(
     signal,
     {
       onMessage: (data, resolve, reject) => {
-        if ('error' in data) reject(new Error(data.error));
-        else resolve(data);
+        if ('error' in data) {
+          reject(data.fallbackMainThread
+            ? new MainThreadDecodeFallbackError(data.error)
+            : new Error(data.error));
+        } else {
+          resolve(data);
+        }
       },
       onMessageError: (_resolve, reject) => reject(new Error('Unable to receive the decoded photo.')),
       onError: (event, reject) => reject(new Error(event.message || 'Unable to start the photo decoder worker.')),
@@ -82,11 +101,60 @@ function decodePhoto(
   );
 }
 
-function cameraHasDistortion(camera: Camera): boolean {
-  const model = getCameraModelDescriptor(camera.modelId);
-  if (!model || model.projectionClass !== 'perspective-radial') return false;
-  const i = getCameraIntrinsics(camera);
-  return Boolean(i.k1 || i.k2 || i.k3 || i.k4 || i.k5 || i.k6 || i.p1 || i.p2);
+async function decodePhotoOnMainThread(
+  file: File,
+  camera: Camera,
+  qvec: Image['qvec'],
+  tvec: Image['tvec'],
+  maxPixels: number,
+  maxImageSize: number,
+  photoPlans: Map<string, PhotoPlan>,
+  signal: AbortSignal,
+): Promise<TrainingView> {
+  const metadata = await readPhotoMetadata(file);
+  signal.throwIfAborted();
+  const { size, orientation, canScaleJpeg } = metadata;
+  if (!size) throw new Error('Unreadable photo header. Use JPEG, PNG or WebP photos.');
+  if (size.width * size.height > 64_000_000) throw new Error('Photo exceeds 64 megapixels. Downsample it without cropping.');
+  if (orientation !== 1) {
+    throw new Error('Normalize the EXIF orientation and match the calibrated pixel coordinates before training.');
+  }
+  const planKey = `${camera.cameraId}:${size.width}x${size.height}`;
+  let plan = photoPlans.get(planKey);
+  if (!plan) {
+    plan = planPhoto(camera, size, maxPixels, maxImageSize);
+    photoPlans.set(planKey, plan);
+  }
+  const pose = packCamera({ qvec, tvec }, plan);
+  const canvas = createCanvas2D(plan.width, plan.height, 'training photo decode');
+  try {
+    const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
+      ?? canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('Could not initialize 2D canvas context for training.');
+    const isTiff = await isTiffBlob(file);
+    signal.throwIfAborted();
+    const bitmap = isTiff
+      ? await decodeRasterBitmap(file, { imageOrientation: 'none' })
+      : await createTrainingBitmap(file, size, plan, canScaleJpeg);
+    let pixels: Uint8ClampedArray<ArrayBuffer>;
+    try {
+      context.fillStyle = '#000';
+      context.fillRect(0, 0, plan.width, plan.height);
+      if (isTiff) {
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+      }
+      context.drawImage(bitmap, 0, 0, plan.width, plan.height);
+      pixels = context.getImageData(0, 0, plan.width, plan.height).data as Uint8ClampedArray<ArrayBuffer>;
+    } finally {
+      bitmap.close();
+    }
+    const rgba = rectifyPhoto(plan, pixels);
+    await yieldToMain();
+    return { width: plan.width, height: plan.height, camera: pose, rgba };
+  } finally {
+    releaseCanvas2D(canvas);
+  }
 }
 
 // The plan's unique indices are in registration order. Keep the rest in
@@ -104,6 +172,7 @@ function photoOrder(count: number, priority: readonly number[]) {
 export async function prepareTraining(
   scene: Reconstruction, session: AbortSignal, report: (progress: TrainingProgress) => void,
   maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize, deviceReady?: Promise<GPUDevice>,
+  maxGaussians = 0,
 ): Promise<TrainingData> {
   const initialState = useReconstructionStore.getState();
   const { wasmReconstruction, loadedFiles, sceneVfs, mediaLayer } = initialState;
@@ -147,28 +216,48 @@ export async function prepareTraining(
     const started = performance.now();
     const images = await selectPhotos(scene, dataset, signal);
     // Large captures trade resolution for coverage before sampling.
-    const maxPixels = Math.floor(trainingPhotoBytes() / (4 * images.length));
+    const maxPixels = Math.min(MAX_RASTER_PIXELS, Math.floor(trainingPhotoBytes() / (4 * images.length)));
     // Imported archives and videos may share a reader, even on local scenes.
     const media = loadedFiles?.cameraImport ?? loadedFiles?.nativeMedia;
     const sourceKind = media?.source.kind ?? dataset.getSourceType();
     const local = !loadedFiles?.videoFrames && (sourceKind === 'local' || (sourceKind === null && Boolean(sceneVfs)));
-    const concurrency = local
-      ? await awaitWithAbort(localPhotoWorkers(images, scene.cameras, maxPixels, maxImageSize), signal)
-      : Math.min(4, images.length);
+    const allPrewarmedUnrectified = images.every(img => {
+      if (!hasPrewarmedPhoto(mediaLayer, img.name)) return false;
+      const cam = scene.cameras.get(img.cameraId);
+      if (!cam || cam.width <= 0 || cam.height <= 0) return false;
+      try {
+        const target = computeTrainingTargetSize({ width: cam.width, height: cam.height }, maxPixels, maxImageSize);
+        return !cameraNeedsRectification(cam, target.width, target.height);
+      } catch {
+        return false;
+      }
+    });
+    const concurrency = hasMobileSceneBudget()
+      ? 1
+      : allPrewarmedUnrectified
+        ? Math.min(4, images.length)
+        : local
+          ? await awaitWithAbort(localPhotoWorkers(images, scene.cameras, maxPixels, maxImageSize), signal)
+          : Math.min(4, images.length);
     checkScene();
-    const plan = deviceReady && concurrency > 1 ? planStereoOverlap(images, seeds) : undefined;
+    const sparseCount = Math.floor(seeds.length / 6);
+    const seedCeiling = maxGaussians > 0 ? Math.min(modelMaxGaussians(), maxGaussians) : modelMaxGaussians();
+    const stereoMaxAdded = Math.max(0, Math.floor(seedCeiling * 0.7) - sparseCount);
+    const plan = deviceReady && concurrency > 1 ? planStereoOverlap(images, seeds, stereoMaxAdded) : undefined;
     const order = plan && photoOrder(images.length, plan.indices);
     const views = new Array<TrainingView>(images.length);
     const workers: (Worker | undefined)[] = [];
+    let useMainThreadDecode = typeof Worker === 'undefined';
     const photoPlans = new Map<string, PhotoPlan>();
     const stage = images.length === scene.images.size ? 'Preparing photos' : `Preparing ${images.length} of ${scene.images.size} photos`;
-    const progress = (completed: number) => report({ stage, completed, total: images.length, splats: seeds.length / 6 });
+    const progress = (completed: number) => report({ stage, completed, total: images.length, splats: sparseCount });
     async function preparePhoto(index: number, slot: number) {
       checkScene();
       const { name, cameraId, qvec, tvec } = images[index];
       const camera = scene.cameras.get(cameraId);
       if (!camera) throw new Error(`Registered photo “${name}” refers to missing camera ${cameraId}. Check the reconstruction.`);
       if (camera.width > 0 && camera.height > 0 && hasPrewarmedPhoto(mediaLayer, name)) {
+        let dispatchedRectify = false;
         try {
           const target = computeTrainingTargetSize(
             { width: camera.width, height: camera.height },
@@ -186,31 +275,54 @@ export async function prepareTraining(
             camera.height,
           );
           if (prewarmed) {
-            if (cameraHasDistortion(camera)) {
+            if (cameraNeedsRectification(camera, target.width, target.height)) {
+              const planKey = `${cameraId}:${prewarmed.width}x${prewarmed.height}`;
+              const rectifyOnMain = async () => {
+                let photoPlan = photoPlans.get(planKey);
+                if (!photoPlan) {
+                  photoPlan = planPhoto(camera, { width: prewarmed.width, height: prewarmed.height }, maxPixels, maxImageSize);
+                  photoPlans.set(planKey, photoPlan);
+                }
+                const pixels = new Uint8ClampedArray(prewarmed.rgba.buffer, prewarmed.rgba.byteOffset, prewarmed.rgba.byteLength);
+                const rgba = rectifyPhoto(photoPlan, pixels);
+                await yieldToMain();
+                return { width: photoPlan.width, height: photoPlan.height, camera: packCamera(images[index], photoPlan), rgba };
+              };
+              if (useMainThreadDecode) return await rectifyOnMain();
               const worker = workers[slot] ??= new Worker(new URL('./trainingPhoto.worker.ts', import.meta.url),
                 { type: 'module', name: 'training-photos' });
               const rectifySignal = anySignal([signal, timeoutSignal(90_000)]);
-              return await decodePhoto(
-                worker,
-                {
-                  mode: 'rectify',
-                  camera,
-                  qvec,
-                  tvec,
-                  sourceWidth: prewarmed.width,
-                  sourceHeight: prewarmed.height,
-                  maxPixels,
-                  maxImageSize,
-                  rgba: prewarmed.rgba,
-                },
-                rectifySignal,
-                [prewarmed.rgba.buffer],
-              );
+              dispatchedRectify = true;
+              try {
+                return await decodePhoto(
+                  worker,
+                  {
+                    mode: 'rectify',
+                    camera,
+                    qvec,
+                    tvec,
+                    sourceWidth: prewarmed.width,
+                    sourceHeight: prewarmed.height,
+                    maxPixels,
+                    maxImageSize,
+                    rgba: prewarmed.rgba,
+                  },
+                  rectifySignal,
+                  [prewarmed.rgba.buffer],
+                );
+              } catch (error) {
+                if (error instanceof MainThreadDecodeFallbackError) {
+                  useMainThreadDecode = true;
+                  workers[slot]?.terminate();
+                  workers[slot] = undefined;
+                }
+                throw error;
+              }
             }
             const planKey = `${cameraId}:${prewarmed.width}x${prewarmed.height}`;
             let photoPlan = photoPlans.get(planKey);
             if (!photoPlan) {
-              photoPlan = planPhoto(camera, { width: prewarmed.width, height: prewarmed.height }, maxPixels, maxImageSize);
+              photoPlan = planPhoto(camera, { width: prewarmed.width, height: prewarmed.height }, maxPixels, maxImageSize, true);
               photoPlans.set(planKey, photoPlan);
             }
             return {
@@ -221,7 +333,13 @@ export async function prepareTraining(
             };
           }
         } catch {
-          // Fall through to full worker decode when header dimensions or plan differ.
+          checkScene();
+          if (dispatchedRectify) {
+            // A failed or timed-out rectify may still post a late reply.
+            workers[slot]?.terminate();
+            workers[slot] = undefined;
+          }
+          // Fall through to full decode when header dimensions or plan differ.
         }
       }
       const readSignal = anySignal([signal, timeoutSignal(90_000)]);
@@ -235,9 +353,22 @@ export async function prepareTraining(
         readSignal.throwIfAborted();
         if (!file) throw new Error(reason ?? MISSING_PHOTOS);
         if (file.size > MAX_CAMERA_MEDIA_BYTES) throw new Error('Photo exceeds 64 MiB. Downsample it without cropping.');
+        if (useMainThreadDecode) {
+          return await decodePhotoOnMainThread(file, camera, qvec, tvec, maxPixels, maxImageSize, photoPlans, readSignal);
+        }
         const worker = workers[slot] ??= new Worker(new URL('./trainingPhoto.worker.ts', import.meta.url),
           { type: 'module', name: 'training-photos' });
-        return await decodePhoto(worker, { file, camera, qvec, tvec, maxPixels, maxImageSize }, readSignal);
+        try {
+          return await decodePhoto(worker, { file, camera, qvec, tvec, maxPixels, maxImageSize }, readSignal);
+        } catch (error) {
+          if (error instanceof MainThreadDecodeFallbackError) {
+            useMainThreadDecode = true;
+            workers[slot]?.terminate();
+            workers[slot] = undefined;
+            return await decodePhotoOnMainThread(file, camera, qvec, tvec, maxPixels, maxImageSize, photoPlans, readSignal);
+          }
+          throw error;
+        }
       } catch (error) {
         checkScene();
         const message = readSignal.aborted ? 'Reading the photo timed out. Check the photo source.'
@@ -363,7 +494,7 @@ export async function prepareTraining(
       if (!augmented) {
         const device = await awaitWithAbort(deviceReady, signal);
         checkScene();
-        augmented = await awaitWithAbort(augmentSeeds(device, data, signal), signal);
+        augmented = await awaitWithAbort(augmentSeeds(device, data, signal, stereoMaxAdded), signal);
       }
     }
     checkScene();

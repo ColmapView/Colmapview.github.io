@@ -523,7 +523,16 @@ export async function reconstructSingleModel(input, hooks = {}) {
       })
     } else {
       const initSel = await selectInitPair(
-        { donePairs, Kmap, settings: cfg, imageByUuid, numStats, projDepth, evidence: twinEvidence() },
+        {
+          donePairs,
+          Kmap,
+          settings: cfg,
+          imageByUuid,
+          numStats,
+          projDepth,
+          evidence: twinEvidence(),
+          initPairCache: hooks.initPairCache ?? null,
+        },
         {
           onLog: log,
           onProgress: onProgress

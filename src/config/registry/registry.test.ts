@@ -4,7 +4,7 @@ import { generateConfigTemplate } from './generators/template';
 import { generatedAppConfigurationSchema, generateSectionSchema } from './generators/schema';
 import { getStoreConfigAdapter } from './generators/storeAdapters';
 import { sections, getPersistedProperties, getStoreKey, pointCloudSection } from './index';
-import type { PropertyDef } from './types';
+import type { PropertyDef } from '../types/registry';
 
 function getStoreWritableDefault(prop: PropertyDef): unknown {
   if (prop.type === 'number' && prop.nullable && prop.default === null) {

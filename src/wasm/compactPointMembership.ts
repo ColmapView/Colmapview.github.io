@@ -1,5 +1,4 @@
 import type { ImageToPoint3DIdsMap } from '../types/colmap';
-import type { WasmReconstructionWrapper } from '../reconstruction/wasmReconstruction';
 
 /** Dedicated transfer buffers; offsets delimit insertion-ordered, unique IDs for each image. */
 export interface CompactPointMembership {
@@ -8,7 +7,12 @@ export interface CompactPointMembership {
   pointIds: BigUint64Array;
 }
 
-type PointTrackSource = Pick<WasmReconstructionWrapper, 'pointCount' | 'getTrackOffsets' | 'getTrackImageIds' | 'getPoint3DIds'>;
+export interface PointTrackSource {
+  readonly pointCount: number;
+  getTrackOffsets(): Uint32Array | null;
+  getTrackImageIds(): Uint32Array | null;
+  getPoint3DIds(): BigUint64Array | null;
+}
 
 function hasDuplicatePointIds(ids: BigUint64Array): boolean {
   let increasing = true;

@@ -10,7 +10,7 @@ export {
   isTrainedSplatFile,
   type ReconstructionOrigin,
   type CommitReconstructionSceneParams,
-} from './reconstructionStore';
+} from './stores/reconstructionStore';
 
 // Domain stores
 export { usePointCloudStore, type PointCloudState } from './stores/pointCloudStore';
@@ -20,7 +20,7 @@ export { useExportStore, type ExportState } from './stores/exportStore';
 export { useTransformStore, type TransformState } from './stores/transformStore';
 export { usePointPickingStore, type PointPickingState, type PointPickingMode, type SelectedPoint } from './stores/pointPickingStore';
 export { useRigStore } from './stores/rigStore';
-export { useNotificationStore, type NotificationState, type NotificationType } from './stores/notificationStore';
+export { useNotificationStore, type NotificationState, type NotificationType } from './core/notificationStore';
 export { useGuideStore, type GuideState } from './stores/guideStore';
 export { useFloorPlaneStore, type FloorPlaneState } from './stores/floorPlaneStore';
 export { useDeletionStore, type DeletionState } from './stores/deletionStore';
@@ -43,7 +43,7 @@ export type {
   AxesCoordinateSystem,
   AxisLabelMode,
   ExportFormat,
-} from './types';
+} from './core/types';
 
 export {
   isSplatColorMode,
@@ -54,10 +54,10 @@ export {
   HORIZON_LOCK_MODES,
   CAMERA_DISPLAY_MODES,
   SELECTION_COLOR_MODES,
-} from './types';
+} from './core/types';
 
 // Migration utilities
-export { initStoreMigration } from './migration';
+export { initStoreMigration } from './core/migration';
 
 // Coordinated actions (cross-store operations)
 export {

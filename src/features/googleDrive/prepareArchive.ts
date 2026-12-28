@@ -1,15 +1,15 @@
 import { createMD5 } from 'hash-wasm';
-import type { PublicationInput } from '../datasetPublishing/preparePublication';
+import type { PublicationInput } from '../shared/preparePublication';
 import { prepareTransferPublication } from '../datasetPublishing/prepareTransferPublication';
 import { packagePublicationZip, type ArchiveProgress } from '../datasetPublishing/packagePublicationZip';
-import { releasePublicationAssets } from '../datasetPublishing/publicationAssets';
-import type { PreparedPublication, PublicationAssetSummary, PublicationImageFormat } from '../datasetPublishing/types';
-import { summarizePublicationAssets } from '../datasetPublishing/publicationSummary';
+import { releasePublicationAssets } from '../shared/publicationAssets';
+import type { PreparedPublication, PublicationAssetSummary, PublicationImageFormat } from '../shared/types';
+import { summarizePublicationAssets } from '../shared/publicationSummary';
 import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { disposeExport } from '../../archive/exportStorage';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import { HfError } from '../huggingface/http';
-import { GoogleDrivePublishError } from './upload';
+import { HfError } from '../shared/http';
+import { GoogleDrivePublishError } from '../shared/googleDriveUpload';
 
 export interface DriveArchive { blob: Blob; md5: string; viewerBaseUrl: string; assets?: PublicationAssetSummary }
 export type DriveArchiveProgress = ArchiveProgress;

@@ -11,11 +11,11 @@ import {
 import {
   getWebGpuSplatDebugCounters,
   resetWebGpuSplatDebugCountersForTests,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 import {
   getWebGpuSplatTelemetryEvents,
   resetWebGpuSplatTelemetryEventsForTests,
-} from './webGpuSplatTelemetry';
+} from '../core/webGpuSplatTelemetry';
 
 function makeTexture(width = 8192, height = 8192) {
   return {

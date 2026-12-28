@@ -4,10 +4,10 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { SplatLayer } from './SplatLayer';
-import type { SplatPageDisplay } from '../pagedSplatView';
+import type { SplatPageDisplay } from '../shared/pagedSplatView';
 import type { SplatLayerStoreFacade } from './SplatLayerStoreFacade';
 import { appLogger, noopLogger } from '../../../utils/logger';
-import { SogBundleError } from '../../../splat/sogBundle';
+import { SogBundleError } from '../../../splat/loaders/sogBundle';
 import {
   useNotificationStore,
   usePointCloudStore,
@@ -60,8 +60,8 @@ vi.mock('./SplatLayerStoreFacade', () => ({
   useSplatLayerStoreFacade: () => useSplatLayerStoreFacadeMock(),
 }));
 
-vi.mock('../../../splat/sogBundle', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../splat/sogBundle')>()),
+vi.mock('../../../splat/loaders/sogBundle', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../splat/loaders/sogBundle')>()),
   validateSogBundle: validateSogBundleMock,
 }));
 

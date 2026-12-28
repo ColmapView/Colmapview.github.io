@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoExtractModal } from './VideoExtractModal';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { useNotificationStore } from '../../store/core/notificationStore';
 import { assertVfsPath } from '../../vfs/paths';
-import type { MediaLayer } from '../../store/sceneLayers';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import type { SceneVfs, VfsPath, WritableVfsOverlay } from '../../vfs/types';
 import type {
   ExtractedVideoFrame,
@@ -54,7 +54,7 @@ const storeState = {
   setSceneVfs: vi.fn(),
 };
 
-vi.mock('../../store/reconstructionStore', () => ({
+vi.mock('../../store/stores/reconstructionStore', () => ({
   useReconstructionStore: {
     getState: () => storeState,
   },

@@ -1,10 +1,10 @@
-import type { GaussianCloud } from '../gaussianCloud';
-import type { PackedWebGpuGaussianCloud } from './gaussianCloudPacking';
+import type { GaussianCloud } from '../core/gaussianCloud';
+import type { PackedWebGpuGaussianCloud } from '../core/gaussianCloudPacking';
 import {
   GaussianSceneResourceManager,
   type GpuGaussianSceneRef,
-} from './gaussianSceneResourceManager';
-import type { WebGpuGaussianSceneUploadAsyncOptions } from './gaussianSceneResources';
+} from '../core/gaussianSceneResourceManager';
+import type { WebGpuGaussianSceneUploadAsyncOptions } from '../core/gaussianSceneResources';
 import type { SplatCameraFrame, SplatRenderSession, SplatRenderSessionOptions } from './gaussianRenderer';
 import { createSplatCanvasSession, sameSplatCameraFrame, type SplatCanvasSession } from './splatCanvasSession';
 import {
@@ -13,12 +13,12 @@ import {
   type WebGpuSplatCanvasHandle,
   type WebGpuSplatDeviceHandle,
   type WebGpuSplatDeviceOptions,
-} from './webGpuSplatDevice';
-import type { WebGpuSplatRequiredLimits } from './webGpuSplatLimits';
+} from '../core/webGpuSplatDevice';
+import type { WebGpuSplatRequiredLimits } from '../core/webGpuSplatLimits';
 import {
   getWebGpuSplatDefaultBackgroundColor,
 } from './splatRenderBackground';
-import { getWebGpuSplatRequiredLimitsForCloud } from './webGpuSplatLimits';
+import { getWebGpuSplatRequiredLimitsForCloud } from '../core/webGpuSplatLimits';
 import {
   createWebGpuSh0FallbackCloud,
   getWebGpuCloudFallbackErrorMessage,
@@ -40,15 +40,11 @@ export interface VisibleWebGpuSplatCloudOptions {
   onSceneRendered?: () => void;
 }
 
-export interface VisibleWebGpuSplatRendererAdapter {
-  /** Null is a valid empty view, distinct from a renderer that is still loading. */
-  loadCloud: (cloud: GaussianCloud | null, options: VisibleWebGpuSplatCloudOptions) => Promise<void>;
-  loadPackedCloud?: (packed: PackedWebGpuGaussianCloud | null, options: VisibleWebGpuSplatCloudOptions) => Promise<void>;
-  setFrameSnapshot: (frame: SplatCameraFrame) => void;
-  render: () => void;
-  captureFrame: () => Promise<HTMLCanvasElement>;
-  dispose: () => void;
-}
+/** Null cloud is a valid empty view, distinct from a renderer that is still loading. */
+export type VisibleWebGpuSplatRendererAdapter = Pick<
+  DefaultVisibleWebGpuSplatRendererAdapter,
+  'loadCloud' | 'setFrameSnapshot' | 'render' | 'captureFrame' | 'dispose'
+> & Partial<Pick<DefaultVisibleWebGpuSplatRendererAdapter, 'loadPackedCloud'>>;
 
 interface FrameCapture {
   resolve: (canvas: HTMLCanvasElement) => void;
@@ -178,7 +174,7 @@ interface DefaultVisibleWebGpuSplatRendererAdapterOptions extends Pick<VisibleWe
   deviceHandle: WebGpuSplatCanvasHandle;
 }
 
-class DefaultVisibleWebGpuSplatRendererAdapter implements VisibleWebGpuSplatRendererAdapter {
+class DefaultVisibleWebGpuSplatRendererAdapter {
   private readonly canvas: HTMLCanvasElement;
   private readonly deviceHandle: WebGpuSplatCanvasHandle;
   private sceneResourceManager?: GaussianSceneResourceManager;

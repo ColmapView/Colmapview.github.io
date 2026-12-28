@@ -1,7 +1,7 @@
-import type { HubClient } from '../huggingface/hubClient';
-import { HfError, delay, errorStatus } from '../huggingface/http';
-import type { PreparedPublication, PublicationReceipt } from './types';
-import { datasetFileUrl } from './publicationPaths';
+import type { HubClient } from '../shared/hubClient';
+import { HfError, delay, errorStatus } from '../shared/http';
+import type { PreparedPublication, PublicationReceipt } from '../shared/types';
+import { datasetFileUrl } from '../shared/publicationPaths';
 import { validateColmapManifest } from '../../utils/manifestValidation';
 import { readBoundedResponse } from '../../config/publishedViewerState';
 import { fetchPublishedViewerState } from '../../dataset/loading/urlLoaderViewerState';

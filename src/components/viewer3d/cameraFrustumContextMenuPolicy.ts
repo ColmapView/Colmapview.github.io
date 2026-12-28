@@ -1,4 +1,4 @@
-import type { NavigationHistoryEntry } from '../../store/types';
+import type { NavigationHistoryEntry } from '../../store/core/types';
 import type { ImageId } from '../../types/colmap';
 
 export type ArrowContextMenuAction =

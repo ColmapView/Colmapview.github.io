@@ -1,6 +1,6 @@
 import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
-import type { AutoRotateMode, CameraMode } from '../../store/types';
+import type { AutoRotateMode, CameraMode } from '../../store/core/types';
 import {
   type TouchGesture,
   type TouchPointer,

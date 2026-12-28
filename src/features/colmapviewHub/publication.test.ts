@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHubPublication, HubRequestError, requestHubLink, type HubMetadata, type HubPrepareOptions, type HubPublication } from './publication';
 import { hubShareLinks } from './hubShareLinks';
-import type { PublicationAssetSummary } from '../datasetPublishing/types';
+import type { PublicationAssetSummary } from '../shared/types';
 
 const HUB = 'https://hub.invalid/hub';
 const preview = new File(['normalized preview'], 'preview.png', { type: 'image/png' });

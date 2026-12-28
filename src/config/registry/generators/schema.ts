@@ -8,9 +8,9 @@ import { z, type ZodTypeAny } from 'zod';
 import type {
   PropertyDef,
   SectionDef,
-} from '../types';
+} from '../../types/registry';
 import { sections, getPersistedProperties } from '../index';
-import { CONFIG_VERSION } from '../../configuration/types';
+import { CONFIG_VERSION } from '../../types/configuration';
 
 export type GeneratedSectionSchema = z.ZodOptional<z.ZodObject<Record<string, ZodTypeAny>>>;
 

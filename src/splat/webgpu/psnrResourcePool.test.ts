@@ -9,7 +9,7 @@ import {
 import {
   getWebGpuSplatDebugCounters,
   resetWebGpuSplatDebugCountersForTests,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 
 function makeMockDevice() {
   const createdTextures: Array<{ descriptor: GPUTextureDescriptor; destroy: ReturnType<typeof vi.fn> }> = [];

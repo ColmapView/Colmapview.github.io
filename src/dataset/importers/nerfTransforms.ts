@@ -2,7 +2,7 @@ import type { Camera } from '../../types/colmap';
 import { CameraModelId } from '../../types/cameraModelId';
 import { nerfCameraToColmap } from './cameraMath';
 import { dimension, finite, importError, object, positive, MAX_CAMERA_FRAMES,
-  type ImportedImageBinding, type NormalizedCameraDataset } from './types';
+  type ImportedImageBinding, type NormalizedCameraDataset } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 export interface ResolvedCameraFrame {

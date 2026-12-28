@@ -134,7 +134,10 @@ export function StatusBar() {
       <div className="flex items-center gap-2 text-ds-secondary">
         <button
           type="button"
-          onClick={() => setShowHotkeyHelp(true)}
+          onClick={(e) => {
+            e.currentTarget.focus({ preventScroll: true });
+            setShowHotkeyHelp(true);
+          }}
           className={STATUS_BAR_SHORTCUTS_BUTTON_CLASS}
           title={STATUS_BAR_SHORTCUTS_TITLE}
           {...getAutoHiddenChromeProps(hideWithButtons)}
@@ -143,7 +146,10 @@ export function StatusBar() {
         </button>
         <button
           type="button"
-          onClick={() => setShowHotkeyHelp(true, 'about')}
+          onClick={(e) => {
+            e.currentTarget.focus({ preventScroll: true });
+            setShowHotkeyHelp(true, 'about');
+          }}
           className={STATUS_BAR_SHORTCUTS_BUTTON_CLASS}
           aria-label={`About ColmapView, version ${__APP_VERSION__}`}
           data-tooltip="About ColmapView"

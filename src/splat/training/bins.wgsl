@@ -19,6 +19,8 @@ struct SortJob {
 @group(0) @binding(6) var<storage, read_write> commands: array<vec4u>;
 @group(0) @binding(7) var<storage, read_write> jobs: array<SortJob>;
 @group(0) @binding(8) var<storage, read_write> scratch: array<vec2u>;
+@group(0) @binding(9) var<storage, read_write> tileOrder: array<u32>;
+@group(0) @binding(10) var<storage, read_write> rasterDispatch: array<u32>;
 
 // The minimum Mahalanobis distance to the tile is zero inside, otherwise
 // it lies on a facing edge. Minimize along both edges and clamp to the box.
@@ -89,7 +91,7 @@ fn countOrDefer(id: u32, size: vec2f, columns: u32) -> vec2u {
   let l = g.conic.xyz;
   let denom = l.y * l.y + l.z * l.z;
   let slopes = vec2f(-l.y / l.x, select(0.0, -(l.x * l.y) / denom, denom > 0.0));
-  let limit = (2.0 * log(255.0 * g.color.w) + 0.0001) * 1.000004;
+  let limit = (2.0 * log(255.0 * g.color.w) + 0.005) * 1.001;
   let extent = last - first + vec2u(1u);
   let f = Footprint(vec2u(depth, id), first, extent, center, l, limit, slopes);
   if (base >= WIDE_TAG || extent.x > 4u || extent.y > 4u) {
@@ -119,6 +121,10 @@ fn visitSplat(id: u32, size: vec2f, columns: u32, emit: bool) {
     let base = cached.y >> 16u;
     if (base != WIDE_TAG) {
       var hits = cached.y & 0xffffu;
+      if (hits == 1u) {
+        visitTile(base, vec2u(cached.x, id), true);
+        return;
+      }
       while (hits != 0u) {
         let bit = firstTrailingBit(hits);
         let tile = base + (bit >> 2u) * columns + (bit & 3u);
@@ -177,12 +183,8 @@ fn visitTiles(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocatio
         }
       }
     } else {
-      var x = local;
-      var y = 0u;
-      while (x >= w) {
-        x -= w;
-        y++;
-      }
+      var y = local / w;
+      var x = local - y * w;
       while (y < h) {
         let tile = f.first + vec2u(x, y);
         if (testTile(f, tile, size)) {
@@ -203,9 +205,18 @@ fn mergeLevels(n: u32) -> u32 {
   return 32u - countLeadingZeros((n - 1u) / RUN_SIZE);
 }
 
+// Descending log2 bucket: 0 = heaviest, 30 = smallest non-empty, 31 = empty.
+fn tileBucket(n: u32) -> u32 {
+  if (n == 0u) { return 31u; }
+  let msb = 31u - countLeadingZeros(n); // 0..31
+  return 30u - min(30u, msb);
+}
+
 var<workgroup> sums: array<u32, 2u * ALLOC_GROUP>;
 var<workgroup> runCounts: array<atomic<u32>, LEVELS>;
 var<workgroup> runHeads: array<atomic<u32>, LEVELS>;
+var<workgroup> tileBuckets: array<atomic<u32>, 32>;
+var<workgroup> tileHeads: array<atomic<u32>, 32>;
 
 @compute @workgroup_size(ALLOC_GROUP)
 fn allocateTiles(@builtin(local_invocation_index) lane: u32) {
@@ -223,15 +234,38 @@ fn allocateTiles(@builtin(local_invocation_index) lane: u32) {
   var bank = 0u;
   workgroupBarrier();
   let lanes = min(tiles, ALLOC_GROUP);
-  for (var stride = 1u; stride < lanes; stride *= 2u) {
-    // Subtotals fit in u32, but a whole frame of huge splats can wrap it.
-    if (lane >= stride) {
-      inclusive = min(inclusive + sums[bank + lane - stride], MAX_PAIRS + 1u);
-    }
-    bank = ALLOC_GROUP - bank;
-    sums[bank + lane] = inclusive;
-    workgroupBarrier();
-  }
+  if (lane >= 1u) { inclusive = min(inclusive + sums[bank + lane - 1u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 2u) { inclusive = min(inclusive + sums[bank + lane - 2u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 4u) { inclusive = min(inclusive + sums[bank + lane - 4u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 8u) { inclusive = min(inclusive + sums[bank + lane - 8u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 16u) { inclusive = min(inclusive + sums[bank + lane - 16u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 32u) { inclusive = min(inclusive + sums[bank + lane - 32u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 64u) { inclusive = min(inclusive + sums[bank + lane - 64u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
+  if (lane >= 128u) { inclusive = min(inclusive + sums[bank + lane - 128u], MAX_PAIRS + 1u); }
+  bank = ALLOC_GROUP - bank;
+  sums[bank + lane] = inclusive;
+  workgroupBarrier();
 
   // Reject the whole frame on pool exhaustion. No writes beyond the pool,
   // no partial ranges exposed to raster, and the batch's sticky flag survives.
@@ -249,6 +283,7 @@ fn allocateTiles(@builtin(local_invocation_index) lane: u32) {
     if (n > 1u) {
       atomicAdd(&runCounts[mergeLevels(n)], (n + RUN_SIZE - 1u) / RUN_SIZE);
     }
+    atomicAdd(&tileBuckets[tileBucket(n)], 1u);
   }
   workgroupBarrier();
 
@@ -262,10 +297,26 @@ fn allocateTiles(@builtin(local_invocation_index) lane: u32) {
     atomicStore(&runHeads[lane], preceding);
     commands[lane] = vec4u(preceding + atomicLoad(&runCounts[lane]), 1u, 1u, 0u);
   }
+  if (lane < 32u) {
+    var tilePreceding = 0u;
+    for (var b = 0u; b < lane; b++) {
+      tilePreceding += atomicLoad(&tileBuckets[b]);
+    }
+    atomicStore(&tileHeads[lane], tilePreceding);
+    if (lane == 0u) {
+      let nonEmpty = tiles - atomicLoad(&tileBuckets[31]);
+      rasterDispatch[0] = nonEmpty;
+      rasterDispatch[1] = 1u;
+      rasterDispatch[2] = 1u;
+      rasterDispatch[3] = tiles;
+    }
+  }
   workgroupBarrier();
   for (var i = first; i < last; i++) {
     let span = ranges[i];
     let n = span.y - span.x;
+    let rank = atomicAdd(&tileHeads[tileBucket(n)], 1u);
+    tileOrder[rank] = i;
     if (n > 1u) {
       let runs = (n + RUN_SIZE - 1u) / RUN_SIZE;
       let base = atomicAdd(&runHeads[mergeLevels(n)], runs);

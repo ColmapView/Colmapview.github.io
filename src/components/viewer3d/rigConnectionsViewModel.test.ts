@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { buildFrame, buildImage, buildReconstruction, buildRigData } from '../../test/builders';
 import { SensorType } from '../../types/rig';
-import { buildRigInfo } from './viewerControlsViewModel';
+import { buildRigInfo } from './shared/viewerControlsViewModel';
 import { getCameraColor } from '../../theme';
 import {
   buildRigConnectionGeometryData,

@@ -8,6 +8,10 @@ import {
 } from './commitAdapter';
 import { COLMAP_PIXEL_CENTER_SHIFT } from '../commit';
 import { clearSfmPreview, convertLiveSnapshotToPreview, setSfmPreview, type SfmCameraDims } from '../previewChannel';
+import { trainingPhotoBytes } from '../../splat/training/photoBudget';
+import { DEFAULT_TRAINING_SETTINGS } from '../../splat/training/settings';
+import { computeTrainingTargetSize } from '../../splat/training/trainingCamera';
+import type { SfmPrewarmPhotoDims } from '../reconstruct';
 import { DEFAULT_SFM_SETTINGS, computeDetectFingerprint } from '../settings';
 import type {
   SfmBakedCopyInfo,
@@ -19,8 +23,8 @@ import type {
   SfmSettings,
 } from '../types';
 import { CameraModelId, type LoadedFiles, type Reconstruction } from '../../types/colmap';
-import type { MediaLayer, SfmSessionLayer } from '../../store/sceneLayers';
-import { getActiveMediaEntries } from '../../store/sceneLayers';
+import type { MediaLayer, SfmSessionLayer } from '../../store/core/sceneLayers';
+import { getActiveMediaEntries } from '../../store/core/sceneLayers';
 import type { SceneVfs, VfsPath } from '../../vfs/types';
 import {
   acquireGpuJob,
@@ -28,10 +32,42 @@ import {
   releaseGpuJob,
   type GpuJobToken,
 } from '../../utils/gpuJobLock';
+import {
+  createStageTimer,
+  formatDurationMs,
+  type JobTimingSummary,
+} from '../../utils/formatDuration';
+
+export type SfmJobOperation = 'sfm' | 'extend' | 'refine' | 'pipeline';
+
+export interface SfmLastTiming extends JobTimingSummary {
+  readonly operation: 'sfm' | 'extend' | 'refine';
+}
 
 export type SfmJob =
-  | { readonly status: 'running'; readonly mode: 'fresh' | 'extend'; readonly progress: SfmProgress }
-  | { readonly status: 'failed'; readonly message: string };
+  | {
+      readonly status: 'running';
+      readonly mode: 'fresh' | 'extend';
+      readonly progress: SfmProgress;
+      readonly startedAt?: number;
+    }
+  | { readonly status: 'failed'; readonly message: string; readonly operation?: SfmJobOperation };
+
+function mapSfmStageLabel(stage: SfmProgress['stage']): string {
+  switch (stage) {
+    case 'normalizing':
+    case 'detecting':
+      return 'Detect';
+    case 'selecting-pairs':
+    case 'matching':
+      return 'Match';
+    case 'reconstructing':
+    case 'optimizing':
+      return 'Solve';
+    case 'finalizing':
+      return 'Commit';
+  }
+}
 
 export interface SavedSecondaryModelState {
   readonly payloads: readonly SfmSecondaryModelPayload[];
@@ -68,11 +104,25 @@ export interface SfmJobControllerHost {
   addNotification: (type: 'info' | 'warning', message: string, duration?: number) => string;
   removeNotification: (id: string) => void;
   setJob: (job: SfmJob | null) => void;
+  onTimingComplete?: (timing: SfmLastTiming | null) => void;
 }
 
 export interface SfmRunOptions {
   readonly chainTraining?: boolean;
   readonly maxTrainingImageSize?: number;
+}
+
+function defaultPrewarmPlanner(
+  photoDims: SfmPrewarmPhotoDims,
+): { targetWidth: number; targetHeight: number } | null {
+  const viewCount = Math.min(512, Math.max(1, photoDims.totalPhotos));
+  const maxPixels = Math.floor(trainingPhotoBytes() / (4 * viewCount));
+  const target = computeTrainingTargetSize(
+    { width: photoDims.width, height: photoDims.height },
+    maxPixels,
+    photoDims.maxImageSize ?? DEFAULT_TRAINING_SETTINGS.maxImageSize,
+  );
+  return { targetWidth: target.width, targetHeight: target.height };
 }
 
 function deriveLensModelFromCameras(
@@ -158,6 +208,7 @@ export class SfmJobController {
 
   resetForSceneChange(): void {
     this.secondary = null;
+    this.host.onTimingComplete?.(null);
     if (this.active) {
       this.cancel();
       return;
@@ -201,6 +252,12 @@ export class SfmJobController {
       if (this.active || this.host.isSceneReplacementPending()) return false;
     }
 
+    const operation: SfmJobOperation = options?.chainTraining
+      ? 'pipeline'
+      : mode === 'extend'
+        ? 'extend'
+        : 'sfm';
+
     const gpuToken = acquireGpuJob('sfm');
     if (!gpuToken) {
       const blocker = getActiveGpuJob();
@@ -208,7 +265,7 @@ export class SfmJobController {
         ? '3DGS training is currently using the GPU. Wait for it to finish or cancel it before running SfM.'
         : 'Another GPU job is already running. Wait for it to finish or cancel it before running SfM.';
       this.host.addNotification('warning', message, 6000);
-      this.host.setJob({ status: 'failed', message });
+      this.host.setJob({ status: 'failed', message, operation });
       return false;
     }
 
@@ -222,9 +279,14 @@ export class SfmJobController {
     const doneCleanup = this.markCleanupStarted();
     this.clearNotice();
 
+    const startedAt = performance.now();
+    const timer = createStageTimer();
+    timer.enter('Detect');
+
     this.host.setJob({
       status: 'running',
       mode: effectiveMode,
+      startedAt,
       progress: {
         stage: 'normalizing',
         label: 'Preparing SfM…',
@@ -253,8 +315,10 @@ export class SfmJobController {
       const latestSession = latestState.sfmSessionLayer;
       const shouldExtend = effectiveMode === 'extend' && latestSession !== null;
 
+      const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu != null;
+      const shouldPrewarm = Boolean(options?.chainTraining || (!shouldExtend && hasWebGpu));
       let prewarmMod: typeof import('../../splat/training/photoPrewarm') | null = null;
-      if (options?.chainTraining) {
+      if (shouldPrewarm) {
         try {
           prewarmMod = await import('../../splat/training/photoPrewarm');
           if (!signal.aborted) {
@@ -273,10 +337,11 @@ export class SfmJobController {
         settings,
         opfsDirectoryName: overlay.opfsDirectoryName,
         signal,
+        prewarmPlanner: defaultPrewarmPlanner,
         ...(prewarmMod
           ? {
               prewarmTraining: {
-                maxImageSize: options?.maxTrainingImageSize,
+                maxImageSize: options?.maxTrainingImageSize ?? DEFAULT_TRAINING_SETTINGS.maxImageSize,
                 hasBudget: (bytes: number) =>
                   prewarmMod!.getTrainingPhotoPrewarmRemainingBytes(latestMediaLayer) >= bytes,
                 onDecoded: (
@@ -296,7 +361,8 @@ export class SfmJobController {
           : {}),
         onProgress: (progress: SfmProgress) => {
           if (!signal.aborted) {
-            this.host.setJob({ status: 'running', mode: effectiveMode, progress });
+            timer.enter(mapSfmStageLabel(progress.stage));
+            this.host.setJob({ status: 'running', mode: effectiveMode, progress, startedAt });
             if (options?.chainTraining && !prewarmStarted && progress.stage === 'reconstructing') {
               prewarmStarted = true;
               const startWith = (mod: typeof import('../../splat/training/photoPrewarm')) => {
@@ -341,6 +407,7 @@ export class SfmJobController {
       const prevState = this.host.getState();
       const hadSplatBefore = Boolean(prevState.loadedFiles?.splatFile);
 
+      timer.enter('Commit');
       const committed = await this.host.commitParsedColmap({
         commit: result.commit,
         sessionLayer: {
@@ -354,6 +421,7 @@ export class SfmJobController {
         signal,
       });
       if (!committed || signal.aborted) return false;
+      prewarmState.mod?.rebindTrainingPhotoPrewarmSceneKey(latestMediaLayer, this.host.getState().mediaLayer);
 
       this.secondary = result.secondaryModelPayloads.length > 0
         ? {
@@ -366,12 +434,14 @@ export class SfmJobController {
           }
         : null;
 
+      const timing = timer.finish();
+      this.host.onTimingComplete?.({ ...timing, operation: shouldExtend ? 'extend' : 'sfm' });
       this.host.setJob(null);
 
       const latestPhotoCount = getActiveMediaEntries(this.host.getState().mediaLayer).length;
       this.noticeId = this.host.addNotification(
         'info',
-        `SfM complete · ${result.commit.cameraCount}/${latestPhotoCount} cameras · ${result.commit.pointCount.toLocaleString()} points`,
+        `SfM complete · ${result.commit.cameraCount}/${latestPhotoCount} cameras · ${result.commit.pointCount.toLocaleString()} points · ${formatDurationMs(timing.totalMs)}`,
       );
       if (result.secondaryModels.length > 0) {
         this.host.addNotification(
@@ -394,6 +464,7 @@ export class SfmJobController {
         this.host.setJob({
           status: 'failed',
           message,
+          operation,
         });
       }
     } finally {
@@ -438,7 +509,7 @@ export class SfmJobController {
         ? '3DGS training is currently using the GPU. Wait for it to finish or cancel it before running Keystone refinement.'
         : 'Another GPU job is already running. Wait for it to finish or cancel it before running Keystone refinement.';
       this.host.addNotification('warning', message, 6000);
-      this.host.setJob({ status: 'failed', message });
+      this.host.setJob({ status: 'failed', message, operation: 'refine' });
       return false;
     }
 
@@ -449,9 +520,14 @@ export class SfmJobController {
     const doneCleanup = this.markCleanupStarted();
     this.clearNotice();
 
+    const startedAt = performance.now();
+    const timer = createStageTimer();
+    timer.enter('Hydrate');
+
     this.host.setJob({
       status: 'running',
       mode: 'fresh',
+      startedAt,
       progress: {
         stage: 'detecting',
         label: 'Keystone: preparing refinement…',
@@ -520,6 +596,7 @@ export class SfmJobController {
       });
       if (signal.aborted) return false;
 
+      timer.enter('Refine');
       const keystoneResult = await runKeystoneRefinement({
         dataset: hydratedDataset,
         sceneId: overlay.opfsDirectoryName ?? 'keystone',
@@ -528,7 +605,7 @@ export class SfmJobController {
         signal,
         onProgress: (p) => {
           if (!signal.aborted) {
-            this.host.setJob({ status: 'running', mode: 'fresh', progress: mapKeystoneProgress(p) });
+            this.host.setJob({ status: 'running', mode: 'fresh', progress: mapKeystoneProgress(p), startedAt });
           }
         },
         onLiveSnapshot: (snap) => {
@@ -578,6 +655,7 @@ export class SfmJobController {
         rawKeypointsByUuid.set(uuid, packed);
       }
 
+      timer.enter('Commit');
       const commit = await buildColmapFromWebSfm({
         solvedCameras,
         solvedPoints,
@@ -620,12 +698,17 @@ export class SfmJobController {
         signal,
       });
       if (!committed || signal.aborted) return false;
+      void import('../../splat/training/photoPrewarm')
+        .then((mod) => mod.rebindTrainingPhotoPrewarmSceneKey(currentMediaLayer, this.host.getState().mediaLayer))
+        .catch(() => {});
 
+      const timing = timer.finish();
+      this.host.onTimingComplete?.({ ...timing, operation: 'refine' });
       this.host.setJob(null);
       const { report } = keystoneResult;
       this.noticeId = this.host.addNotification(
         'info',
-        `Keystone refined ${report.finalRegistered} cameras · ${report.finalPoints.toLocaleString()} points (${report.meanReprojErrorPx.toFixed(2)}px mean reproj)`,
+        `Keystone refined ${report.finalRegistered} cameras · ${report.finalPoints.toLocaleString()} points (${report.meanReprojErrorPx.toFixed(2)}px mean reproj) · ${formatDurationMs(timing.totalMs)}`,
       );
       succeeded = true;
     } catch (error) {
@@ -636,6 +719,7 @@ export class SfmJobController {
         this.host.setJob({
           status: 'failed',
           message,
+          operation: 'refine',
         });
       }
     } finally {
@@ -738,6 +822,7 @@ export class SfmJobController {
       }
 
       const prevState = this.host.getState();
+      const prevMediaLayer = prevState.mediaLayer;
       const hadSplatBefore = Boolean(prevState.loadedFiles?.splatFile);
 
       const committed = await this.host.commitParsedColmap({
@@ -747,6 +832,9 @@ export class SfmJobController {
         signal,
       });
       if (!committed || signal.aborted) return;
+      void import('../../splat/training/photoPrewarm')
+        .then((mod) => mod.rebindTrainingPhotoPrewarmSceneKey(prevMediaLayer, this.host.getState().mediaLayer))
+        .catch(() => {});
 
       this.clearNotice();
       const latestPhotoCount = getActiveMediaEntries(this.host.getState().mediaLayer).length;

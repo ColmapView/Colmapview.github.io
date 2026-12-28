@@ -1,7 +1,7 @@
 import { SH_C0 } from 'gs-toolbox';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { IS_LITTLE_ENDIAN } from '../../utils/endianness';
-import { gaussianPlyLayout } from '../gaussianPlyBatch';
+import { gaussianPlyLayout } from '../core/gaussianPlyBatch';
 import { CORE_FLOATS, GAUSSIAN_FLOATS, seedGaussians, type SeedRequest, SH_DEGREE, SH_FLOATS } from './seed';
 
 export { seedGaussians };
@@ -9,9 +9,13 @@ export { seedGaussians };
 /** Only transfer inputs owned by this training run; callers can otherwise reuse them. */
 export async function seedGaussiansAsync(
   seeds: Float32Array, extent: number, signal: AbortSignal, stereoRadii?: Float32Array, consume = false,
+  sceneCenter?: readonly [number, number, number],
+  shellCount?: number,
 ): Promise<Float32Array<ArrayBuffer>> {
   signal.throwIfAborted();
-  if (seeds.length <= 4096 * 6 || typeof Worker === 'undefined') return seedGaussians(seeds, extent, stereoRadii);
+  if (seeds.length <= 4096 * 6 || typeof Worker === 'undefined') {
+    return seedGaussians(seeds, extent, stereoRadii, sceneCenter, shellCount);
+  }
   const worker = new Worker(new URL('./seed.worker.ts', import.meta.url), { type: 'module', name: 'gaussian-seeds' });
   try {
     const { promise, resolve, reject } = Promise.withResolvers<Float32Array<ArrayBuffer>>();
@@ -27,7 +31,7 @@ export async function seedGaussiansAsync(
         transfer.push(stereoRadii.buffer);
       }
     }
-    worker.postMessage({ seeds, extent, stereoRadii } satisfies SeedRequest, transfer);
+    worker.postMessage({ seeds, extent, stereoRadii, sceneCenter, shellCount } satisfies SeedRequest, transfer);
     return await awaitWithAbort(promise, signal);
   } finally {
     worker.terminate();

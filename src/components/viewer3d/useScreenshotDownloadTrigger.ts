@@ -8,7 +8,7 @@ import {
 } from './screenshotCaptureViewModel';
 import { cloneCameraForScreenshotRender } from './screenshotCameraPolicy';
 import type { AddLogoToCanvas } from './useScreenshotLogo';
-import type { ScreenshotFormat, ScreenshotSize } from '../../store/types';
+import type { ScreenshotFormat, ScreenshotSize } from '../../store/core/types';
 
 interface UseScreenshotDownloadTriggerOptions {
   camera: THREE.Camera;

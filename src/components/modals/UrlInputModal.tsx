@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { inputStyles, getButtonClass, modalStyles, floatingPanelStyles, panelStyles } from '../../theme';
 import { ChevronDownIcon, ChevronRightIcon, CloseIcon } from '../../icons';
 import { ModalDialogShell } from '../ui/ModalDialogShell';
-import { GOOGLE_DRIVE_HANDOFF_TOOLTIP, isGoogleDriveEnabled } from '../../features/googleDrive/config';
+import { GOOGLE_DRIVE_HANDOFF_TOOLTIP, isGoogleDriveEnabled } from '../../features/shared/googleDriveConfig';
 import {
   getUrlInputHelpItemClassName,
   getUrlInputHelpItemKey,
@@ -107,7 +107,7 @@ export function UrlInputModal({ isOpen, onClose, onLoad, loading = false }: UrlI
           onChange={(e) => setUrl(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={URL_INPUT_PLACEHOLDER}
-          className={`${inputStyles.base} ${inputStyles.sizes.lg} w-full mb-4 text-sm placeholder-ds-muted`}
+          className={`${inputStyles.base} ${inputStyles.sizes.lg} w-full mb-4 text-sm`}
           disabled={loading}
         />
         {driveHandoffUrl && <p className="text-ds-muted text-sm mb-4">

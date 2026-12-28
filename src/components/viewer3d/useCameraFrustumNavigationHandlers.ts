@@ -1,7 +1,7 @@
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Camera, ImageId } from '../../types/colmap';
 import type { DatasetManager } from '../../dataset';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import type { NavigationNodeActions, SelectionNodeActions } from '../../nodes';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { isSphericalCameraModel } from '../../utils/cameraModelRegistry';

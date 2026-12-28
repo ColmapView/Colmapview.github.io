@@ -2,7 +2,7 @@ import { expect, type JSHandle, type Page } from '@playwright/test';
 import { ARCHIVE_STORAGE_DIRECTORY } from '../../src/archive/temporaryStorage';
 import type * as PagingPolicy from '../../src/paging/policy';
 import { writeCamerasBinary, writeImagesBinary, writePoints3DBinary } from '../../src/parsers/colmapBinaryWriters';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { STORAGE_KEYS } from '../../src/store/core/migration';
 import type * as CameraStore from '../../src/store/stores/cameraStore';
 import type { Camera, Image as ColmapImage } from '../../src/types/colmap';
 import { captureSceneCenter, resetSession, waitForSceneProbe } from './splat-probe';

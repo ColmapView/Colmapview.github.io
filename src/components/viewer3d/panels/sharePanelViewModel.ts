@@ -1,4 +1,4 @@
-import type { CameraViewState } from '../../../store/types';
+import type { CameraViewState } from '../../../store/core/types';
 import type { Reconstruction } from '../../../types/colmap';
 import type { ColmapManifest } from '../../../types/manifest';
 

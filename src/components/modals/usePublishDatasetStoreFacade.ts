@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { useReconstructionStore, useDeletionStore, useExportStore } from '../../store';
 import { applyDeletionsToData } from '../../store/actions/deletionActions';
-import { hfAuth } from '../../features/huggingface/auth';
-import { publication, publishCurrentDataset, getPublicationSourceKey } from '../../features/datasetPublishing/publicationRuntime';
+import { hfAuth } from '../../features/shared/huggingfaceAuth';
+import { publication, publishCurrentDataset, getPublicationSourceKey } from '../../features/publishing/datasetPublicationRuntime';
 
 export function usePublishDatasetStoreFacade() {
   const reconstruction = useReconstructionStore(state => state.reconstruction);

@@ -1,4 +1,4 @@
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 
 type ReconstructionState = ReturnType<typeof useReconstructionStore.getState>;
 

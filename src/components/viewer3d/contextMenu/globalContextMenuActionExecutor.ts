@@ -32,7 +32,7 @@ import {
   getNextPointSize,
   getNextSelectionColorMenuState,
 } from './globalContextMenuViewModel';
-import { applyAlignPickingActivation, getAlignPickingActivation } from '../panels/alignPanelViewModel';
+import { applyAlignPickingActivation, getAlignPickingActivation } from '../shared/alignPanelViewModel';
 
 type MaybePromise<T> = T | Promise<T>;
 type Setter<T> = (value: T) => void;

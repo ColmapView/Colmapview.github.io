@@ -1,4 +1,4 @@
-import type { MatchesDisplayMode } from '../../../store/types';
+import type { MatchesDisplayMode } from '../../../store/core/types';
 
 interface SelectOption<T extends string> {
   value: T;

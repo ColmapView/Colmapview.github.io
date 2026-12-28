@@ -20,7 +20,7 @@ import {
   useSplatBackendStore,
   useUIStore,
 } from '../../store';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 
 afterEach(() => {
   useReconstructionStore.getState().clear();

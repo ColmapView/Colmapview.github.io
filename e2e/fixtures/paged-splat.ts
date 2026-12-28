@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { PAGED_SPLAT_BYTES } from '../../src/splat/pagedSplatLimits';
+import { PAGED_SPLAT_BYTES } from '../../src/splat/loaders/pagedSplatLimits';
 import { dropGridScene, expectGridPixels, flyToGrid, openPagedViewer, viewerBudget } from './paged-scene';
 import { setPointCloudMode, waitForSplatBackend } from './splat-probe';
 

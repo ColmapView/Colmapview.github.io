@@ -8,8 +8,8 @@ import { writeCamerasBinary,writeImagesBinary,writePoints3DBinary } from '../src
 
 async function imageNames(page: import('@playwright/test').Page) {
   return page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';
-    const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';
+    const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return [...useReconstructionStore.getState().reconstruction?.images.values() ?? []].map(image=>image.name);
   });
 }
@@ -65,7 +65,7 @@ test('keeps native priority for calibration metadata and images in the same arch
   await expect.poll(()=>imageNames(page)).toEqual(['a.png']);
   await expect(page.getByRole('dialog',{name:'Choose a camera dataset'})).toBeHidden();
   expect(await page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const store=useReconstructionStore.getState();
     return {imported:Boolean(store.loadedFiles?.cameraImport),translation:store.reconstruction!.images.get(1)!.tvec};
   })).toEqual({imported:false,translation:[10,20,30]});

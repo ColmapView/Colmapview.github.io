@@ -11,7 +11,7 @@ import {
   usePointPickingStore,
   useReconstructionStore,
 } from '../../../store';
-import type { ColorMode } from '../../../store/types';
+import type { ColorMode } from '../../../store/core/types';
 import * as sessions from '../../../hooks/pointCloud/pointCloudSession';
 import * as touch from '../../../hooks/useIsTouchDevice';
 import { buildReconstruction, buildWasmReconstructionWrapper } from '../../../test/builders';

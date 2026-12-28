@@ -8,8 +8,8 @@ import { registerBucketLayoutDiscoverer, type BucketFolderLayout } from '../../u
 import { discoverRemotePhotoPaths } from '../../vfs/remoteHttpMount';
 import { bucketConnection } from './connection';
 import { listBucketPage } from './client';
-import { bucketKeyFromUrl, bucketObjectUrl, normalizeBucketRoot } from './paths';
-import { BucketError } from './types';
+import { bucketKeyFromUrl, bucketObjectUrl, normalizeBucketRoot } from '../shared/paths';
+import { BucketError } from '../shared/bucketStorageTypes';
 
 export type { BucketFolderLayout };
 

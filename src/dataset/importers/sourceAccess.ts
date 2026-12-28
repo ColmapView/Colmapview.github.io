@@ -6,7 +6,7 @@ import {
   readBoundedResponseBytes as readBoundedResponseBytesCore,
 } from '../../utils/remoteMediaPrimitives';
 import { imageResourceUrl, leafPath } from './sourcePaths';
-import { importError, type CameraDatasetSource } from './types';
+import { importError, type CameraDatasetSource } from '../media/importerTypes';
 
 export { MAX_CAMERA_MEDIA_BYTES };
 

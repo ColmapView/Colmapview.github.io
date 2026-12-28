@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as THREE from 'three';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import {
   createTrackballControlsApi,
   getTrackballControlsApi,

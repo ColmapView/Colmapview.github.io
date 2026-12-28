@@ -6,12 +6,12 @@ import {
   loadManifestSource, OPTIONAL_VIEWER_SETTINGS_TIMEOUT_MS, SPLAT_DISCOVERY_LIMIT_MS, SPLAT_DISCOVERY_TIMEOUT_MS,
 } from './urlLoaderManifestSource';
 import type { RemoteSplatCandidate } from '../../splat/loadingPolicy';
-import { useNotificationStore } from '../../store/stores/notificationStore';
-import { SPLAT_LIST_TIMEOUT_MESSAGE, splatListTimeoutWarning } from '../../store/datasetTimeoutWarnings';
+import { useNotificationStore } from '../../store/core/notificationStore';
+import { SPLAT_LIST_TIMEOUT_MESSAGE, splatListTimeoutWarning } from '../../store/stores/datasetTimeoutWarnings';
 import { notificationsWithMessage } from '../../test/notifications';
 import { rememberManifestMediaArchives } from './urlLoaderMediaArchives';
 import * as archiveService from '../../archive/archiveService';
-import { clearZipCache } from '../zipImageFiles';
+import { clearZipCache } from '../media/zipImageFiles';
 
 const manifest: ColmapManifest = {
   version: 1,

@@ -1,13 +1,13 @@
 import type { ColmapManifest } from '../types/manifest';
 import { clearAllCaches } from '../cache';
-import { useNotificationStore } from '../store/stores/notificationStore';
+import { useNotificationStore } from '../store/core/notificationStore';
 import { isManifestUrl } from '../utils/urlUtils';
 import { fetchDatasetResource } from '../utils/fetchDatasetResource';
 import { huggingFaceDatasetInfoUrl } from '../utils/huggingFaceUrl';
 import { parseGoogleDriveFileUrl } from '../features/googleDrive/googleDriveUrl';
 import { resolveGoogleDriveArchive } from '../features/googleDrive/api';
-import { assertGoogleDriveHostAllowed } from '../features/googleDrive/config';
-import { checkHuggingFaceDatasetAccess } from '../features/huggingface/datasetAccess';
+import { assertGoogleDriveHostAllowed } from '../features/shared/googleDriveConfig';
+import { checkHuggingFaceDatasetAccess } from '../features/shared/datasetAccess';
 import { createRemoteHttpMount } from '../vfs';
 import { openUnposedSceneWithMounts } from '../dataset/sceneMediaActions';
 import { urlMediaScheduler } from '../utils/urlMediaScheduler';

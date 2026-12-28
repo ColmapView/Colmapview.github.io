@@ -4,14 +4,14 @@ import {
   createWebGpuRequiredLimitsDescriptor,
   webGpuDeviceMeetsSplatRequiredLimits,
   type WebGpuSplatRequiredLimits,
-} from '../webgpu/webGpuSplatLimits';
+} from '../core/webGpuSplatLimits';
 import {
   getBrowserWebGpuProvider,
   requestPreferredWebGpuSplatAdapter,
   requestWebGpuSplatDevice,
   type WebGpuSplatGpuProvider,
-} from '../webgpu/webGpuSplatDevice';
-import { trackWebGpuSplatDebugCounter } from '../webgpu/webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDevice';
+import { trackWebGpuSplatDebugCounter } from '../core/webGpuSplatDebugCounters';
 import { CacheDisposalPriority, CacheManager } from '../../cache/CacheManager';
 
 type SplatPsnrWebGpuDeviceLossListener = (info: GPUDeviceLostInfo, device: GPUDevice) => void;

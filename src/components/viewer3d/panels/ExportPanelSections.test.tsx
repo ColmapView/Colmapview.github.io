@@ -155,7 +155,7 @@ describe('ExportPanelSections', () => {
     })} />);
 
     expect(screen.queryByRole('button', { name: 'Convert Camera Model' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Delete Images from Model' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Delete Images from Model' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Download COLMAP' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Download Splat File' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download PLY' })).toBeNull();
@@ -223,10 +223,11 @@ describe('ExportPanelSections', () => {
     expect(screen.getByRole('button', { name: 'Reload' })).toBeDisabled();
   });
 
-  it('renders Close scene button when onCloseScene is provided', () => {
+  it('renders Scene heading and Close scene button when onCloseScene is provided', () => {
     const onCloseScene = vi.fn();
     render(<ExportReloadSection {...createReloadProps({ onCloseScene })} />);
 
+    expect(screen.getByText('Scene')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Close scene' }));
     expect(onCloseScene).toHaveBeenCalledOnce();
   });

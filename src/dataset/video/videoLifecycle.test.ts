@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 import { createVideoFrameMedia } from './videoFrameMedia';
 
 afterEach(() => useReconstructionStore.getState().clear());

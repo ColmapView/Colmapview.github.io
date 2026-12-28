@@ -1,16 +1,18 @@
+import { hasMobileSceneBudget } from '../../paging/policy';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import { gaussianPlyLayout } from '../gaussianPlyBatch';
-import type { Vec3Tuple, WebGpuGaussianCloudBounds } from '../webgpu/gaussianCloudPacking';
+import { gaussianPlyLayout } from '../core/gaussianPlyBatch';
+import type { Vec3Tuple, WebGpuGaussianCloudBounds } from '../core/gaussianCloudPacking';
 import { CORE_BYTES, GAUSSIAN_BYTES, type KernelContext, SH_BYTES } from './kernels';
+import { createGaussianPlyWriter } from './model';
 import type { PlyChunkReply, PlyChunkRequest } from './plyExport.worker';
 import { SH_DEGREE } from './seed';
 
 type GaussianModel = Pick<KernelContext, 'device' | 'params' | 'bands'>;
 
-function resolveExportWorkers(chunkCount: number): number {
+function resolveExportWorkers(chunkCount: number, mobile: boolean): number {
   const rawThreads = globalThis.navigator?.hardwareConcurrency;
   const hw = Number.isFinite(rawThreads) && rawThreads > 0 ? Math.floor(rawThreads) : 1;
-  return Math.min(chunkCount, Math.min(4, Math.max(1, hw - 1)));
+  return Math.min(chunkCount, mobile ? 2 : 6, Math.max(1, hw - 1));
 }
 
 /** Pack live ranges into one mapping, with SH immediately after the cores when shDegree > 0. */
@@ -51,17 +53,21 @@ export async function exportGaussianPly(
   ) {
     throw new Error('Invalid Gaussian count for PLY export.');
   }
+  const mobile = hasMobileSceneBudget();
   const rowBytes = copyBands ? GAUSSIAN_BYTES : CORE_BYTES;
-  const chunkRows = Math.floor((8 * 1024 * 1024) / rowBytes);
+  const chunkBytes = (mobile ? 4 : 16) * 1024 * 1024;
+  const chunkRows = Math.max(1, Math.floor(chunkBytes / rowBytes));
   const chunkCount = Math.ceil(count / chunkRows);
-  const workerCount = resolveExportWorkers(chunkCount);
+  const useWorkers = typeof Worker !== 'undefined';
+  const workerCount = useWorkers ? resolveExportWorkers(chunkCount, mobile) : 0;
   const size = Math.min(count, chunkRows) * rowBytes;
-  const staging = model.device.createBuffer({
-    label: 'Gaussian PLY readback', size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-  });
-  async function read(start: number) {
+  const stagingCount = chunkCount > 1 ? 2 : 1;
+  const stagingPool = Array.from({ length: stagingCount }, (_, i) => model.device.createBuffer({
+    label: `Gaussian PLY readback ${i}`, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  }));
+  async function read(slot: number, start: number) {
     const rows = Math.min(chunkRows, count - start);
-    await mapGaussianPlanes(model, staging, start, rows, shDegree);
+    await mapGaussianPlanes(model, stagingPool[slot], start, rows, shDegree);
     return rows;
   }
 
@@ -125,6 +131,7 @@ export async function exportGaussianPly(
   }
 
   try {
+    const mainWriter = useWorkers ? undefined : createGaussianPlyWriter('planar', shDegree);
     // Spawn the worker pool before awaiting chunk 0 mapAsync to overlap startup latency.
     for (let w = 0; w < workerCount; w++) {
       const worker = new Worker(new URL('./plyExport.worker.ts', import.meta.url), { type: 'module', name: 'gaussian-ply' });
@@ -132,27 +139,45 @@ export async function exportGaussianPly(
       idleWorkers.push(worker);
     }
 
-    let pendingRead = read(0);
+    let pendingRead = read(0, 0);
     pendingRead.catch(() => {});
     let offset = 0;
     for (let index = 0; index < chunkCount; index++) {
+      const slot = index % stagingCount;
       const rows = await awaitWithAbort(pendingRead, signal);
       signal.throwIfAborted();
       if (hasError) throw firstError;
 
       const length = rows * rowBytes;
-      const buffer = freeBuffers.pop() ?? new ArrayBuffer(size);
-      const chunk = new Float32Array(buffer, 0, length / 4);
-      const src = new Float32Array(staging.getMappedRange(0, length));
-      chunk.set(src);
-      staging.unmap();
       offset += rows;
-
-      // Immediately overlap the next GPU readback with parallel chunk encoding.
+      // Double-buffered: issue next GPU readback into the alternate staging buffer
+      // BEFORE copying out and unmapping the current buffer.
       if (offset < count) {
-        pendingRead = read(offset);
+        pendingRead = read((index + 1) % stagingCount, offset);
         pendingRead.catch(() => {});
       }
+
+      if (mainWriter) {
+        const src = new Float32Array(stagingPool[slot].getMappedRange(0, length));
+        const { blob, bounds } = mainWriter.encodeChunk(src, computeBounds);
+        stagingPool[slot].unmap();
+        parts[index] = blob;
+        if (bounds) {
+          if (bounds[0] < minX) minX = bounds[0];
+          if (bounds[1] < minY) minY = bounds[1];
+          if (bounds[2] < minZ) minZ = bounds[2];
+          if (bounds[3] > maxX) maxX = bounds[3];
+          if (bounds[4] > maxY) maxY = bounds[4];
+          if (bounds[5] > maxZ) maxZ = bounds[5];
+        }
+        continue;
+      }
+
+      const buffer = freeBuffers.pop() ?? new ArrayBuffer(size);
+      const chunk = new Float32Array(buffer, 0, length / 4);
+      const src = new Float32Array(stagingPool[slot].getMappedRange(0, length));
+      chunk.set(src);
+      stagingPool[slot].unmap();
 
       while (!idleWorkers.length && !hasError) {
         await awaitWithAbort((workerWaiter ??= Promise.withResolvers<void>()).promise, signal);
@@ -182,6 +207,6 @@ export async function exportGaussianPly(
   } finally {
     wakeWorkerWaiter();
     for (const worker of workers) worker.terminate();
-    staging.destroy();
+    for (const s of stagingPool) s.destroy();
   }
 }

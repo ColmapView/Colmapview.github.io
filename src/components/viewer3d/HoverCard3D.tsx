@@ -1,6 +1,6 @@
 import { Html } from '@react-three/drei';
 import { hoverCardStyles } from '../../theme';
-import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './htmlOverlayStylePolicy';
+import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './shared/htmlOverlayStylePolicy';
 
 interface HoverCard3DProps {
   mousePos: { x: number; y: number };

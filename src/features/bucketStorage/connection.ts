@@ -1,8 +1,8 @@
 import { AwsClient } from 'aws4fetch';
 import { anySignal } from '../../utils/abortSignals';
 import { getStorageCorsOrigins, isPreSignedUrl } from '../../utils/urlCloudStorage';
-import { bucketKeyFromUrl, bucketObjectUrl, inferBucketRootUrl, validateBucketConfig } from './paths';
-import { BucketError, type BucketConfig, type BucketCredentials, type BucketSession } from './types';
+import { bucketKeyFromUrl, bucketObjectUrl, inferBucketRootUrl, validateBucketConfig } from '../shared/paths';
+import { BucketError, type BucketConfig, type BucketCredentials, type BucketSession } from '../shared/bucketStorageTypes';
 import { registerDatasetRequestProvider } from '../../utils/fetchDatasetResource';
 import { recordStorageAccessFailure, storageAccessFailure } from '../../utils/storageAccessRuntime';
 

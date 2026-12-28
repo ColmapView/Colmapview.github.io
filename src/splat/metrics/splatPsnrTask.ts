@@ -1,7 +1,7 @@
 import type { Camera, Image, ImageId, Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
 import { isSameDatasetIdentity, type DatasetManager } from '../../dataset';
-import type { DatasetState } from '../../dataset/types';
+import type { DatasetState } from '../../dataset/media/types';
 import type { ImageMetricsState, NotificationState, SplatPsnrComputeRequest } from '../../store';
 import { appLogger } from '../../utils/logger';
 import { composeSim3d, createSim3dFromEuler, isIdentityEuler, sim3dToEuler } from '../../utils/sim3dTransforms';
@@ -85,7 +85,7 @@ export interface SplatPsnrDataIdentity {
 
 const ALL_IMAGE_PSNR_METRIC_BATCH_SIZE = 16;
 
-const ALL_IMAGE_PSNR_METRIC_FLUSH_DELAY_MS = 32;
+const ALL_IMAGE_PSNR_METRIC_FLUSH_DELAY_MS = 250;
 
 function getSplatModelTransform(
   transform: Sim3dEuler,

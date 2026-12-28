@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GaussianCloud } from '../gaussianCloud';
+import type { GaussianCloud } from '../core/gaussianCloud';
 import {
   createLoadedVisibleWebGpuSplatRendererAdapter,
   createResidentVisibleWebGpuSplatRendererAdapter,
@@ -10,9 +10,9 @@ import {
   clearVisibleWebGpuSplatSharedRuntimesForTests,
   getVisibleWebGpuSplatSharedRuntime,
 } from './visibleSplatRuntimeRegistry';
-import type { GaussianSceneResourceManager, GpuGaussianSceneRef } from './gaussianSceneResourceManager';
+import type { GaussianSceneResourceManager, GpuGaussianSceneRef } from '../core/gaussianSceneResourceManager';
 import type { SplatCameraFrame, SplatRenderSession } from './gaussianRenderer';
-import type { WebGpuSplatDeviceHandle } from './webGpuSplatDevice';
+import type { WebGpuSplatDeviceHandle } from '../core/webGpuSplatDevice';
 import type { Canvas2dContextSource } from '../../test/builders';
 
 function makeCloud(): GaussianCloud {

@@ -1,6 +1,6 @@
 import {
   trackWebGpuSplatDebugCounter,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 
 export interface WebGpuPsnrGroundTruthTextureOptions {
   device: GPUDevice;

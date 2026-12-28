@@ -1,20 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { controlPanelStyles } from '../../theme';
-import { isSplatColorMode, type ColorMode } from '../../store/types';
+import { isSplatColorMode, type ColorMode } from '../../store/core/types';
 import { getNextSplatSourceId } from '../../utils/splatFileSourcePolicy';
 import type {
-  AlignPanelProps,
   AxesGridPanelProps,
   BackgroundPanelProps,
   CameraDisplayPanelProps,
   CameraModePanelProps,
   ExportPanelProps,
   GalleryToggleButtonProps,
-  MatchesPanelProps,
   PointCloudPanelProps,
-  RigPanelProps,
   ScreenshotPanelProps,
-  SelectionHighlightPanelProps,
   SettingsPanelProps,
   SharePanelProps,
   TransformPanelProps,
@@ -27,13 +23,8 @@ import { useViewerControlHotkeys } from './useViewerControlHotkeys';
 import type { ViewerToolModalsProps } from './ViewerToolModals';
 import { useViewerToolModalState } from './useViewerToolModalState';
 import { useViewerControlsStoreFacade } from './useViewerControlsStoreFacade';
-import {
-  buildRigInfo,
-  getMatchesButtonState,
-  getRigButtonState,
-  getSelectionButtonState,
-} from './viewerControlsViewModel';
-import { getCameraUiContext } from './cameraUiContext';
+import { buildRigInfo } from './shared/viewerControlsViewModel';
+import { getCameraUiContext } from './shared/cameraUiContext';
 import { getViewerControlsContainerClassName } from './viewerControlsLayoutPolicy';
 
 export interface ViewerControlsController {
@@ -44,13 +35,9 @@ export interface ViewerControlsController {
   cameraModePanel: CameraModePanelProps;
   backgroundPanel: BackgroundPanelProps;
   transformPanel: TransformPanelProps;
-  alignPanel: AlignPanelProps;
   pointCloudPanel: PointCloudPanelProps;
   reconstructPanel: ViewerControlPanelState;
   cameraDisplayPanel: CameraDisplayPanelProps;
-  matchesPanel: MatchesPanelProps;
-  selectionHighlightPanel: SelectionHighlightPanelProps;
-  rigPanel: RigPanelProps;
   screenshotPanel: ScreenshotPanelProps;
   sharePanel: SharePanelProps;
   exportPanel: ExportPanelProps;
@@ -189,10 +176,10 @@ export function useViewerControlsController(): ViewerControlsController {
     cycleColorMode,
     cycleCameraDisplayMode,
     cycleMatchesDisplayMode,
-    cycleHorizonLock,
-    cycleAutoRotate,
     cycleSelectionColorMode,
     cycleRigDisplayMode,
+    cycleHorizonLock,
+    cycleAutoRotate,
     handleResetView,
     cycleAxesGrid,
   } = useViewerControlCycleActions({
@@ -250,10 +237,6 @@ export function useViewerControlsController(): ViewerControlsController {
     cycleAutoRotate,
     toggleUndistortion,
   });
-
-  const matchesButton = getMatchesButtonState(matchesNode.visible, matchesNode.displayMode);
-  const selectionButton = getSelectionButtonState(selectionNode.visible, selectionNode.colorMode);
-  const rigButton = getRigButtonState(hasRigData, rigNode.visible, rigNode.displayMode);
 
   useEffect(() => {
     const activeSplatFile = splats.activeSplatFile ?? null;
@@ -360,8 +343,7 @@ export function useViewerControlsController(): ViewerControlsController {
       onSaturationChange: handleSaturationChange,
       onLightnessChange: handleLightnessChange,
     },
-    transformPanel: panelState,
-    alignPanel: {
+    transformPanel: {
       ...panelState,
       onOpenFloorModal: openFloorModal,
     },
@@ -427,54 +409,48 @@ export function useViewerControlsController(): ViewerControlsController {
       setAutoFovEnabled: navActions.setAutoFovEnabled,
       splatMetricVisualizationsAvailable: metrics.splatMetricVisualizationsAvailable,
       onCycleCameraDisplayMode: cycleCameraDisplayMode,
-    },
-    matchesPanel: {
-      ...panelState,
-      button: matchesButton,
-      showMatches: matchesNode.visible,
-      setShowMatches: matchesActions.setVisible,
-      matchesDisplayMode: matchesNode.displayMode,
-      setMatchesDisplayMode: matchesActions.setDisplayMode,
-      matchesOpacity: matchesNode.opacity,
-      setMatchesOpacity: matchesActions.setOpacity,
-      matchesColor: matchesNode.color,
-      setMatchesColor: matchesActions.setColor,
-      matchesLineWidth: matchesNode.lineWidth,
-      setMatchesLineWidth: matchesActions.setLineWidth,
-      onCycleMatchesDisplayMode: cycleMatchesDisplayMode,
-    },
-    selectionHighlightPanel: {
-      ...panelState,
-      button: selectionButton,
-      showSelectionHighlight: selectionNode.visible,
-      setShowSelectionHighlight: selectionActions.setVisible,
-      selectionColorMode: selectionNode.colorMode,
-      setSelectionColorMode: selectionActions.setColorMode,
-      selectionColor: selectionNode.color,
-      setSelectionColor: selectionActions.setColor,
-      selectionAnimationSpeed: selectionNode.animationSpeed,
-      setSelectionAnimationSpeed: selectionActions.setAnimationSpeed,
-      onCycleSelectionColorMode: cycleSelectionColorMode,
-    },
-    rigPanel: {
-      ...panelState,
-      button: rigButton,
-      hasRigData,
-      showRig: rigNode.visible,
-      setShowRig: rigActions.setVisible,
-      rigDisplayMode: rigNode.displayMode,
-      setRigDisplayMode: rigActions.setDisplayMode,
-      rigColorMode: rigNode.colorMode,
-      setRigColorMode: rigActions.setColorMode,
-      rigLineColor: rigNode.color,
-      setRigLineColor: rigActions.setColor,
-      rigLineOpacity: rigNode.opacity,
-      setRigLineOpacity: rigActions.setOpacity,
-      rigLineWidth: rigNode.lineWidth,
-      setRigLineWidth: rigActions.setLineWidth,
-      cameraCount,
-      frameCount,
-      onCycleRigDisplayMode: cycleRigDisplayMode,
+      matches: {
+        showMatches: matchesNode.visible,
+        setShowMatches: matchesActions.setVisible,
+        matchesDisplayMode: matchesNode.displayMode,
+        setMatchesDisplayMode: matchesActions.setDisplayMode,
+        matchesOpacity: matchesNode.opacity,
+        setMatchesOpacity: matchesActions.setOpacity,
+        matchesColor: matchesNode.color,
+        setMatchesColor: matchesActions.setColor,
+        matchesLineWidth: matchesNode.lineWidth,
+        setMatchesLineWidth: matchesActions.setLineWidth,
+        onCycleMode: cycleMatchesDisplayMode,
+      },
+      selection: {
+        showSelectionHighlight: selectionNode.visible,
+        setShowSelectionHighlight: selectionActions.setVisible,
+        selectionColorMode: selectionNode.colorMode,
+        setSelectionColorMode: selectionActions.setColorMode,
+        selectionColor: selectionNode.color,
+        setSelectionColor: selectionActions.setColor,
+        selectionAnimationSpeed: selectionNode.animationSpeed,
+        setSelectionAnimationSpeed: selectionActions.setAnimationSpeed,
+        onCycleMode: cycleSelectionColorMode,
+      },
+      rig: {
+        hasRigData,
+        showRig: rigNode.visible,
+        setShowRig: rigActions.setVisible,
+        rigDisplayMode: rigNode.displayMode,
+        setRigDisplayMode: rigActions.setDisplayMode,
+        rigColorMode: rigNode.colorMode,
+        setRigColorMode: rigActions.setColorMode,
+        rigLineColor: rigNode.color,
+        setRigLineColor: rigActions.setColor,
+        rigLineOpacity: rigNode.opacity,
+        setRigLineOpacity: rigActions.setOpacity,
+        rigLineWidth: rigNode.lineWidth,
+        setRigLineWidth: rigActions.setLineWidth,
+        cameraCount,
+        frameCount,
+        onCycleMode: cycleRigDisplayMode,
+      },
     },
     screenshotPanel: panelState,
     sharePanel: panelState,

@@ -4,7 +4,7 @@ import {
   resolveMediaEntryForGalleryId,
   type MediaEntry,
   type MediaLayer,
-} from '../../store/sceneLayers';
+} from '../../store/core/sceneLayers';
 
 export { resolveMediaEntryForGalleryId };
 import type { Camera, Reconstruction } from '../../types/colmap';

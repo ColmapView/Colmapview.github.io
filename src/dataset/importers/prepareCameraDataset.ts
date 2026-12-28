@@ -21,14 +21,14 @@ import { CAMERA_IMAGE_EXTENSIONS,canonicalImageName,isCameraMetadataPath,isCamer
 import { requestCameraDatasetSelection,type SelectCameraDataset,type CameraDatasetCandidate } from './selection';
 import { importError,object,CAMERA_POINT_CLOUD_PATH,MAX_CAMERA_METADATA_BYTES,MAX_CAMERA_METADATA_CANDIDATES,
   type CameraDatasetSource,type CameraDatasetImportContext,type PreparedCameraDataset,type NormalizedCameraDataset,
-  type ImportedImageBinding } from './types';
+  type ImportedImageBinding } from '../media/importerTypes';
 import {
   attachCameraImport,
   isStagedDatasetPayload,
   readCameraImport,
   type StagedDatasetPayload,
   type StagedDatasetTarget,
-} from '../stagedDatasetPayload';
+} from '../media/stagedDatasetPayload';
 
 export const getPreparedCameraContext = (target: StagedDatasetTarget) => readCameraImport(target);
 export const rememberPreparedCameraContext = (target: StagedDatasetTarget, context: CameraDatasetImportContext) => {

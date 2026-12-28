@@ -2,7 +2,7 @@ import type { Reconstruction } from '../types/colmap';
 import type { ReconstructionSource } from '../reconstruction/reconstructionService';
 import type { Sim3dEuler } from '../types/sim3d';
 import type { DatasetAccessOptions, DatasetAccessError } from '../types/datasetAccess';
-import type { ImportedImageBinding } from './importers/types';
+import type { ImportedImageBinding } from './media/importerTypes';
 import { normalizeSourcePath } from './importers/sourcePaths';
 import { readImageDimensions, readImageOrientation } from '../utils/imageDimensions';
 import { decodeRasterBitmap } from '../utils/rasterDecode';

@@ -9,10 +9,10 @@ import {
   isRawVideoFileName,
   openUnposedMediaFromVfs,
 } from './sceneMediaActions';
-import { useReconstructionStore } from '../store/reconstructionStore';
-import { useNotificationStore } from '../store/stores/notificationStore';
+import { useReconstructionStore } from '../store/stores/reconstructionStore';
+import { useNotificationStore } from '../store/core/notificationStore';
 import { useUIStore } from '../store/stores/uiStore';
-import type { MediaLayer } from '../store/sceneLayers';
+import type { MediaLayer } from '../store/core/sceneLayers';
 import {
   dismissVideoExtractRequest,
   getActiveVideoExtractRequest,

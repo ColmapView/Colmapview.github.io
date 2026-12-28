@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { shouldPageSplat } from '../../splat/pagedSplat';
-import { getTrainingPreview, subscribeTrainingPreview } from '../../splat/training/previewChannel';
-import { isWebGpuAdapterUnavailableReason } from '../../splat/webgpu/webGpuSplatDevice';
+import { shouldPageSplat } from '../../splat/loaders/pagedSplat';
+import { getTrainingPreview, subscribeTrainingPreview } from '../../splat/core/previewChannel';
+import { isWebGpuAdapterUnavailableReason } from '../../splat/core/webGpuSplatDevice';
 import {
   isSparkSplatRuntimePreloadPending,
   shouldStartSparkSplatRuntimePreload,
@@ -10,13 +10,13 @@ import {
   SPLAT_LOADING_PROGRESS_MESSAGE,
   getSplatSourceFailureNotice,
 } from '../../utils/splatLoadingProgressPolicy';
-import { createPagedSplatView } from './pagedSplatView';
+import { createPagedSplatView } from './shared/pagedSplatView';
 import type { TrainingPreviewTarget } from './TrainingPreviewBridge';
 import {
   shouldClearUnavailableForcedWebGpuSplatLoading,
   shouldMountWebGpuSplatCanvas,
   shouldRenderWebGpuSplatCanvas,
-} from './WebGpuSplatCanvasLayerPolicy';
+} from './shared/WebGpuSplatCanvasLayerPolicy';
 import { getInitialSceneCameraPosition } from './scene3dViewModel';
 import { useSceneContainerStoreFacade } from './useScene3DStoreFacade';
 

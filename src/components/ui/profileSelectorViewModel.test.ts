@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PROFILE_NAME } from '../../store/profileTypes';
+import { DEFAULT_PROFILE_NAME } from '../../store/core/profileTypes';
 import { Z_INDEX } from '../../theme';
 import {
   canDeleteProfile,

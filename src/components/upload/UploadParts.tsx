@@ -1,7 +1,7 @@
 import { type ReactNode } from 'react';
 import { CopyableField } from '../ui/CopyableField';
 import { getButtonClass, inputStyles } from '../../theme';
-import { PUBLICATION_JPEG_QUALITY, type PublicationFormat, type PublicationImageFormat } from '../../features/datasetPublishing/types';
+import { PUBLICATION_JPEG_QUALITY, type PublicationFormat, type PublicationImageFormat } from '../../features/shared/types';
 import './upload.css';
 import { HubLinkResult } from './HubLink';
 import type { HubLink } from './useHubLink';

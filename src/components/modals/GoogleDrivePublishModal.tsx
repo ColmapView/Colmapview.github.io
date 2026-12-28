@@ -1,14 +1,14 @@
 import { useEffect, useId, useState } from 'react';
 import { getGoogleDriveClientId, loadGoogleOAuthSdk, type GoogleOAuthSdk } from '../../features/googleDrive/auth';
 import { drivePublicationErrorMessage, isDrivePublishing } from '../../features/googleDrive/publishDataset';
-import { DRIVE_FILE_NAME_MAX } from '../../features/googleDrive/archivePolicy';
+import { DRIVE_FILE_NAME_MAX } from '../../features/shared/archivePolicy';
 import { useGoogleDrivePublishStoreFacade } from './useGoogleDrivePublishStoreFacade';
 import { PendingDeletionsNotice, UploadAccessField, UploadDialog, UploadImageFormatField, UploadLayout, UploadProgress, UploadResult, UploadSubmitRow, UploadViewPreview, PreviousUpload } from '../upload/UploadParts';
 import { useApplyPendingDeletions, useDatasetScopedValue, useFocusWhenBecomesTrue } from '../upload/uploadHooks';
-import { usePublicationPreview } from './usePublicationPreview';
+import { usePublicationPreview } from '../upload/usePublicationPreview';
 import { GoogleDriveIcon } from '../../icons';
 import { getButtonClass, inputStyles } from '../../theme';
-import type { PublicationImageFormat } from '../../features/datasetPublishing/types';
+import type { PublicationImageFormat } from '../../features/shared/types';
 import { useHubLink } from '../upload/useHubLink';
 import { hubDisclosure } from '../../features/colmapviewHub/disclosure';
 import { formatMiB } from '../../utils/formatBytes';

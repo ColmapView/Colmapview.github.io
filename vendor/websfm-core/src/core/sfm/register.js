@@ -504,18 +504,44 @@ export async function registerImages(ctx) {
         )
         continue
       }
-      // The pose must triangulate its matches: at least twice the resection floor of
-      // points through cheirality, parallax and reprojection, or it is not kept.
+      // The pose must extend existing anchor tracks and/or triangulate fresh points:
+      // when anchor-corroborated (extended >= 6), count extended + triangulated against
+      // minMatchesForRegistration with tri.added >= minPnpInliers; otherwise keep the
+      // stricter 2 * minMatchesForRegistration floor for unanchored placements.
       const newCam = { R: r.R, t: r.t, K }
+      const imgI = ids.img(img.uuid)
+      const Pnew = camToP34flat(newCam)
+      const extendedPts = []
+      const usedNewIdx = new Set()
+      for (let i = 0; i < corr.pts3.length; i++) {
+        const pt = corr.pts3[i]
+        const kp = corr.newIdx[i]
+        if (tracks.viewKp(pt, imgI) >= 0 || usedNewIdx.has(kp)) continue
+        const px = tracks.x(pt),
+          py = tracks.y(pt),
+          pz = tracks.z(pt)
+        if (!(projDepth(Pnew, px, py, pz) > 0)) continue
+        const proj = projectPoint(newCam, px, py, pz)
+        if (!proj || Math.hypot(proj.u - corr.pts2[i].x, proj.v - corr.pts2[i].y) > filterMaxReprojPx) continue
+        tracks.addView(pt, imgI, kp)
+        usedNewIdx.add(kp)
+        extendedPts.push(pt)
+      }
+      const extended = extendedPts.length
       cameras.set(img.uuid, newCam)
       registeredUuids.add(img.uuid)
       const tri = await triangulateWithRegistered(img, newCam)
-      if (tri.added < 2 * minMatchesForRegistration) {
-        // Undo: the few points it added go with it.
-        const imgI = ids.img(img.uuid),
-          drop = []
+      const accepted =
+        extended >= 6
+          ? extended + tri.added >= minMatchesForRegistration && tri.added >= minPnpInliers
+          : tri.added >= 2 * minMatchesForRegistration
+      if (!accepted) {
+        // Undo: drop views added to existing tracks and remove newly triangulated points.
+        const extSet = new Set(extendedPts)
+        for (const pt of extendedPts) tracks.removeView(pt, imgI)
+        const drop = []
         tracks.forEachPoint((pt) => {
-          if (tracks.viewKp(pt, imgI) >= 0) drop.push(pt)
+          if (!extSet.has(pt) && tracks.viewKp(pt, imgI) >= 0) drop.push(pt)
         })
         for (const pt of drop) tracks.removePoint(pt)
         cameras.delete(img.uuid)
@@ -523,20 +549,22 @@ export async function registerImages(ctx) {
         refreshTracks()
         deferReasons.set(
           img.uuid,
-          `${deferReasons.get(img.uuid) ?? 'not resected'}; placed from its pairs, but only ${tri.added} points triangulated`,
+          `${deferReasons.get(img.uuid) ?? 'not resected'}; placed from its pairs, but only ${tri.added} points triangulated` +
+            `${extended ? ` (+${extended} anchor tracks)` : ''}`,
         )
         continue
       }
       deferReasons.delete(img.uuid)
       markStale(img.uuid)
-      ctx.marginPhotos?.push({ uuid: img.uuid, name: img.name, correspondences: 0, placedFromPairs: true })
+      ctx.marginPhotos?.push({ uuid: img.uuid, name: img.name, correspondences: extended, placedFromPairs: true })
       placed++
+      placedTotal++
       log(
         `Placed ${img.name} from its relative orientation to ${pluralize(r.partners, 'registered photo')} ` +
           (r.method === 'rays'
             ? `(rays crossing at ${r.rayAngleDeg.toFixed(1)}°, ${r.inliers.toLocaleString('en')} pair inliers)`
             : `(${r.inliers.toLocaleString('en')} pair inliers; distance from ${pluralize(r.anchors, 'anchor')}: model points it sees)`) +
-          `: too few 3D points to resect it against; +${tri.added.toLocaleString('en')} points`,
+          `: too few 3D points to resect it against; +${extended} anchor tracks, +${tri.added.toLocaleString('en')} points`,
         'info',
         'Sparse',
       )

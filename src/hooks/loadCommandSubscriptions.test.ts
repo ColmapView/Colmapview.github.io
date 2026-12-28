@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useReconstructionStore } from '../store/reconstructionStore';
+import { useReconstructionStore } from '../store/stores/reconstructionStore';
 import { useFileDropzone } from './useFileDropzone';
 import { useUrlLoadActions, useUrlLoader } from './useUrlLoader';
 import { useTransformGizmoStoreFacade } from '../components/viewer3d/useTransformGizmoStoreFacade';

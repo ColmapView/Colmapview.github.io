@@ -1,6 +1,6 @@
 import { File as NativeFile } from 'node:buffer';
 import { gzipSync } from 'fflate';
-import { shouldPageSplat } from '../../splat/pagedSplat';
+import { shouldPageSplat } from '../../splat/loaders/pagedSplat';
 import { emptyParseResult } from '../../test/workflowStubs';
 import { describe, expect, it, vi } from 'vitest';
 import type { LoadedFiles, Reconstruction } from '../../types/colmap';

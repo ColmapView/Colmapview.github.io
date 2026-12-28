@@ -1,6 +1,6 @@
 import { IMAGE_EXTENSIONS } from '../../utils/imageFileLookupPolicy';
 import { imageResourceUrl, isAbsoluteResourceUrl } from '../../utils/remoteMediaPrimitives';
-import { importError } from './types';
+import { importError } from '../media/importerTypes';
 
 export { imageResourceUrl, isAbsoluteResourceUrl };
 

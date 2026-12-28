@@ -3,19 +3,19 @@ import { createHash } from 'node:crypto';
 import { unzipSync, strFromU8 } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { packageDriveArchive, prepareDriveArchive } from './prepareArchive';
-import type { PreparedPublication, PublishAsset } from '../datasetPublishing/types';
+import type { PreparedPublication, PublishAsset } from '../shared/types';
 import { buildImage, buildPoint3D, buildReconstruction, buildCamera, buildDatasetState, buildLoadedFiles } from '../../test/builders';
-import { preparePublication } from '../datasetPublishing/preparePublication';
+import { preparePublication } from '../shared/preparePublication';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 import { parseDatasetViewerSettings } from '../../config/datasetViewerSettings';
-import { hfAuth } from '../huggingface/auth';
+import { hfAuth } from '../shared/huggingfaceAuth';
 import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { appLogger } from '../../utils/logger';
 // prepareDriveArchive imports the Hub SDK lazily; load it with the file so the first test's budget
 // does not absorb a cold module load under parallel runs.
 import '@huggingface/hub';
 
-vi.mock('../huggingface/auth', () => ({ hfAuth: { getReadAccessToken: vi.fn(), getSnapshot: vi.fn(), expire: vi.fn() } }));
+vi.mock('../shared/huggingfaceAuth', () => ({ hfAuth: { getReadAccessToken: vi.fn(), getSnapshot: vi.fn(), expire: vi.fn() } }));
 
 beforeEach(() => {
   vi.stubGlobal('Blob', NodeBlob);

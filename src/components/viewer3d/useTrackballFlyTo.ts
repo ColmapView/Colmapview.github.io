@@ -2,7 +2,7 @@ import { useEffect, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import type { Reconstruction } from '../../types/colmap';
 import type { Sim3dEuler } from '../../types/sim3d';
-import type { CameraViewState, HorizonLockMode } from '../../store/types';
+import type { CameraViewState, HorizonLockMode } from '../../store/core/types';
 import { getImageWorldPose } from '../../utils/colmapTransforms';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import { createSim3dFromEuler } from '../../utils/sim3dTransforms';

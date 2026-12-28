@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useNotificationStore } from '../../store/stores/notificationStore';
+import { useNotificationStore } from '../../store/core/notificationStore';
 import { useUIStore } from '../../store/stores/uiStore';
 import { NotificationContainer } from './NotificationContainer';
 import { NOTIFICATION_EXIT_DELAY_MS } from './notificationToastPolicy';

@@ -189,8 +189,8 @@ export const notificationStyles = {
   // Message text
   message: 'text-sm text-ds-primary break-words',
 
-  // Touch: a phone-width stack of narrow toasts that clamp long text.
-  touchContainer: 'fixed left-1/2 -translate-x-1/2 z-toast flex flex-col pointer-events-none items-center notification-stack-touch',
+  // Touch: a phone-width stack of narrow toasts that clamp long text and clear the right toolbar.
+  touchContainer: 'fixed z-toast flex flex-col pointer-events-none items-center notification-stack-touch',
   touchToast: `pointer-events-auto ${floatingPanelStyles.surface} flex items-stretch notification-toast-touch`,
   touchContent: 'flex items-center flex-1 notification-content-touch',
   touchMessage: 'text-xs text-ds-primary break-words',
@@ -221,14 +221,14 @@ export const controlPanelStyles = {
   // Context menus retain their higher stacking level.
   panelWrapper: 'fixed z-tooltip',
   // Panel content
-  panel: `${panelStyles.surface} ${panelStyles.inset} w-[240px] hover-panel-responsive`,
-  panelTitle: `${panelStyles.title} mb-3`,
+  panel: `${panelStyles.surface} w-[240px] hover-panel-responsive`,
+  panelTitle: `${panelStyles.title} mb-2`,
   panelContent: 'space-y-2',
   // Row layout
   row: 'flex items-center gap-2',
   label: 'text-ds-secondary text-sm whitespace-nowrap w-24 flex-shrink-0',
-  value: 'text-ds-primary text-sm w-8 text-right flex-shrink-0 cursor-pointer hover-ds-accent box-border',
-  valueInput: 'bg-transparent text-ds-primary text-sm w-8 text-right flex-shrink-0 border-none p-0 m-0 box-border',
+  value: 'text-ds-primary text-sm tabular-nums w-11 text-right flex-shrink-0 cursor-pointer hover-ds-accent box-border',
+  valueInput: 'bg-transparent text-ds-primary text-sm tabular-nums w-11 text-right flex-shrink-0 border-none p-0 m-0 box-border',
   slider: `${inputStyles.range.base} flex-1 min-w-0`,
   select: `${inputStyles.selectPanel} py-0.5 pl-2 ml-1.5 text-sm flex-1`,
   selectRight: `${inputStyles.selectPanel} py-0.5 pl-2 pr-6 text-sm flex-1 min-w-0 w-full`,  // Same width as slider track
@@ -304,8 +304,8 @@ export const footerStyles = {
   // Note: idle-hideable is added conditionally by FooterBranding based on autoHideElements.buttons
   logo: 'absolute left-6 footer-logo-responsive',
   logoImage: 'opacity-70 hover-opacity-100 transition-opacity',
-  socialContainer: 'absolute right-6 flex items-center gap-4 footer-social-responsive',
-  socialLink: 'text-ds-secondary opacity-70 hover-opacity-100 transition-opacity',
+  socialContainer: 'absolute right-6 flex items-center gap-4 px-2.5 py-1.5 rounded-lg bg-ds-tertiary/90 border border-ds footer-social-responsive',
+  socialLink: 'text-ds-secondary hover-ds-text-primary transition-colors inline-flex items-center justify-center',
 } as const;
 
 // ============================================

@@ -1,4 +1,4 @@
-import type { SfmSessionLayer } from '../store/sceneLayers';
+import type { SfmSessionLayer } from '../store/core/sceneLayers';
 import type { VfsPath, WritableVfsOverlay } from '../vfs/types';
 import { buildColmapFromWebSfm, computeMeanReprojectionError } from './commit';
 import type { SfmBaseSnapshot } from './extend';
@@ -324,6 +324,7 @@ export async function assembleWebSfmInputs(
       matches: m.inliers,
       inlierCount: m.inlierCount,
       status: 'done',
+      ...(m.weak ? { weak: true } : {}),
     }));
 
   return { webSfmImages, webSfmPairs, rawKeypointsByUuid };

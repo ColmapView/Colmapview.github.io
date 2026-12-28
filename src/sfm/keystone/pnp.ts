@@ -327,13 +327,27 @@ export function solvePnpPose(
 
   // Fast path: websfm-core WASM P3P MSAC on undistorted pinhole pixels.
   if (_wasmModule?.solve_pnp) {
+    // Center world points in Float64 before downcasting to Float32 to avoid precision loss.
+    let mx = 0;
+    let my = 0;
+    let mz = 0;
+    for (let v = 0; v < validCount; v++) {
+      const i = validIdx[v] * 3;
+      mx += worldPts[i];
+      my += worldPts[i + 1];
+      mz += worldPts[i + 2];
+    }
+    mx /= validCount;
+    my /= validCount;
+    mz /= validCount;
+
     const flat3 = new Float32Array(validCount * 3);
     const flat2 = new Float32Array(validCount * 2);
     for (let v = 0; v < validCount; v++) {
       const i = validIdx[v];
-      flat3[v * 3] = worldPts[i * 3];
-      flat3[v * 3 + 1] = worldPts[i * 3 + 1];
-      flat3[v * 3 + 2] = worldPts[i * 3 + 2];
+      flat3[v * 3] = worldPts[i * 3] - mx;
+      flat3[v * 3 + 1] = worldPts[i * 3 + 1] - my;
+      flat3[v * 3 + 2] = worldPts[i * 3 + 2] - mz;
       flat2[v * 2] = fx * normPts[v * 2] + cx;
       flat2[v * 2 + 1] = fy * normPts[v * 2 + 1] + cy;
     }
@@ -341,7 +355,11 @@ export function solvePnpPose(
     if (raw && raw.length >= 12 + validCount) {
       const R = new Float64Array(9);
       for (let i = 0; i < 9; i++) R[i] = raw[i];
-      const t = new Float64Array([raw[9], raw[10], raw[11]]);
+      const t = new Float64Array([
+        raw[9] - (R[0] * mx + R[1] * my + R[2] * mz),
+        raw[10] - (R[3] * mx + R[4] * my + R[5] * mz),
+        raw[11] - (R[6] * mx + R[7] * my + R[8] * mz),
+      ]);
       // Re-evaluate final inliers across all observations against raw distorted imagePts.
       const inlierCount = evalCandidate(R, t);
       if (inlierCount >= 6) {
@@ -351,9 +369,16 @@ export function solvePnpPose(
   }
 
   // Fallback: Pure-TS normalized DLT PnP with RANSAC + orthonormalization.
-  const solveDltSubset = (indices: readonly number[]): { R: Float64Array; t: Float64Array } | null => {
+  // Hoist scratch buffers outside solveDltSubset to avoid per-trial allocations.
+  const dltAtA = new Float64Array(144);
+  const dltRow = new Float64Array(12);
+  const dltRraw = new Float64Array(9);
+  const dltR = new Float64Array(9);
+  const dltT = new Float64Array(3);
+
+  const solveDltSubset = (indices: readonly number[]): boolean => {
     const m = indices.length;
-    if (m < 6) return null;
+    if (m < 6) return false;
     let mx = 0;
     let my = 0;
     let mz = 0;
@@ -374,8 +399,7 @@ export function solvePnpPose(
     const scale = distSum > 1e-12 ? Math.sqrt(3.0) * m / distSum : 1.0;
 
     // 12×12 symmetric A^T A solved via cyclic Jacobi eigensolver.
-    const AtA = new Float64Array(144);
-    const row = new Float64Array(12);
+    dltAtA.fill(0);
     for (let i = 0; i < m; i++) {
       const idx = indices[i];
       const vIdx = origToValid[idx];
@@ -386,86 +410,82 @@ export function solvePnpPose(
       const u = normPts[vIdx * 2];
       const v = normPts[vIdx * 2 + 1];
 
-      row[0] = X; row[1] = Y; row[2] = Z; row[3] = 1;
-      row[4] = 0; row[5] = 0; row[6] = 0; row[7] = 0;
-      row[8] = -u * X; row[9] = -u * Y; row[10] = -u * Z; row[11] = -u;
+      dltRow[0] = X; dltRow[1] = Y; dltRow[2] = Z; dltRow[3] = 1;
+      dltRow[4] = 0; dltRow[5] = 0; dltRow[6] = 0; dltRow[7] = 0;
+      dltRow[8] = -u * X; dltRow[9] = -u * Y; dltRow[10] = -u * Z; dltRow[11] = -u;
       for (let a = 0; a < 12; a++) {
-        const ra = row[a];
-        for (let b = a; b < 12; b++) AtA[a * 12 + b] += ra * row[b];
+        const ra = dltRow[a];
+        for (let b = a; b < 12; b++) dltAtA[a * 12 + b] += ra * dltRow[b];
       }
 
-      row[0] = 0; row[1] = 0; row[2] = 0; row[3] = 0;
-      row[4] = X; row[5] = Y; row[6] = Z; row[7] = 1;
-      row[8] = -v * X; row[9] = -v * Y; row[10] = -v * Z; row[11] = -v;
+      dltRow[0] = 0; dltRow[1] = 0; dltRow[2] = 0; dltRow[3] = 0;
+      dltRow[4] = X; dltRow[5] = Y; dltRow[6] = Z; dltRow[7] = 1;
+      dltRow[8] = -v * X; dltRow[9] = -v * Y; dltRow[10] = -v * Z; dltRow[11] = -v;
       for (let a = 0; a < 12; a++) {
-        const ra = row[a];
-        for (let b = a; b < 12; b++) AtA[a * 12 + b] += ra * row[b];
+        const ra = dltRow[a];
+        for (let b = a; b < 12; b++) dltAtA[a * 12 + b] += ra * dltRow[b];
       }
     }
     for (let a = 0; a < 12; a++) {
-      for (let b = a + 1; b < 12; b++) AtA[b * 12 + a] = AtA[a * 12 + b];
+      for (let b = a + 1; b < 12; b++) dltAtA[b * 12 + a] = dltAtA[a * 12 + b];
     }
 
-    const pVec = smallestEigenvectorNxN(AtA, 12);
-    if (!pVec) return null;
+    const pVec = smallestEigenvectorNxN(dltAtA, 12);
+    if (!pVec) return false;
 
-    const Rraw = new Float64Array([
-      pVec[0], pVec[1], pVec[2],
-      pVec[4], pVec[5], pVec[6],
-      pVec[8], pVec[9], pVec[10],
-    ]);
+    dltRraw[0] = pVec[0]; dltRraw[1] = pVec[1]; dltRraw[2] = pVec[2];
+    dltRraw[3] = pVec[4]; dltRraw[4] = pVec[5]; dltRraw[5] = pVec[6];
+    dltRraw[6] = pVec[8]; dltRraw[7] = pVec[9]; dltRraw[8] = pVec[10];
     let sT0 = pVec[3];
     let sT1 = pVec[7];
     let sT2 = pVec[11];
     if (sT2 < 0) {
-      for (let i = 0; i < 9; i++) Rraw[i] = -Rraw[i];
+      for (let i = 0; i < 9; i++) dltRraw[i] = -dltRraw[i];
       sT0 = -sT0;
       sT1 = -sT1;
       sT2 = -sT2;
     }
 
     const rScale = Math.hypot(
-      Rraw[0], Rraw[1], Rraw[2],
-      Rraw[3], Rraw[4], Rraw[5],
-      Rraw[6], Rraw[7], Rraw[8],
+      dltRraw[0], dltRraw[1], dltRraw[2],
+      dltRraw[3], dltRraw[4], dltRraw[5],
+      dltRraw[6], dltRraw[7], dltRraw[8],
     ) / Math.sqrt(3.0);
-    if (!(rScale > 1e-12) || !Number.isFinite(rScale)) return null;
-    const R = new Float64Array(9);
-    for (let i = 0; i < 9; i++) R[i] = Rraw[i] / rScale;
+    if (!(rScale > 1e-12) || !Number.isFinite(rScale)) return false;
+    for (let i = 0; i < 9; i++) dltR[i] = dltRraw[i] / rScale;
     let tScaled0 = sT0 / rScale;
     let tScaled1 = sT1 / rScale;
     let tScaled2 = sT2 / rScale;
 
     // Ensure proper rotation (det > 0): negate BOTH R and t to preserve projection.
     const det =
-      R[0] * (R[4] * R[8] - R[5] * R[7]) -
-      R[1] * (R[3] * R[8] - R[5] * R[6]) +
-      R[2] * (R[3] * R[7] - R[4] * R[6]);
+      dltR[0] * (dltR[4] * dltR[8] - dltR[5] * dltR[7]) -
+      dltR[1] * (dltR[3] * dltR[8] - dltR[5] * dltR[6]) +
+      dltR[2] * (dltR[3] * dltR[7] - dltR[4] * dltR[6]);
     if (det < 0) {
-      for (let i = 0; i < 9; i++) R[i] = -R[i];
+      for (let i = 0; i < 9; i++) dltR[i] = -dltR[i];
       tScaled0 = -tScaled0;
       tScaled1 = -tScaled1;
       tScaled2 = -tScaled2;
     }
-    orthonormalize3x3(R);
+    orthonormalize3x3(dltR);
 
-    const t = new Float64Array([
-      tScaled0 / scale - (R[0] * mx + R[1] * my + R[2] * mz),
-      tScaled1 / scale - (R[3] * mx + R[4] * my + R[5] * mz),
-      tScaled2 / scale - (R[6] * mx + R[7] * my + R[8] * mz),
-    ]);
+    dltT[0] = tScaled0 / scale - (dltR[0] * mx + dltR[1] * my + dltR[2] * mz);
+    dltT[1] = tScaled1 / scale - (dltR[3] * mx + dltR[4] * my + dltR[5] * mz);
+    dltT[2] = tScaled2 / scale - (dltR[6] * mx + dltR[7] * my + dltR[8] * mz);
     let posCount = 0;
     for (let i = 0; i < m; i++) {
       const k = indices[i] * 3;
-      const zc = R[6] * worldPts[k] + R[7] * worldPts[k + 1] + R[8] * worldPts[k + 2] + t[2];
+      const zc = dltR[6] * worldPts[k] + dltR[7] * worldPts[k + 1] + dltR[8] * worldPts[k + 2] + dltT[2];
       if (zc > DEPTH_EPSILON) posCount += 1;
     }
-    if (posCount < m * 0.5) return null;
-    return { R, t };
+    if (posCount < m * 0.5) return false;
+    return true;
   };
 
-  let bestR: Float64Array | null = null;
-  let bestT: Float64Array | null = null;
+  const bestR = new Float64Array(9);
+  const bestT = new Float64Array(3);
+  let hasBest = false;
   const bestInliers = new Uint8Array(count);
   let bestCount = 0;
 
@@ -480,13 +500,13 @@ export function solvePnpPose(
   const trials = Math.min(maxIters, validCount <= 10 ? 20 : 120);
   const sample: number[] = [];
 
-  const fullSol = solveDltSubset(validIdx);
-  if (fullSol) {
-    const inl = evalCandidate(fullSol.R, fullSol.t);
+  if (solveDltSubset(validIdx)) {
+    const inl = evalCandidate(dltR, dltT);
     if (inl > bestCount) {
       bestCount = inl;
-      bestR = fullSol.R;
-      bestT = fullSol.t;
+      hasBest = true;
+      bestR.set(dltR);
+      bestT.set(dltT);
       bestInliers.set(evalMask);
     }
   }
@@ -497,30 +517,29 @@ export function solvePnpPose(
       const idx = validIdx[nextInt(validCount)];
       if (!sample.includes(idx)) sample.push(idx);
     }
-    const sol = solveDltSubset(sample);
-    if (!sol) continue;
-    const inl = evalCandidate(sol.R, sol.t);
+    if (!solveDltSubset(sample)) continue;
+    const inl = evalCandidate(dltR, dltT);
     if (inl > bestCount) {
       bestCount = inl;
-      bestR = sol.R;
-      bestT = sol.t;
+      hasBest = true;
+      bestR.set(dltR);
+      bestT.set(dltT);
       bestInliers.set(evalMask);
     }
   }
 
-  if (!bestR || !bestT || bestCount < 6) return null;
+  if (!hasBest || bestCount < 6) return null;
 
   const inlIdx: number[] = [];
   for (let i = 0; i < count; i++) {
     if (bestInliers[i] && origToValid[i] >= 0) inlIdx.push(i);
   }
-  const polished = solveDltSubset(inlIdx);
-  if (polished) {
-    const inl = evalCandidate(polished.R, polished.t);
+  if (solveDltSubset(inlIdx)) {
+    const inl = evalCandidate(dltR, dltT);
     if (inl >= bestCount) {
       bestCount = inl;
-      bestR = polished.R;
-      bestT = polished.t;
+      bestR.set(dltR);
+      bestT.set(dltT);
       bestInliers.set(evalMask);
     }
   }

@@ -9,7 +9,7 @@ import {
 import type { Camera } from '../../types/colmap';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { getMaterialTransparency, isMaterialVisible } from '../../theme/materials';
-import type { UndistortionMode } from '../../store/types';
+import type { UndistortionMode } from '../../store/core/types';
 
 interface UndistortedImageMaterialProps {
   map: THREE.Texture | null;

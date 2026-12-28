@@ -9,7 +9,7 @@ import {
   useUIStore,
 } from '../store';
 import { buildPendingFetch, buildFile, buildLoadedFiles } from '../test/builders';
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 import type { ColmapManifest } from '../types/manifest';
 import { decodeShareData } from '../utils/shareDataCodec';
 import { applySavedViewerState, applyShareConfig, collectShareConfig, decodeSharedViewerOverrides, generateEmbedUrl, generateShareableUrl,

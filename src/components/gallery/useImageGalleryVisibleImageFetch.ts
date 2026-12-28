@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { DatasetAccessOptions } from '../../dataset/types';
-import type { MediaLayer } from '../../store/sceneLayers';
+import type { DatasetAccessOptions } from '../../dataset/media/types';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import type { Reconstruction } from '../../types/colmap';
 import { getCachedThumbnailUrl } from '../../hooks/useThumbnail';
 import type { GalleryThumbnailDisplayMode, ImageData, ViewMode } from './useImageGalleryViewModel';

@@ -1,7 +1,7 @@
 import type GifEncoder from 'gif.js';
 import type { RefObject } from 'react';
 import type * as THREE from 'three';
-import type { NotificationState } from '../../store/stores/notificationStore';
+import type { NotificationState } from '../../store/core/notificationStore';
 import { notifyUser } from '../../store/selectors/notificationSelectors';
 import { appLogger } from '../../utils/logger';
 import {

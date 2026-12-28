@@ -1,4 +1,4 @@
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/core/types';
 import { AXIS_SEMANTIC, COORDINATE_SYSTEMS } from '../../utils/coordinateSystems';
 import { COORDINATE_SYSTEM_NAMES } from './originAxesConstants';
 

@@ -6,7 +6,7 @@ import { releaseUninstalledSceneFile } from '../../archive/sceneFiles';
 import { shouldPageFile } from '../../paging/policy';
 import { readCameraPlyFile, readCameraSourceFile } from './sourceAccess';
 import { imageResourceUrl, leafPath, parentPath, resolveSourcePath } from './sourcePaths';
-import { importError, MAX_CAMERA_METADATA_BYTES, type CameraDatasetSource, type ImportDiagnostic } from './types';
+import { importError, MAX_CAMERA_METADATA_BYTES, type CameraDatasetSource, type ImportDiagnostic } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 const pointCloudName = /^(?:points_gt|points3d|points|point_cloud|sparse_pc)\.ply$/i;

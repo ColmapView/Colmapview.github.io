@@ -1,7 +1,7 @@
 import type { MutableRefObject } from 'react';
 import type { RootState } from '@react-three/fiber';
 import type * as THREE from 'three';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import type { AngularVelocity } from './trackballCameraLifecyclePolicy';
 
 export interface MotionRefs {

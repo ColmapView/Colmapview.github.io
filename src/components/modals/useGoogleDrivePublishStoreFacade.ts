@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { useReconstructionStore, useDeletionStore, useExportStore } from '../../store';
 import { applyDeletionsToData } from '../../store/actions/deletionActions';
 import { googleDriveAuth } from '../../features/googleDrive/auth';
-import { drivePublication, publishCurrentDatasetToDrive } from '../../features/googleDrive/publicationRuntime';
-import { getPublicationSourceKey } from '../../features/datasetPublishing/publicationSnapshot';
+import { drivePublication, publishCurrentDatasetToDrive } from '../../features/publishing/googleDrivePublicationRuntime';
+import { getPublicationSourceKey } from '../../features/shared/publicationSnapshot';
 import { getPublicationDatasetName } from '../../features/datasetPublishing/publicationDatasetName';
 
 export function useGoogleDrivePublishStoreFacade() {

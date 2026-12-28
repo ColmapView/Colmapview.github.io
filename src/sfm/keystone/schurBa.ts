@@ -1,5 +1,6 @@
 import {
   freeParamIndices,
+  hasBogusCameraParams,
   projectCamPoint,
   projectCamPointWithJacobian,
 } from './cameraModels';
@@ -16,6 +17,7 @@ import {
   type BundleAdjustStats,
   type GaugeConstraint,
   type KeystoneSceneState,
+  type PointObsCSR,
 } from './types';
 
 // ---------------------------------------------------------------------------
@@ -32,6 +34,8 @@ export interface BundleAdjustOptions {
   readonly constantCamera?: Uint8Array;
   /** Optional subset mask of images to include (length numImages). */
   readonly includeImages?: Uint8Array;
+  /** Optional prebuilt CSR structure; entries mutated to `pointOf[kp] !== p` are skipped. */
+  readonly existingCsr?: PointObsCSR;
 }
 
 const DENSE_SCHUR_MAX_SIZE = 900;
@@ -40,6 +44,7 @@ interface BaProblemIndex {
   readonly activePts: number[];
   readonly numPts: number;
   readonly numObs: number;
+  readonly numPoseY: number;
   readonly numY: number;
   readonly obsKp: Int32Array;
   readonly obsPt: Int32Array;
@@ -61,33 +66,40 @@ function buildBaProblemIndex(
   gauge: GaugeConstraint,
   options: BundleAdjustOptions,
 ): BaProblemIndex {
-  const { obsKp: allObsKp, ptPtr: allPtPtr } = buildPointObsCSR(state);
+  const { obsKp: allObsKp, ptPtr: allPtPtr } = options.existingCsr ?? buildPointObsCSR(state);
+  const checkPointOf = options.existingCsr !== undefined;
 
   const activePts: number[] = [];
   const obsListKp: number[] = [];
   const obsListPt: number[] = [];
   const activePtPtrList: number[] = [0];
+  const ptKps: number[] = [];
 
   for (let p = 0; p < state.pointCount; p++) {
     if (!state.alive[p]) continue;
     const start = allPtPtr[p];
     const end = allPtPtr[p + 1];
-    let kept = 0;
-    for (let k = start; k < end; k++) {
-      const img = state.imageOf[allObsKp[k]];
-      if (!state.registered[img]) continue;
-      if (options.includeImages && !options.includeImages[img]) continue;
-      kept += 1;
-    }
-    if (kept < 2) continue;
-    const apIdx = activePts.length;
-    activePts.push(p);
+    ptKps.length = 0;
+    let isSorted = true;
+    let prevImg = -1;
     for (let k = start; k < end; k++) {
       const kp = allObsKp[k];
+      if (checkPointOf && state.pointOf[kp] !== p) continue;
       const img = state.imageOf[kp];
       if (!state.registered[img]) continue;
       if (options.includeImages && !options.includeImages[img]) continue;
-      obsListKp.push(kp);
+      if (img < prevImg) isSorted = false;
+      prevImg = img;
+      ptKps.push(kp);
+    }
+    if (ptKps.length < 2) continue;
+    if (!isSorted) {
+      ptKps.sort((a, b) => state.imageOf[a] - state.imageOf[b]);
+    }
+    const apIdx = activePts.length;
+    activePts.push(p);
+    for (let k = 0; k < ptKps.length; k++) {
+      obsListKp.push(ptKps[k]);
       obsListPt.push(apIdx);
     }
     activePtPtrList.push(obsListKp.length);
@@ -140,6 +152,8 @@ function buildBaProblemIndex(
     imgPoseLen[i] = len;
   }
 
+  const numPoseY = numY;
+
   // Assign compact indices for free intrinsic parameters per camera.
   const camFreeCols: number[][] = new Array(state.numCameras);
   const camParamIdx = new Int32Array(state.numCameras * CAMERA_PARAM_STRIDE).fill(-1);
@@ -176,6 +190,7 @@ function buildBaProblemIndex(
     activePts,
     numPts,
     numObs,
+    numPoseY,
     numY,
     obsKp,
     obsPt,
@@ -209,6 +224,7 @@ export function bundleAdjust(
     activePts,
     numPts,
     numObs,
+    numPoseY,
     numY,
     obsKp,
     obsPt,
@@ -263,10 +279,39 @@ export function bundleAdjust(
   const obsJy0 = new Float64Array(totalObsEntries); // weighted du/d(y_local)
   const obsJy1 = new Float64Array(totalObsEntries); // weighted dv/d(y_local)
   const obsJx = new Float64Array(numObs * 6); // weighted d(u,v)/d(X)
-  const obsW = new Float64Array(totalObsEntries * 3); // J_y^T * J_x per obs
-
   const useDense = numY <= DENSE_SCHUR_MAX_SIZE;
+  const obsW = useDense ? new Float64Array(totalObsEntries * 3) : new Float64Array(0); // J_y^T * J_x per obs (dense mode only)
   const baseU = useDense ? new Float64Array(numY * numY) : new Float64Array(0);
+
+  // Per-image pose & per-camera intrinsic block-Jacobi preconditioner storage (PCG mode only).
+  const poseBlockOff = useDense ? new Int32Array(0) : new Int32Array(state.numImages);
+  const poseBlockValid = useDense ? new Uint8Array(0) : new Uint8Array(state.numImages);
+  let totalPoseBlockCells = 0;
+  const camBlockStart = useDense ? new Int32Array(0) : new Int32Array(state.numCameras).fill(-1);
+  const camBlockOff = useDense ? new Int32Array(0) : new Int32Array(state.numCameras);
+  const camBlockValid = useDense ? new Uint8Array(0) : new Uint8Array(state.numCameras);
+  let totalCamBlockCells = 0;
+  if (!useDense) {
+    for (let i = 0; i < state.numImages; i++) {
+      poseBlockOff[i] = totalPoseBlockCells;
+      const k = imgPoseLen[i];
+      totalPoseBlockCells += k * k;
+    }
+    for (let c = 0; c < state.numCameras; c++) {
+      camBlockOff[c] = totalCamBlockCells;
+      const cols = camFreeCols[c];
+      if (cols.length > 0) {
+        camBlockStart[c] = camParamIdx[c * CAMERA_PARAM_STRIDE + cols[0]];
+        totalCamBlockCells += cols.length * cols.length;
+      }
+    }
+  }
+  const basePoseBlock = useDense ? new Float64Array(0) : new Float64Array(totalPoseBlockCells);
+  const poseBlockL = useDense ? new Float64Array(0) : new Float64Array(totalPoseBlockCells);
+  const poseBlockInvD = useDense ? new Float64Array(0) : new Float64Array(state.numImages * 6);
+  const baseCamBlock = useDense ? new Float64Array(0) : new Float64Array(totalCamBlockCells);
+  const camBlockL = useDense ? new Float64Array(0) : new Float64Array(totalCamBlockCells);
+  const camBlockInvD = useDense ? new Float64Array(0) : new Float64Array(state.numCameras * CAMERA_PARAM_STRIDE);
 
   const gY = new Float64Array(numY);
   const gX = new Float64Array(numPts * 3);
@@ -280,6 +325,39 @@ export function bundleAdjust(
   const dPoint = new Float64Array(6);
   const dParams = new Float64Array(2 * CAMERA_PARAM_STRIDE);
   const dPose = new Float64Array(12); // 2×6
+
+  const computeMeanReprojError = (
+    R: Float64Array,
+    T: Float64Array,
+    P: Float64Array,
+    X: Float64Array,
+  ): number => {
+    let errSum = 0.0;
+    let validCount = 0;
+    for (let o = 0; o < numObs; o++) {
+      const kp = obsKp[o];
+      const img = obsImg[o];
+      const cam = obsCam[o];
+      const ap = obsPt[o];
+      const kind = state.cameraModel[cam];
+      const ro = img * 9;
+      const to = img * 3;
+      const xo = ap * 3;
+      const px = X[xo];
+      const py = X[xo + 1];
+      const pz = X[xo + 2];
+      const xc = R[ro] * px + R[ro + 1] * py + R[ro + 2] * pz + T[to];
+      const yc = R[ro + 3] * px + R[ro + 4] * py + R[ro + 5] * pz + T[to + 1];
+      const zc = R[ro + 6] * px + R[ro + 7] * py + R[ro + 8] * pz + T[to + 2];
+      if (!(zc > DEPTH_EPSILON)) continue;
+      if (!projectCamPoint(P, cam, kind, xc, yc, zc, projUV, 0)) continue;
+      const rx = projUV[0] - state.xy[kp * 2];
+      const ry = projUV[1] - state.xy[kp * 2 + 1];
+      errSum += Math.hypot(rx, ry);
+      validCount += 1;
+    }
+    return validCount > 0 ? errSum / validCount : 0;
+  };
 
   const evaluate = (
     R: Float64Array,
@@ -299,7 +377,12 @@ export function bundleAdjust(
       diagX.fill(0);
       V.fill(0);
       obsValid.fill(0);
-      if (useDense) baseU.fill(0);
+      if (useDense) {
+        baseU.fill(0);
+      } else {
+        basePoseBlock.fill(0);
+        baseCamBlock.fill(0);
+      }
     }
 
     for (let o = 0; o < numObs; o++) {
@@ -357,10 +440,10 @@ export function bundleAdjust(
       const sq = rx * rx + ry * ry;
       const s1 = Math.sqrt(1.0 + sq);
       cost += s1 - 1.0; // 1/2 * rho(sq) where rho(s) = 2*(sqrt(1+s)-1)
-      errSum += Math.sqrt(sq);
       validCount += 1;
 
       if (!withJacobians) continue;
+      errSum += Math.sqrt(sq);
       obsValid[o] = 1;
 
       const w = 1.0 / Math.sqrt(s1); // sqrt(rho'(sq)) = (1 + sq)^(-1/4)
@@ -445,9 +528,11 @@ export function bundleAdjust(
         obsJy1[slot] = j1;
         gY[gIdx] += j0 * wrx + j1 * wry;
         diagY[gIdx] += j0 * j0 + j1 * j1;
-        obsW[wBase + localLen * 3] = j0 * jx00 + j1 * jx10;
-        obsW[wBase + localLen * 3 + 1] = j0 * jx01 + j1 * jx11;
-        obsW[wBase + localLen * 3 + 2] = j0 * jx02 + j1 * jx12;
+        if (useDense) {
+          obsW[wBase + localLen * 3] = j0 * jx00 + j1 * jx10;
+          obsW[wBase + localLen * 3 + 1] = j0 * jx01 + j1 * jx11;
+          obsW[wBase + localLen * 3 + 2] = j0 * jx02 + j1 * jx12;
+        }
         localLen += 1;
       }
 
@@ -464,25 +549,52 @@ export function bundleAdjust(
         obsJy1[slot] = j1;
         gY[gIdx] += j0 * wrx + j1 * wry;
         diagY[gIdx] += j0 * j0 + j1 * j1;
-        obsW[wBase + localLen * 3] = j0 * jx00 + j1 * jx10;
-        obsW[wBase + localLen * 3 + 1] = j0 * jx01 + j1 * jx11;
-        obsW[wBase + localLen * 3 + 2] = j0 * jx02 + j1 * jx12;
+        if (useDense) {
+          obsW[wBase + localLen * 3] = j0 * jx00 + j1 * jx10;
+          obsW[wBase + localLen * 3 + 1] = j0 * jx01 + j1 * jx11;
+          obsW[wBase + localLen * 3 + 2] = j0 * jx02 + j1 * jx12;
+        }
         localLen += 1;
       }
       obsLen[o] = localLen;
 
       if (useDense && localLen > 0) {
+        // obsIdx[csrBase .. csrBase + localLen) is strictly increasing by construction,
+        // so gj >= gi always holds for j >= i (lower triangle).
         for (let i = 0; i < localLen; i++) {
           const gi = obsIdx[csrBase + i];
           const i0 = obsJy0[csrBase + i];
           const i1 = obsJy1[csrBase + i];
           for (let j = i; j < localLen; j++) {
             const gj = obsIdx[csrBase + j];
-            const val = i0 * obsJy0[csrBase + j] + i1 * obsJy1[csrBase + j];
-            if (gi >= gj) {
-              baseU[gi * numY + gj] += val;
-            } else {
-              baseU[gj * numY + gi] += val;
+            baseU[gj * numY + gi] += i0 * obsJy0[csrBase + j] + i1 * obsJy1[csrBase + j];
+          }
+        }
+      } else if (!useDense && localLen > 0) {
+        const k = imgPoseLen[img];
+        if (k > 0) {
+          const off = poseBlockOff[img];
+          for (let i = 0; i < k; i++) {
+            const si = csrBase + i;
+            const i0 = obsJy0[si];
+            const i1 = obsJy1[si];
+            for (let j = i; j < k; j++) {
+              const sj = csrBase + j;
+              basePoseBlock[off + j * k + i] += i0 * obsJy0[sj] + i1 * obsJy1[sj];
+            }
+          }
+        }
+        const cLen = freeCols.length;
+        if (cLen > 0) {
+          const cOff = camBlockOff[cam];
+          const cBase = csrBase + k;
+          for (let i = 0; i < cLen; i++) {
+            const si = cBase + i;
+            const i0 = obsJy0[si];
+            const i1 = obsJy1[si];
+            for (let j = i; j < cLen; j++) {
+              const sj = cBase + j;
+              baseCamBlock[cOff + j * cLen + i] += i0 * obsJy0[sj] + i1 * obsJy1[sj];
             }
           }
         }
@@ -538,82 +650,102 @@ export function bundleAdjust(
   let ptW = useDense ? new Float64Array(18 * 3 * 4) : new Float64Array(0);
   let curPtStamp = 0;
 
-  // PCG buffers & per-image pose block-Jacobi preconditioner when numY > DENSE_SCHUR_MAX_SIZE
+  // PCG buffers when numY > DENSE_SCHUR_MAX_SIZE
   const pcgR = useDense ? new Float64Array(0) : new Float64Array(numY);
   const pcgZ = useDense ? new Float64Array(0) : new Float64Array(numY);
   const pcgP = useDense ? new Float64Array(0) : new Float64Array(numY);
   const pcgAp = useDense ? new Float64Array(0) : new Float64Array(numY);
-  const pcgTempPt = useDense ? new Float64Array(0) : new Float64Array(numPts * 3);
-  const pcgTempV = useDense ? new Float64Array(0) : new Float64Array(numPts * 3);
   const schurDiag = useDense ? new Float64Array(0) : new Float64Array(numY);
-
-  // Per-image pose block-Jacobi storage (<= 6x6 lower triangle + inverse diag per image).
-  const poseBlockOff = new Int32Array(state.numImages);
-  const poseBlockValid = new Uint8Array(state.numImages);
-  let totalPoseBlockCells = 0;
-  if (!useDense) {
-    for (let i = 0; i < state.numImages; i++) {
-      poseBlockOff[i] = totalPoseBlockCells;
-      const k = imgPoseLen[i];
-      totalPoseBlockCells += k * k;
-    }
-  }
-  const poseBlockL = useDense ? new Float64Array(0) : new Float64Array(totalPoseBlockCells);
-  const poseBlockInvD = useDense ? new Float64Array(0) : new Float64Array(state.numImages * 6);
 
   const applySchur = (vec: Float64Array, out: Float64Array): void => {
     out.fill(0);
-    pcgTempPt.fill(0);
-    for (let o = 0; o < numObs; o++) {
-      const len = obsLen[o];
-      if (len === 0) continue;
-      const csrBase = obsPtr[o];
-      const wBase = csrBase * 3;
-      const ap = obsPt[o] * 3;
-
-      let jv0 = 0;
-      let jv1 = 0;
-      for (let i = 0; i < len; i++) {
-        const slot = csrBase + i;
-        const vi = vec[obsIdx[slot]];
-        jv0 += obsJy0[slot] * vi;
-        jv1 += obsJy1[slot] * vi;
-        pcgTempPt[ap] += obsW[wBase + i * 3] * vi;
-        pcgTempPt[ap + 1] += obsW[wBase + i * 3 + 1] * vi;
-        pcgTempPt[ap + 2] += obsW[wBase + i * 3 + 2] * vi;
-      }
-      for (let i = 0; i < len; i++) {
-        const slot = csrBase + i;
-        out[obsIdx[slot]] += obsJy0[slot] * jv0 + obsJy1[slot] * jv1;
-      }
-    }
     for (let p = 0; p < numPts; p++) {
+      const start = activePtPtr[p];
+      const end = activePtPtr[p + 1];
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      for (let o = start; o < end; o++) {
+        const len = obsLen[o];
+        if (len === 0) continue;
+        const csrBase = obsPtr[o];
+        let jv0 = 0;
+        let jv1 = 0;
+        for (let i = 0; i < len; i++) {
+          const slot = csrBase + i;
+          const vi = vec[obsIdx[slot]];
+          jv0 += obsJy0[slot] * vi;
+          jv1 += obsJy1[slot] * vi;
+        }
+        const jxBase = o * 6;
+        b0 += obsJx[jxBase] * jv0 + obsJx[jxBase + 3] * jv1;
+        b1 += obsJx[jxBase + 1] * jv0 + obsJx[jxBase + 4] * jv1;
+        b2 += obsJx[jxBase + 2] * jv0 + obsJx[jxBase + 5] * jv1;
+        for (let i = 0; i < len; i++) {
+          const slot = csrBase + i;
+          out[obsIdx[slot]] += obsJy0[slot] * jv0 + obsJy1[slot] * jv1;
+        }
+      }
       const vo = p * 9;
-      const xo = p * 3;
-      const b0 = pcgTempPt[xo];
-      const b1 = pcgTempPt[xo + 1];
-      const b2 = pcgTempPt[xo + 2];
-      pcgTempV[xo] = Vinv[vo] * b0 + Vinv[vo + 1] * b1 + Vinv[vo + 2] * b2;
-      pcgTempV[xo + 1] = Vinv[vo + 3] * b0 + Vinv[vo + 4] * b1 + Vinv[vo + 5] * b2;
-      pcgTempV[xo + 2] = Vinv[vo + 6] * b0 + Vinv[vo + 7] * b1 + Vinv[vo + 8] * b2;
-    }
-    for (let o = 0; o < numObs; o++) {
-      const len = obsLen[o];
-      if (len === 0) continue;
-      const csrBase = obsPtr[o];
-      const wBase = csrBase * 3;
-      const xo = obsPt[o] * 3;
-      const t0 = pcgTempV[xo];
-      const t1 = pcgTempV[xo + 1];
-      const t2 = pcgTempV[xo + 2];
-      for (let i = 0; i < len; i++) {
-        out[obsIdx[csrBase + i]] -=
-          obsW[wBase + i * 3] * t0 +
-          obsW[wBase + i * 3 + 1] * t1 +
-          obsW[wBase + i * 3 + 2] * t2;
+      const t0 = Vinv[vo] * b0 + Vinv[vo + 1] * b1 + Vinv[vo + 2] * b2;
+      const t1 = Vinv[vo + 3] * b0 + Vinv[vo + 4] * b1 + Vinv[vo + 5] * b2;
+      const t2 = Vinv[vo + 6] * b0 + Vinv[vo + 7] * b1 + Vinv[vo + 8] * b2;
+      for (let o = start; o < end; o++) {
+        const len = obsLen[o];
+        if (len === 0) continue;
+        const csrBase = obsPtr[o];
+        const jxBase = o * 6;
+        const s0 = obsJx[jxBase] * t0 + obsJx[jxBase + 1] * t1 + obsJx[jxBase + 2] * t2;
+        const s1 = obsJx[jxBase + 3] * t0 + obsJx[jxBase + 4] * t1 + obsJx[jxBase + 5] * t2;
+        for (let i = 0; i < len; i++) {
+          const slot = csrBase + i;
+          out[obsIdx[slot]] -= obsJy0[slot] * s0 + obsJy1[slot] * s1;
+        }
       }
     }
     for (let i = 0; i < numY; i++) out[i] += dampY[i] * vec[i];
+  };
+
+  const camCount = numY - numPoseY;
+  const camYStamp = useDense && camCount > 0 ? new Int32Array(camCount) : new Int32Array(0);
+  const camYLocal = useDense && camCount > 0 ? new Int32Array(camCount) : new Int32Array(0);
+  let camYIdx = useDense && camCount > 0 ? new Int32Array(Math.min(camCount, 16)) : new Int32Array(0);
+  let camW = useDense && camCount > 0 ? new Float64Array(Math.min(camCount, 16) * 3) : new Float64Array(0);
+  let curCamStamp = 0;
+
+  const ensurePtCap = (needed: number): void => {
+    if (needed > ptYIdx.length) {
+      let nextLen = ptYIdx.length;
+      while (nextLen < needed) nextLen *= 2;
+      const nextIdx = new Int32Array(nextLen);
+      nextIdx.set(ptYIdx);
+      ptYIdx = nextIdx;
+    }
+    if (needed * 3 > ptW.length) {
+      let nextCap = ptW.length;
+      while (nextCap < needed * 3) nextCap *= 2;
+      const nextW = new Float64Array(nextCap);
+      nextW.set(ptW);
+      ptW = nextW;
+      wVinv = new Float64Array(nextCap);
+    }
+  };
+
+  const ensureCamCap = (needed: number): void => {
+    if (needed > camYIdx.length) {
+      let nextLen = camYIdx.length;
+      while (nextLen < needed) nextLen *= 2;
+      const nextIdx = new Int32Array(nextLen);
+      nextIdx.set(camYIdx);
+      camYIdx = nextIdx;
+    }
+    if (needed * 3 > camW.length) {
+      let nextCap = camW.length;
+      while (nextCap < needed * 3) nextCap *= 2;
+      const nextW = new Float64Array(nextCap);
+      nextW.set(camW);
+      camW = nextW;
+    }
   };
 
   const solveDenseSchur = (): boolean => {
@@ -621,16 +753,22 @@ export function bundleAdjust(
     schur.set(baseU);
     for (let i = 0; i < numY; i++) schur[i * numY + i] += dampY[i];
 
-    // Subtract W_p * V_p^-1 * W_p^T per point using stamped Int32Array (lower triangle only).
+    // Subtract W_p * V_p^-1 * W_p^T per point (row-contiguous lower triangle).
+    // Pose indices (< numPoseY) are strictly ascending per point; only shared camera
+    // columns (>= numPoseY) require stamped merging and sorting.
     for (let p = 0; p < numPts; p++) {
       const start = activePtPtr[p];
       const end = activePtPtr[p + 1];
-      curPtStamp += 1;
-      if (curPtStamp === 0x7fffffff) {
-        ptYStamp.fill(0);
-        curPtStamp = 1;
-      }
       let wCount = 0;
+      let prevPoseGi = -1;
+      let sortedPoses = true;
+      let cCount = 0;
+      curCamStamp += 1;
+      if (curCamStamp === 0x7fffffff) {
+        camYStamp.fill(0);
+        curCamStamp = 1;
+      }
+
       for (let o = start; o < end; o++) {
         const len = obsLen[o];
         if (len === 0) continue;
@@ -638,58 +776,160 @@ export function bundleAdjust(
         const wBase = csrBase * 3;
         for (let i = 0; i < len; i++) {
           const gi = obsIdx[csrBase + i];
-          let local: number;
-          if (ptYStamp[gi] === curPtStamp) {
-            local = ptYLocal[gi];
-          } else {
-            local = wCount++;
-            ptYStamp[gi] = curPtStamp;
-            ptYLocal[gi] = local;
-            if (wCount > ptYIdx.length) {
-              const nextIdx = new Int32Array(ptYIdx.length * 2);
-              nextIdx.set(ptYIdx);
-              ptYIdx = nextIdx;
+          const wi = wBase + i * 3;
+          if (gi < numPoseY) {
+            if (gi <= prevPoseGi) {
+              sortedPoses = false;
+              break;
             }
+            prevPoseGi = gi;
+            const local = wCount++;
+            ensurePtCap(wCount);
             ptYIdx[local] = gi;
-            if (wCount * 3 > ptW.length) {
-              const nextCap = ptW.length * 2;
-              const nextW = new Float64Array(nextCap);
-              nextW.set(ptW);
-              ptW = nextW;
-              const nextWV = new Float64Array(nextCap);
-              wVinv = nextWV;
+            const l3 = local * 3;
+            ptW[l3] = obsW[wi];
+            ptW[l3 + 1] = obsW[wi + 1];
+            ptW[l3 + 2] = obsW[wi + 2];
+          } else {
+            const ci = gi - numPoseY;
+            let local: number;
+            if (camYStamp[ci] === curCamStamp) {
+              local = camYLocal[ci];
+            } else {
+              local = cCount++;
+              camYStamp[ci] = curCamStamp;
+              camYLocal[ci] = local;
+              ensureCamCap(cCount);
+              camYIdx[local] = gi;
+              const l3 = local * 3;
+              camW[l3] = 0;
+              camW[l3 + 1] = 0;
+              camW[l3 + 2] = 0;
             }
-            ptW[local * 3] = 0;
-            ptW[local * 3 + 1] = 0;
-            ptW[local * 3 + 2] = 0;
+            const l3 = local * 3;
+            camW[l3] += obsW[wi];
+            camW[l3 + 1] += obsW[wi + 1];
+            camW[l3 + 2] += obsW[wi + 2];
           }
-          ptW[local * 3] += obsW[wBase + i * 3];
-          ptW[local * 3 + 1] += obsW[wBase + i * 3 + 1];
-          ptW[local * 3 + 2] += obsW[wBase + i * 3 + 2];
+        }
+        if (!sortedPoses) break;
+      }
+
+      if (sortedPoses) {
+        if (cCount > 0) {
+          // Insertion-sort tiny shared camera column list ascending.
+          for (let i = 1; i < cCount; i++) {
+            const key = camYIdx[i];
+            const k0 = camW[i * 3];
+            const k1 = camW[i * 3 + 1];
+            const k2 = camW[i * 3 + 2];
+            let j = i - 1;
+            while (j >= 0 && camYIdx[j] > key) {
+              camYIdx[j + 1] = camYIdx[j];
+              camW[(j + 1) * 3] = camW[j * 3];
+              camW[(j + 1) * 3 + 1] = camW[j * 3 + 1];
+              camW[(j + 1) * 3 + 2] = camW[j * 3 + 2];
+              j -= 1;
+            }
+            camYIdx[j + 1] = key;
+            camW[(j + 1) * 3] = k0;
+            camW[(j + 1) * 3 + 1] = k1;
+            camW[(j + 1) * 3 + 2] = k2;
+          }
+          ensurePtCap(wCount + cCount);
+          for (let i = 0; i < cCount; i++) {
+            const dst = wCount++;
+            ptYIdx[dst] = camYIdx[i];
+            ptW[dst * 3] = camW[i * 3];
+            ptW[dst * 3 + 1] = camW[i * 3 + 1];
+            ptW[dst * 3 + 2] = camW[i * 3 + 2];
+          }
+        }
+      } else {
+        // Fallback stamped merge if a point ever contains duplicate/unsorted pose entries.
+        curPtStamp += 1;
+        if (curPtStamp === 0x7fffffff) {
+          ptYStamp.fill(0);
+          curPtStamp = 1;
+        }
+        wCount = 0;
+        for (let o = start; o < end; o++) {
+          const len = obsLen[o];
+          if (len === 0) continue;
+          const csrBase = obsPtr[o];
+          const wBase = csrBase * 3;
+          for (let i = 0; i < len; i++) {
+            const gi = obsIdx[csrBase + i];
+            let local: number;
+            if (ptYStamp[gi] === curPtStamp) {
+              local = ptYLocal[gi];
+            } else {
+              local = wCount++;
+              ptYStamp[gi] = curPtStamp;
+              ptYLocal[gi] = local;
+              ensurePtCap(wCount);
+              ptYIdx[local] = gi;
+              ptW[local * 3] = 0;
+              ptW[local * 3 + 1] = 0;
+              ptW[local * 3 + 2] = 0;
+            }
+            ptW[local * 3] += obsW[wBase + i * 3];
+            ptW[local * 3 + 1] += obsW[wBase + i * 3 + 1];
+            ptW[local * 3 + 2] += obsW[wBase + i * 3 + 2];
+          }
         }
       }
+
       if (wCount === 0) continue;
       const vo = p * 9;
+      const v00 = Vinv[vo];
+      const v01 = Vinv[vo + 1];
+      const v02 = Vinv[vo + 2];
+      const v10 = Vinv[vo + 3];
+      const v11 = Vinv[vo + 4];
+      const v12 = Vinv[vo + 5];
+      const v20 = Vinv[vo + 6];
+      const v21 = Vinv[vo + 7];
+      const v22 = Vinv[vo + 8];
       for (let i = 0; i < wCount; i++) {
-        const wi0 = ptW[i * 3];
-        const wi1 = ptW[i * 3 + 1];
-        const wi2 = ptW[i * 3 + 2];
-        wVinv[i * 3] = wi0 * Vinv[vo] + wi1 * Vinv[vo + 3] + wi2 * Vinv[vo + 6];
-        wVinv[i * 3 + 1] = wi0 * Vinv[vo + 1] + wi1 * Vinv[vo + 4] + wi2 * Vinv[vo + 7];
-        wVinv[i * 3 + 2] = wi0 * Vinv[vo + 2] + wi1 * Vinv[vo + 5] + wi2 * Vinv[vo + 8];
+        const i3 = i * 3;
+        const wi0 = ptW[i3];
+        const wi1 = ptW[i3 + 1];
+        const wi2 = ptW[i3 + 2];
+        wVinv[i3] = wi0 * v00 + wi1 * v10 + wi2 * v20;
+        wVinv[i3 + 1] = wi0 * v01 + wi1 * v11 + wi2 * v21;
+        wVinv[i3 + 2] = wi0 * v02 + wi1 * v12 + wi2 * v22;
       }
-      for (let i = 0; i < wCount; i++) {
-        const gi = ptYIdx[i];
-        const t0 = wVinv[i * 3];
-        const t1 = wVinv[i * 3 + 1];
-        const t2 = wVinv[i * 3 + 2];
-        for (let j = i; j < wCount; j++) {
-          const gj = ptYIdx[j];
-          const sub = t0 * ptW[j * 3] + t1 * ptW[j * 3 + 1] + t2 * ptW[j * 3 + 2];
-          if (gi >= gj) {
-            schur[gi * numY + gj] -= sub;
-          } else {
-            schur[gj * numY + gi] -= sub;
+      if (sortedPoses) {
+        // ptYIdx[0..wCount-1] is strictly ascending: row-contiguous lower triangle, no branch.
+        for (let i = 0; i < wCount; i++) {
+          const i3 = i * 3;
+          const rowGi = ptYIdx[i] * numY;
+          const t0 = wVinv[i3];
+          const t1 = wVinv[i3 + 1];
+          const t2 = wVinv[i3 + 2];
+          for (let j = 0; j <= i; j++) {
+            const j3 = j * 3;
+            schur[rowGi + ptYIdx[j]] -= t0 * ptW[j3] + t1 * ptW[j3 + 1] + t2 * ptW[j3 + 2];
+          }
+        }
+      } else {
+        for (let i = 0; i < wCount; i++) {
+          const i3 = i * 3;
+          const gi = ptYIdx[i];
+          const rowGi = gi * numY;
+          const t0 = wVinv[i3];
+          const t1 = wVinv[i3 + 1];
+          const t2 = wVinv[i3 + 2];
+          for (let j = i; j < wCount; j++) {
+            const j3 = j * 3;
+            const gj = ptYIdx[j];
+            const sub = t0 * ptW[j3] + t1 * ptW[j3 + 1] + t2 * ptW[j3 + 2];
+            if (gi >= gj) {
+              schur[rowGi + gj] -= sub;
+            } else {
+              schur[gj * numY + gi] -= sub;
+            }
           }
         }
       }
@@ -697,67 +937,96 @@ export function bundleAdjust(
     return solveCholesky(schur, rhsY, deltaY, numY, cholInvDiag);
   };
 
-  const buildPoseBlockJacobi = (): void => {
-    poseBlockL.fill(0);
-    poseBlockValid.fill(0);
-    for (let o = 0; o < numObs; o++) {
-      const len = obsLen[o];
-      if (len === 0) continue;
-      const img = obsImg[o];
-      const k = imgPoseLen[img];
-      if (k === 0) continue;
-      const start = imgPoseStart[img];
-      const off = poseBlockOff[img];
-      const csrBase = obsPtr[o];
-      for (let i = 0; i < len; i++) {
-        const gi = obsIdx[csrBase + i];
-        if (gi < start || gi >= start + k) break;
-        const li = gi - start;
-        const i0 = obsJy0[csrBase + i];
-        const i1 = obsJy1[csrBase + i];
-        for (let j = i; j < len; j++) {
-          const gj = obsIdx[csrBase + j];
-          if (gj < start || gj >= start + k) break;
-          const lj = gj - start;
-          const val = i0 * obsJy0[csrBase + j] + i1 * obsJy1[csrBase + j];
-          if (li >= lj) {
-            poseBlockL[off + li * k + lj] += val;
-          } else {
-            poseBlockL[off + lj * k + li] += val;
+  const factorBlockInPlace = (
+    blockL: Float64Array,
+    off: number,
+    invD: Float64Array,
+    dOff: number,
+    k: number,
+    start: number,
+  ): boolean => {
+    for (let r = 0; r < k; r++) {
+      blockL[off + r * k + r] += dampY[start + r];
+    }
+    for (let i = 0; i < k; i++) {
+      for (let j = 0; j <= i; j++) {
+        let sum = blockL[off + i * k + j];
+        for (let m = 0; m < j; m++) {
+          sum -= blockL[off + i * k + m] * blockL[off + j * k + m];
+        }
+        if (i === j) {
+          if (!(sum > 1e-18) || !Number.isFinite(sum)) {
+            return false;
           }
+          const d = Math.sqrt(sum);
+          blockL[off + i * k + i] = d;
+          invD[dOff + i] = 1.0 / d;
+        } else {
+          blockL[off + i * k + j] = sum * invD[dOff + j];
         }
       }
     }
+    return true;
+  };
+
+  const buildPoseBlockJacobi = (): void => {
+    poseBlockL.set(basePoseBlock);
     for (let img = 0; img < state.numImages; img++) {
       const k = imgPoseLen[img];
       if (k === 0) continue;
-      const start = imgPoseStart[img];
-      const off = poseBlockOff[img];
-      for (let r = 0; r < k; r++) {
-        poseBlockL[off + r * k + r] += dampY[start + r];
+      poseBlockValid[img] = factorBlockInPlace(
+        poseBlockL,
+        poseBlockOff[img],
+        poseBlockInvD,
+        img * 6,
+        k,
+        imgPoseStart[img],
+      )
+        ? 1
+        : 0;
+    }
+    if (baseCamBlock.length > 0) {
+      camBlockL.set(baseCamBlock);
+      for (let c = 0; c < state.numCameras; c++) {
+        const cLen = camFreeCols[c].length;
+        if (cLen === 0) continue;
+        camBlockValid[c] = factorBlockInPlace(
+          camBlockL,
+          camBlockOff[c],
+          camBlockInvD,
+          c * CAMERA_PARAM_STRIDE,
+          cLen,
+          camBlockStart[c],
+        )
+          ? 1
+          : 0;
       }
-      // Factor lower triangle of k×k block into Cholesky factor L in-place.
-      let ok = true;
-      for (let i = 0; i < k && ok; i++) {
-        for (let j = 0; j <= i; j++) {
-          let sum = poseBlockL[off + i * k + j];
-          for (let m = 0; m < j; m++) {
-            sum -= poseBlockL[off + i * k + m] * poseBlockL[off + j * k + m];
-          }
-          if (i === j) {
-            if (!(sum > 1e-18) || !Number.isFinite(sum)) {
-              ok = false;
-              break;
-            }
-            const d = Math.sqrt(sum);
-            poseBlockL[off + i * k + i] = d;
-            poseBlockInvD[img * 6 + i] = 1.0 / d;
-          } else {
-            poseBlockL[off + i * k + j] = sum * poseBlockInvD[img * 6 + j];
-          }
-        }
+    }
+  };
+
+  const solveBlockCholesky = (
+    blockL: Float64Array,
+    off: number,
+    invD: Float64Array,
+    dOff: number,
+    k: number,
+    start: number,
+    r: Float64Array,
+    z: Float64Array,
+  ): void => {
+    for (let i = 0; i < k; i++) {
+      let sum = r[start + i];
+      for (let j = 0; j < i; j++) {
+        sum -= blockL[off + i * k + j] * z[start + j];
       }
-      poseBlockValid[img] = ok ? 1 : 0;
+      z[start + i] = sum * invD[dOff + i];
+    }
+    for (let i = k - 1; i >= 0; i--) {
+      const val = z[start + i] * invD[dOff + i];
+      z[start + i] = val;
+      for (let j = 0; j < i; j++) {
+        z[start + j] -= blockL[off + i * k + j] * val;
+      }
     }
   };
 
@@ -770,28 +1039,33 @@ export function bundleAdjust(
         for (let i = 0; i < k; i++) z[start + i] = r[start + i] * schurDiag[start + i];
         continue;
       }
-      const off = poseBlockOff[img];
-      const dOff = img * 6;
-      // Forward substitution L y = r
-      for (let i = 0; i < k; i++) {
-        let sum = r[start + i];
-        for (let j = 0; j < i; j++) {
-          sum -= poseBlockL[off + i * k + j] * z[start + j];
-        }
-        z[start + i] = sum * poseBlockInvD[dOff + i];
-      }
-      // Back substitution L^T z = y
-      for (let i = k - 1; i >= 0; i--) {
-        const val = z[start + i] * poseBlockInvD[dOff + i];
-        z[start + i] = val;
-        for (let j = 0; j < i; j++) {
-          z[start + j] -= poseBlockL[off + i * k + j] * val;
-        }
-      }
+      solveBlockCholesky(poseBlockL, poseBlockOff[img], poseBlockInvD, img * 6, k, start, r, z);
     }
-    for (let g = 0; g < numY; g++) {
-      if (yToImg[g] < 0) {
-        z[g] = r[g] * schurDiag[g];
+    if (baseCamBlock.length > 0) {
+      for (let c = 0; c < state.numCameras; c++) {
+        const cLen = camFreeCols[c].length;
+        if (cLen === 0) continue;
+        const start = camBlockStart[c];
+        if (!camBlockValid[c]) {
+          for (let i = 0; i < cLen; i++) z[start + i] = r[start + i] * schurDiag[start + i];
+          continue;
+        }
+        solveBlockCholesky(
+          camBlockL,
+          camBlockOff[c],
+          camBlockInvD,
+          c * CAMERA_PARAM_STRIDE,
+          cLen,
+          start,
+          r,
+          z,
+        );
+      }
+    } else {
+      for (let g = 0; g < numY; g++) {
+        if (yToImg[g] < 0) {
+          z[g] = r[g] * schurDiag[g];
+        }
       }
     }
   };
@@ -817,6 +1091,7 @@ export function bundleAdjust(
     const rTolSq = Math.max(1e-20, 1e-16 * r0NormSq);
     let rz = 0;
     for (let i = 0; i < numY; i++) rz += pcgR[i] * pcgZ[i];
+    if (!Number.isFinite(rz)) return false;
     let qPrev = 0;
     for (let iter = 1; iter <= 200; iter++) {
       applySchur(pcgP, pcgAp);
@@ -827,6 +1102,7 @@ export function bundleAdjust(
         break;
       }
       const alpha = rz / pAp;
+      if (!Number.isFinite(alpha)) return false;
       let q = 0;
       let rNorm = 0;
       for (let i = 0; i < numY; i++) {
@@ -840,17 +1116,45 @@ export function bundleAdjust(
       applyPreconditioner(pcgR, pcgZ);
       let rzNew = 0;
       for (let i = 0; i < numY; i++) rzNew += pcgR[i] * pcgZ[i];
+      if (!Number.isFinite(rzNew)) return false;
       const beta = rzNew / Math.max(rz, 1e-30);
+      if (!Number.isFinite(beta)) return false;
       for (let i = 0; i < numY; i++) pcgP[i] = pcgZ[i] + beta * pcgP[i];
       rz = rzNew;
     }
-    return solveOk;
+    if (!solveOk) return false;
+    for (let i = 0; i < numY; i++) {
+      if (!Number.isFinite(deltaY[i])) return false;
+    }
+    return true;
   };
+
+  const intrinsicsChanged =
+    options.refineFocalLength || options.refinePrincipalPoint || options.refineExtraParams;
+  const initialBogusCam = new Uint8Array(state.numCameras);
+  if (intrinsicsChanged) {
+    for (let c = 0; c < state.numCameras; c++) {
+      if (camFreeCols[c].length === 0 || options.constantCamera?.[c]) continue;
+      if (
+        hasBogusCameraParams(
+          curParams,
+          c,
+          state.cameraModel[c],
+          state.cameraWidth[c],
+          state.cameraHeight[c],
+        )
+      ) {
+        initialBogusCam[c] = 1;
+      }
+    }
+  }
 
   let radius = 1e4;
   let decreaseFactor = 2.0;
   let invalidSteps = 0;
   let iterations = 0;
+  let acceptedSteps = 0;
+  let curEvalHasMeanErr = true;
   let converged = false;
 
   while (iterations < options.maxIterations) {
@@ -904,16 +1208,26 @@ export function bundleAdjust(
       const len = obsLen[o];
       if (len === 0) continue;
       const csrBase = obsPtr[o];
-      const wBase = csrBase * 3;
       const xo = obsPt[o] * 3;
       const vg0 = vInvGx[xo];
       const vg1 = vInvGx[xo + 1];
       const vg2 = vInvGx[xo + 2];
-      for (let i = 0; i < len; i++) {
-        rhsY[obsIdx[csrBase + i]] +=
-          obsW[wBase + i * 3] * vg0 +
-          obsW[wBase + i * 3 + 1] * vg1 +
-          obsW[wBase + i * 3 + 2] * vg2;
+      if (useDense) {
+        const wBase = csrBase * 3;
+        for (let i = 0; i < len; i++) {
+          rhsY[obsIdx[csrBase + i]] +=
+            obsW[wBase + i * 3] * vg0 +
+            obsW[wBase + i * 3 + 1] * vg1 +
+            obsW[wBase + i * 3 + 2] * vg2;
+        }
+      } else {
+        const jxBase = o * 6;
+        const s0 = obsJx[jxBase] * vg0 + obsJx[jxBase + 1] * vg1 + obsJx[jxBase + 2] * vg2;
+        const s1 = obsJx[jxBase + 3] * vg0 + obsJx[jxBase + 4] * vg1 + obsJx[jxBase + 5] * vg2;
+        for (let i = 0; i < len; i++) {
+          const slot = csrBase + i;
+          rhsY[obsIdx[slot]] += obsJy0[slot] * s0 + obsJy1[slot] * s1;
+        }
       }
     }
 
@@ -927,22 +1241,50 @@ export function bundleAdjust(
       continue;
     }
 
-    // 4. Back-substitute deltaX = V^-1 * (-gX - W^T * deltaY).
+    // 4. Verify deltaY is finite and back-substitute deltaX = V^-1 * (-gX - W^T * deltaY).
+    let stepFinite = true;
+    for (let i = 0; i < numY; i++) {
+      if (!Number.isFinite(deltaY[i])) {
+        stepFinite = false;
+        break;
+      }
+    }
+    if (!stepFinite) {
+      invalidSteps += 1;
+      radius /= decreaseFactor;
+      decreaseFactor *= 2.0;
+      if (invalidSteps >= 10 || radius < 1e-32) break;
+      continue;
+    }
     wtDy.fill(0);
     for (let o = 0; o < numObs; o++) {
       const len = obsLen[o];
       if (len === 0) continue;
       const csrBase = obsPtr[o];
-      const wBase = csrBase * 3;
       const xo = obsPt[o] * 3;
-      for (let i = 0; i < len; i++) {
-        const dyi = deltaY[obsIdx[csrBase + i]];
-        wtDy[xo] += obsW[wBase + i * 3] * dyi;
-        wtDy[xo + 1] += obsW[wBase + i * 3 + 1] * dyi;
-        wtDy[xo + 2] += obsW[wBase + i * 3 + 2] * dyi;
+      if (useDense) {
+        const wBase = csrBase * 3;
+        for (let i = 0; i < len; i++) {
+          const dyi = deltaY[obsIdx[csrBase + i]];
+          wtDy[xo] += obsW[wBase + i * 3] * dyi;
+          wtDy[xo + 1] += obsW[wBase + i * 3 + 1] * dyi;
+          wtDy[xo + 2] += obsW[wBase + i * 3 + 2] * dyi;
+        }
+      } else {
+        let jv0 = 0;
+        let jv1 = 0;
+        for (let i = 0; i < len; i++) {
+          const slot = csrBase + i;
+          const dyi = deltaY[obsIdx[slot]];
+          jv0 += obsJy0[slot] * dyi;
+          jv1 += obsJy1[slot] * dyi;
+        }
+        const jxBase = o * 6;
+        wtDy[xo] += obsJx[jxBase] * jv0 + obsJx[jxBase + 3] * jv1;
+        wtDy[xo + 1] += obsJx[jxBase + 1] * jv0 + obsJx[jxBase + 4] * jv1;
+        wtDy[xo + 2] += obsJx[jxBase + 2] * jv0 + obsJx[jxBase + 5] * jv1;
       }
     }
-    let stepFinite = true;
     for (let p = 0; p < numPts; p++) {
       const vo = p * 9;
       const xo = p * 3;
@@ -1030,6 +1372,33 @@ export function bundleAdjust(
       candXyz[i] = curXyz[i] + deltaX[i];
     }
 
+    let hasBogusCand = false;
+    if (intrinsicsChanged) {
+      for (let c = 0; c < state.numCameras; c++) {
+        if (camFreeCols[c].length === 0 || options.constantCamera?.[c] || initialBogusCam[c]) {
+          continue;
+        }
+        if (
+          hasBogusCameraParams(
+            candParams,
+            c,
+            state.cameraModel[c],
+            state.cameraWidth[c],
+            state.cameraHeight[c],
+          )
+        ) {
+          hasBogusCand = true;
+          break;
+        }
+      }
+    }
+    if (hasBogusCand) {
+      radius /= decreaseFactor;
+      decreaseFactor *= 2.0;
+      if (radius < 1e-32) break;
+      continue;
+    }
+
     const candEval = evaluate(candR, candT, candParams, candXyz, false);
     if (!Number.isFinite(candEval.cost)) {
       radius /= decreaseFactor;
@@ -1042,6 +1411,7 @@ export function bundleAdjust(
     const quality = modelChange > 0 ? costDiff / modelChange : -1.0;
 
     if (quality > 1e-3) {
+      acceptedSteps += 1;
       curR.set(candR);
       curT.set(candT);
       curParams.set(candParams);
@@ -1051,11 +1421,13 @@ export function bundleAdjust(
         Math.abs(costDiff) <= options.functionTolerance * Math.max(1e-12, curEval.cost);
       if (funcConverged || iterations >= options.maxIterations) {
         curEval = candEval;
+        curEvalHasMeanErr = false;
         if (funcConverged) converged = true;
         break;
       }
 
       curEval = evaluate(curR, curT, curParams, curXyz, true);
+      curEvalHasMeanErr = true;
 
       const twoQm1 = 2.0 * quality - 1.0;
       const factor = Math.max(1.0 / 3.0, 1.0 - twoQm1 * twoQm1 * twoQm1);
@@ -1073,28 +1445,32 @@ export function bundleAdjust(
     }
   }
 
-  // Write optimized state back.
-  state.rotation.set(curR);
-  state.translation.set(curT);
-  const intrinsicsChanged =
-    options.refineFocalLength || options.refinePrincipalPoint || options.refineExtraParams;
-  if (intrinsicsChanged) {
-    state.cameraParams.set(curParams);
-    state.raysDirty = true;
+  // Write optimized state back only when at least one LM step was accepted.
+  if (acceptedSteps > 0) {
+    state.rotation.set(curR);
+    state.translation.set(curT);
+    if (intrinsicsChanged) {
+      state.cameraParams.set(curParams);
+      state.raysDirty = true;
+    }
+    for (let i = 0; i < numPts; i++) {
+      const orig = activePts[i] * 3;
+      state.xyz[orig] = curXyz[i * 3];
+      state.xyz[orig + 1] = curXyz[i * 3 + 1];
+      state.xyz[orig + 2] = curXyz[i * 3 + 2];
+    }
   }
-  for (let i = 0; i < numPts; i++) {
-    const orig = activePts[i] * 3;
-    state.xyz[orig] = curXyz[i * 3];
-    state.xyz[orig + 1] = curXyz[i * 3 + 1];
-    state.xyz[orig + 2] = curXyz[i * 3 + 2];
-  }
+
+  const finalMeanErr = curEvalHasMeanErr
+    ? curEval.meanErr
+    : computeMeanReprojError(curR, curT, curParams, curXyz);
 
   return {
     iterations,
     initialCost,
     finalCost: curEval.cost,
     numObservations: numObs,
-    meanReprojErrorPx: curEval.meanErr,
+    meanReprojErrorPx: finalMeanErr,
     converged,
   };
 }

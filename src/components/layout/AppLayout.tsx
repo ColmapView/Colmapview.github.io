@@ -156,6 +156,7 @@ export function AppLayout() {
       <div className={TOUCH_LAYOUT_ROOT_CLASS} data-touch-mode="true">
         {/* Full-screen 3D Viewer */}
         <main className="flex-1 overflow-hidden">
+          <h1 className="sr-only">ColmapView — 3D COLMAP and Gaussian Splat Viewer</h1>
           <Scene3D />
         </main>
 
@@ -180,6 +181,7 @@ export function AppLayout() {
       <div className="flex-1 flex overflow-hidden">
         {/* 3D Viewer - takes remaining space */}
         <main className="flex-1 min-w-0">
+          <h1 className="sr-only">ColmapView — 3D COLMAP and Gaussian Splat Viewer</h1>
           <Scene3D />
         </main>
 
@@ -193,7 +195,7 @@ export function AppLayout() {
         {!embedMode && (
           <aside
             aria-label="Image gallery"
-            className={`overflow-hidden flex-shrink-0 ${isResizing ? '' : 'transition-all duration-300 ease-in-out'}`}
+            className={`desktop-gallery-aside overflow-hidden flex-shrink-0 ${isResizing ? '' : 'transition-all duration-300 ease-in-out'}`}
             style={getGalleryPanelStyle({ hideGallery, panelWidth })}
           >
             <div className="h-full" style={getGalleryPanelInnerStyle()}>

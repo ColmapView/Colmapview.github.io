@@ -28,7 +28,7 @@ async function cameraOnlyFixture(page: Page) {
 }
 async function state(page: Page) {
   return page.evaluate(async () => {
-    const path='/src/store/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const s=useReconstructionStore.getState();return {error:s.error,count:s.reconstruction?.images.size,
       matches:s.loadedFiles?.nativeMedia?.bindings.size,points:s.wasmReconstruction?.pointCount};
   });
@@ -87,7 +87,7 @@ for (const source of ['folder','zip','tar','hf-url','hf-model-url'] as const) te
   await expect(page.getByText(/Masks are matched; choose Show: Mask/)).toBeVisible();
   const media=await page.evaluate(async names=>{
     const path='/src/dataset/index.ts';const {getDatasetManager}=await import(path) as typeof import('../src/dataset');
-    const storePath='/src/store/reconstructionStore.ts';const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const storePath='/src/store/stores/reconstructionStore.ts';const {useReconstructionStore}=await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const manager=getDatasetManager();return {hasImages:manager.hasImages(),hasMasks:manager.hasMasks(),storedMasks:useReconstructionStore.getState().loadedFiles?.hasMasks,
       masks:await Promise.all(names.map(async name=>{
         const mask=await manager.getMask(name);return {photo:await manager.getOriginalImage(name),mask:mask?btoa(String.fromCharCode(...new Uint8Array(await mask.arrayBuffer()))):null};
@@ -190,7 +190,7 @@ test('ambiguous photo collections require selection and cancellation preserves t
   await dropDatasetFiles(page,alternatives);
   await page.getByRole('button',{name:'scene/right — 2/2 photos',exact:true}).click();
   await expect.poll(()=>page.evaluate(async()=>{
-    const path='/src/store/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    const path='/src/store/stores/reconstructionStore.ts';const {useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return [...useReconstructionStore.getState().loadedFiles!.nativeMedia!.bindings.values()].map(item=>item.sourceImagePath);
   })).toEqual(data.names.map(name=>'scene/right/'+name));
 });
@@ -319,7 +319,7 @@ test(`explicit photo roles recover ${mode} and export the correct originals and 
     if(mode==='declared-signed-list')await expect.poll(()=>photos.every(url=>requested.includes(url))).toBe(true);
   }
   await expect.poll(()=>state(page)).toEqual({error:null,count:2,matches:2,points:0});
-  expect(await page.evaluate(async()=>{const path='/src/store/reconstructionStore.ts';const{useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+  expect(await page.evaluate(async()=>{const path='/src/store/stores/reconstructionStore.ts';const{useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return [...useReconstructionStore.getState().loadedFiles!.nativeMedia!.bindings.values()].map(binding=>binding.sourceImagePath);})).toEqual(photos);
   const result=await exported(page,'zip-masks'),entries=result.entries;
   expect(Buffer.from(entries['sparse/0/cameras.bin']).toString('base64')).toBe(data.files[0].base64);
@@ -353,8 +353,8 @@ test(`explicit shared-scene photo mappings recover adjacent masks with unrelated
   if(extraMask)files.push({relativePath:'dozer/masks/unregistered.jpg.png',name:'unregistered.jpg.png',base64:mask});
   await dropDatasetFiles(page,files);
   await expect.poll(()=>state(page)).toEqual({error:null,count:2,matches:2,points:0});
-  const bindings=await page.evaluate(async()=>{const path='/src/store/reconstructionStore.ts';
-    const{useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+  const bindings=await page.evaluate(async()=>{const path='/src/store/stores/reconstructionStore.ts';
+    const{useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const context=useReconstructionStore.getState().loadedFiles!.nativeMedia!;
     return {sceneRoot:context.selection.sceneRoot,media:[...context.bindings.values()].map(binding=>({photo:binding.sourceImagePath,mask:binding.mask}))};});
   expect(bindings.sceneRoot).toBe('dozer');
@@ -386,8 +386,8 @@ test(`missing registered photo paths cannot borrow foreign masks with unrelated 
   await dropDatasetFiles(page,files);
   await expect.poll(()=>state(page)).toEqual({error:null,count:2,matches:0,points:0});
   expect(await page.evaluate(async registered=>{
-    const storePath='/src/store/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
-    const{useReconstructionStore}=await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const storePath='/src/store/stores/reconstructionStore.ts',datasetPath='/src/dataset/index.ts';
+    const{useReconstructionStore}=await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const{getDatasetManager}=await import(datasetPath) as typeof import('../src/dataset');
     const context=useReconstructionStore.getState().loadedFiles!.nativeMedia!;
     return {maskBindings:context.nativeMasks?.size??0,masks:await Promise.all(registered.map(name=>getDatasetManager().getMask(name)))};
@@ -423,8 +423,8 @@ test(`nested mapping and mask-list recovery ${mode} exports calibrated originals
       return route.fulfill(masks.includes(route.request().url())?{body:Buffer.from(mask,'base64'),contentType:'image/png'}:{status:404});});
     await page.goto('/?url='+encodeURIComponent('https://models.test/manifest.json'));
     await expect.poll(()=>state(page)).toEqual({error:null,count:2,matches:2,points:0});
-    expect(await page.evaluate(async()=>{const path='/src/store/reconstructionStore.ts';
-      const{useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+    expect(await page.evaluate(async()=>{const path='/src/store/stores/reconstructionStore.ts';
+      const{useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
       return [...useReconstructionStore.getState().loadedFiles!.nativeMedia!.bindings.values()].map(binding=>binding.mask);
     })).toEqual(masks.map(path=>({kind:'file',path,role:'validity',invert:false})));
     const result=await exported(page,'zip-masks');
@@ -520,8 +520,8 @@ test(`owned media recovery ${mode} preserves photo identity and mask ownership t
     await page.goto('/?url='+encodeURIComponent('https://owned.test/manifest.json'));
   }
   await expect.poll(()=>state(page)).toEqual({error:null,count:2,matches:2,points:0});
-  expect(await page.evaluate(async()=>{const path='/src/store/reconstructionStore.ts';
-    const{useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+  expect(await page.evaluate(async()=>{const path='/src/store/stores/reconstructionStore.ts';
+    const{useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return [...useReconstructionStore.getState().loadedFiles!.nativeMedia!.bindings.values()].map(binding=>({photo:binding.sourceImagePath,mask:binding.mask}));
   })).toEqual(expectedPhotos.map((photo,index)=>({photo,mask:expectedMasks[index]?{kind:'file',path:expectedMasks[index],role:'validity',invert:false}:undefined})));
   const result=await exported(page,maskKind==='none'?'zip-images':'zip-masks');
@@ -554,8 +554,8 @@ test(`scene-root photos in ${source} recover qualified names and export original
     await page.goto('/?url='+encodeURIComponent(base));
   }else await dropDatasetFiles(page,source==='folder'?files:[{relativePath:'scene.zip',name:'scene.zip',base64:fixtureZip(files).toString('base64')}]);
   await expect.poll(()=>state(page)).toEqual({error:null,count:2,matches:2,points:0});
-  expect(await page.evaluate(async()=>{const path='/src/store/reconstructionStore.ts';
-    const{useReconstructionStore}=await import(path) as typeof import('../src/store/reconstructionStore');
+  expect(await page.evaluate(async()=>{const path='/src/store/stores/reconstructionStore.ts';
+    const{useReconstructionStore}=await import(path) as typeof import('../src/store/stores/reconstructionStore');
     return [...useReconstructionStore.getState().loadedFiles!.nativeMedia!.bindings.values()].map(binding=>binding.sourceImagePath);
   })).toEqual(photos);
   const result=await exported(page,'zip-masks');
@@ -597,8 +597,8 @@ test(`controlled URL listing ${mode} fetches exact originals and exports calibra
   // These source-listing representations exercise the binding API directly. They do not
   // claim that HF's tree API emits absolute URLs. Subsequent reads/export use the real viewer.
   const bindings=await page.evaluate(async({base,paths})=>{
-    const storePath='/src/store/reconstructionStore.ts',mediaPath='/src/dataset/nativeMedia.ts';
-    const{useReconstructionStore}=await import(storePath) as typeof import('../src/store/reconstructionStore');
+    const storePath='/src/store/stores/reconstructionStore.ts',mediaPath='/src/dataset/nativeMedia.ts';
+    const{useReconstructionStore}=await import(storePath) as typeof import('../src/store/stores/reconstructionStore');
     const{rememberNativeMediaSource,prepareNativeMedia}=await import(mediaPath) as typeof import('../src/dataset/nativeMedia');
     const current=useReconstructionStore.getState(),file=current.loadedFiles!.camerasFile!,files=new Map([['cameras.bin',file]]);
     rememberNativeMediaSource(files,{source:{kind:'url',baseUrl:base},modelDir:'scene/sparse/0',paths});

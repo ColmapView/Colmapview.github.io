@@ -1,5 +1,5 @@
 import type { DatasetManager } from '../../../dataset';
-import type { ImportedImageBinding } from '../../../dataset/importers/types';
+import type { ImportedImageBinding } from '../../../dataset/media/importerTypes';
 import {
   downloadImagesZip,
   downloadMasksZip,
@@ -14,7 +14,7 @@ import {
   type MediaEntry,
   type MediaLayer,
   type SfmSessionLayer,
-} from '../../../store/sceneLayers';
+} from '../../../store/core/sceneLayers';
 import type { LoadedFiles, Reconstruction } from '../../../types/colmap';
 import { requestConfirmation } from '../../../utils/confirmation';
 import { appLogger } from '../../../utils/logger';

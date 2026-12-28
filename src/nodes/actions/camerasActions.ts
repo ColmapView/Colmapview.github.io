@@ -5,7 +5,7 @@ import type {
   FrustumColorMode,
   CameraScaleFactor,
   UndistortionMode,
-} from '../../store/types';
+} from '../../store/core/types';
 
 export interface CamerasNodeActions {
   setVisible: (visible: boolean) => void;

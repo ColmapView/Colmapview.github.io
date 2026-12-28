@@ -2,7 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import type { Image, Point3D, Point3DId } from '../../types/colmap';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { distortNormalized } from '../../utils/cameraUndistortion';
-import { importError, object, type NormalizedCameraDataset } from './types';
+import { importError, object, type NormalizedCameraDataset } from '../media/importerTypes';
 import { yieldToMain } from './yieldToMain';
 
 export function openMvgId(value: unknown, field: string): number {

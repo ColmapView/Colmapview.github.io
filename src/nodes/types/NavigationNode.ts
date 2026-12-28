@@ -5,7 +5,7 @@ import type {
   AutoRotateMode,
   CameraViewState,
   NavigationHistoryEntry,
-} from '../../store/types';
+} from '../../store/core/types';
 import type { BaseNode } from './base';
 
 export interface NavigationNode extends BaseNode {

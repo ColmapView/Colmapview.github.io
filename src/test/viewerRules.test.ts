@@ -22,9 +22,9 @@ describe('viewer dependency direction', () => {
     ['parsers/format.tsx', 'export function Preview() { return <div />; }', 'ui'],
     ['dataset/access.ts', "export * from 'react-dom/client';", 'ui'],
     ['components/gallery/row.ts', "export * from '@/utils/imageFileUtils.ts';", 'dataset'],
-    ['components/row.ts', 'void import(`../dataset/urlImageFiles`);', 'dataset'],
-    ['components/row.ts', "import '../dataset/zipImageFiles.js';", 'dataset'],
-    ['components/row.ts', "import '../dataset/datasetSourceAdapters';", 'dataset'],
+    ['components/row.ts', 'void import(`../dataset/media/urlImageFiles`);', 'dataset'],
+    ['components/row.ts', "import '../dataset/media/zipImageFiles.js';", 'dataset'],
+    ['components/row.ts', "import '../dataset/media/datasetSourceAdapters';", 'dataset'],
     ['components/row.ts', "export { getDatasetManager as getImages } from '../dataset/index';", 'dataset'],
     ['components/row.ts', "import { DatasetManager as Reader } from '../dataset'; export const reader = new Reader();", 'dataset'],
   ])('rejects %s: %s', async (file, source, boundary) => {
@@ -36,7 +36,7 @@ describe('viewer dependency direction', () => {
     ['components/row.ts', "export { useDataset, type DatasetManager } from '../dataset';"],
     ['components/row.ts', "import '../dataset/video/cachedCameraVideo'; import './components/label';"],
     ['dataset/index.ts', "export { useMemo } from 'react';"],
-    ['dataset/read.ts', "import './urlImageFiles';"],
+    ['dataset/read.ts', "import './media/urlImageFiles';"],
     ['App.tsx', "import './components/layout/AppLayout';"],
   ])('allows %s: %s', async (file, source) => {
     expect(await lint(file, source)).toEqual([]);
@@ -102,7 +102,7 @@ describe('registered persistent settings', () => {
 
   it('recognizes registry aliases, injected storage, and unrelated APIs', async () => {
     expect(await lint('store/stores/view.ts', `
-      import { STORAGE_KEYS as keys } from '../migration';
+      import { STORAGE_KEYS as keys } from '../core/migration';
       import { persist } from 'zustand/middleware';
       persist(create, { name: keys.ui });
       const key = keys.profiles;

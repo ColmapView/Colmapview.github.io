@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CameraViewState } from '../store/types';
+import type { CameraViewState } from '../store/core/types';
 import type { ColmapManifest } from '../types/manifest';
 import { decodeShareData, type ShareConfig } from './shareDataCodec';
 import { decodeCameraStateBinary } from './urlCameraStateCodec';

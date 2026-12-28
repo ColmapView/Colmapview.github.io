@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const formalDir = path.join(rootDir, 'formal');
+const strict = process.argv.includes('--strict') || process.env.CHECK_LEAN_STRICT === '1';
 
 function resolveLakeBinary() {
   const candidates = ['lake'];
@@ -31,12 +32,20 @@ function resolveLakeBinary() {
 }
 
 if (!existsSync(formalDir)) {
+  if (strict) {
+    console.error('[check:lean] formal/ directory not found.');
+    process.exit(1);
+  }
   console.log('[check:lean] formal/ directory not found; skipping.');
   process.exit(0);
 }
 
 const lakeBin = resolveLakeBinary();
 if (!lakeBin) {
+  if (strict) {
+    console.error('[check:lean] Lean/Lake toolchain not installed (strict mode enabled).');
+    process.exit(1);
+  }
   console.log('[check:lean] Lean/Lake toolchain not installed on this machine; skipping.');
   process.exit(0);
 }

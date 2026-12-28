@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { AutoRotateMode, AxesCoordinateSystem, CameraMode, HorizonLockMode } from '../../store/types';
+import type { AutoRotateMode, AxesCoordinateSystem, CameraMode, HorizonLockMode } from '../../store/core/types';
 import { CAMERA, CONTROLS } from '../../theme';
 import { getWorldUp } from '../../utils/coordinateSystems';
 import {

@@ -1,4 +1,4 @@
-import type { SfmSessionLayer } from '../store/sceneLayers';
+import type { SfmSessionLayer } from '../store/core/sceneLayers';
 import type {
   SfmCameraGrouping,
   SfmLensModel,

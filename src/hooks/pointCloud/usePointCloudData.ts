@@ -3,7 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { GlobalStats, Reconstruction } from '../../types/colmap';
 import type { Plane } from '../../utils/ransac';
-import type { ColorMode } from '../../store/types';
+import type { ColorMode } from '../../store/core/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 import { appLogger } from '../../utils/logger';

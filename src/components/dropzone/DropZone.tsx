@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useCallback, useEffect, useRef } from 'react'
 import { useFileDropzone } from '../../hooks/useFileDropzone';
 import { useUrlLoader } from '../../hooks/useUrlLoader';
 import { runUrlLoadPreparation, type UrlLoadPreparation } from '../../dataset/loading/urlLoaderLoadGuard';
-import { clearPersistedSettings } from '../../store/migration';
+import { clearPersistedSettings } from '../../store/core/migration';
 import { importConfigFile } from '../../config/configuration';
 import { TIMING, buttonStyles, loadingStyles, toastStyles, dragOverlayStyles } from '../../theme';
 import { isGoogleDriveOpenWithSearch } from '../../features/googleDrive/openWith';
@@ -54,6 +54,8 @@ export function DropZone({ children }: DropZoneProps) {
       error,
       hasScene,
       touchMode,
+      galleryCollapsed,
+      embedMode,
       hasUrlLoadRequest,
     },
     actions: {
@@ -254,6 +256,7 @@ export function DropZone({ children }: DropZoneProps) {
       {!hasScene && !urlLoading && !hasUrlLoadRequest && !isDragOver && !isPanelDismissed && !touchMode && (
         <DesktopDropZonePanel
           urlLoading={urlLoading}
+          offsetForGallery={!galleryCollapsed && !embedMode}
           onOpenUrlModal={handleOpenUrlModal}
           onLoadRemoteDataset={handleUrlLoad}
           onOpenManifestFile={() => manifestInputRef.current?.click()}

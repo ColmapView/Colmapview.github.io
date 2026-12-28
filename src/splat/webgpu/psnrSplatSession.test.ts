@@ -1,21 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildCamera, buildFile, buildImage } from '../../test/builders';
 import { CameraModelId } from '../../types/colmap';
-import type { GaussianCloud, LoadedGaussianCloud } from '../gaussianCloud';
+import type { GaussianCloud, LoadedGaussianCloud } from '../core/gaussianCloud';
 import {
   createWebGpuSplatPsnrSession,
   type WebGpuSplatPsnrSessionDeps,
 } from './psnrSplatSession';
-import type { GpuGaussianSceneRef } from './gaussianSceneResourceManager';
+import type { GpuGaussianSceneRef } from '../core/gaussianSceneResourceManager';
 import type { SplatCameraFrame, SplatRenderSession } from './gaussianRenderer';
 import {
   getWebGpuSplatDebugCounters,
   resetWebGpuSplatDebugCountersForTests,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 import {
   getWebGpuSplatTelemetryEvents,
   resetWebGpuSplatTelemetryEventsForTests,
-} from './webGpuSplatTelemetry';
+} from '../core/webGpuSplatTelemetry';
 
 const GPU_TEXTURE_USAGE_COPY_SRC = 0x01;
 const GPU_TEXTURE_USAGE_TEXTURE_BINDING = 0x04;

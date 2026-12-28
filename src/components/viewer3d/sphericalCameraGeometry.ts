@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
+import { cameraModelSupportsSplatMetric } from '../../splat/core/splatMetricCapability';
 import {
   getFrustumBaseColor,
   getFrustumMetricColorScale,

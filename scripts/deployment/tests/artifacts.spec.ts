@@ -146,7 +146,7 @@ for (const directory of profiles) {
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     try {
       await page.goto(`${origin}${base}`);
-      await expect(page.getByRole('button', { name: 'Browse for a COLMAP dataset folder', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Browse folder for a COLMAP dataset', exact: true })).toBeVisible();
       expect(traffic.assetRequests.some(url => /ffmpeg-core/.test(url))).toBe(false);
       await page.goto(`${origin}${base}?url=${encodeURIComponent(source + 'scene.manifest.json')}`);
       await expect(page.getByRole('img', { name: 'a.png', exact: true })).toBeVisible({ timeout: 45000 });
@@ -240,7 +240,7 @@ for (const directory of profiles) {
           expect(response?.headers()['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
           expect(response?.headers()['cache-control']).toBe('public, no-cache, no-transform');
         }
-        await expect(page.getByRole('button', { name: 'Browse for a COLMAP dataset folder', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Browse folder for a COLMAP dataset', exact: true })).toBeVisible();
         const explore = page.getByRole('link', { name: 'Explore Hub', exact: true });
         await expect(explore).toHaveAttribute('href', (origin === GITHUB_ORIGIN ? GITHUB_ORIGIN : 'https://colmapview.opsiclear.com') + '/hub/');
         await expect(explore).toHaveCSS('text-decoration-line', 'none');

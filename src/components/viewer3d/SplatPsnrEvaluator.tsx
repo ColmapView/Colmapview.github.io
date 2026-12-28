@@ -11,8 +11,8 @@ import {
   hasSameSplatPsnrDataIdentity,
   type SplatPsnrTaskActions,
 } from '../../splat/metrics/splatPsnrTask';
-import { shouldPageSplat } from '../../splat/pagedSplat';
-import { getTrainedScene } from '../../splat/training/resident';
+import { shouldPageSplat } from '../../splat/loaders/pagedSplat';
+import { getTrainedScene } from '../../splat/core/resident';
 import {
   createVisibleWebGpuSplatSceneId,
   getVisibleWebGpuSplatSharedRuntime,

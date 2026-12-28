@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import type * as ReconstructionStore from '../src/store/reconstructionStore';
+import type * as ReconstructionStore from '../src/store/stores/reconstructionStore';
 import type * as Kernels from '../src/splat/training/kernels';
 import type * as Mip from '../src/splat/training/mip';
 import type * as Model from '../src/splat/training/model';
@@ -11,8 +11,12 @@ import type * as Stereo from '../src/splat/training/stereo';
 import type * as TrainingCamera from '../src/splat/training/trainingCamera';
 import type * as TrainingPoints from '../src/splat/training/trainingPoints';
 import type { Image as ColmapImage } from '../src/types/colmap';
+import type * as CameraFrames from '../src/splat/webgpu/cameraFrames';
+import type * as GaussianRenderer from '../src/splat/webgpu/gaussianRenderer';
+import type * as Preview from '../src/splat/training/preview';
+import type * as PreviewChannel from '../src/splat/core/previewChannel';
 import type * as Metrics from '../src/splat/webgpu/psnrSplatSession';
-import type * as Telemetry from '../src/splat/webgpu/webGpuSplatTelemetry';
+import type * as Telemetry from '../src/splat/core/webGpuSplatTelemetry';
 import { dropDatasetFiles } from './fixtures/load-test-data';
 import { Scene3DPageObject } from './fixtures/page-objects/scene-3d';
 import { getImageCount, waitForSceneProbe } from './fixtures/splat-probe';
@@ -399,7 +403,7 @@ test('GPU growth ranks complete axis families, prunes weak splats and resets opa
         params[p + 12] = i + 1;
         bands[i * SH_FLOATS] = -(i + 1);
         bands[(i + 1) * SH_FLOATS - 2] = i + 1;
-        history[h] = i === 0 ? 0.001 : 0.0001;
+        history[h] = i === 0 ? 0.0006 : 0.0001;
         counters[h + 1] = 2;
         history[h + 2] = 2;
         counters[h + 4] = 5;
@@ -453,8 +457,8 @@ test('GPU growth ranks complete axis families, prunes weak splats and resets opa
       // Four slots: afford the full XY grid plus a clone. Prune by low
       // structure, transparency and mean blend, but not absence of evidence.
       counters.set([5, 0, 5], 2 * 10 + 4);
-      params[3 * stride + 3] = Math.log(1 / 19);
-      history[4 * 10 + 2] = 0.3;
+      params[3 * stride + 3] = Math.log(1 / 49);
+      history[4 * 10 + 2] = 0.05;
       history.fill(0, 5 * 10, 6 * 10);
       upload();
       const full = await tick(1000, 6);
@@ -514,7 +518,7 @@ test('GPU batches train a new workgroup, reset and prune it without an interveni
         createProjection(ctx), createMipFilter(ctx, views), createRaster(ctx),
       ]);
       const params = seedGaussians(seeds, 1);
-      for (let i = 0; i < count; i++) params[i * CORE_FLOATS + 3] = i === 0 ? 0.5 : 0;
+      for (let i = 0; i < count; i++) params[i * CORE_FLOATS + 3] = i === 0 ? -1.0 : -1.2;
       params.fill(Math.log(0.04), 4, 7);
       const history = new Float32Array(10);
       const counters = new Uint32Array(history.buffer);
@@ -577,14 +581,14 @@ test('GPU batches train a new workgroup, reset and prune it without an interveni
   });
   expect(result.grownCount).toBe(129);
   expect(result.depth).toBeCloseTo(2 + Math.sqrt(3) * 0.02, 6);
-  expect(result.sigma).toBeCloseTo(result.depth * Math.sqrt(0.2) / 64, 7);
+  expect(result.sigma).toBeCloseTo(result.depth * Math.sqrt(0.02) / 64, 7);
   expect(result.updatedRed).toBeLessThan(result.red);
   expect(result.redZ).toBeLessThan(0);
   expect(result.redZZ).toBeLessThan(0);
   expect(result.finalCount).toBe(1);
   expect(result.finalAlpha).toBeLessThan(0.1);
   expect(result.finalDepth).toBeGreaterThan(1.9);
-  expect(result.finalSigma).toBeCloseTo(result.finalDepth * Math.sqrt(0.2) / 64, 7);
+  expect(result.finalSigma).toBeCloseTo(result.finalDepth * Math.sqrt(0.02) / 64, 7);
 });
 
 test('a dense partial tile composites the nearest layer even when it is emitted last', async ({ page }) => {
@@ -650,19 +654,21 @@ async function openCardTraining(page: Page) {
   await expect(buttons.nth(1)).toHaveAccessibleName('Save screenshot');
   await trainingTool.click();
   const panel = page.getByRole('region', { name: 'Reconstruct & 3DGS' });
-  await panel.getByRole('tab', { name: '3DGS Splats' }).click();
+  await expect(panel.getByRole('tab', { name: '3DGS', exact: true })).toHaveAttribute('aria-selected', 'true');
   const train = panel.getByRole('button', { name: 'Train', exact: true });
   await expect(train).toBeEnabled({ timeout: 20_000 });
   const settings = panel.locator('select');
-  const iterations = panel.getByLabel('Iterations');
-  const maxImageSize = panel.getByLabel('Max image size');
-  await expect(settings).toHaveCount(7);
+  const quality = panel.getByLabel('Quality');
+  await expect(settings).toHaveCount(5);
+  await expect(quality).toBeVisible();
+  await panel.getByText('Advanced', { exact: true }).click();
+  const iterations = panel.getByLabel('Steps');
+  const maxImageSize = panel.getByLabel('Resolution');
   await expect(iterations).toBeVisible();
   await expect(maxImageSize).toBeVisible();
-  await expect(panel.getByTestId('training-quality-presets').getByRole('button')).toHaveCount(4);
   await expect(panel.getByRole('switch')).toHaveCount(0);
   await expect(panel.getByRole('checkbox')).toHaveCount(0);
-  await expect(panel.getByRole('button')).toHaveCount(5);
+  await expect(panel.getByRole('button')).toHaveCount(1);
   return { trainingTool, panel, train, settings, iterations, maxImageSize, errors };
 }
 
@@ -676,12 +682,13 @@ async function openPlyExport(page: Page) {
 }
 
 test('Train 3DGS keeps updating while navigating and cancels without replacing the dropped scene', async ({ page }) => {
+  test.setTimeout(90_000); // Allow SwiftShader cold shader compile before step 1.
   const { trainingTool, panel, train, settings, iterations, maxImageSize, errors } = await openCardTraining(page);
   // Leave room to interact even on hardware that trains this small card quickly.
   await iterations.selectOption('7000');
   await maxImageSize.selectOption('640');
   await train.click();
-  await expect(panel.getByRole('progressbar', { name: 'Training' })).toBeVisible({ timeout: 30_000 });
+  await expect(panel.getByRole('progressbar', { name: 'Training' })).toBeVisible({ timeout: 60_000 });
   await expect(settings).toHaveCount(0);
   await expect(panel.getByRole('button')).toHaveCount(1);
   const cancel = panel.getByRole('button', { name: 'Cancel training', exact: true });
@@ -702,6 +709,7 @@ test('Train 3DGS keeps updating while navigating and cancels without replacing t
   await cancel.click();
   await expect(preview).toHaveCount(0);
   await expect(train).toBeEnabled({ timeout: 10_000 });
+  await panel.getByText('Advanced', { exact: true }).click();
   await expect(iterations).toHaveValue('7000');
   await expect(maxImageSize).toHaveValue('640');
   await expect(panel.getByRole('alert')).toHaveCount(0);
@@ -729,7 +737,7 @@ test('Train 3DGS hands the final model to the native viewer without reloading th
   // Observe before Train: the overlay can flash between assertions and the toast auto-dismisses.
   const handoff = await page.evaluateHandle(async () => {
     // Static imports subscribe in Playwright's process, not the running viewer.
-    const path = '/src/splat/webgpu/webGpuSplatTelemetry.ts';
+    const path = '/src/splat/core/webGpuSplatTelemetry.ts';
     const { subscribeWebGpuSplatTelemetry } = await import(path) as typeof Telemetry;
     const state = {
       loads: [] as string[], frames: 0, drawn: 0, overlay: false, notices: [] as string[],
@@ -778,8 +786,9 @@ test('Train 3DGS hands the final model to the native viewer without reloading th
     frozenCount = Number(await preview.getAttribute('data-count'));
     expect(frozenCount).toBeGreaterThan(0);
     const count = await page.evaluate(n => n.toLocaleString(), frozenCount);
+    const noticePattern = new RegExp(`^3DGS training complete · ${count.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} splats · (\\d+\\.\\ds|\\d+m \\d{2}s|\\d+h \\d{2}m)$`);
     await expect.poll(() => handoff.evaluate(({ state }) => state.notices))
-      .toEqual([`3DGS training complete · ${count} splats`]);
+      .toEqual([expect.stringMatching(noticePattern)]);
     await zoomAndRedraw();
     await expect(await openPlyExport(page)).toHaveCount(0);
   } finally {
@@ -794,14 +803,15 @@ test('Train 3DGS hands the final model to the native viewer without reloading th
 
   await trainingTool.click();
   await expect(train).toBeEnabled();
+  await expect(panel.getByTestId('training-last-timing')).toContainText('Last run:');
   await expect(iterations).toHaveValue('1000');
-  await expect(panel.getByRole('button')).toHaveCount(5);
+  await expect(panel.getByRole('button')).toHaveCount(1);
   await expect(trainingDownload).toHaveCount(0);
 
   // Compare the whole download to the active scene file, not just its vertex count.
   const active = await page.evaluate(async () => {
     // A static import would inspect the Playwright process, not the live scene.
-    const path = '/src/store/reconstructionStore.ts';
+    const path = '/src/store/stores/reconstructionStore.ts';
     const { useReconstructionStore } = await import(path) as typeof ReconstructionStore;
     const file = useReconstructionStore.getState().loadedFiles?.splatFile;
     if (!file) throw new Error('No active trained splat');
@@ -834,7 +844,136 @@ test('Train 3DGS hands the final model to the native viewer without reloading th
   expect(result.drawn).toBe(frozenCount);
   expect(result.loads).toEqual([]);
   expect(result.overlay).toBe(false);
-  expect(result.notices).toEqual([`3DGS training complete · ${result.count} splats`]);
+  const finalNoticePattern = new RegExp(`^3DGS training complete · ${result.count.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} splats · (\\d+\\.\\ds|\\d+m \\d{2}s|\\d+h \\d{2}m)$`);
+  expect(result.notices).toEqual([expect.stringMatching(finalNoticePattern)]);
   expect(await getImageCount(page)).toBe(2);
   expect(errors).toEqual([]);
+});
+
+test('SH1 live preview packs tightly without WebGPU validation errors', async ({ page }) => {
+  await page.goto('/e2e-webgpu-harness.html', { waitUntil: 'domcontentloaded' });
+  const result = await page.evaluate(async () => {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('WebGPU adapter unavailable');
+    const device = await adapter.requestDevice();
+    device.pushErrorScope('validation');
+    try {
+      const kernelsPath = '/src/splat/training/kernels.ts';
+      const previewPath = '/src/splat/training/preview.ts';
+      const channelPath = '/src/splat/core/previewChannel.ts';
+      const rendererPath = '/src/splat/webgpu/gaussianRenderer.ts';
+      const framesPath = '/src/splat/webgpu/cameraFrames.ts';
+      const { createKernelContext } = await import(kernelsPath) as typeof Kernels;
+      const { createTrainingPreview, previewBounds } = await import(previewPath) as typeof Preview;
+      const { getTrainingPreview } = await import(channelPath) as typeof PreviewChannel;
+      const { createSplatRenderSession } = await import(rendererPath) as typeof GaussianRenderer;
+      const { createColmapMetricWebGpuSplatFrame } = await import(framesPath) as typeof CameraFrames;
+
+      const width = 32, height = 32;
+      const camera = { cameraId: 1, modelId: 1 as const, width, height, params: [32, 32, 16, 16] };
+      const image = { imageId: 1, cameraId: 1, name: 'test.png', qvec: [1, 0, 0, 0] as [number, number, number, number], tvec: [0, 0, 0] as [number, number, number], points2D: [] };
+      const data = {
+        seeds: new Float32Array([
+          0, 0, 3, 0.8, 0.2, 0.1,
+          0.2, -0.1, 3.2, 0.1, 0.9, 0.3,
+        ]),
+        extent: 1,
+        views: [{
+          width, height,
+          rgba: new Uint8Array(width * height * 4),
+          camera: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 32, 32, 16, 16]),
+        }],
+      };
+      const ctx = createKernelContext(device, 2, data.views, 200, { shDegree: 1 });
+      const init = new Float32Array(2 * 16);
+      init.set([0, 0, 3, 1.0, -3, -3, -3, 0, 1, 0, 0, 0, 0.8, 0.2, 0.1, 0], 0);
+      init.set([0.2, -0.1, 3.2, 1.0, -3, -3, -3, 0, 1, 0, 0, 0, 0.1, 0.9, 0.3, 0], 16);
+      device.queue.writeBuffer(ctx.params, 0, init);
+      const bands = new Float32Array(2 * 24);
+      bands.set([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], 0);
+      bands.set([-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7, -0.8, -0.9], 24);
+      device.queue.writeBuffer(ctx.bands, 0, bands);
+
+      const signal = new AbortController().signal;
+      const preview = await createTrainingPreview(ctx, previewBounds(data), signal);
+      preview.pack(2, 100, true);
+      const snapshot = getTrainingPreview();
+      if (!snapshot) throw new Error('Expected live SH1 preview snapshot');
+      const target = device.createTexture({
+        size: [width, height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      const session = createSplatRenderSession({
+        device, scene: snapshot.scene, width, height, format: 'rgba8unorm', debugValidation: true,
+      });
+      try {
+        session.setCamera(createColmapMetricWebGpuSplatFrame({ image, camera, width, height }));
+        await session.renderToTexture(target, { completion: 'completed' });
+      } finally {
+        session.dispose();
+        target.destroy();
+        preview.dispose();
+        ctx.destroyScratch();
+        ctx.params.destroy();
+        ctx.bands.destroy();
+      }
+      const err = await device.popErrorScope();
+      return { shBytes: (snapshot.scene.shBuffer as GPUBuffer).size, shDegree: snapshot.scene.shDegree, validationError: err?.message ?? null };
+    } finally {
+      device.destroy();
+    }
+  });
+  expect(result.shDegree).toBe(1);
+  expect(result.shBytes).toBe(2 * 36);
+  expect(result.validationError).toBeNull();
+});
+
+test('simulated iOS Safari viewport defaults to Fast preset and trains end-to-end without errors', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1',
+  });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  try {
+    await page.goto('/?e2eProbe=1', { waitUntil: 'domcontentloaded' });
+    await waitForSceneProbe(page);
+    const card = await page.evaluateHandle(makeCard);
+    const files = await card.evaluate(({ camera, photos, points }) => {
+      const { width, height, params } = camera;
+      const [fx, fy, cx, cy] = params;
+      const sparse = (name: string, text: string) => ({ name, relativePath: `sparse/0/${name}`, base64: btoa(`${text}\n`) });
+      const images = photos.map(({ name, tx }, i) => {
+        const observations = points.map(([x, y, z], j) => `${fx * (x + tx) / z + cx} ${fy * y / z + cy} ${j + 1}`);
+        return `${i + 1} 1 0 0 0 ${tx} 0 0 1 ${name}\n${observations.join(' ')}`;
+      });
+      const tracks = points.map((point, j) => `${j + 1} ${point.join(' ')} 0 1 ${j} 2 ${j}`);
+      return [
+        sparse('cameras.txt', `1 PINHOLE ${width} ${height} ${params.join(' ')}`),
+        sparse('images.txt', images.join('\n')),
+        sparse('points3D.txt', tracks.join('\n')),
+        ...photos.map(({ name, canvas }) => ({ name, relativePath: `images/${name}`, base64: canvas.toDataURL().split(',')[1] })),
+      ];
+    });
+    await dropDatasetFiles(page, files);
+    const capture = page.getByRole('group', { name: 'Capture', exact: true });
+    const trainingTool = capture.getByRole('button', { name: 'Reconstruct & 3DGS', exact: true });
+    await expect(trainingTool).toBeVisible({ timeout: 20_000 });
+    await trainingTool.click();
+    const panel = page.getByRole('region', { name: 'Reconstruct & 3DGS' });
+    await expect(panel.getByRole('tab', { name: '3DGS', exact: true })).toHaveAttribute('aria-selected', 'true');
+    const summary = panel.getByTestId('training-summary-readout');
+    await expect(summary).toContainText('1,000 steps · 640px · 250K splats · SH1');
+
+    const trainBtn = panel.getByRole('button', { name: 'Train', exact: true });
+    await expect(trainBtn).toBeEnabled({ timeout: 20_000 });
+    await trainBtn.click();
+    await expect(page.getByText(/3DGS training complete/)).toBeVisible({ timeout: 150_000 });
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
 });

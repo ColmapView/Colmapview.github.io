@@ -1,11 +1,11 @@
 import { Blob as NativeBlob, File as NativeFile } from 'node:buffer';
 import { gzipSync } from 'fflate';
-import { shouldPageSplat } from '../splat/pagedSplat';
+import { shouldPageSplat } from '../splat/loaders/pagedSplat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupArchiveTemporaryFiles, removeArchiveTemporaryFile } from './temporaryStorage';
 import { fetchManifestColmapFiles, fetchManifestFile } from '../dataset/loading/urlLoaderManifestFetch';
 import { loadSplatUrlSource } from '../dataset/loading/urlLoaderSplatSource';
-import { useReconstructionStore } from '../store/reconstructionStore';
+import { useReconstructionStore } from '../store/stores/reconstructionStore';
 import { buildReconstruction } from '../test/builders';
 import { stubStreamStorage } from '../test/streamStorage';
 import { preserveSceneDownloads, readDownloadedBlob, readSceneFile, releaseUninstalledSceneFile, retainSceneFile } from './sceneFiles';

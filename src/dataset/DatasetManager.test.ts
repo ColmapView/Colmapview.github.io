@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DatasetManager } from './DatasetManager';
-import type { DatasetState } from './types';
+import type { DatasetState } from './media/types';
 import { createVideoFrameMedia } from './video/videoFrameMedia';
 
 vi.mock('../utils/imageFileUtils', () => ({
@@ -8,7 +8,7 @@ vi.mock('../utils/imageFileUtils', () => ({
   getMaskFile: vi.fn(),
 }));
 
-vi.mock('./urlImageFiles', () => ({
+vi.mock('./media/urlImageFiles', () => ({
   fetchUrlImageRaw: vi.fn(),
   getUrlImageCached: vi.fn(),
   getUrlMaskCached: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock('./urlImageFiles', () => ({
   prefetchUrlImages: vi.fn(),
 }));
 
-vi.mock('./zipImageFiles', () => ({
+vi.mock('./media/zipImageFiles', () => ({
   getZipImageGeneration: vi.fn(() => 0),
   fetchZipImageRaw: vi.fn(),
   getZipImageCached: vi.fn(),
@@ -37,7 +37,7 @@ import {
   getUrlMaskCached,
   fetchUrlImage,
   fetchUrlMask,
-} from './urlImageFiles';
+} from './media/urlImageFiles';
 import {
   fetchZipImageRaw,
   getZipImageCached,
@@ -45,7 +45,7 @@ import {
   fetchZipImage,
   fetchZipMask,
   isZipLoadingAvailable,
-} from './zipImageFiles';
+} from './media/zipImageFiles';
 
 describe('DatasetManager', () => {
   let manager: DatasetManager;

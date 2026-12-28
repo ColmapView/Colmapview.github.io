@@ -1,7 +1,7 @@
 /**
  * Point Cloud Property Definitions
  */
-import { defineSection } from '../types';
+import { defineSection } from '../../types/registry';
 import { COLOR_MODES } from '../../../types/viewerSettings';
 
 export const pointCloudSection = defineSection({

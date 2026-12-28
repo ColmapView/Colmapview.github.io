@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { initializeUITheme, parseUITheme, resolveUITheme, useUITheme } from './uiThemeStore';
-import { STORAGE_KEYS, clearPersistedSettings } from '../migration';
+import { STORAGE_KEYS, clearPersistedSettings } from '../core/migration';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); useUITheme.setState({theme:'dark'}); });
 it('validates saved preferences and resolves System mode', () => {
   expect(parseUITheme('invalid')).toBe('dark');

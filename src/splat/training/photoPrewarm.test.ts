@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CacheManager } from '../../cache/CacheManager';
 import { previewOrdinal } from '../../paging/previewOrdinal';
-import { useReconstructionStore } from '../../store/reconstructionStore';
-import type { MediaLayer } from '../../store/sceneLayers';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import { buildCamera, buildFile, buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders/colmapBuilders';
 import type { WritableVfsOverlay } from '../../vfs/types';
 import { prepareTraining } from './inputs';
@@ -14,6 +14,7 @@ import {
   initTrainingPhotoPrewarmSession,
   type PrewarmPhotoEntry,
   putPrewarmedPhoto,
+  rebindTrainingPhotoPrewarmSceneKey,
   startTrainingPhotoPrewarm,
   stopTrainingPhotoPrewarmWorkers,
   takePrewarmedPhoto,
@@ -341,5 +342,26 @@ describe('training photo prewarm', () => {
     await vi.waitFor(() => expect(hasPrewarmedPhoto(sceneKey, 'missing.jpg')).toBe(true));
     expect(seen).toEqual(['missing.jpg']);
     expect(takePrewarmedPhoto(sceneKey, 'already.jpg', 4, 4, 8, 8)).toEqual(predecoded);
+  });
+
+  it('rebindTrainingPhotoPrewarmSceneKey preserves entries across immutable MediaLayer replacement', () => {
+    const oldLayer = { id: 'media-v1' };
+    const newLayer = { id: 'media-v2' };
+    const otherLayer = { id: 'other' };
+    const rgba = new Uint8Array(4 * 4 * 4).fill(88);
+    initTrainingPhotoPrewarmSession(oldLayer);
+    expect(putPrewarmedPhoto(oldLayer, 'a.jpg', {
+      width: 4, height: 4, sourceWidth: 8, sourceHeight: 8, rgba,
+    })).toBe(true);
+
+    // Mismatched previous key must not hijack another scene's cache.
+    rebindTrainingPhotoPrewarmSceneKey(otherLayer, newLayer);
+    expect(hasPrewarmedPhoto(oldLayer, 'a.jpg')).toBe(true);
+    expect(hasPrewarmedPhoto(newLayer, 'a.jpg')).toBe(false);
+
+    rebindTrainingPhotoPrewarmSceneKey(oldLayer, newLayer);
+    expect(hasPrewarmedPhoto(oldLayer, 'a.jpg')).toBe(false);
+    expect(hasPrewarmedPhoto(newLayer, 'a.jpg')).toBe(true);
+    expect(takePrewarmedPhoto(newLayer, 'a.jpg', 4, 4, 8, 8)).toEqual(rgba);
   });
 });

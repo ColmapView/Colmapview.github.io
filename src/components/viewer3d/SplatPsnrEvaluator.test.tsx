@@ -19,7 +19,7 @@ import {
   registerVisibleWebGpuSplatSharedRuntime,
 } from '../../splat/webgpu/visibleSplatRuntimeRegistry';
 // The evaluator imports these lazily; loading them here keeps a cold module load out of the first test's waitFor.
-import '../../splat/gaussianCloudLoader';
+import '../../splat/loaders/gaussianCloudLoader';
 import '../../splat/webgpu/psnrSplatSession';
 
 const {
@@ -50,12 +50,12 @@ vi.mock('../../splat/webgpu/psnrSplatSession', () => ({
   createWebGpuSplatPsnrSession: createWebGpuSplatPsnrSessionMock,
 }));
 
-vi.mock('../../splat/training/resident', () => ({
+vi.mock('../../splat/core/resident', () => ({
   getTrainedScene: getTrainedSceneMock,
   acquireTrainedScene: getTrainedSceneMock,
 }));
 
-vi.mock('../../splat/gaussianCloudLoader', () => ({
+vi.mock('../../splat/loaders/gaussianCloudLoader', () => ({
   loadGaussianCloudFromFile: loadGaussianCloudFromFileMock,
 }));
 

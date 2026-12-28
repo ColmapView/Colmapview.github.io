@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateConfiguration } from './schema';
-import type { PartialAppConfiguration } from './types';
+import type { PartialAppConfiguration } from '../types/configuration';
 
 describe('configuration schema validation', () => {
   it('returns parsed partial configuration data for valid config objects', () => {

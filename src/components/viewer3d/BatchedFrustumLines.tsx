@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Camera, Image } from '../../types/colmap';
-import type { SelectionColorMode } from '../../store/types';
-import { RAINBOW, VIZ_COLORS } from '../../theme';
+import type { SelectionColorMode } from '../../store/core/types';
+import { VIZ_COLORS } from '../../theme';
 import {
   buildFrustumLineColors,
   buildFrustumLinePositions,
@@ -204,9 +204,10 @@ export function BatchedFrustumLines({
     const alphas = getFatLineAlphaArray(fatLines.geometry);
     if (!colors || !alphas) return;
 
-    const isSelectionAnimated = (selectionColorMode === 'blink' || selectionColorMode === 'rainbow') && selectedImageId !== null;
+    // Selected frustums render via SelectedCameraFrustumPlane (getFrustumLineStyle forces opacity=0 here),
+    // so only matched-image blink needs per-frame line buffer updates.
     const isMatchesAnimated = matchesDisplayMode === 'blink' && matchedImageIds.size > 0;
-    const isAnimated = isSelectionAnimated || isMatchesAnimated;
+    const isAnimated = isMatchesAnimated;
 
     const currentState = nextStateRef.current;
     currentState.selectedImageId = selectedImageId;
@@ -237,9 +238,6 @@ export function BatchedFrustumLines({
       prevStateRef.current = { ...currentState };
     }
 
-    if (isSelectionAnimated && selectionColorMode === 'rainbow') {
-      rainbowHueRef.current = (rainbowHueRef.current + delta * selectionAnimationSpeed * RAINBOW.speedMultiplier) % 1;
-    }
     if (isMatchesAnimated) {
       matchesBlinkPhaseRef.current = (matchesBlinkPhaseRef.current + delta) % 2;
     }
@@ -290,10 +288,6 @@ export function BatchedFrustumLines({
     if (isAnimated && !stateChanged) {
       const animatedIndices = animatedIndicesRef.current;
       animatedIndices.clear();
-      if (isSelectionAnimated && selectedImageId !== null) {
-        const selectedIndex = imageIdToIndex.get(selectedImageId);
-        if (selectedIndex !== undefined) animatedIndices.add(selectedIndex);
-      }
       if (isMatchesAnimated) {
         matchedImageIds.forEach((imageId) => {
           const index = imageIdToIndex.get(imageId);

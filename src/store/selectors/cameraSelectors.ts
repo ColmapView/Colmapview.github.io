@@ -1,7 +1,7 @@
 import { useCameraStore } from '../stores/cameraStore';
 import { useExportStore } from '../stores/exportStore';
 import { usePointCloudStore } from '../stores/pointCloudStore';
-import type { CameraViewState } from '../types';
+import type { CameraViewState } from '../core/types';
 
 export function getCameraFov(): number {
   return useCameraStore.getState().cameraFov;

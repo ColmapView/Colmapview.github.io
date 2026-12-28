@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { bucketConnection } from '../../features/bucketStorage/connection';
-import { inferBucketRegion, validateBucketConfig } from '../../features/bucketStorage/paths';
-import { BucketError, bucketErrorMessage } from '../../features/bucketStorage/types';
+import { inferBucketRegion, validateBucketConfig } from '../../features/shared/paths';
+import { BucketError, bucketErrorMessage } from '../../features/shared/bucketStorageTypes';
 import { getButtonClass, inputStyles } from '../../theme';
 import '../upload/upload.css';
 import { BucketCorsHelp } from './BucketCorsHelp';

@@ -21,7 +21,8 @@ for (const speed of [1, 4]) {
     const button = page.getByRole('button', { name: 'Save screenshot', exact: true });
     await button.hover();
     const panel = page.getByRole('region', { name: 'Screenshot', exact: true });
-    await panel.getByLabel('Format', { exact: true }).last().selectOption('mp4');
+    await panel.getByRole('tab', { name: 'Record', exact: true }).click();
+    await panel.getByLabel('Format', { exact: true }).selectOption('mp4');
     await panel.getByLabel('Quality', { exact: true }).selectOption('low');
     await panel.getByRole('slider', { name: 'Duration', exact: true }).fill('5');
     await panel.getByLabel('Scale', { exact: true }).selectOption('4');

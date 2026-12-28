@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { PanelType } from './ControlComponents';
+import type { PanelType } from './shared/ControlComponents';
 
 export interface ViewerControlPanelState {
   activePanel: PanelType;

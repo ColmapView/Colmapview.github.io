@@ -2,7 +2,7 @@ import {
   type BufferSlice, COMMON, createDynamicPipeline, createFrameBindGroupCache,
   dispatchGaussians, FRAME_BYTES, type KernelContext, type Population,
 } from './kernels';
-import projection from './projection.wgsl?raw';
+import commonProjection from './commonProjection.wgsl?raw';
 import structure from './structure.wgsl?raw';
 
 const LEVELS = 4;
@@ -97,13 +97,13 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
       const ST_BASE = ${BASE}u;
       const ST_CASCADE = ${CASCADE}u;
       const ST_INTEGRATE = ${INTEGRATE}u;
-      ${projection}
+      ${commonProjection}
       ${structure}`,
   });
   // One vec4f per packed RGBA8 pixel in the largest photo. All passes use
   // the current frame's stride, including when camera resolutions differ.
   const plane = (label: string) => ctx.createBuffer({
-    label, size: target.size * 4, usage: GPUBufferUsage.STORAGE,
+    label, size: ctx.photoBytes * 4, usage: GPUBufferUsage.STORAGE,
   });
   const field = plane('Structure field');
   const peak = ctx.createBuffer({
@@ -143,7 +143,7 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
         layout: imageLayout,
         entries: [
           { binding: 0, resource: { buffer: frameBuffer, offset: 0, size: FRAME_BYTES } },
-          { binding: 6, resource: { buffer: photoBuffer, offset: 0, size: target.size } },
+          { binding: 6, resource: { buffer: photoBuffer, offset: 0, size: ctx.photoBytes } },
           { binding: 7, resource: { buffer: imageBuffers[0] } },
           { binding: 8, resource: { buffer: imageBuffers[1] } },
           { binding: 9, resource: { buffer: imageBuffers[2] } },
@@ -159,9 +159,9 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
   const layout = device.createPipelineLayout({ bindGroupLayouts: [imageLayout] });
   const scoreSpecs = [
     { binding: 0, buffer: frame, type: 'uniform' as const, dynamic: true, size: FRAME_BYTES },
-    { binding: 1, buffer: ctx.params, type: 'storage' as const },
-    { binding: 2, buffer: ctx.projected, type: 'storage' as const },
-    { binding: 3, buffer: ctx.gradients, type: 'storage' as const },
+    { binding: 1, buffer: ctx.params, type: 'read-only-storage' as const },
+    { binding: 2, buffer: ctx.projected, type: 'read-only-storage' as const },
+    { binding: 3, buffer: ctx.gradients, type: 'read-only-storage' as const },
     { binding: 5, buffer: history, type: 'storage' as const },
     { binding: 10, buffer: field, type: 'storage' as const },
   ];

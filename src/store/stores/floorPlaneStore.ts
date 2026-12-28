@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Plane } from '../../utils/ransac';
-import type { FloorColorMode, FloorTargetAxis } from '../types';
+import type { FloorColorMode, FloorTargetAxis } from '../core/types';
 
 export type { FloorColorMode, FloorTargetAxis };
 

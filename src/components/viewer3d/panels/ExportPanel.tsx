@@ -7,13 +7,13 @@ import { memo, useState, useMemo, useCallback } from 'react';
 import { useDataset } from '../../../dataset';
 import { useFileDropzone } from '../../../hooks/useFileDropzone';
 import { ExportIcon } from '../../../icons';
-import { getActiveMediaEntries } from '../../../store/sceneLayers';
+import { getActiveMediaEntries } from '../../../store/core/sceneLayers';
 import { controlPanelStyles } from '../../../theme';
 import { downloadBlob } from '../../../utils/download';
 import { preserveSceneDownloads } from '../../../archive/sceneFiles';
 import { isIdentityEuler } from '../../../utils/sim3dTransforms';
 import { canSaveZipToFile } from '../../../utils/zipFileDestination';
-import { ControlButton, type PanelType } from '../ControlComponents';
+import { ControlButton, type PanelType } from '../shared/ControlComponents';
 import {
   executeImagesZipExport,
   executeMasksZipExport,
@@ -213,7 +213,10 @@ export const ExportPanel = memo(function ExportPanel({
   const hasCameras = cameras.length > 0;
   const hasImages = imageNames.length > 0 && dataset.hasImages();
   const hasMasks = dataset.hasMasks();
-  const canExport = Boolean(reconstruction || activeMediaEntries.length > 0 || loadedFiles?.splatFile);
+  const hasPendingVideos = (mediaLayer?.pendingVideos.length ?? 0) > 0;
+  const canExport = Boolean(
+    reconstruction || activeMediaEntries.length > 0 || hasPendingVideos || loadedFiles?.splatFile,
+  );
 
   return (
     <>

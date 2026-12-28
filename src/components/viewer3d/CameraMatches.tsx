@@ -71,11 +71,9 @@ export function CameraMatches() {
   }, [fatLines, matchesColor, matchesLineWidth, matchesOpacity, matchesDisplayMode]);
 
   useFrame((_, delta) => {
-    if (!showMatches || !fatLines) return;
+    if (!showMatches || !fatLines || matchesDisplayMode !== 'blink') return;
 
-    if (matchesDisplayMode === 'blink') {
-      blinkPhaseRef.current = (blinkPhaseRef.current + delta) % 2;
-    }
+    blinkPhaseRef.current = (blinkPhaseRef.current + delta) % 2;
 
     syncMaterialOpacity(fatLines.material, getMatchesDisplayOpacity(
       matchesOpacity,

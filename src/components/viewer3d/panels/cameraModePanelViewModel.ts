@@ -2,7 +2,7 @@ import type {
   AutoRotateMode,
   CameraMode,
   HorizonLockMode,
-} from '../../../store/types';
+} from '../../../store/core/types';
 
 interface SelectOption<T extends string> {
   value: T;

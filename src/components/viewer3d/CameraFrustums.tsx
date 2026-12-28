@@ -126,6 +126,12 @@ export function CameraFrustums() {
     pendingDeletions,
   }), [reconstruction, cameraIdToIndex, pendingDeletions]);
 
+  const frustumByImageId = useMemo(() => {
+    const map = new Map<number, typeof frustums[number]>();
+    for (const f of frustums) map.set(f.image.imageId, f);
+    return map;
+  }, [frustums]);
+
   const { spherical: sphericalFrustums, nonSpherical: pinholeFrustums } = useMemo(
     () => partitionFrustumsByFamily(frustums),
     [frustums]
@@ -169,7 +175,7 @@ export function CameraFrustums() {
   // === Selected camera source of truth ===
   // Compute selected frustum once for all display modes
   const selectedFrustum = selectedImageId !== null
-    ? frustums.find(f => f.image.imageId === selectedImageId) ?? null
+    ? frustumByImageId.get(selectedImageId) ?? null
     : null;
 
   // Shared FrustumPlane render for selected camera (used by all modes)

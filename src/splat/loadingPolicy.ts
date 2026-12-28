@@ -1,4 +1,4 @@
-import { shouldPageSplat, shouldPageSplatMetadata } from './pagedSplat';
+import { shouldPageSplat, shouldPageSplatMetadata } from './loaders/pagedSplat';
 import { SPLAT_AUTO_LOAD_MAX_BYTES_TOUCH } from '../utils/splatLoadingPolicy';
 
 export {

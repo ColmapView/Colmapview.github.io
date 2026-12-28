@@ -19,28 +19,28 @@ import {
   type RenderTargets,
 } from 'gs-toolbox';
 import type { WebGpuSplatCameraFrame } from './cameraFrames';
-import type { WebGpuGaussianCloudBounds } from './gaussianCloudPacking';
-import type { GpuGaussianSceneRef } from './gaussianSceneResourceManager';
+import type { WebGpuGaussianCloudBounds } from '../core/gaussianCloudPacking';
+import type { GpuGaussianSceneRef } from '../core/gaussianSceneResourceManager';
 import {
   assertWebGpuDeviceMeetsSplatRequiredLimits,
   getWebGpuSplatRendererRequiredLimitsForCount,
-} from './webGpuSplatLimits';
+} from '../core/webGpuSplatLimits';
 import {
   noopWebGpuSplatDebugCounterRelease,
   trackWebGpuSplatDebugCounter,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 import {
   getWebGpuSplatTelemetryElapsedMs,
   nowWebGpuSplatTelemetryMs,
   recordWebGpuSplatTelemetryEvent,
-} from './webGpuSplatTelemetry';
+} from '../core/webGpuSplatTelemetry';
 import {
   GPU_BUFFER_USAGE_COPY_DST,
   GPU_BUFFER_USAGE_COPY_SRC,
   GPU_BUFFER_USAGE_STORAGE,
   requireNonNegativeInteger as requireNonNegativeInt,
   requirePositiveInteger as requirePositiveInt,
-} from './webGpuConstants';
+} from '../core/webGpuConstants';
 import {
   getWebGpuSplatDefaultBackgroundColor,
   type WebGpuSplatBackgroundColor,

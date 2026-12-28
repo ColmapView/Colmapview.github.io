@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MediaLayer } from '../../store/sceneLayers';
+import type { MediaLayer } from '../../store/core/sceneLayers';
 import { CameraModelId, type Point2D, type Reconstruction } from '../../types/colmap';
 import { getActiveGpuJob, releaseGpuJob, acquireGpuJob } from '../../utils/gpuJobLock';
 import type { SceneVfs, VfsPath, WritableVfsOverlay } from '../../vfs/types';
-import { SfmJobController, type SfmJob, type SfmJobControllerHost } from './sfmJobController';
+import { SfmJobController, type SfmJob, type SfmJobControllerHost, type SfmLastTiming } from './sfmJobController';
 
 const mockHydrateKeystoneDataset = vi.hoisted(() =>
   vi.fn<typeof import('../keystone').hydrateKeystoneDataset>(),
@@ -103,6 +103,7 @@ function makeFakeVfs(): SceneVfs {
 function makeHost(wasmReconstruction: unknown) {
   const notifications: Array<{ type: 'info' | 'warning'; message: string }> = [];
   const jobs: Array<SfmJob | null> = [];
+  const timings: Array<SfmLastTiming | null> = [];
   const reconstruction = makeReconstruction();
   const mediaLayer = makeMediaLayer();
   const vfs = makeFakeVfs();
@@ -126,8 +127,11 @@ function makeHost(wasmReconstruction: unknown) {
     setJob: vi.fn((job) => {
       jobs.push(job);
     }),
+    onTimingComplete: vi.fn((timing) => {
+      timings.push(timing);
+    }),
   };
-  return { host, notifications, jobs, reconstruction };
+  return { host, notifications, jobs, timings, reconstruction };
 }
 
 function makeOkKeystoneResult() {
@@ -208,7 +212,7 @@ describe('SfmJobController', () => {
       return makeOkKeystoneResult();
     });
 
-    const { host } = makeHost(workerSnapshot);
+    const { host, jobs, notifications, timings } = makeHost(workerSnapshot);
     const controller = new SfmJobController(host);
 
     const ok = await controller.runKeystone({ hasSparseModel: true, loading: false });
@@ -217,6 +221,12 @@ describe('SfmJobController', () => {
     expect(getActiveGpuJob()).toBeNull();
     expect(mockHydrateKeystoneDataset).toHaveBeenCalledTimes(1);
     expect(mockHydrateKeystoneDataset.mock.calls[0][0].wasmReconstruction).toBe(workerSnapshot);
+    const runningJob = jobs.find((job) => job?.status === 'running');
+    expect(runningJob?.status === 'running' && typeof runningJob.startedAt).toBe('number');
+    expect(timings).toHaveLength(1);
+    expect(timings[0]).toMatchObject({ operation: 'refine' });
+    expect(timings[0]!.totalMs).toBeGreaterThanOrEqual(0);
+    expect(notifications.at(-1)?.message).toMatch(/^Keystone refined 2 cameras · 1 points \(0\.10px mean reproj\) · \d+\.\ds$/);
 
     // Ensure lock conflict reports keystone cleanly when occupied by another job.
     const externalToken = acquireGpuJob('sfm');

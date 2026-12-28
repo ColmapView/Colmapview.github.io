@@ -1,7 +1,7 @@
 import type { CameraDatasetImportContext } from '../../types/cameraDatasetImport';
 import { getPreparedCameraContext, prepareLocalCameraDataset } from '../importers/prepareCameraDataset';
 import { chooseMixedCameraScene, isPathInCameraScene } from '../importers/sceneDiscovery';
-import { CAMERA_POINT_CLOUD_PATH } from '../importers/types';
+import { CAMERA_POINT_CLOUD_PATH } from '../media/importerTypes';
 
 export async function discoverAndPrepareCameraImport(
   files: Map<string, File>,

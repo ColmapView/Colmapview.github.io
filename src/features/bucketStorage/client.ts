@@ -1,7 +1,7 @@
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import { readBoundedResponse } from '../../config/publishedViewerState';
-import { bucketObjectUrl, validateBucketKey } from './paths';
-import { BucketError, type BucketPage, type BucketSession } from './types';
+import { bucketObjectUrl, validateBucketKey } from '../shared/paths';
+import { BucketError, type BucketPage, type BucketSession } from '../shared/bucketStorageTypes';
 
 export async function bucketXml(response: Response, expectedRoot: string, bucketUrl?: string): Promise<Element> {
   await assertBucketResponse(response, bucketUrl);

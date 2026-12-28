@@ -6,12 +6,12 @@ import { timeoutSignal } from '../../utils/abortSignals';
 import { toBase64Url } from '../../utils/urlCameraStateCodec';
 import { retryAfterDeadline } from '../../utils/urlMediaScheduler';
 import { useNotificationStore } from '../../store';
-import { bucketAccess, type BucketAccess } from '../bucketStorage/publicAccess';
-import type { PublicationAssetSummary } from '../datasetPublishing/types';
-import { getHubSource } from '../datasetPublishing/publicationSnapshot';
+import { bucketAccess, type BucketAccess } from '../shared/publicAccess';
+import type { PublicationAssetSummary } from '../shared/types';
+import { getHubSource } from '../shared/publicationSnapshot';
 
 export type { HubAccess, HubMetadata } from './payload';
-export type { BucketAccess } from '../bucketStorage/publicAccess';
+export type { BucketAccess } from '../shared/publicAccess';
 export type HubCapture = () => Promise<Blob | null>;
 export type HubProvider = 'huggingFace' | 'googleDrive' | 'bucket';
 export interface HubPrepareOptions {

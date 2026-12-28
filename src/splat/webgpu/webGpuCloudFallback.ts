@@ -1,11 +1,11 @@
 import {
   createSh0OnlyGaussianCloud,
   type GaussianCloud,
-} from '../gaussianCloud';
+} from '../core/gaussianCloud';
 import {
   cachePackedWebGpuGaussianCloud,
   getCachedPackedWebGpuGaussianCloud,
-} from './gaussianCloudPacking';
+} from '../core/gaussianCloudPacking';
 
 const WEBGPU_SH_RETRY_ERROR_PATTERN = /binding size|buffer size|exceeds.*limit|limit.*exceed|maxBufferSize|maxStorageBufferBindingSize|required.*limit|storage buffer|validation/i;
 

@@ -1,6 +1,6 @@
 import { readCameraSourceFile } from './sourceAccess';
 import { imageResourceUrl, isCameraImagePath, parentPath } from './sourcePaths';
-import { importError, MAX_CAMERA_METADATA_BYTES, MAX_CAMERA_FRAMES, type CameraDatasetSource } from './types';
+import { importError, MAX_CAMERA_METADATA_BYTES, MAX_CAMERA_FRAMES, type CameraDatasetSource } from '../media/importerTypes';
 
 /** Python's case-sensitive filename order, including filenames outside the BMP. */
 function compareNames(left: string, right: string): number {

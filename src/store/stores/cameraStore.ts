@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { STORAGE_KEYS } from '../migration';
-import { migrateCameraPersistedState } from '../persistedStoreMigrations';
+import { STORAGE_KEYS } from '../core/migration';
+import { migrateCameraPersistedState } from '../core/persistedStoreMigrations';
 import type {
   CameraMode,
   CameraProjection,
@@ -14,7 +14,7 @@ import type {
   UndistortionMode,
   CameraViewState,
   NavigationHistoryEntry,
-} from '../types';
+} from '../core/types';
 
 export interface CameraState {
   // Display
@@ -178,7 +178,7 @@ export const useCameraStore = create<CameraState>()(
       setFlyTransitionDuration: (flyTransitionDuration) => set({ flyTransitionDuration }),
       setPointerLock: (pointerLock) => set({ pointerLock }),
       flyToImage: (flyToImageId) => set({ flyToImageId }),
-      clearFlyTo: () => set({ flyToImageId: null }),
+      clearFlyTo: () => set((state) => (state.flyToImageId === null ? state : { flyToImageId: null })),
       setSelectedImageId: (selectedImageId) => set({ selectedImageId }),
       toggleSelectedImageId: (id) =>
         set((state) => ({
@@ -214,9 +214,11 @@ export const useCameraStore = create<CameraState>()(
           ? state.navigationHistory[state.navigationHistory.length - 1]
           : undefined;
       },
-      clearNavigationHistory: () => set({ navigationHistory: [] }),
+      clearNavigationHistory: () =>
+        set((state) => (state.navigationHistory.length === 0 ? state : { navigationHistory: [] })),
       flyToState: (flyToViewState: CameraViewState) => set({ flyToViewState }),
-      clearFlyToViewState: () => set({ flyToViewState: null }),
+      clearFlyToViewState: () =>
+        set((state) => (state.flyToViewState === null ? state : { flyToViewState: null })),
       setCurrentViewState: (currentViewState: CameraViewState) => set({ currentViewState }),
       applyPersistedPatch: (patch) => set(patch),
     }),

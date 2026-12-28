@@ -1,6 +1,6 @@
-import type { PublicationAssetSummary } from '../datasetPublishing/types';
+import type { PublicationAssetSummary } from '../shared/types';
 import { replaceControlCharacters } from '../../utils/controlCharacters';
-import { isPublicationLicenseUrl, PUBLICATION_LICENSE_NAME_LIMIT, type PublicationLicense } from '../datasetPublishing/publicationMetadata';
+import { isPublicationLicenseUrl, PUBLICATION_LICENSE_NAME_LIMIT, type PublicationLicense } from '../shared/publicationMetadata';
 
 /** The Hub's creation limits, in UTF-16 units. */
 export const HUB_TITLE_LIMIT = 120;

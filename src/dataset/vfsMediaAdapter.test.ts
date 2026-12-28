@@ -1,12 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import type { MediaEntry, MediaLayer } from '../store/sceneLayers';
+import type { MediaEntry, MediaLayer } from '../store/core/sceneLayers';
 import type { LoadedFiles } from '../types/colmap';
 import { createDroppedFilesMount } from '../vfs/droppedFilesMount';
 import { assertVfsPath, VFS_ROOT } from '../vfs/paths';
 import type { MountedLayer, SceneVfs, VfsMount, VfsPath, VfsReadOptions, VfsStat } from '../vfs/types';
 import { DatasetManager } from './DatasetManager';
-import type { CameraDatasetImportContext, ImportedImageBinding } from './importers/types';
-import type { DatasetState } from './types';
+import type { CameraDatasetImportContext, ImportedImageBinding } from './media/importerTypes';
+import type { DatasetState } from './media/types';
 
 const mockAlphaMask = vi.fn<
   (file: Blob, name: string, signal?: AbortSignal) => Promise<File | null>
@@ -55,12 +55,12 @@ vi.mock('../utils/imageFileCompression', () => ({
     mockCompressAndResizeToJpeg(blob, filename),
 }));
 
-vi.mock('./urlImageFiles', () => ({
+vi.mock('./media/urlImageFiles', () => ({
   getUrlImageCached: (name: string, base?: string | null, explicitUrl?: string) =>
     mockGetUrlImageCached(name, base, explicitUrl),
 }));
 
-vi.mock('./zipImageFiles', () => ({
+vi.mock('./media/zipImageFiles', () => ({
   getZipImageCached: (name: string) => mockGetZipImageCached(name),
 }));
 

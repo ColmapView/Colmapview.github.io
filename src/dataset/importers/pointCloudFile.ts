@@ -1,5 +1,5 @@
 import type { Point3D } from '../../types/colmap';
-import { importError } from './types';
+import { importError } from '../media/importerTypes';
 
 /** Small derived XYZ/RGB PLY, also used for explicitly selected temporal vertices. */
 export function xyzRgbPly(points: Iterable<Pick<Point3D, 'xyz' | 'rgb'>>, count: number): File {

@@ -1,6 +1,6 @@
 import type { ColmapManifest } from '../../types/manifest';
 import { abandonUrlAutoLoadRequest, useCameraStore } from '../../store';
-import { applyShareConfig } from '../shareState';
+import { applyShareConfig } from '../shared/shareState';
 import { runGuardedUrlLoad } from './urlLoadGuard';
 import { APP_SHARED_CONFIG_LOG_MESSAGE, type AppStartupLoadPlan } from './startupPolicy';
 import { offerStartupLinkRetry } from './startupRetry';

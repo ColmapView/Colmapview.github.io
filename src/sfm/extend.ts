@@ -1,4 +1,4 @@
-import type { SfmSessionLayer } from '../store/sceneLayers';
+import type { SfmSessionLayer } from '../store/core/sceneLayers';
 import { canExtendSfmSession } from './settings';
 import type { PackedSparsePointColumns, SerializedSfmCamera } from './sfm.worker';
 import type { SfmSettings } from './types';

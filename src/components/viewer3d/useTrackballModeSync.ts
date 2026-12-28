@@ -1,6 +1,6 @@
 import { useEffect, type MutableRefObject } from 'react';
 import type * as THREE from 'three';
-import type { CameraMode } from '../../store/types';
+import type { CameraMode } from '../../store/core/types';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
 import { applyTrackballModeTransition } from './trackballCameraLifecyclePolicy';
 import type { CameraRefs, MotionRefs } from './trackballCameraLifecycleTypes';

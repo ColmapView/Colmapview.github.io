@@ -1,7 +1,7 @@
 import type { Camera } from '../../types/colmap';
 import type { ColmapPose } from './cameraMath';
 import type { ResolvedCameraFrame } from './nerfTransforms';
-import { importError, MAX_CAMERA_FRAMES, type CameraDatasetSchema, type NormalizedCameraDataset } from './types';
+import { importError, MAX_CAMERA_FRAMES, type CameraDatasetSchema, type NormalizedCameraDataset } from '../media/importerTypes';
 
 export function emptyCameraDataset(schema: CameraDatasetSchema, count: number): NormalizedCameraDataset {
   if (!count || count > MAX_CAMERA_FRAMES) return importError('IMPORT_LIMIT_EXCEEDED', 'Selected reconstruction has no views or too many views.');

@@ -6,6 +6,10 @@ struct StructureFilter {
   taps: array<vec4f, ST_TAPS>,
 }
 
+@group(0) @binding(1) var<storage, read> gaussians: array<Gaussian>;
+@group(0) @binding(2) var<storage, read> projected: array<Projected>;
+@group(0) @binding(3) var<storage, read> derivatives: array<PackedGradient>;
+@group(0) @binding(5) var<storage, read_write> history: array<History>;
 @group(0) @binding(6) var<storage, read> photos: array<u32>;
 @group(0) @binding(7) var<storage, read_write> stImage: array<vec4f>;
 @group(0) @binding(8) var<storage, read_write> stBase: array<vec4f>;
@@ -45,8 +49,9 @@ fn cascadeInput(i: u32) -> vec4f {
   return stImage[i];
 }
 
-@compute @workgroup_size(1)
-fn clearPeak() {
+@compute @workgroup_size(64)
+fn clearPeak(@builtin(local_invocation_index) lane: u32) {
+  if (lane > 0u) { return; }
   atomicStore(&stPeak, 0u);
 }
 
@@ -129,11 +134,13 @@ fn structureColumns(@builtin(workgroup_id) group: vec3u, @builtin(local_invocati
   let valid = x < frame.width && y < frame.height;
   var value = vec4f(0.0);
   if (valid) { value = stConvolve(halo + lane, ST_COLUMNS); }
-  if (stBlur.stage == ST_BASE) {
+  if (valid && stBlur.stage == ST_BASE) {
     // The trace is nonnegative, so its bit pattern preserves ordering.
     atomicMax(&groupPeak, bitcast<u32>(value.x + value.z));
-    workgroupBarrier();
-    if (lane == 0u) { atomicMax(&stPeak, atomicLoad(&groupPeak)); }
+  }
+  workgroupBarrier();
+  if (stBlur.stage == ST_BASE && lane == 0u) {
+    atomicMax(&stPeak, atomicLoad(&groupPeak));
   }
   if (!valid) { return; }
   let i = y * frame.width + x;
@@ -193,8 +200,10 @@ fn scoreStructure(@builtin(global_invocation_id) id: vec3u) {
   // Score the three actual axes, without mip smoothing or footprint caps.
   let invFocal = 1.0 / frame.intrinsics.xy;
   let ray = (center.xy - frame.intrinsics.zw) * invFocal;
-  let limit = 0.65 * vec2f(f32(frame.width), f32(frame.height)) * abs(invFocal);
-  let j = jacobian(clamp(ray, -limit, limit), 1.0 / center.z);
+  let size = vec2f(f32(frame.width), f32(frame.height));
+  let centerRay = (0.5 * size - frame.intrinsics.zw) * invFocal;
+  let limit = 0.65 * size * abs(invFocal);
+  let j = jacobian(clamp(ray, centerRay - limit, centerRay + limit), 1.0 / center.z);
   let rotation = axes(normalize(gaussians[i].rotation));
   let scale = exp(gaussians[i].scale.xyz);
   let u = (j.u * rotation) * scale;

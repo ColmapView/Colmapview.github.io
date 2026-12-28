@@ -7,9 +7,9 @@ import { stubStreamStorage } from '../../test/streamStorage';
 import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
 import { readSceneFile } from '../../archive/sceneFiles';
 import { clearActiveSplatFile } from '../../utils/splatFileSourcePolicy';
-import { assertPublicationInputCurrent, capturePublicationInput } from '../datasetPublishing/publicationSnapshot';
-import { GoogleDrivePublishError } from './upload';
-import { drivePublication, publishCurrentDatasetToDrive } from './publicationRuntime';
+import { assertPublicationInputCurrent, capturePublicationInput } from '../shared/publicationSnapshot';
+import { GoogleDrivePublishError } from '../shared/googleDriveUpload';
+import { drivePublication, publishCurrentDatasetToDrive } from '../publishing/googleDrivePublicationRuntime';
 
 const client = vi.hoisted(() => {
   const files = new Map<string, Record<string, unknown>>();
@@ -31,7 +31,7 @@ const client = vi.hoisted(() => {
     share: async () => {},
   };
 });
-vi.mock('./upload', async importOriginal => ({ ...await importOriginal<typeof import('./upload')>(), createDriveUploadClient: () => client }));
+vi.mock('../shared/googleDriveUpload', async importOriginal => ({ ...await importOriginal<typeof import('../shared/googleDriveUpload')>(), createDriveUploadClient: () => client }));
 
 const archive = async () => ({ blob: new Blob(['zip']), md5: 'md5', viewerBaseUrl: 'https://viewer.example/' });
 

@@ -86,22 +86,24 @@ describe('ViewerControlsToolbar cluster semantics', () => {
     const panel = () => screen.getByRole('region', { name: 'Reconstruct & 3DGS' });
     expect(training).toHaveAttribute('aria-controls', panel().id);
     const controls = within(panel());
-    expect(controls.getByRole('tab', { name: '3DGS Splats' })).toHaveAttribute('aria-selected', 'true');
+    expect(controls.getByRole('tab', { name: '3DGS' })).toHaveAttribute('aria-selected', 'true');
     const train = controls.getByRole('button', { name: 'Train' });
     expect(train).toBeEnabled();
-    expect(controls.getByTestId('training-quality-presets')).toBeVisible();
-    expect((controls.getByTestId('training-advanced-section') as HTMLDetailsElement).open).toBe(false);
-    fireEvent.change(controls.getByRole('combobox', { name: 'Iterations' }), { target: { value: '1000' } });
-    fireEvent.change(controls.getByRole('combobox', { name: 'Max image size' }), { target: { value: '640' } });
+    expect(controls.getByRole('combobox', { name: 'Quality' })).toHaveValue('balanced');
+    const advDetails = controls.getByTestId('training-advanced-section') as HTMLDetailsElement;
+    expect(advDetails.open).toBe(false);
+    fireEvent.click(controls.getByText('Advanced'));
+    fireEvent.change(controls.getByRole('combobox', { name: 'Steps' }), { target: { value: '1000' } });
+    fireEvent.change(controls.getByRole('combobox', { name: 'Resolution' }), { target: { value: '640' } });
     fireEvent.mouseEnter(screen.getByRole('button', { name: 'Settings' }).parentElement!);
     expect(training).toHaveAttribute('aria-expanded', 'false');
 
     fireEvent.keyDown(training, { key: 'ArrowDown' });
-    const firstTab = within(panel()).getByRole('tab', { name: '3DGS Splats' });
-    expect(firstTab).toHaveFocus();
-    const iterations = within(panel()).getByRole('combobox', { name: 'Iterations' });
-    expect(iterations).toHaveValue('1000');
-    fireEvent.keyDown(iterations, { key: 'Escape' });
+    expect(within(panel()).getByRole('tab', { name: '3DGS' })).toHaveFocus();
+    fireEvent.click(within(panel()).getByText('Advanced'));
+    const stepsSelect = within(panel()).getByRole('combobox', { name: 'Steps' });
+    expect(stepsSelect).toHaveValue('1000');
+    fireEvent.keyDown(stepsSelect, { key: 'Escape' });
     expect(training).toHaveFocus();
     expect(training).toHaveAttribute('aria-expanded', 'false');
 
@@ -117,7 +119,8 @@ describe('ViewerControlsToolbar cluster semantics', () => {
     act(() => useUIStore.setState({ touchMode: true }));
     fireEvent.click(training);
     fireEvent.click(training);
-    expect(within(panel()).getByRole('combobox', { name: 'Max image size' })).toHaveValue('640');
+    fireEvent.click(within(panel()).getByText('Advanced'));
+    expect(within(panel()).getByRole('combobox', { name: 'Resolution' })).toHaveValue('640');
     expect(within(panel()).getByRole('button', { name: 'Train' })).toBeEnabled();
     expect(within(panel()).queryByRole('alert')).toBeNull();
     expect(useCameraStore.getState().flyToImageId).toBeNull();
@@ -146,7 +149,7 @@ describe('ViewerControlsToolbar cluster semantics', () => {
     expect(within(app).getByRole('button', { name: 'Show gallery' })).toBeInTheDocument();
   });
 
-  it('drops editing tools, the unavailable rig button and hotkey hints in touch mode', () => {
+  it('drops editing tools and hotkey hints in touch mode', () => {
     act(() => useUIStore.setState({ touchMode: true }));
     render(<ToolbarHarness />);
 
@@ -158,29 +161,55 @@ describe('ViewerControlsToolbar cluster semantics', () => {
     expect(labels.some(label => /\([A-Z]\)/.test(label ?? ''))).toBe(false);
   });
 
-  it('keeps editing tools and the rig button on desktop', () => {
+  it('consolidates Transform+Align and Cameras+Matches+Select+Rig on desktop', () => {
     render(<ToolbarHarness />);
 
     const labels = screen.getAllByRole('button').map(button => button.getAttribute('aria-label'));
-    expect(labels.some(label => label?.startsWith('Align tools'))).toBe(true);
-    expect(labels.some(label => label?.startsWith('Transform'))).toBe(true);
-    expect(labels.some(label => label?.startsWith('Rig'))).toBe(true);
+    expect(labels.some(label => label?.startsWith('Transform (T):'))).toBe(true);
+    expect(labels.some(label => label?.startsWith('Frustum mode (F)'))).toBe(true);
+    expect(labels.some(label => label?.startsWith('Align tools'))).toBe(false);
+    expect(labels.some(label => label?.startsWith('Matches'))).toBe(false);
+    expect(labels.some(label => label?.startsWith('Rig'))).toBe(false);
   });
 
-  it('updates Matches availability as the selected camera family changes in a mixed Image Plane session', () => {
+  it('updates the Match tab availability inside Cameras as the selected camera family changes in a mixed Image Plane session', () => {
     useReconstructionStore.setState({ reconstruction: buildReconstruction({
       cameras: [buildCamera(), buildCamera({ cameraId: 2, modelId: CameraModelId.EQUIRECTANGULAR })],
       images: [buildImage(), buildImage({ imageId: 2, cameraId: 2 })],
     }) });
     useCameraStore.setState({ cameraDisplayMode: 'imageplane', showCameras: true, selectedImageId: null });
     render(<ToolbarHarness />);
-    const matchesButton = () => screen.queryByRole('button', { name: /Matches.*\(M\)/ });
-    expect(matchesButton()).toBeInTheDocument();
+
+    const camerasButton = screen.getByRole('button', { name: 'Image plane mode (F)' });
+    fireEvent.mouseEnter(camerasButton.parentElement!);
+    const matchTab = () => screen.queryByRole('tab', { name: 'Match' });
+
+    expect(matchTab()).toBeEnabled();
     act(() => useCameraStore.getState().setSelectedImageId(1));
-    expect(matchesButton()).toBeNull();
+    expect(matchTab()).toBeDisabled();
     act(() => useCameraStore.getState().setSelectedImageId(2));
-    expect(matchesButton()).toBeInTheDocument();
+    expect(matchTab()).toBeEnabled();
     act(() => useCameraStore.getState().setShowCameras(false));
-    expect(matchesButton()).toBeNull();
+    expect(matchTab()).toBeNull();
+  });
+
+  it('resets the Reconstruct & 3DGS selected step when sceneGeneration changes', () => {
+    act(() => useReconstructionStore.setState({
+      reconstruction: buildReconstruction({ points3D: [buildPoint3D()] }),
+      loadedFiles: buildLoadedFiles({ imageFiles: [buildFile('a.jpg'), buildFile('b.jpg')] }),
+      sourceType: 'local',
+    }));
+    render(<ToolbarHarness />);
+
+    const training = screen.getByRole('button', { name: 'Reconstruct & 3DGS' });
+    fireEvent.mouseEnter(training.parentElement!);
+    const panel = screen.getByRole('region', { name: 'Reconstruct & 3DGS' });
+    expect(within(panel).getByRole('tab', { name: '3DGS' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Refine' }));
+    expect(within(panel).getByRole('tab', { name: 'Refine' })).toHaveAttribute('aria-selected', 'true');
+
+    act(() => useReconstructionStore.setState((state) => ({ sceneGeneration: state.sceneGeneration + 1 })));
+    expect(within(panel).getByRole('tab', { name: '3DGS' })).toHaveAttribute('aria-selected', 'true');
   });
 });

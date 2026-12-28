@@ -4,6 +4,7 @@ export interface HotkeyHelpStoreFacade {
   /** Panel open state; store-owned so the status bar can open it too. */
   showHotkeyHelp: boolean;
   hotkeyHelpInitialTab: 'essentials' | 'about';
+  keyboardShortcutsEnabled: boolean;
   setShowHotkeyHelp: (show: boolean) => void;
   /** Flips the panel open/closed (? / I hotkey). */
   toggleHotkeyHelp: () => void;
@@ -20,12 +21,14 @@ export interface HotkeyHelpStoreFacade {
 export function useHotkeyHelpStoreFacade(): HotkeyHelpStoreFacade {
   const showHotkeyHelp = useUIStore((s) => s.showHotkeyHelp);
   const hotkeyHelpInitialTab = useUIStore((s) => s.hotkeyHelpInitialTab);
+  const keyboardShortcutsEnabled = useUIStore((s) => s.keyboardShortcutsEnabled);
   const setShowHotkeyHelp = useUIStore((s) => s.setShowHotkeyHelp);
   const toggleHotkeyHelp = useUIStore((s) => s.toggleHotkeyHelp);
 
   return {
     showHotkeyHelp,
     hotkeyHelpInitialTab,
+    keyboardShortcutsEnabled,
     setShowHotkeyHelp,
     toggleHotkeyHelp,
   };

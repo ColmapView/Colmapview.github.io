@@ -1,12 +1,12 @@
-import type { HubClient, UploadFile } from '../huggingface/hubClient';
-import { BATCH_RECEIPT_PATH } from '../huggingface/hubClient';
-import { HfError, publicationErrorMessage, errorStatus, delay } from '../huggingface/http';
+import type { HubClient, UploadFile } from '../shared/hubClient';
+import { BATCH_RECEIPT_PATH } from '../shared/hubClient';
+import { HfError, publicationErrorMessage, errorStatus, delay } from '../shared/http';
 import { timeoutSignal } from '../../utils/abortSignals';
-import { checkAssetSize } from './preparePublication';
-import { releasePublicationAssets } from './publicationAssets';
-import { publicationMetadata, publicationReceipt, validatePublicationDetails } from './publicationMetadata';
+import { checkAssetSize } from '../shared/preparePublication';
+import { releasePublicationAssets } from '../shared/publicationAssets';
+import { publicationMetadata, publicationReceipt, validatePublicationDetails } from '../shared/publicationMetadata';
 import { MAX_PUBLICATION_BATCH_BYTES, MAX_PUBLICATION_BATCH_FILES,
-  type PreparedPublication, type PublicationDetails, type PublicationReceipt, type PublicationState } from './types';
+  type PreparedPublication, type PublicationDetails, type PublicationReceipt, type PublicationState } from '../shared/types';
 
 interface PendingBatch {
   files: UploadFile[]; parent: string; marker: string; receipt: string; end: number; metadata: boolean;

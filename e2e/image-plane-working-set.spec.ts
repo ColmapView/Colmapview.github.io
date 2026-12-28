@@ -3,7 +3,7 @@ import { test, expect } from './fixtures/test-fixtures';
 import { writeCamerasBinary, writeImagesBinary } from '../src/parsers/colmapBinaryWriters';
 import { MAX_IMAGE_PLANE_TEXTURES } from '../src/components/viewer3d/cameraFrustumConstants';
 import type * as CameraStoreModule from '../src/store/stores/cameraStore';
-import { STORAGE_KEYS } from '../src/store/migration';
+import { STORAGE_KEYS } from '../src/store/core/migration';
 import type { Image as ColmapImage } from '../src/types/colmap';
 
 interface PlaneProbe {

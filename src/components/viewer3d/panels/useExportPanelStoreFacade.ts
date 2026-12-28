@@ -12,11 +12,11 @@ import {
   type ReconstructionOrigin,
   type TransformState,
 } from '../../../store';
-import { getSplatFileTransform } from '../../../store/trainedSplat';
+import { getSplatFileTransform } from '../../../store/core/trainedSplat';
 import type {
   MediaLayer,
   SfmSessionLayer,
-} from '../../../store/sceneLayers';
+} from '../../../store/core/sceneLayers';
 import type { LoadedFiles, Reconstruction } from '../../../types/colmap';
 import type { VfsPath, WritableVfsOverlay } from '../../../vfs/types';
 import type { ReconstructionSource } from '../../../reconstruction/reconstructionService';

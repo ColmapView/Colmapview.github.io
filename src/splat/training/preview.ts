@@ -1,11 +1,11 @@
-import type { Vec3Tuple, WebGpuGaussianCloudBounds } from '../webgpu/gaussianCloudPacking';
+import type { Vec3Tuple, WebGpuGaussianCloudBounds } from '../core/gaussianCloudPacking';
 import {
   assertWebGpuDeviceMeetsSplatRequiredLimits, getWebGpuSplatBufferRequirementsForCloudShape,
-} from '../webgpu/webGpuSplatLimits';
+} from '../core/webGpuSplatLimits';
 import type { TrainingData } from './types';
 import { COMMON, CORE_BYTES, type KernelContext, SH_BYTES } from './kernels';
 import preview from './preview.wgsl?raw';
-import { GaussianSceneHandle } from './resident';
+import { GaussianSceneHandle } from '../core/resident';
 
 const GROUP_SIZE = 128;
 
@@ -35,17 +35,19 @@ export function previewBounds({ seeds, extent }: TrainingData): WebGpuGaussianCl
 
 export type PreviewPipelines = {
   full: GPUComputePipeline;
+  sh1: GPUComputePipeline;
   core: GPUComputePipeline;
 };
 
 export async function compilePreviewPipelines(device: GPUDevice): Promise<PreviewPipelines> {
   const label = 'Gaussian training preview';
   const module = device.createShaderModule({ label, code: `${COMMON}\nconst PREVIEW_GROUP = ${GROUP_SIZE}u;\n${preview}` });
-  const [full, core] = await Promise.all([
+  const [full, sh1, core] = await Promise.all([
     device.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint: 'packPreview' } }),
+    device.createComputePipelineAsync({ label: `${label} (SH1)`, layout: 'auto', compute: { module, entryPoint: 'packPreviewSh1' } }),
     device.createComputePipelineAsync({ label: `${label} (core)`, layout: 'auto', compute: { module, entryPoint: 'packPreviewCore' } }),
   ]);
-  return { full, core };
+  return { full, sh1, core };
 }
 
 export type TrainingPreview = {
@@ -76,7 +78,7 @@ export async function createTrainingPreview(
   let shBuffer: GPUBuffer;
   try {
     shBuffer = device.createBuffer({
-      label: shDegree === 0 ? 'Preview SH (unused)' : 'Preview SH2',
+      label: shDegree === 0 ? 'Preview SH (unused)' : shDegree === 1 ? 'Preview SH1' : 'Preview SH2',
       size: Math.max(16, allocation.shBufferBytes),
       usage: GPUBufferUsage.STORAGE,
     });
@@ -89,17 +91,20 @@ export async function createTrainingPreview(
     sceneId, device, shDegree, bounds, gaussianBuffer, shBuffer,
   }, signal);
   let fullGroup: GPUBindGroup | undefined;
+  let sh1Group: GPUBindGroup | undefined;
   let coreGroup: GPUBindGroup | undefined;
 
   function pack(count: number, step: number, copySh = shDegree >= 1) {
     signal.throwIfAborted();
     const useSh = shDegree >= 1 && copySh;
+    const useSh1 = useSh && shDegree === 1;
     if (handle.scene?.count !== count) {
       fullGroup = undefined;
+      sh1Group = undefined;
       coreGroup = undefined;
     }
-    const pipeline = useSh ? pipelines.full : pipelines.core;
-    let group = useSh ? fullGroup : coreGroup;
+    const pipeline = useSh ? (useSh1 ? pipelines.sh1 : pipelines.full) : pipelines.core;
+    let group = useSh ? (useSh1 ? sh1Group : fullGroup) : coreGroup;
     if (!group) {
       // The final pack runs after training scratch is freed. Bind only the
       // live prefix so the shader can use arrayLength without the frame uniform.
@@ -110,14 +115,15 @@ export async function createTrainingPreview(
             { binding: 0, resource: { buffer: params, size: count * CORE_BYTES } },
             { binding: 1, resource: { buffer: bands, size: count * SH_BYTES } },
             { binding: 2, resource: { buffer: gaussianBuffer } },
-            { binding: 3, resource: { buffer: shBuffer } },
+            { binding: useSh1 ? 4 : 3, resource: { buffer: shBuffer } },
           ]
           : [
             { binding: 0, resource: { buffer: params, size: count * CORE_BYTES } },
             { binding: 2, resource: { buffer: gaussianBuffer } },
           ],
       });
-      if (useSh) fullGroup = group;
+      if (useSh1) sh1Group = group;
+      else if (useSh) fullGroup = group;
       else coreGroup = group;
     }
     const encoder = device.createCommandEncoder({ label });

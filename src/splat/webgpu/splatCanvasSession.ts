@@ -1,4 +1,4 @@
-import type { GpuGaussianSceneRef } from './gaussianSceneResourceManager';
+import type { GpuGaussianSceneRef } from '../core/gaussianSceneResourceManager';
 import {
   createSplatRenderSession,
   type SplatCameraFrame,
@@ -6,7 +6,7 @@ import {
   type SplatRenderSessionOptions,
   type SplatRenderToTextureOptions,
 } from './gaussianRenderer';
-import type { WebGpuSplatCanvasHandle } from './webGpuSplatDevice';
+import type { WebGpuSplatCanvasHandle } from '../core/webGpuSplatDevice';
 
 type CanvasSessionOptions = Pick<SplatRenderSessionOptions, 'backgroundColor' | 'sortAlgorithm' | 'outputAlgorithm'> & {
   createRenderSession?: typeof createSplatRenderSession;

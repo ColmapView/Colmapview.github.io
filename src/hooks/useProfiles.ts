@@ -5,8 +5,8 @@
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { extractConfigurationFromStores, applyConfigurationToStores, getDefaultConfiguration } from '../config/configuration';
-import type { ProfilesData } from '../store/profileTypes';
-import { DEFAULT_PROFILE_NAME } from '../store/profileTypes';
+import type { ProfilesData } from '../store/core/profileTypes';
+import { DEFAULT_PROFILE_NAME } from '../store/core/profileTypes';
 import { loadProfilesData, saveProfilesData } from './profilesStorage';
 
 /**

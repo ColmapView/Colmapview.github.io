@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { getSfmPreview, subscribeSfmPreview } from '../../sfm/previewChannel';
 import type { SfmLivePreviewFrame, SfmPreviewCamera } from '../../sfm/types';
 import { flyToCameraView, getCameraFov } from '../../store/selectors/cameraSelectors';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import { CAMERA } from '../../theme';
 import { getAutoCameraScale } from '../../utils/cameraAutoScale';
 import { percentile } from '../../utils/mathUtils';

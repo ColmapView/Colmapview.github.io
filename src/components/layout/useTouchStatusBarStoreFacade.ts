@@ -1,4 +1,4 @@
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 import { useUIStore } from '../../store/stores/uiStore';
 
 export interface TouchStatusBarStoreFacade {

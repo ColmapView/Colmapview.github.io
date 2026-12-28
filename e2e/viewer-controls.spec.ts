@@ -85,6 +85,8 @@ test.describe('ViewerControls', () => {
     await viewerControls.getButtonByTooltip('Point Cloud').hover();
 
     await expect(page.locator('text="Show Points"')).toBeVisible();
+    await expect(page.getByText('Filters', { exact: true })).toBeVisible();
+    await page.getByText('Filters', { exact: true }).click();
     await expect(page.locator('text="Min Track"')).toBeVisible();
     await expect(page.locator('text="Max Error"')).toBeVisible();
   });
@@ -100,6 +102,8 @@ test.describe('ViewerControls', () => {
 
     await expect(page.locator('text="Show Cameras"')).toBeVisible();
     await expect(page.locator('text="Scale ×"')).toBeVisible();
+    await expect(page.getByText('Appearance', { exact: true })).toBeVisible();
+    await page.getByText('Appearance', { exact: true }).click();
     await expect(page.locator('text="Standby α"')).toBeVisible();
   });
 

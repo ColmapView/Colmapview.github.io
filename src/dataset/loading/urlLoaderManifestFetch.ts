@@ -13,7 +13,7 @@ import { readBoundedResponseBytes } from '../importers/sourceAccess';
 import { isNerfTransforms } from '../importers/nerfTransforms';
 import { isOpenSfm, isOpenMvg } from '../importers/sfmFormats';
 import { isGaussianCameraJson } from '../importers/gaussianCameraJson';
-import { MAX_CAMERA_METADATA_BYTES } from '../importers/types';
+import { MAX_CAMERA_METADATA_BYTES } from '../media/importerTypes';
 import { rememberNativeMediaSource } from '../nativeMedia';
 import { getManifestMediaArchives, openManifestMediaArchives, rememberManifestMediaArchives } from './urlLoaderMediaArchives';
 import { getDiscoveredManifestMedia } from './urlLoaderColmapDiscovery';

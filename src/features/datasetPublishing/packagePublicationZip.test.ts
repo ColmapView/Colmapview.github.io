@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { unzipSync, strFromU8 } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { packagePublicationZip, packageZipPublication } from './packagePublicationZip';
-import type { PreparedPublication, PublishAsset } from './types';
+import type { PreparedPublication, PublishAsset } from '../shared/types';
 import { parseDatasetViewerSettings, serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
 
 beforeEach(() => { vi.stubGlobal('Blob', NodeBlob); vi.stubGlobal('File', NodeFile); });

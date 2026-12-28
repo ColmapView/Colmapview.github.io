@@ -4,7 +4,7 @@
 
 import type * as THREE from 'three';
 import type { Reconstruction } from '../../types/colmap';
-import type { ColorMode } from '../../store/types';
+import type { ColorMode } from '../../store/core/types';
 import type { FloorColorMode } from '../../store/stores/floorPlaneStore';
 import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
 

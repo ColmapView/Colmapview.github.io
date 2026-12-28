@@ -1,5 +1,5 @@
 import { useReconstructionStore } from '../../store';
-import { clearUrlLoadRequestFromLocation } from '../../store/reconstructionStore';
+import { clearUrlLoadRequestFromLocation } from '../../store/stores/reconstructionStore';
 import { onReconstructionLoadStart } from '../../wasm/reconstructionLoadLifecycle';
 
 type Retry = () => Promise<void>;

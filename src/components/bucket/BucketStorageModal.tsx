@@ -4,7 +4,7 @@ import { BucketConnectionForm } from './BucketConnectionForm';
 import { BucketFileList } from './BucketFileBrowser';
 import { bucketBrowsePrefix, bucketFolderPath, isBucketDatasetKey, useBucketBrowser } from './useBucketBrowser';
 import { useBucketStorageStoreFacade } from './useBucketStorageStoreFacade';
-import { bucketErrorMessage } from '../../features/bucketStorage/types';
+import { bucketErrorMessage } from '../../features/shared/bucketStorageTypes';
 import { bucketKeyUrl } from '../../features/bucketStorage/client';
 import { getButtonClass, inputStyles, modalStyles, panelStyles, Z_INDEX } from '../../theme';
 import { BucketIcon, CloseIcon } from '../../icons';

@@ -11,12 +11,12 @@ import {
   calculateFixedHtmlPosition,
   getFixedContextMenuHtmlStyle,
   getFixedCursorHtmlStyle,
-} from './htmlOverlayStylePolicy';
+} from './shared/htmlOverlayStylePolicy';
 import {
   stopContextMenuSurfaceMouseEvent,
   stopContextMenuSurfacePointerEvent,
   suppressContextMenuSurfaceContextMenu,
-} from './contextMenu/contextMenuDomEvents';
+} from './shared/contextMenuDomEvents';
 import type { GizmoAxis, GizmoMode } from './TransformGizmoHandles';
 
 interface TransformGizmoHoverHintProps {

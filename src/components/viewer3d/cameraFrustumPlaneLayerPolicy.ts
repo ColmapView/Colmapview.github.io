@@ -1,6 +1,6 @@
 import { VIZ_COLORS } from '../../theme';
 import type { ImageId } from '../../types/colmap';
-import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
+import { cameraModelSupportsSplatMetric } from '../../splat/core/splatMetricCapability';
 import { isSplatMetricColorMode } from './cameraFrustumGeometry';
 import {
   getFrustumBaseColor,
@@ -74,21 +74,23 @@ export function buildImagePlaneRenderItems(candidates: Pick<ImagePlaneRenderItem
       metricColorScale
     );
 
+    const isSelected = imageId === selectedImageId;
+    const style = getImagePlaneStyle({
+      isMatched,
+      isPendingDeletion: pendingDeletions.has(imageId),
+      hasSelectedImage: selectedImageId !== null,
+      selectionPlaneOpacity,
+      matchesOpacity,
+      unselectedCameraOpacity,
+      baseColor,
+      matchesColor,
+      deletedColor,
+    });
     return {
       frustum,
       isMatched,
       wouldGoBack: imageId === lastNavigationToImageId,
-      style: getImagePlaneStyle({
-        isMatched,
-        isPendingDeletion: pendingDeletions.has(imageId),
-        hasSelectedImage: selectedImageId !== null,
-        selectionPlaneOpacity,
-        matchesOpacity,
-        unselectedCameraOpacity,
-        baseColor,
-        matchesColor,
-        deletedColor,
-      }),
+      style: isSelected ? { ...style, opacity: 0 } : style,
     };
   });
 }

@@ -5,9 +5,9 @@
  * Handles extracting config from stores, applying config to stores, and resetting to defaults.
  */
 
-import type { PropertyDef } from '../types';
+import type { PropertyDef } from '../../types/registry';
 import { sections, getPersistedProperties, getStoreKey } from '../index';
-import type { AppConfiguration, PartialAppConfiguration } from '../../configuration/types';
+import type { AppConfiguration, PartialAppConfiguration } from '../../types/configuration';
 import { getStoreConfigAdapter } from './storeAdapters';
 import {
   addConfigurationSection,

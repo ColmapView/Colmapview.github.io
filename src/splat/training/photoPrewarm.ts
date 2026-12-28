@@ -1,6 +1,7 @@
 import { CacheDisposalPriority, CacheManager } from '../../cache/CacheManager';
 import type { DatasetManager } from '../../dataset';
 import { MAX_CAMERA_MEDIA_BYTES } from '../../dataset/importers/sourceAccess';
+import { hasMobileSceneBudget } from '../../paging/policy';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import type { VfsPath, WritableVfsOverlay } from '../../vfs/types';
@@ -35,6 +36,8 @@ interface CachedPrewarmPhoto {
 }
 
 export const MAX_TRAINING_VIEWS = 512;
+// Stay below the fixed-point gradient carry limit even on square 2048x2048 inputs.
+export const MAX_RASTER_PIXELS = 4_180_000;
 const MAX_CONCURRENCY = 4;
 
 let generation = 0;
@@ -59,6 +62,7 @@ function selectPrewarmPhotos(photos: readonly PrewarmPhotoEntry[]): PrewarmPhoto
 }
 
 function resolveConcurrency(photoCount: number): number {
+  if (hasMobileSceneBudget()) return 1;
   const rawThreads = globalThis.navigator?.hardwareConcurrency;
   const hw = Number.isFinite(rawThreads) && rawThreads > 0 ? Math.floor(rawThreads) : MAX_CONCURRENCY;
   return Math.max(1, Math.min(MAX_CONCURRENCY, hw, photoCount));
@@ -88,14 +92,14 @@ function decodePrewarmPhoto(
   worker: Worker,
   request: PrewarmPhotoRequest,
   signal: AbortSignal,
-): Promise<PrewarmPhotoResponse | null> {
-  return sendTrainingPhotoRequest<PrewarmPhotoRequest, WorkerPhotoResponse, PrewarmPhotoResponse | null>(
+): Promise<PrewarmPhotoResponse | 'fallback' | null> {
+  return sendTrainingPhotoRequest<PrewarmPhotoRequest, WorkerPhotoResponse, PrewarmPhotoResponse | 'fallback' | null>(
     worker,
     request,
     signal,
     {
       onMessage: (data, resolve) => {
-        if ('error' in data) resolve(null);
+        if ('error' in data) resolve(data.fallbackMainThread ? 'fallback' : null);
         else if ('mode' in data && data.mode === 'prewarm') resolve(data);
         else resolve(null);
       },
@@ -225,6 +229,16 @@ export function initTrainingPhotoPrewarmSession(sceneKey: unknown): void {
   activeSceneKey = sceneKey;
 }
 
+/**
+ * Rebind cached prewarmed photos when SfM/Keystone commits a new immutable
+ * `MediaLayer` object reference representing the same photo set.
+ */
+export function rebindTrainingPhotoPrewarmSceneKey(prevSceneKey: unknown, nextSceneKey: unknown): void {
+  if (prevSceneKey != null && nextSceneKey != null && activeSceneKey === prevSceneKey) {
+    activeSceneKey = nextSceneKey;
+  }
+}
+
 export function getTrainingPhotoPrewarmRemainingBytes(sceneKey: unknown): number {
   if (sceneKey !== activeSceneKey) return 0;
   return Math.max(0, trainingPhotoBytes() - cachedBytes);
@@ -262,7 +276,7 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
 
   const selected = selectPrewarmPhotos(photos);
   const budgetBytes = trainingPhotoBytes();
-  const maxPixels = Math.floor(budgetBytes / (4 * selected.length));
+  const maxPixels = Math.min(MAX_RASTER_PIXELS, Math.floor(budgetBytes / (4 * selected.length)));
   if (maxPixels < 4) return;
 
   const runId = generation;
@@ -309,6 +323,10 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
         );
         const decoded = await decodePrewarmPhoto(worker, { mode: 'prewarm', file, maxPixels, maxImageSize }, signal);
         if (runId !== generation || signal.aborted) return;
+        if (decoded === 'fallback') {
+          stopTrainingPhotoPrewarmWorkers();
+          return;
+        }
         if (!decoded) continue;
 
         const rgba = decoded.rgba.buffer instanceof ArrayBuffer

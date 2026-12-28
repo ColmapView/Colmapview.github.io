@@ -1,19 +1,20 @@
+import { hasMobileSceneBudget } from '../../paging/policy';
 import type { Reconstruction } from '../../types/colmap';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { getBrowserWebGpuCompatibilityBlockReason } from '../../utils/splatBackendPolicy';
-import { classifyTrainedPly } from '../pagedSplat';
+import { classifyTrainedPly } from '../loaders/pagedSplat';
 import {
     getBrowserWebGpuProvider, requestWebGpuSplatAdapterWithStatus,
     requestWebGpuSplatDevice
-} from '../webgpu/webGpuSplatDevice';
+} from '../core/webGpuSplatDevice';
 import { createBatchSizer, createBatchTimer } from './batchTiming';
 import { prepareTraining } from './inputs';
 import type { TrainingData, TrainingProgress } from './types';
 
 export type { TrainingProgress };
 import {
-    CORE_BYTES, createFrameBatch, createKernelContext, FRAME_COUNT_OFFSET, GAUSSIAN_BYTES, type KernelContext,
-    type Population, STATS_BYTES, trainingDeviceDescriptor,
+    CORE_BYTES, createFrameBatch, createKernelContext, FRAME_BYTES, FRAME_COUNT_OFFSET, GAUSSIAN_BYTES,
+    type KernelContext, type Population, STATS_BYTES, trainingDeviceDescriptor,
 } from './kernels';
 import { createMipFilter } from './mip';
 import { seedGaussiansAsync } from './model';
@@ -22,14 +23,15 @@ import {
     createTrainingPreview, previewBounds,
     type TrainingPreview,
 } from './preview';
-import { isTrainingPreviewBusy } from './previewChannel';
-import { createProjection } from './projection';
+import { isTrainingPreviewBusy } from '../core/previewChannel';
+import { createProjection, isFlushStep } from './projection';
 import { createRaster } from './raster';
 import { computeTrainingSchedule, type TrainingSchedule } from './schedule';
-import { CORE_FLOATS, interleaveGaussians } from './seed';
+import { CORE_FLOATS, interleaveGaussians, mortonReorderSeeds } from './seed';
 import { DEFAULT_TRAINING_SETTINGS, normalizeTrainingSettings, type TrainingSettings } from './settings';
 import { createStructure } from './structure';
-import type { WebGpuGaussianCloudBounds } from '../webgpu/gaussianCloudPacking';
+import { appendBackgroundShellSeeds, trainingSceneCenter } from './trainingPoints';
+import type { WebGpuGaussianCloudBounds } from '../core/gaussianCloudPacking';
 
 type Report = (progress: TrainingProgress) => void;
 
@@ -80,14 +82,15 @@ export async function trainGaussians(
   const schedule = computeTrainingSchedule(steps, normalized);
   return withTrainingDevice(signal, async (deviceReady, session, adapterReady) => {
     // Observe device failure even while the first photos are still being read.
-    const [device, adapter, data] = await Promise.all([
-      deviceReady, adapterReady, prepareTraining(scene, session, report, maxImageSize, deviceReady),
+    const [device, adapter, prepared] = await Promise.all([
+      deviceReady, adapterReady, prepareTraining(scene, session, report, maxImageSize, deviceReady, normalized.maxGaussians),
     ]);
     session.throwIfAborted();
+    const data = appendBackgroundShellSeeds(prepared, steps, normalized.maxGaussians);
     const count = data.seeds.length / 6;
     report({ stage: 'Initializing Gaussians', completed: 0, total: 1, splats: count });
     session.throwIfAborted();
-    const ctx = createKernelContext(device, count, data.views, steps, normalized);
+    const ctx = createKernelContext(device, count, data.views, steps, normalized, adapter.info);
     // Capture bounds before the seeding worker consumes the input arrays.
     const preview = getBrowserWebGpuCompatibilityBlockReason() ? undefined
       : await optionalDisplay(device, () => createTrainingPreview(ctx, previewBounds(data), session));
@@ -156,11 +159,12 @@ export async function optimizeGaussians(
   const normalized = normalizeTrainingSettings({ ...settings, steps });
   checkSteps(normalized.steps);
   const schedule = computeTrainingSchedule(normalized.steps, normalized);
-  return withTrainingDevice(signal, async (deviceReady, session) => {
-    const device = await deviceReady;
+  return withTrainingDevice(signal, async (deviceReady, session, adapterReady) => {
+    const [device, adapter] = await Promise.all([deviceReady, adapterReady]);
     session.throwIfAborted();
-    const ctx = createKernelContext(device, data.seeds.length / 6, data.views, normalized.steps, normalized);
-    const { count } = await optimize(ctx, data, session, report, normalized.steps, false, undefined, schedule);
+    const trainingData = appendBackgroundShellSeeds(data, normalized.steps, normalized.maxGaussians);
+    const ctx = createKernelContext(device, trainingData.seeds.length / 6, trainingData.views, normalized.steps, normalized, adapter.info);
+    const { count } = await optimize(ctx, trainingData, session, report, normalized.steps, false, undefined, schedule);
     session.throwIfAborted();
     ctx.destroyScratch();
 
@@ -187,11 +191,54 @@ export async function optimizeGaussians(
   });
 }
 
+function isRecoverableDescriptorError(error: unknown): boolean {
+  return error instanceof TypeError || (
+    error instanceof DOMException && (error.name === 'OperationError' || error.name === 'NotSupportedError')
+  );
+}
+
+function startScreenWakeLock(signal: AbortSignal): () => void {
+  const wakeLock = globalThis.navigator?.wakeLock;
+  if (!wakeLock?.request || signal.aborted) return () => {};
+  let sentinel: WakeLockSentinel | undefined;
+  let released = false;
+  const acquire = () => {
+    if (released || signal.aborted || sentinel) return;
+    void wakeLock.request('screen').then(acquired => {
+      if (released || signal.aborted) {
+        void acquired.release().catch(() => {});
+        return;
+      }
+      sentinel = acquired;
+      acquired.addEventListener?.('release', () => {
+        if (sentinel === acquired) sentinel = undefined;
+      }, { once: true });
+    }).catch(() => {});
+  };
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') acquire();
+  };
+  acquire();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  return () => {
+    if (released) return;
+    released = true;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    const active = sentinel;
+    sentinel = undefined;
+    void active?.release().catch(() => {});
+  };
+}
+
 // Keep ownership until all async training work has succeeded. Cancellation or
 // loss must never leave a partially submitted model registered with the viewer.
 async function withTrainingDevice<Result>(
   signal: AbortSignal,
-  run: (deviceReady: Promise<GPUDevice>, session: AbortSignal, adapterReady: Promise<Pick<GPUAdapter, 'limits'>>) =>
+  run: (deviceReady: Promise<GPUDevice>, session: AbortSignal, adapterReady: Promise<Pick<GPUAdapter, 'limits'> & { readonly info?: GPUAdapterInfo }>) =>
     Promise<{ value: Result; handoff?: () => void }>,
 ): Promise<Result> {
   if (signal.aborted) throw new DOMException('Training cancelled', 'AbortError');
@@ -201,6 +248,7 @@ async function withTrainingDevice<Result>(
   const session = new AbortController();
   const cancel = () => session.abort();
   signal.addEventListener('abort', cancel, { once: true });
+  const releaseWakeLock = startScreenWakeLock(session.signal);
   let device: GPUDevice | undefined;
   let retained = false;
   try {
@@ -219,13 +267,35 @@ async function withTrainingDevice<Result>(
     });
     const deviceReady = adapterReady.then(async adapter => {
       session.signal.throwIfAborted();
-      const descriptor = trainingDeviceDescriptor(adapter.limits);
+      const baseDescriptor = trainingDeviceDescriptor(adapter.limits);
       const { features }: Partial<GPUAdapter> = adapter;
       const requiredFeatures: GPUFeatureName[] = [];
       if (features?.has('timestamp-query')) requiredFeatures.push('timestamp-query');
       if (features?.has('subgroups')) requiredFeatures.push('subgroups');
-      if (requiredFeatures.length) descriptor.requiredFeatures = requiredFeatures;
-      const acquired = await requestWebGpuSplatDevice(adapter, descriptor);
+      if (features?.has('shader-f16')) requiredFeatures.push('shader-f16');
+      const fullDescriptor: GPUDeviceDescriptor = requiredFeatures.length
+        ? { ...baseDescriptor, requiredFeatures }
+        : baseDescriptor;
+      let acquired: GPUDevice;
+      try {
+        acquired = await requestWebGpuSplatDevice(adapter, fullDescriptor);
+      } catch (error) {
+        if (session.signal.aborted || !isRecoverableDescriptorError(error)) throw error;
+        if (requiredFeatures.length) {
+          try {
+            acquired = await requestWebGpuSplatDevice(adapter, baseDescriptor);
+          } catch (limitError) {
+            if (session.signal.aborted || !baseDescriptor.requiredLimits || !isRecoverableDescriptorError(limitError)) {
+              throw limitError;
+            }
+            acquired = await requestWebGpuSplatDevice(adapter, undefined);
+          }
+        } else if (baseDescriptor.requiredLimits) {
+          acquired = await requestWebGpuSplatDevice(adapter, undefined);
+        } else {
+          throw error;
+        }
+      }
       // requestDevice cannot be cancelled. A failed photo may already have
       // ended the session and run the owner's cleanup before this resolves.
       if (session.signal.aborted) acquired.destroy();
@@ -253,6 +323,7 @@ async function withTrainingDevice<Result>(
   } finally {
     signal.removeEventListener('abort', cancel);
     session.abort();
+    releaseWakeLock();
     if (device) {
       device.onuncapturederror = null;
       if (!retained) device.destroy();
@@ -261,10 +332,15 @@ async function withTrainingDevice<Result>(
 }
 
 async function uploadSeeds(ctx: KernelContext, data: TrainingData, signal: AbortSignal, consume: boolean) {
-  const pending = seedGaussiansAsync(data.seeds, data.extent, signal, data.stereoRadii, consume);
+  const sceneCenter = data.views.length > 1 ? trainingSceneCenter(data.views) : undefined;
+  const ordered = mortonReorderSeeds(data.seeds, data.stereoRadii, data.shellCount);
+  const pending = seedGaussiansAsync(
+    ordered.seeds, data.extent, signal, ordered.stereoRadii, consume, sceneCenter, data.shellCount,
+  );
   if (consume) {
     data.seeds = new Float32Array(0);
     data.stereoRadii = undefined;
+    data.shellCount = undefined;
   }
   const params = await pending;
   signal.throwIfAborted();
@@ -303,7 +379,7 @@ async function optimize(
   signal.throwIfAborted();
   const frames = createFrameBatch(ctx, data, steps, releasePhotos, schedule);
   const freeStats: GPUBuffer[] = [];
-  const sizeBatch = createBatchSizer(frames.maxBatchSteps, !!publish);
+  const sizeBatch = createBatchSizer(frames.maxBatchSteps, !!publish, hasMobileSceneBudget());
   const timer = createBatchTimer(device);
   const readbackBytes = STATS_BYTES + (timer?.bytes ?? 0);
   let lastReport = 0;
@@ -331,7 +407,7 @@ async function optimize(
     const hasGrowthInRange = (fromStep: number, toStep: number) => {
       for (let s = fromStep; s <= toStep; s++) {
         const densifying = schedule.densifyTo > 0 && s > schedule.densifyFrom && s <= schedule.densifyTo;
-        if (!shouldResetOpacity(s, steps, schedule) && densifying && (s - schedule.densifyFrom) % schedule.densifyEvery === 0) {
+        if (s < steps && !shouldResetOpacity(s, steps, schedule) && densifying && (s - schedule.densifyFrom) % schedule.densifyEvery === 0) {
           return true;
         }
       }
@@ -342,34 +418,114 @@ async function optimize(
       const densifying = schedule.densifyTo > 0 && step > schedule.densifyFrom && step <= schedule.densifyTo;
       const observing = Boolean(observe && densifying && step <= lastStructureStep && step % OBSERVE_EVERY === 0);
       const resetting = shouldResetOpacity(step, steps, schedule);
-      const growing = !resetting && densifying && (step - schedule.densifyFrom) % schedule.densifyEvery === 0;
-      const refiltering = !resetting && !growing && step > schedule.densifyTo && step % 100 === 0 && step < steps - 100;
+      const growing = step < steps && !resetting && densifying && (step - schedule.densifyFrom) % schedule.densifyEvery === 0;
+      const refiltering = !resetting && !growing && step > schedule.densifyTo && step % 100 === 0 && step <= Math.min(steps - 1, schedule.densifyTo + 100);
       // Unknown population after growth or pre-clearing countBuffer before growth requires no active pass.
       const needsEncoderOp = growing || typeof population !== 'number';
       if (needsEncoderOp && pass) {
         pass.end();
         pass = undefined;
       }
-      const stepFrame = frames.beginStep(encoder, step - start - 1, step, population, true);
-      if (growing) projection.clearGrowth(encoder);
-      if (!pass) {
-        const isFinalPass = typeof population === 'number'
-          ? !hasGrowthInRange(step, end)
-          : (step === end && !growing);
-        pass = openPass(isFinalPass);
+      const batchViews = ctx.batchViews;
+      let stepFrame: ReturnType<typeof frames.beginMicroStep>;
+      if (batchViews > 1 && typeof population === 'number') {
+        const baseSlot = (step - start - 1) * batchViews;
+        // Known-count batched step: all B micro-views + single Adam update fuse into one compute pass.
+        let lastFrame!: ReturnType<typeof frames.beginMicroStep>;
+        const microFrames: ReturnType<typeof frames.beginMicroStep>[] = [];
+        for (let m = 0; m < batchViews; m++) {
+          lastFrame = frames.beginMicroStep(encoder, baseSlot + m, step, m, batchViews, population);
+          microFrames.push(lastFrame);
+        }
+        stepFrame = lastFrame;
+        if (growing) {
+          projection.clearGrowth(encoder);
+          if (stepFrame.frame.buffer !== ctx.frame) {
+            encoder.copyBufferToBuffer(stepFrame.frame.buffer, stepFrame.frame.offset, ctx.frame, 0, FRAME_BYTES);
+          }
+        }
+        if (!pass) {
+          const isFinalPass = !hasGrowthInRange(step, end);
+          pass = openPass(isFinalPass);
+        }
+        projection.clearBatchActiveInPass(pass, stepFrame.frame);
+        for (let m = 0; m < batchViews; m++) {
+          const mf = microFrames[m];
+          raster.clearBinsInPass(pass, mf.frame);
+          projection.prepareCoastInPass(pass, step, steps, mf.frame);
+          if (step === 1 && m === 0) filter.dispatchInPass(pass, population, mf.frame);
+          projection.projectInPass(pass, population, mf.frame);
+          raster.dispatchInPass(pass, population, mf.width, mf.height, mf.frame, mf.photo);
+          if (observing && m === batchViews - 1) {
+            observe!.dispatchInPass(pass, population, mf.width, mf.height, mf.frame, mf.photo);
+          }
+          projection.accumulateWorldGradsInPass(pass, mf.frame);
+        }
+        if (isFlushStep(step, steps)) {
+          projection.applyBatchAdamFullInPass(pass, population, stepFrame.frame);
+        } else {
+          projection.applyBatchAdamInPass(pass, stepFrame.frame);
+        }
+      } else if (batchViews > 1) {
+        // Unknown count right after a pending growth split: update ctx.frame before each micro-view.
+        const baseSlot = (step - start - 1) * batchViews;
+        let lastFrame!: ReturnType<typeof frames.beginMicroStep>;
+        for (let m = 0; m < batchViews; m++) {
+          const mf = frames.beginMicroStep(encoder, baseSlot + m, step, m, batchViews, population);
+          lastFrame = mf;
+          const mPass = openPass(false);
+          if (m === 0) projection.clearBatchActiveInPass(mPass, mf.frame);
+          raster.clearBinsInPass(mPass, mf.frame);
+          projection.prepareCoastInPass(mPass, step, steps, mf.frame);
+          if (step === 1 && m === 0) filter.dispatchInPass(mPass, population, mf.frame);
+          projection.projectInPass(mPass, population, mf.frame);
+          raster.dispatchInPass(mPass, population, mf.width, mf.height, mf.frame, mf.photo);
+          if (observing && m === batchViews - 1) {
+            observe!.dispatchInPass(mPass, population, mf.width, mf.height, mf.frame, mf.photo);
+          }
+          projection.accumulateWorldGradsInPass(mPass, mf.frame);
+          mPass.end();
+        }
+        stepFrame = lastFrame;
+        if (growing) projection.clearGrowth(encoder);
+        pass = openPass(step === end && !growing);
+        if (isFlushStep(step, steps)) {
+          projection.applyBatchAdamFullInPass(pass, population, stepFrame.frame);
+        } else {
+          projection.applyBatchAdamInPass(pass, stepFrame.frame);
+        }
+      } else {
+        stepFrame = frames.beginStep(encoder, step - start - 1, step, population, true);
+        if (growing) {
+          projection.clearGrowth(encoder);
+          if (stepFrame.frame.buffer !== ctx.frame) {
+            encoder.copyBufferToBuffer(stepFrame.frame.buffer, stepFrame.frame.offset, ctx.frame, 0, FRAME_BYTES);
+          }
+        }
+        if (!pass) {
+          const isFinalPass = typeof population === 'number'
+            ? !hasGrowthInRange(step, end)
+            : (step === end && !growing);
+          pass = openPass(isFinalPass);
+        }
+        // Fuse the entire step (and all consecutive known-count non-growth steps) into one compute pass.
+        raster.clearBinsInPass(pass, stepFrame.frame);
+        projection.prepareCoastInPass(pass, step, steps, stepFrame.frame);
+        if (step === 1) filter.dispatchInPass(pass, population, stepFrame.frame);
+        projection.projectInPass(pass, population, stepFrame.frame);
+        raster.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo);
+        if (observing) observe!.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo);
+        if (isFlushStep(step, steps)) {
+          projection.updateInPass(pass, population, step, steps, true, stepFrame.frame);
+        } else {
+          projection.updateActiveInPass(pass, stepFrame.frame);
+        }
       }
-      // Fuse the entire step (and all consecutive known-count non-growth steps) into one compute pass.
-      raster.clearBinsInPass(pass, stepFrame.frame);
-      projection.prepareCoastInPass(pass, step, steps, stepFrame.frame);
-      if (step === 1) filter.dispatchInPass(pass, population, stepFrame.frame);
-      projection.projectInPass(pass, population, stepFrame.frame);
-      raster.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo);
-      if (observing) observe!.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo);
-      projection.updateInPass(pass, population, step, steps, true, stepFrame.frame);
       if (resetting) projection.resetInPass(pass, population, stepFrame.frame);
       else if (refiltering) filter.dispatchInPass(pass, population, stepFrame.frame);
       if (growing) {
-        population = projection.growInPass(pass, population, stepFrame.frame);
+        const growthFrame = { buffer: ctx.frame, offset: 0 };
+        population = projection.growInPass(pass, population, growthFrame);
         pass.end();
         pass = undefined;
         // Filter the new prefix immediately, even when training ends on a split.
@@ -390,7 +546,9 @@ async function optimize(
     });
     encoder.copyBufferToBuffer(ctx.stats, 0, readback, 0, STATS_BYTES);
     timer?.resolve(encoder, readback);
-    frames.submit(encoder, end - start);
+    const cmd = encoder.finish();
+    frames.flushUniforms((end - start) * ctx.batchViews);
+    device.queue.submit([cmd]);
     // Observe failures immediately, even if cancellation or an earlier error
     // destroys the device before we get to await this batch.
     const ready = readback.mapAsync(GPUMapMode.READ).catch((error: unknown) => ({ error }));
@@ -425,7 +583,7 @@ async function optimize(
         // is pending. Only then can direct dispatch and preview packing resume.
         if (!pending?.grew) population = count;
         if (end === 1 || final || batch.grew || now - lastReport >= REPORT_INTERVAL_MS) {
-          const loss = stats[0] / (4096 * stats[1]);
+          const loss = stats[0] / (1024 * stats[1]);
           report({ stage: 'Training', completed: end, total: steps, loss, splats: count });
           signal.throwIfAborted();
           if (final) {

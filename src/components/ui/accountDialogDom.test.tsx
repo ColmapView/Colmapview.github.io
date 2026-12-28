@@ -1,16 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetAccountButtons } from '../dropzone/DatasetAccountButtons';
-import { HuggingFaceAccountDialog } from '../viewer3d/HuggingFaceAccountDialog';
-import { hfAuth, type HfAuthState } from '../../features/huggingface/auth';
-import { getHfAccountConfiguration } from '../../features/huggingface/config';
+import { HuggingFaceAccountDialog } from '../viewer3d/shared/HuggingFaceAccountDialog';
+import { hfAuth, type HfAuthState } from '../../features/shared/huggingfaceAuth';
+import { getHfAccountConfiguration } from '../../features/shared/huggingfaceConfig';
 
-vi.mock('../../features/huggingface/config', async importOriginal => ({
-  ...await importOriginal<typeof import('../../features/huggingface/config')>(),
+vi.mock('../../features/shared/huggingfaceConfig', async importOriginal => ({
+  ...await importOriginal<typeof import('../../features/shared/huggingfaceConfig')>(),
   getHfAccountConfiguration: vi.fn(),
 }));
-vi.mock('../../features/googleDrive/config', async importOriginal => ({
-  ...await importOriginal<typeof import('../../features/googleDrive/config')>(),
+vi.mock('../../features/shared/googleDriveConfig', async importOriginal => ({
+  ...await importOriginal<typeof import('../../features/shared/googleDriveConfig')>(),
   isGoogleDriveEnabled: () => false,
 }));
 vi.mock('../../features/googleDrive/picker', () => ({ getGoogleDrivePickerConfig: () => null }));

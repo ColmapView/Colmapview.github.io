@@ -46,8 +46,8 @@ import {
 } from '../../utils/splatBackendPolicy';
 import type { Reconstruction, SplatFileSource } from '../../types/colmap';
 import { getActiveSplatSourceId, loadedFilesHaveSplatData } from '../../utils/splatFileSourcePolicy';
-import { reconstructionHasSplatMetricCapableCamera } from '../../splat/splatMetricCapability';
-import { isDatasetSceneReplacementPending } from '../../store/reconstructionStore';
+import { reconstructionHasSplatMetricCapableCamera } from '../../splat/core/splatMetricCapability';
+import { isDatasetSceneReplacementPending } from '../../store/stores/reconstructionStore';
 
 interface ViewerControlsUiFacade {
   touchMode: boolean;

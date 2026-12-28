@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildResponse } from '../test/builders';
 import { retryAfterDeadline, UrlMediaScheduler } from './urlMediaScheduler';
-import type { MediaPriority } from '../dataset/types';
+import type { MediaPriority } from '../dataset/media/types';
 import { FETCH_TIMEOUT } from './fetchWithTimeout';
 
 const options = (priority: MediaPriority = 'visible', signal = new AbortController().signal) => ({ signal, getPriority: () => priority });

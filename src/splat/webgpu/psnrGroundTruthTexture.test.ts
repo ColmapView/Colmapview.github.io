@@ -3,7 +3,7 @@ import { createWebGpuPsnrGroundTruthTextureFromBitmap } from './psnrGroundTruthT
 import {
   getWebGpuSplatDebugCounters,
   resetWebGpuSplatDebugCountersForTests,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 
 function makeBitmap(width: number, height: number): ImageBitmap {
   return { width, height } as ImageBitmap;

@@ -7,7 +7,7 @@ import { useId, useState, useCallback, useRef, useEffect } from 'react';
 import { useProfiles } from '../../hooks/useProfiles';
 import { useClickOutside } from '../../hooks/useClickOutside';
 import { TrashIcon } from '../../icons';
-import { controlPanelStyles } from '../../theme';
+import { controlPanelStyles, inputStyles } from '../../theme';
 import { requestConfirmation } from '../../utils/confirmation';
 import {
   createProfileDeleteConfirmation,
@@ -129,12 +129,12 @@ export function ProfileSelector() {
       {/* Profile selector row with custom dropdown */}
       <div className={styles.row}>
         <label htmlFor={controlId} className={styles.label}>{PROFILE_SELECTOR_LABEL}</label>
-        <div className="relative flex-1" ref={dropdownRef}>
+        <div className="relative flex-1 min-w-0" ref={dropdownRef}>
           <button
             type="button"
             id={controlId}
             onClick={() => setIsDropdownOpen((current) => !current)}
-            className={`${styles.selectRight} text-left flex items-center justify-between`}
+            className={`${inputStyles.selectPanel} py-0.5 px-2 text-sm w-full min-w-0 text-left flex items-center justify-between`}
             aria-haspopup="listbox"
             aria-expanded={isDropdownOpen}
           >

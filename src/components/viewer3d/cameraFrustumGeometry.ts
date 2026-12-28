@@ -4,7 +4,7 @@ import { getCameraColor } from '../../theme';
 import { getImageWorldPose } from '../../utils/colmapTransforms';
 import { getCameraIntrinsics } from '../../utils/cameraIntrinsics';
 import { cameraModelHasPinholeIntrinsics } from '../../utils/cameraModelRegistry';
-import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
+import { cameraModelSupportsSplatMetric } from '../../splat/core/splatMetricCapability';
 import {
   computeSplatMetricColorScale,
   getSplatMetricScaleColor,

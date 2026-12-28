@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type JSX } from 'react';
 import type * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
-import { shouldPageSplat } from '../../splat/pagedSplat';
-import { getTrainedScene } from '../../splat/training/resident';
+import { shouldPageSplat } from '../../splat/loaders/pagedSplat';
+import { getTrainedScene } from '../../splat/core/resident';
 import type { VisibleWebGpuSplatRendererAdapter } from '../../splat/webgpu/visibleSplatRendererAdapter';
 import { startVisibleSplatSession } from '../../splat/webgpu/visibleSplatSessionController';
 import type { NotificationState } from '../../store';
 import type { UrlLoadProgress } from '../../types/manifest';
 import { requestSceneRender } from '../../utils/sceneRenderInvalidation';
-import type { SplatPageDisplay } from './pagedSplatView';
-import { useSplatLoadProgressReporter } from './useSplatLoadProgressReporter';
-import { isWebGpuGaussianCloudFile } from './WebGpuSplatCanvasLayerPolicy';
+import type { SplatPageDisplay } from './shared/pagedSplatView';
+import { useSplatLoadProgressReporter } from './shared/useSplatLoadProgressReporter';
+import { isWebGpuGaussianCloudFile } from './shared/WebGpuSplatCanvasLayerPolicy';
 import {
   createWebGpuSplatFrameSnapshot,
   registerWebGpuSplatCamera,

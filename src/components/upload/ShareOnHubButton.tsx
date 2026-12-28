@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from 'react';
 import type { PublicHubDataset } from '../../features/colmapviewHub/publication';
 import { getButtonClass } from '../../theme';
 
-const HubModal = lazy(() => import('../modals/ShareOnHubModal').then(module => ({ default: module.ShareOnHubModal })));
+const HubModal = lazy(() => import('./ShareOnHubModal').then(module => ({ default: module.ShareOnHubModal })));
 
 export function ShareOnHubButton({ target }: { target: PublicHubDataset }) {
   const [open, setOpen] = useState(false);

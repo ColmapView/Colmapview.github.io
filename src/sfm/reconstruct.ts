@@ -1,6 +1,7 @@
 import type { DatasetManager } from '../dataset/DatasetManager';
-import { getActiveMediaEntries, type MediaLayer, type SfmSessionLayer } from '../store/sceneLayers';
+import { getActiveMediaEntries, type MediaLayer, type SfmSessionLayer } from '../store/core/sceneLayers';
 import { anySignal } from '../utils/abortSignals';
+import { mightBeTiffBlob } from '../utils/rasterDecode';
 import type { WritableVfsOverlay } from '../vfs/types';
 import { createSfmCache } from './cache';
 import { buildColmapFromWebSfm } from './commit';
@@ -34,13 +35,15 @@ import {
   extractSolvedDistortion,
 } from './sfmAssembly';
 import { SfmFeatureStore, featureCacheKey } from './sfmFeatureStore';
+import type {
+  GlobalSfmImageInput,
+  GlobalSfmPairInput,
+  SerializedReconstructResult,
+} from './sfmReconstructProtocol';
 import {
   BRIDGE_RATIO_THRESHOLD,
   SfmMatchVerifyCoordinator,
 } from './sfmMatchVerifyCoordinator';
-import { trainingPhotoBytes } from '../splat/training/photoBudget';
-import { DEFAULT_TRAINING_SETTINGS } from '../splat/training/settings';
-import { computeTrainingTargetSize } from '../splat/training/trainingCamera';
 import {
   SIFT_DESC_LEN,
   computeDetectScale,
@@ -175,19 +178,6 @@ async function readMaskBlobDefault(
   return overlay.readFile(photo.mask.path, { signal });
 }
 
-function defaultPrewarmPlanner(
-  photoDims: SfmPrewarmPhotoDims,
-): { targetWidth: number; targetHeight: number } | null {
-  const viewCount = Math.min(512, Math.max(1, photoDims.totalPhotos));
-  const maxPixels = Math.floor(trainingPhotoBytes() / (4 * viewCount));
-  const target = computeTrainingTargetSize(
-    { width: photoDims.width, height: photoDims.height },
-    maxPixels,
-    photoDims.maxImageSize ?? DEFAULT_TRAINING_SETTINGS.maxImageSize,
-  );
-  return { targetWidth: target.width, targetHeight: target.height };
-}
-
 async function executeSfmPipeline(
   options: SfmRunOptions,
   baseSession: SfmSessionLayer | null,
@@ -296,7 +286,6 @@ async function executeSfmPipeline(
     let detectError: unknown = null;
     let detectedCount = 0;
     let detectTotalHint = options.mediaLayer.order.length;
-    const prewarmPlanner = options.prewarmPlanner ?? defaultPrewarmPlanner;
 
     const wakeDetectWorkers = () => {
       while (detectWakeWaiters.length > 0) {
@@ -398,97 +387,185 @@ async function executeSfmPipeline(
         }
 
         const trainImageIdx = trainIndexByUuid.get(photo.uuid);
+        const activeSession = coordinator!.activeMatchSession;
+        const canUseGpuSift =
+          settings.useGpuSift !== false &&
+          !maskSpec &&
+          !mightBeTiffBlob(blob) &&
+          Boolean(activeSession?.isGpuActive && activeSession.detectPhotoGpu);
+
         let prewarmTarget: { readonly targetWidth: number; readonly targetHeight: number } | null = null;
-        if (options.prewarmTraining && photo.width > 0 && photo.height > 0) {
+        if (options.prewarmTraining && options.prewarmPlanner && photo.width > 0 && photo.height > 0) {
           try {
-            const planned = prewarmPlanner({
+            const planned = options.prewarmPlanner({
               width: photo.width,
               height: photo.height,
               totalPhotos: detectTotalHint,
               maxImageSize: options.prewarmTraining.maxImageSize,
             });
-            const detectScaled = computeDetectScale(photo.width, photo.height, settings.maxImageSize);
-            if (
-              planned &&
-              detectScaled.targetWidth >= planned.targetWidth &&
-              detectScaled.targetHeight >= planned.targetHeight &&
-              options.prewarmTraining.hasBudget(planned.targetWidth * planned.targetHeight * 4)
-            ) {
-              prewarmTarget = planned;
+            if (planned && options.prewarmTraining.hasBudget(planned.targetWidth * planned.targetHeight * 4)) {
+              if (canUseGpuSift) {
+                // gpuSift keeps full native inputTex on GPU, so it can prewarm even if SfM size < 3DGS size.
+                if (planned.targetWidth <= photo.width && planned.targetHeight <= photo.height) {
+                  prewarmTarget = planned;
+                }
+              } else {
+                const detectScaled = computeDetectScale(photo.width, photo.height, settings.maxImageSize);
+                if (detectScaled.targetWidth >= planned.targetWidth && detectScaled.targetHeight >= planned.targetHeight) {
+                  prewarmTarget = planned;
+                }
+              }
             }
           } catch {
             prewarmTarget = null;
           }
         }
-        const out = await pool.runDetect({
-          uuid: photo.uuid,
-          blob,
-          maxImageSize: settings.maxImageSize,
-          width: photo.width,
-          height: photo.height,
-          maxKeypoints: DEFAULT_MAX_KEYPOINTS,
-          contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
-          mask: maskSpec,
-          sampleForCodebook:
-            trainImageIdx !== undefined
-              ? {
-                  maxSamples: prePerImageSamples,
-                  seed: 1,
-                  imageIndex: trainImageIdx,
-                }
-              : null,
-          cacheDirect: opfsDirectoryName ? { dirName: opfsDirectoryName, key } : null,
-          prewarmTraining: prewarmTarget,
-        });
 
-        if (
-          options.prewarmTraining &&
-          out.prewarmRgba &&
-          out.prewarmWidth &&
-          out.prewarmHeight
-        ) {
-          options.prewarmTraining.onDecoded(catalogLookupName, {
-            width: out.prewarmWidth,
-            height: out.prewarmHeight,
-            sourceWidth: photo.width,
-            sourceHeight: photo.height,
-            rgba: out.prewarmRgba,
+        let gpuOut: Awaited<ReturnType<NonNullable<NonNullable<typeof activeSession>['detectPhotoGpu']>>> = null;
+        if (canUseGpuSift) {
+          let preDecoded: ImageBitmap | undefined;
+          if (typeof createImageBitmap === 'function') {
+            try {
+              preDecoded = await createImageBitmap(blob);
+            } catch {
+              preDecoded = undefined;
+            }
+          }
+          gpuOut = await activeSession!.detectPhotoGpu!({
+            uuid: photo.uuid,
+            blob,
+            ...(preDecoded ? { bitmap: preDecoded } : {}),
+            maxImageSize: settings.maxImageSize,
+            maxKeypoints: DEFAULT_MAX_KEYPOINTS,
+            contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
+            ...(prewarmTarget ? { prewarmTarget } : {}),
           });
         }
 
-        if (out.skippedMaskReason) {
-          options.onLog?.(out.skippedMaskReason, 'info', 'Mask');
-        }
-        if (out.codebookSample && out.codebookSample.length > 0) {
-          inFlightCodebookSamples.set(photo.uuid, out.codebookSample);
-        }
-
-        if (out.storedDirect) {
-          // Keep only lightweight keypoints + RGB resident so verifyOnePair never hits OPFS,
-          // while descriptors remain strictly in OPFS until needed.
-          if (out.xyScaleRespAngle && out.rgb) {
-            featureStore.rememberKeypoints(photo.uuid, {
-              width: out.width,
-              height: out.height,
-              detectScale: out.detectScale,
-              count: out.count,
-              xyScaleRespAngle: out.xyScaleRespAngle,
-              rgb: out.rgb,
-            });
-          } else {
-            featureStore.setFeatureMeta(photo.uuid, {
-              width: out.width,
-              height: out.height,
-              detectScale: out.detectScale,
-              count: out.count,
+        if (gpuOut) {
+          if (
+            options.prewarmTraining &&
+            gpuOut.prewarmRgba &&
+            gpuOut.prewarmWidth &&
+            gpuOut.prewarmHeight
+          ) {
+            options.prewarmTraining.onDecoded(catalogLookupName, {
+              width: gpuOut.prewarmWidth,
+              height: gpuOut.prewarmHeight,
+              sourceWidth: photo.width,
+              sourceHeight: photo.height,
+              rgba: gpuOut.prewarmRgba,
             });
           }
+          const gpuFeatures = {
+            width: gpuOut.width,
+            height: gpuOut.height,
+            detectScale: gpuOut.detectScale,
+            count: gpuOut.count,
+            xyScaleRespAngle: gpuOut.xyScaleRespAngle,
+            rgb: gpuOut.rgb,
+            descriptorsU8: gpuOut.descriptorsU8,
+          };
+          if (trainImageIdx !== undefined && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
+            inFlightCodebookSamples.set(
+              photo.uuid,
+              sampleImageRowsU8(
+                gpuFeatures.descriptorsU8,
+                SIFT_DESC_LEN,
+                prePerImageSamples,
+                1,
+                trainImageIdx,
+              ),
+            );
+          }
+          featureStore.rememberFeatures(photo.uuid, gpuFeatures);
+          await cache.writeFeatures(key, gpuFeatures, signal);
+          if (!gpuOut.cachedOnGpu && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
+            activeSession?.preloadDescriptor?.(photo.uuid, gpuFeatures.descriptorsU8);
+          }
         } else {
-          featureStore.rememberFeatures(photo.uuid, out.features);
-          await cache.writeFeatures(key, out.features, signal);
+          const out = await pool.runDetect({
+            uuid: photo.uuid,
+            blob,
+            maxImageSize: settings.maxImageSize,
+            width: photo.width,
+            height: photo.height,
+            maxKeypoints: DEFAULT_MAX_KEYPOINTS,
+            contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
+            mask: maskSpec,
+            sampleForCodebook:
+              trainImageIdx !== undefined
+                ? {
+                    maxSamples: prePerImageSamples,
+                    seed: 1,
+                    imageIndex: trainImageIdx,
+                  }
+                : null,
+            cacheDirect: opfsDirectoryName ? { dirName: opfsDirectoryName, key } : null,
+            prewarmTraining: prewarmTarget,
+          });
+
+          if (
+            options.prewarmTraining &&
+            out.prewarmRgba &&
+            out.prewarmWidth &&
+            out.prewarmHeight
+          ) {
+            options.prewarmTraining.onDecoded(catalogLookupName, {
+              width: out.prewarmWidth,
+              height: out.prewarmHeight,
+              sourceWidth: photo.width,
+              sourceHeight: photo.height,
+              rgba: out.prewarmRgba,
+            });
+          }
+
+          if (out.skippedMaskReason) {
+            options.onLog?.(out.skippedMaskReason, 'info', 'Mask');
+          }
+          if (out.codebookSample && out.codebookSample.length > 0) {
+            inFlightCodebookSamples.set(photo.uuid, out.codebookSample);
+          }
+
+          if (out.storedDirect) {
+            // Keep only lightweight keypoints + RGB resident so verifyOnePair never hits OPFS,
+            // while descriptors remain strictly in OPFS until needed.
+            if (out.xyScaleRespAngle && out.rgb) {
+              featureStore.rememberKeypoints(photo.uuid, {
+                width: out.width,
+                height: out.height,
+                detectScale: out.detectScale,
+                count: out.count,
+                xyScaleRespAngle: out.xyScaleRespAngle,
+                rgb: out.rgb,
+              });
+            } else {
+              featureStore.setFeatureMeta(photo.uuid, {
+                width: out.width,
+                height: out.height,
+                detectScale: out.detectScale,
+                count: out.count,
+              });
+            }
+          } else {
+            featureStore.rememberFeatures(photo.uuid, out.features);
+            await cache.writeFeatures(key, out.features, signal);
+            if (out.features.descriptorsU8.length >= SIFT_DESC_LEN) {
+              coordinator!.activeMatchSession?.preloadDescriptor?.(
+                photo.uuid,
+                out.features.descriptorsU8,
+              );
+            }
+          }
         }
       } else {
         handedBlob = null;
+        if (existing.descriptorsU8.length >= SIFT_DESC_LEN) {
+          coordinator!.activeMatchSession?.preloadDescriptor?.(
+            photo.uuid,
+            existing.descriptorsU8,
+          );
+        }
         const trainImageIdx = trainIndexByUuid.get(photo.uuid);
         if (
           trainImageIdx !== undefined &&
@@ -685,6 +762,7 @@ async function executeSfmPipeline(
       report,
       sequentialOrderHint,
       inFlightCodebookSamples,
+      coordinator.activeMatchSession,
     );
     inFlightCodebookSamples.clear();
     const pairsToMatch = extendClass
@@ -699,11 +777,11 @@ async function executeSfmPipeline(
     });
 
     // 4C. Automatic match-graph component bridge repair & low-degree camera rescue
-    const triedPairKeys = coordinator.getTriedPairKeys();
+    const verifiedPairKeys = coordinator.getVerifiedPairKeys();
     const rawBridgePairs = planBridgeRepairPairs(
       preparedPhotos,
       coordinator.verifiedMatches,
-      triedPairKeys,
+      verifiedPairKeys,
       vladVectors,
       vladVecLen,
       sequentialOrderHint,
@@ -729,57 +807,155 @@ async function executeSfmPipeline(
     }
 
     await coordinator.flushIfDirty();
+
+    // 5A. Try FastMap WebGPU Global SfM on the warm GPU device before closing it.
+    let rawResult: SerializedReconstructResult | null = null;
+    let rawKeypointsByUuid = new Map<string, Float32Array>();
+    const activeForGlobal = coordinator.activeMatchSession;
+    const canTryGlobalSfm =
+      settings.useGpuGlobalSfm !== false &&
+      !baseSession &&
+      preparedPhotos.length >= 4 &&
+      coordinator.verifiedMatches.length >= 3 &&
+      Boolean(activeForGlobal?.isGpuActive && activeForGlobal.runGlobalSfmGpu);
+    if (canTryGlobalSfm && !signal.aborted) {
+      report({
+        stage: 'reconstructing',
+        label: 'Running GPU Global SfM (FastMap)',
+        completed: 0,
+        total: totalPhotos,
+      });
+      const uuidToIdx = new Map<string, number>();
+      const globalImages: GlobalSfmImageInput[] = [];
+      let allLoaded = true;
+      for (let i = 0; i < preparedPhotos.length; i++) {
+        const photo = preparedPhotos[i];
+        const kp = await featureStore.loadKeypoints(photo.uuid);
+        if (!kp || kp.count === 0) {
+          allLoaded = false;
+          break;
+        }
+        rawKeypointsByUuid.set(photo.uuid, kp.xyScaleRespAngle);
+        const xy = new Float32Array(kp.count * 2);
+        for (let k = 0; k < kp.count; k++) {
+          xy[k * 2] = kp.xyScaleRespAngle[k * 5];
+          xy[k * 2 + 1] = kp.xyScaleRespAngle[k * 5 + 1];
+        }
+        const meta = photo.metadata as { focalLength35?: number; fx?: number };
+        const focalPriorPx =
+          typeof meta.fx === 'number' && Number.isFinite(meta.fx) && meta.fx > 0
+            ? meta.fx
+            : typeof meta.focalLength35 === 'number' && Number.isFinite(meta.focalLength35) && meta.focalLength35 > 0
+              ? (meta.focalLength35 / 36) * Math.max(photo.width, photo.height)
+              : Math.max(photo.width, photo.height) * 1.2;
+        uuidToIdx.set(photo.uuid, globalImages.length);
+        globalImages.push({
+          uuid: photo.uuid,
+          width: photo.width,
+          height: photo.height,
+          focalPriorPx,
+          cx: (photo.width - 1) * 0.5,
+          cy: (photo.height - 1) * 0.5,
+          sensorId: photo.sensorId ?? null,
+          cameraGroupKey: photo.sensorGroupKey,
+          xy,
+          rgb: kp.rgb.length === kp.count * 3 ? kp.rgb : undefined,
+        });
+      }
+      if (allLoaded && globalImages.length >= 4) {
+        const globalPairs: GlobalSfmPairInput[] = [];
+        for (const m of coordinator.verifiedMatches) {
+          if (!m.F || m.F.length !== 9 || m.inlierCount < 16) continue;
+          const idxA = uuidToIdx.get(m.idA);
+          const idxB = uuidToIdx.get(m.idB);
+          if (idxA === undefined || idxB === undefined || idxA === idxB) continue;
+          globalPairs.push({
+            idxA,
+            idxB,
+            F: m.F,
+            inliers: m.inliers,
+            inlierCount: m.inlierCount,
+          });
+        }
+        if (globalPairs.length >= 3) {
+          const globalOut = await activeForGlobal!.runGlobalSfmGpu!(globalImages, globalPairs, {
+            lensModel: settings.lensModel,
+            cameraGrouping: settings.cameraGrouping,
+          });
+          if (globalOut?.accepted) {
+            rawResult = globalOut.result;
+            const st = globalOut.stats;
+            options.onLog?.(
+              `FastMap GPU Global SfM accepted: ${st.registered}/${globalImages.length} cameras, ${st.points3D} points, median ${st.medianReprojPx.toFixed(2)}px, mean ${st.meanReprojPx.toFixed(2)}px`,
+              'info',
+              'Sparse',
+            );
+            coordinator.releaseMatchRetention();
+          } else {
+            options.onLog?.(
+              `FastMap GPU Global SfM fell back to incremental SfM: ${globalOut?.rejectReason ?? 'unavailable'}`,
+              'info',
+              'Sparse',
+            );
+          }
+        }
+      }
+    }
+
     // Release warm GPU worker and VRAM before launching the dedicated BA reconstruct worker.
     await coordinator.closeSession();
     // Free surplus CPU match/verify workers before launching the dedicated BA reconstruct worker.
     pool.retireSurplusCpuWorkers();
 
-    // 5. Incremental sparse reconstruction with live preview snapshots
-    report({
-      stage: 'reconstructing',
-      label: 'Running incremental SfM',
-      completed: 0,
-      total: totalPhotos,
-    });
+    if (!rawResult) {
+      // 5B. Incremental sparse reconstruction fallback with live preview snapshots
+      report({
+        stage: 'reconstructing',
+        label: 'Running incremental SfM',
+        completed: 0,
+        total: totalPhotos,
+      });
 
-    const { webSfmImages, webSfmPairs, rawKeypointsByUuid } = await assembleWebSfmInputs({
-      preparedPhotos,
-      sensors,
-      featureStore,
-      verifiedMatches: coordinator.verifiedMatches,
-      concurrency: pool.concurrency,
-      signal,
-    });
-    // Release match retention maps so webSfmPairs owns inlier buffers for zero-copy transfer.
-    coordinator.releaseMatchRetention();
+      const assembled = await assembleWebSfmInputs({
+        preparedPhotos,
+        sensors,
+        featureStore,
+        verifiedMatches: coordinator.verifiedMatches,
+        concurrency: pool.concurrency,
+        signal,
+      });
+      rawKeypointsByUuid = assembled.rawKeypointsByUuid;
+      // Release match retention maps so webSfmPairs owns inlier buffers for zero-copy transfer.
+      coordinator.releaseMatchRetention();
 
-    const refineIntrinsics = resolveRefineIntrinsics(settings.lensModel);
-    const input: Record<string, unknown> = {
-      images: webSfmImages,
-      pairs: webSfmPairs,
-      settings: {
-        refineIntrinsics,
-        rollingShutter: 'off',
-      },
-      ...(baseSession ? { base: buildExtendBasePayload(baseSession) } : {}),
-    };
+      const refineIntrinsics = resolveRefineIntrinsics(settings.lensModel);
+      const input: Record<string, unknown> = {
+        images: assembled.webSfmImages,
+        pairs: assembled.webSfmPairs,
+        settings: {
+          refineIntrinsics,
+          rollingShutter: 'off',
+        },
+        ...(baseSession ? { base: buildExtendBasePayload(baseSession) } : {}),
+      };
 
-    const rawResult = await pool.runSparseReconstruct(input, {
-      liveSnapshots: true,
-      onLog: options.onLog,
-      onProgress: (done, total, label) => {
-        report({
-          stage: done >= total * 0.8 ? 'optimizing' : 'reconstructing',
-          label: label || 'Reconstructing sparse model',
-          completed: done,
-          total: Math.max(1, total),
-        });
-      },
-      onSnapshot: (snap) => {
-        const frame = convertLiveSnapshotToPreview(snap, signal, dimsByUuid);
-        setSfmPreview(frame);
-      },
-    });
+      rawResult = await pool.runSparseReconstruct(input, {
+        liveSnapshots: true,
+        onLog: options.onLog,
+        onProgress: (done, total, label) => {
+          report({
+            stage: done >= total * 0.8 ? 'optimizing' : 'reconstructing',
+            label: label || 'Reconstructing sparse model',
+            completed: done,
+            total: Math.max(1, total),
+          });
+        },
+        onSnapshot: (snap) => {
+          const frame = convertLiveSnapshotToPreview(snap, signal, dimsByUuid);
+          setSfmPreview(frame);
+        },
+      });
+    }
 
     if (rawResult.status !== 'done') {
       throw new Error(rawResult.reason ?? `SfM reconstruction finished with status "${rawResult.status}".`);

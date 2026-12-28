@@ -1,3 +1,4 @@
+import { hasMobileSceneBudget } from '../../paging/policy';
 import {
   type BufferSlice, COMMON, createComputeKernel,
   dispatchGaussians, FRAME_BYTES, type KernelContext, type Population,
@@ -18,11 +19,16 @@ export async function createBins(ctx: KernelContext): Promise<{
   ranges: GPUBuffer;
   pairs: GPUBuffer;
   scratch: GPUBuffer;
+  tileOrder: GPUBuffer;
+  rasterDispatch: GPUBuffer;
 }> {
   const { device, capacity, maxTiles, frame, projected, stats } = ctx;
   // The two 8-byte pair banks can each use up to one 128 MiB binding.
   // Even at that size, 512-pair runs plus one tail per tile fit a 1D dispatch.
-  const maxPairs = Math.min(capacity * maxTiles, Math.max(131_072, capacity * 24), 1 << 24);
+  const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+  const limitPairs = Math.max(1, Math.floor(bindingLimit / 8));
+  const pairCap = hasMobileSceneBudget() ? (1 << 22) : (1 << 24);
+  const maxPairs = Math.min(capacity * maxTiles, Math.max(131_072, capacity * 24), pairCap, limitPairs);
   const levels = 1 + Math.ceil(Math.log2(Math.ceil(capacity / RUN_SIZE)));
   const module = device.createShaderModule({
     label: 'Gaussian tile binning and segmented depth sort',
@@ -48,10 +54,13 @@ export async function createBins(ctx: KernelContext): Promise<{
   // Before sorting, the same bank holds one coverage record per live splat.
   // Up to 64 splats, neither merging nor the raster's batch masks need it.
   const scratch = storage('Tile merge scratch', (capacity > 64 ? maxPairs : capacity) * 8);
+  const tileOrder = storage('Tile schedule order', maxTiles * 4);
+  const rasterDispatch = storage('Raster indirect dispatch', DISPATCH_BYTES, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
 
-  const buffers = [frame, projected, offsets, pairs, ranges, stats, dispatch, jobs, scratch];
+  const buffers = [frame, projected, offsets, pairs, ranges, stats, dispatch, jobs, scratch, tileOrder, rasterDispatch];
   const types: GPUBufferBindingType[] = [
     'uniform', 'read-only-storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage',
+    'storage', 'storage',
   ];
   const kernel = (entryPoint: string, ...bindings: number[]) =>
     createComputeKernel(
@@ -70,7 +79,7 @@ export async function createBins(ctx: KernelContext): Promise<{
   const [clearFrame, visit, allocate, sort, merge] = await Promise.all([
     kernel('clearFrame', 0, 2, 5),
     kernel('visitTiles', 0, 1, 2, 3, 8),
-    kernel('allocateTiles', 0, 2, 4, 5, 6, 7),
+    kernel('allocateTiles', 0, 2, 4, 5, 6, 7, 9, 10),
     kernel('sortRuns', 3, 7, 8),
     kernel('mergeRuns', 3, 7, 8),
   ]);
@@ -79,6 +88,7 @@ export async function createBins(ctx: KernelContext): Promise<{
     const tiles = Math.ceil(width / 16) * Math.ceil(height / 16);
     if (!count) {
       encoder.clearBuffer(ranges, 0, tiles * 8);
+      encoder.clearBuffer(rasterDispatch, 0, DISPATCH_BYTES);
       return;
     }
     encoder.clearBuffer(offsets, 0, (1 + tiles) * 4);
@@ -115,7 +125,7 @@ export async function createBins(ctx: KernelContext): Promise<{
   }
 
   return {
-    pairs, ranges, scratch, clear, clearInPass, dispatch: dispatchBins,
+    pairs, ranges, scratch, tileOrder, rasterDispatch, clear, clearInPass, dispatch: dispatchBins,
     bin(encoder, count, width, height) {
       clear(encoder, count, width, height);
       if (!count) return;

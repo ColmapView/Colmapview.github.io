@@ -1,7 +1,7 @@
-import type { CameraDisplayMode } from '../../store/types';
+import type { CameraDisplayMode } from '../../store/core/types';
 import type { ImageId, Reconstruction } from '../../types/colmap';
 import { getImageWorldPosition } from '../../utils/colmapTransforms';
-import { cameraDisplaySupportsMatches, getCameraUiContext } from './cameraUiContext';
+import { cameraDisplaySupportsMatches, getCameraUiContext } from './shared/cameraUiContext';
 
 export interface CameraMatchLinePositionsOptions {
   reconstruction: Pick<Reconstruction, 'cameras' | 'images' | 'connectedImagesIndex'> | null;

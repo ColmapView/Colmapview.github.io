@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { STORAGE_KEYS } from '../../src/store/core/migration';
 import { sampleMemoryProcesses } from '../../scripts/performance/memory-processes';
 import { installSelectionProbe } from '../../scripts/performance/selection-probe';
 

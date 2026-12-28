@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Matrix4, Vector3 } from 'three';
-import { STORAGE_KEYS } from '../../src/store/migration';
+import { STORAGE_KEYS } from '../../src/store/core/migration';
 import { parsePoints3DBinary } from '../../src/parsers/points3d';
 import { Scene3DPageObject } from '../fixtures/page-objects/scene-3d';
 
@@ -297,7 +297,8 @@ test.describe('production interaction parity', () => {
     const scene = await loadScene(page);
     await settle(page);
     expect(await frameWindow(page)).toBeLessThanOrEqual(2);
-    const panel = await openPanel(page, 'Align tools');
+    const panel = await openPanel(page, 'Transform (T): Off');
+    await panel.getByRole('tab', { name: 'Align', exact: true }).click();
     await panel.getByRole('button', { name: '2-Point Scale', exact: true }).click();
     await expect(page.getByText('Select P1', { exact: true })).toBeVisible();
     await settle(page);
@@ -519,6 +520,7 @@ test.describe('production interaction parity', () => {
       await settle(page);
       expect(await frameWindow(page)).toBeLessThanOrEqual(2);
       const panel = await openPanel(page, 'Save screenshot');
+      await panel.getByRole('tab', { name: 'Record', exact: true }).click();
       const downloadPending = page.waitForEvent('download', { timeout: 45000 });
       await panel.getByRole('button', { name: 'Record', exact: true }).click();
       await expect(panel.getByRole('button', { name: 'Recording...', exact: true })).toBeVisible({ timeout: 10000 });

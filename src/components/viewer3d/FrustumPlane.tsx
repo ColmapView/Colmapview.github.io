@@ -17,7 +17,7 @@ import { useFrustumPlaneHoverInteractions } from './useFrustumPlaneHoverInteract
 import { useFrustumPlaneTouchInteractions } from './useFrustumPlaneTouchInteractions';
 import { useSelectedFrustumFovWheel } from './useSelectedFrustumFovWheel';
 import { useSelectedFrustumImageFile } from './useSelectedFrustumImageFile';
-import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './htmlOverlayStylePolicy';
+import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './shared/htmlOverlayStylePolicy';
 import { useFrustumPlaneStoreFacade } from './useFrustumPlaneStoreFacade';
 
 interface FrustumPlaneProps {

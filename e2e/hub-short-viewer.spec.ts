@@ -31,8 +31,8 @@ test.beforeEach(async ({ page, baseURL }) => { await installShortViewer(page, ba
 
 async function sceneCount(page: Page) {
   return page.evaluate(async () => {
-    const modulePath = '/src/store/reconstructionStore.ts';
-    const { useReconstructionStore } = await import(modulePath) as typeof import('../src/store/reconstructionStore');
+    const modulePath = '/src/store/stores/reconstructionStore.ts';
+    const { useReconstructionStore } = await import(modulePath) as typeof import('../src/store/stores/reconstructionStore');
     return useReconstructionStore.getState().reconstruction?.images.size ?? 0;
   });
 }
@@ -88,8 +88,8 @@ test('pins the short dataset while restoring fragment settings and clears to the
     return (await import(path) as typeof import('../src/store/stores/cameraStore')).useCameraStore.getState().selectedImageId;
   })).toBe(2);
   await page.evaluate(async () => {
-    const path = '/src/store/reconstructionStore.ts';
-    const { useReconstructionStore } = await import(path) as typeof import('../src/store/reconstructionStore');
+    const path = '/src/store/stores/reconstructionStore.ts';
+    const { useReconstructionStore } = await import(path) as typeof import('../src/store/stores/reconstructionStore');
     useReconstructionStore.getState().clear();
   });
   expect(new URL(page.url()).pathname).toBe('/');

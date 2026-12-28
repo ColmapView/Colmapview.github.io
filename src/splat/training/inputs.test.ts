@@ -1,14 +1,15 @@
 import { performance as timing } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, type TestContext, vi } from 'vitest';
-import { useReconstructionStore } from '../../store/reconstructionStore';
+import { useReconstructionStore } from '../../store/stores/reconstructionStore';
 import { buildCamera, buildFile, buildImage, buildLoadedFiles, buildPoint3D, buildReconstruction } from '../../test/builders/colmapBuilders';
 import { buildPagedSnapshot } from '../../test/builders/pagedSnapshot';
 import { CameraModelId } from '../../types/cameraModelId';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
+import { MAX_RASTER_PIXELS, initTrainingPhotoPrewarmSession, putPrewarmedPhoto } from './photoPrewarm';
 import { prepareTraining } from './inputs';
 import { localPhotoWorkers, trainingPhotoBytes } from './photoBudget';
 import * as stereo from './stereo';
-import { packCamera, planPhoto, rectifyPhoto } from './trainingCamera';
+import { cameraNeedsRectification, packCamera, planPhoto, rectifyPhoto } from './trainingCamera';
 import { trainingExtent, trainingSeeds } from './trainingPoints';
 import type { PhotoRequest, PhotoResponse } from './trainingPhoto.worker';
 
@@ -404,6 +405,140 @@ describe('training source selection', () => {
     expect(trainingExtent(seeds, views)).toBeCloseTo(3.3);
   });
 
+  it('uses median center and p95 radius for >= 8 cameras so a single outlier pose does not explode extent', () => {
+    const plan = { width: 2, height: 2, fx: 2, fy: 2, cx: 1, cy: 1 };
+    const xs = [-4, -3, -2, -1, 0, 1, 2, 3, 4, 1000];
+    const views = xs.map(x => ({
+      width: 2, height: 2, rgba: new Uint8Array(16),
+      camera: packCamera({ qvec: [1, 0, 0, 0], tvec: [-x, 0, 0] }, plan),
+    }));
+    const seeds = new Float32Array([0, 0, 5, 1, 1, 1]);
+    // Median x = 0.5, radii sorted = [0.5, 0.5, 1.5, 1.5, 2.5, 2.5, 3.5, 3.5, 4.5, 999.5]
+    // p95 index = floor(0.95 * 9) = 8 -> radius = 4.5 -> 1.1 * 4.5 = 4.95.
+    expect(trainingExtent(seeds, views)).toBeCloseTo(4.95);
+  });
+
+  it('falls back to sparse scene scale for near-origin rotating captures and trims small clouds', () => {
+    const plan = { width: 2, height: 2, fx: 2, fy: 2, cx: 1, cy: 1 };
+    // Tiny apparent baseline (0.05) relative to sparse scene distance (10): 0.05 < 0.02 * 10 = 0.2.
+    const views = [0, 0.05].map(x => ({
+      width: 2, height: 2, rgba: new Uint8Array(16),
+      camera: packCamera({ qvec: [1, 0, 0, 0], tvec: [-x, 0, 0] }, plan),
+    }));
+    // 10 points along x = 0..8 plus 1 outlier at x = 1000 (z = 10). trim = max(1, floor(0.5)) = 1.
+    const seeds = new Float32Array(
+      Array.from({ length: 10 }, (_, j) => [j === 9 ? 1000 : j, 0, 10, 1, 1, 1]).flat(),
+    );
+    // Trimmed x span: 8 - 1 = 7 -> 0.5 * 7 = 3.5.
+    expect(trainingExtent(seeds, views)).toBeCloseTo(3.5);
+  });
+
+  it('caps maxPixels below the fixed-point gradient carry limit and terminates a failed prewarm rectify worker', async () => {
+    const prior = useReconstructionStore.getState();
+    const mediaLayer: NonNullable<ReturnType<typeof useReconstructionStore.getState>['mediaLayer']> = {
+      entries: new Map(),
+      order: [],
+      hasMasks: false,
+      pendingVideos: [],
+    };
+    const camera = buildCamera({
+      cameraId: 1, width: 2048, height: 2048,
+      modelId: CameraModelId.SIMPLE_RADIAL, params: [1500, 1024, 1024, -0.05],
+    });
+    const scene = buildReconstruction({
+      cameras: [camera],
+      images: [buildImage({ name: 'distorted.jpg', cameraId: 1 })],
+      points3D: [buildPoint3D({ xyz: [0, 0, 3] })],
+    });
+    const loadedFiles = buildLoadedFiles({ imageFiles: [buildFile('distorted.jpg')] });
+    useReconstructionStore.setState({
+      reconstruction: scene, sourceType: 'local', loadedFiles, wasmReconstruction: null, mediaLayer,
+    });
+    initTrainingPhotoPrewarmSession(mediaLayer);
+    // Put a prewarmed entry with compatible dimensions matching MAX_RASTER_PIXELS cap.
+    const maxSide = Math.floor(Math.sqrt(MAX_RASTER_PIXELS));
+    putPrewarmedPhoto(mediaLayer, 'distorted.jpg', {
+      width: maxSide, height: maxSide, sourceWidth: 2048, sourceHeight: 2048,
+      rgba: new Uint8Array(maxSide * maxSide * 4),
+    });
+
+    const workers: { requests: Array<{ mode?: string; maxPixels: number }>; terminate: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal('Worker', class {
+      terminate = vi.fn();
+      onmessage!: (event: { data: PhotoResponse }) => void;
+      private record = { requests: [] as Array<{ mode?: string; maxPixels: number }>, terminate: this.terminate };
+      constructor() { workers.push(this.record); }
+      postMessage(req: PhotoRequest & { mode?: string }) {
+        this.record.requests.push({ mode: req.mode, maxPixels: req.maxPixels });
+        if (req.mode === 'rectify') {
+          this.onmessage({ data: { error: 'rectify failed' } });
+          return;
+        }
+        this.onmessage({
+          data: {
+            width: 4, height: 4, rgba: new Uint8Array(4 * 4 * 4).fill(9),
+            camera: packCamera({ qvec: req.qvec, tvec: req.tvec }, { width: 4, height: 4, fx: 4, fy: 4, cx: 2, cy: 2 }),
+          },
+        });
+      }
+    });
+    try {
+      const data = await prepareTraining(scene, new AbortController().signal, () => {}, 2048);
+      expect(data.views).toHaveLength(1);
+      expect(workers).toHaveLength(2);
+      expect(workers[0].requests[0]).toEqual({ mode: 'rectify', maxPixels: MAX_RASTER_PIXELS });
+      // Failed rectify worker must be terminated before falling back to full decode.
+      expect(workers[0].terminate).toHaveBeenCalledTimes(1);
+      expect(workers[1].requests[0]).toEqual({ mode: undefined, maxPixels: MAX_RASTER_PIXELS });
+    } finally {
+      useReconstructionStore.setState(prior, true);
+    }
+  });
+
+  it('skips rectification workers for negligible radial distortion and prewarms synchronously with zero workers', async () => {
+    const pinhole = buildCamera({ cameraId: 1, width: 640, height: 426, modelId: CameraModelId.PINHOLE, params: [580, 580, 320, 213] });
+    const tinyRadial = buildCamera({ cameraId: 1, width: 640, height: 426, modelId: CameraModelId.SIMPLE_RADIAL, params: [580, 320, 213, 0.00057] });
+    const strongRadial = buildCamera({ cameraId: 1, width: 640, height: 426, modelId: CameraModelId.SIMPLE_RADIAL, params: [580, 320, 213, -0.05] });
+
+    expect(cameraNeedsRectification(pinhole, 640, 426)).toBe(false);
+    expect(cameraNeedsRectification(tinyRadial, 640, 426)).toBe(false);
+    expect(cameraNeedsRectification(strongRadial, 640, 426)).toBe(true);
+
+    const prior = useReconstructionStore.getState();
+    const mediaLayer: NonNullable<ReturnType<typeof useReconstructionStore.getState>['mediaLayer']> = {
+      entries: new Map(),
+      order: [],
+      hasMasks: false,
+      pendingVideos: [],
+    };
+    const scene = buildReconstruction({
+      cameras: [tinyRadial],
+      images: [buildImage({ imageId: 1, name: 'a.jpg', cameraId: 1 }), buildImage({ imageId: 2, name: 'b.jpg', cameraId: 1 })],
+      points3D: [buildPoint3D({ xyz: [0, 0, 3] })],
+    });
+    const loadedFiles = buildLoadedFiles({ imageFiles: [buildFile('a.jpg'), buildFile('b.jpg')] });
+    useReconstructionStore.setState({
+      reconstruction: scene, sourceType: 'local', loadedFiles, wasmReconstruction: null, mediaLayer,
+    });
+    initTrainingPhotoPrewarmSession(mediaLayer);
+    for (const name of ['a.jpg', 'b.jpg']) {
+      putPrewarmedPhoto(mediaLayer, name, {
+        width: 640, height: 426, sourceWidth: 640, sourceHeight: 426,
+        rgba: new Uint8Array(640 * 426 * 4),
+      });
+    }
+
+    const workerCtor = vi.fn();
+    vi.stubGlobal('Worker', workerCtor);
+    try {
+      const data = await prepareTraining(scene, new AbortController().signal, () => {}, 640);
+      expect(data.views).toHaveLength(2);
+      expect(workerCtor).not.toHaveBeenCalled();
+    } finally {
+      useReconstructionStore.setState(prior, true);
+    }
+  });
+
   it('reports an unresolvable local photo before a later camera error, even with parallel reads', async () => {
     vi.stubGlobal('navigator', { deviceMemory: 8, hardwareConcurrency: 16 });
     const prior = useReconstructionStore.getState();
@@ -415,6 +550,67 @@ describe('training source selection', () => {
     useReconstructionStore.setState({ reconstruction: scene, sourceType: 'local', loadedFiles, wasmReconstruction: null });
     try {
       await expect(prepareTraining(scene, new AbortController().signal, () => {})).rejects.toThrow(/missing\.jpg.*mapping/);
+    } finally {
+      useReconstructionStore.setState(prior, true);
+    }
+  });
+
+  it('falls back cleanly to main-thread canvas decoding when worker reports fallbackMainThread', async () => {
+    const prior = useReconstructionStore.getState();
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d, 0x24,
+    ]);
+    const file = new File([pngBytes], 'a.png', { type: 'image/png' });
+    Object.defineProperty(file, 'slice', {
+      value: (start?: number, end?: number) => {
+        const sliced = pngBytes.slice(start, end);
+        return {
+          size: sliced.byteLength,
+          arrayBuffer: async () => sliced.buffer.slice(sliced.byteOffset, sliced.byteOffset + sliced.byteLength),
+        };
+      },
+    });
+    const scene = buildReconstruction({
+      cameras: [buildCamera({ cameraId: 1, width: 2, height: 2, modelId: CameraModelId.PINHOLE, params: [2, 2, 1, 1] })],
+      images: [buildImage({ imageId: 1, name: 'a.png', cameraId: 1 })],
+      points3D: [buildPoint3D({ xyz: [0, 0, 3] })],
+    });
+    const loadedFiles = buildLoadedFiles({ imageFiles: [file] });
+    const terminate = vi.fn();
+    vi.stubGlobal('Worker', class {
+      onmessage!: (event: { data: PhotoResponse }) => void;
+      postMessage() {
+        queueMicrotask(() => this.onmessage({ data: { error: 'OffscreenCanvas unavailable', fallbackMainThread: true } }));
+      }
+      terminate = terminate;
+    });
+    const bitmap = { width: 2, height: 2, close: vi.fn() };
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => bitmap));
+    const fillRect = vi.fn();
+    const drawImage = vi.fn();
+    const getImageData = vi.fn(() => ({ data: new Uint8ClampedArray(2 * 2 * 4).fill(255) }));
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 2, height: 2,
+          getContext: () => ({ fillStyle: '', fillRect, drawImage, getImageData }),
+        } as unknown as HTMLCanvasElement;
+      }
+      return origCreateElement(tag);
+    });
+    useReconstructionStore.setState({ reconstruction: scene, sourceType: 'local', loadedFiles, wasmReconstruction: null });
+    try {
+      const data = await prepareTraining(scene, new AbortController().signal, () => {}, 640);
+      expect(terminate).toHaveBeenCalledOnce();
+      expect(drawImage).toHaveBeenCalledOnce();
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(data.views).toHaveLength(1);
+      expect(data.views[0].width).toBe(2);
+      expect(data.views[0].height).toBe(2);
     } finally {
       useReconstructionStore.setState(prior, true);
     }

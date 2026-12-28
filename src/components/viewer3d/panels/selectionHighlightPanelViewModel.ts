@@ -1,4 +1,4 @@
-import type { SelectionColorMode } from '../../../store/types';
+import type { SelectionColorMode } from '../../../store/core/types';
 
 interface SelectOption<T extends string> {
   value: T;
@@ -15,6 +15,11 @@ export const SELECTION_COLOR_MODE_OPTIONS: SelectOption<SelectionColorMode>[] = 
   { value: 'blink', label: 'Blink' },
   { value: 'rainbow', label: 'Rainbow' },
 ];
+
+const SELECTION_OFF_HINT: SelectionHighlightHint = {
+  title: 'Off:',
+  lines: ['Selection highlight hidden.', 'Toggle on to highlight the selected camera.'],
+};
 
 const SELECTION_HIGHLIGHT_HINTS: Record<SelectionColorMode, SelectionHighlightHint> = {
   static: {
@@ -47,7 +52,9 @@ export function shouldShowSelectionSpeedControl(selectionColorMode: SelectionCol
 }
 
 export function getSelectionHighlightHint(
-  selectionColorMode: SelectionColorMode | string
+  selectionColorMode: SelectionColorMode | string,
+  showSelectionHighlight = true,
 ): SelectionHighlightHint {
+  if (!showSelectionHighlight) return SELECTION_OFF_HINT;
   return SELECTION_HIGHLIGHT_HINTS[getSupportedSelectionColorMode(selectionColorMode) ?? 'rainbow'];
 }

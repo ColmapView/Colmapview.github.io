@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { WebGpuSplatDebugCounters } from '../src/splat/webgpu/webGpuSplatDebugCounters';
-import type * as Telemetry from '../src/splat/webgpu/webGpuSplatTelemetry';
+import type { WebGpuSplatDebugCounters } from '../src/splat/core/webGpuSplatDebugCounters';
+import type * as Telemetry from '../src/splat/core/webGpuSplatTelemetry';
 import { dropDatasetFiles } from './fixtures/load-test-data';
 import { closePagedScene } from './fixtures/paged-scene';
 import { openPagedSplat } from './fixtures/paged-splat';
@@ -18,7 +18,7 @@ function gpuState(page: Page) {
   return page.evaluate(async () => {
     const probe = (window as ProbeWindow).__COLMAP_WEBVIEW_E2E__;
     // A static import would read the Playwright process's telemetry, not the running viewer's.
-    const path = '/src/splat/webgpu/webGpuSplatTelemetry.ts';
+    const path = '/src/splat/core/webGpuSplatTelemetry.ts';
     const { getWebGpuSplatTelemetryEvents } = await import(path) as typeof Telemetry;
     let file: string | undefined;
     let decoded = 0, uploaded = 0, firstDraw = 0, drawn = 0;

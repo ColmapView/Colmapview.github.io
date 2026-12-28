@@ -16,7 +16,7 @@ import {
   SCREENSHOT_SIZES,
   SELECTION_COLOR_MODES,
   UNDISTORTION_MODES,
-} from '../../../store/types';
+} from '../../../store/core/types';
 import { useCameraStore } from '../../../store/stores/cameraStore';
 import { useExportStore } from '../../../store/stores/exportStore';
 import { usePointCloudStore } from '../../../store/stores/pointCloudStore';
@@ -29,7 +29,7 @@ import {
   GALLERY_THUMBNAIL_DISPLAY_MODES,
   GALLERY_VIEW_MODE_SETTINGS,
 } from '../../../types/gallery';
-import type { StoreHook } from '../types';
+import type { StoreHook } from '../../types/registry';
 
 const MODEL_EXPORT_FORMATS = ['text', 'binary', 'ply', 'zip'] as const;
 

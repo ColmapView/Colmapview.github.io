@@ -20,7 +20,7 @@ export {
   type MatchesMenuState,
   type PointColorMenuState,
   type SelectionColorMenuState,
-} from './globalContextMenuActionPolicy';
+} from '../shared/globalContextMenuActionPolicy';
 
 export type ContextMenuSectionId = 'view' | 'display' | 'cameras' | 'transform' | 'export' | 'menu';
 

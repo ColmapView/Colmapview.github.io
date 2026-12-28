@@ -1,7 +1,7 @@
 import { stripArchiveExtension } from '../../utils/zipLoaderPolicy';
 import { replaceControlCharacters } from '../../utils/controlCharacters';
-import { DRIVE_FILE_NAME_MAX } from '../googleDrive/archivePolicy';
-import { BUCKET_FOLDER_MAX_BYTES } from '../bucketStorage/paths';
+import { DRIVE_FILE_NAME_MAX } from '../shared/archivePolicy';
+import { BUCKET_FOLDER_MAX_BYTES } from '../shared/paths';
 
 interface PublicationNameSource {
   sourceManifest?: { name?: string } | null;

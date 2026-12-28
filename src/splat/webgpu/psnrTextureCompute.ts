@@ -1,7 +1,7 @@
 import {
   noopWebGpuSplatDebugCounterRelease,
   trackWebGpuSplatDebugCounter,
-} from './webGpuSplatDebugCounters';
+} from '../core/webGpuSplatDebugCounters';
 import {
   GPU_BUFFER_USAGE_COPY_DST as WEBGPU_BUFFER_USAGE_COPY_DST,
   GPU_BUFFER_USAGE_COPY_SRC as WEBGPU_BUFFER_USAGE_COPY_SRC,
@@ -10,12 +10,12 @@ import {
   GPU_BUFFER_USAGE_UNIFORM as WEBGPU_BUFFER_USAGE_UNIFORM,
   GPU_MAP_MODE_READ as WEBGPU_MAP_MODE_READ,
   requirePositiveInteger as requirePositiveInt,
-} from './webGpuConstants';
+} from '../core/webGpuConstants';
 import {
   getWebGpuSplatTelemetryElapsedMs,
   nowWebGpuSplatTelemetryMs,
   recordWebGpuSplatTelemetryEvent,
-} from './webGpuSplatTelemetry';
+} from '../core/webGpuSplatTelemetry';
 
 export interface WebGpuPsnrTextureOrigin {
   x: number;

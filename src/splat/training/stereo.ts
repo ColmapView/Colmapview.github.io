@@ -1,4 +1,5 @@
 import { yieldToMain } from '../../dataset/importers/yieldToMain';
+import { hasMobileSceneBudget } from '../../paging/policy';
 import { previewOrdinal } from '../../paging/previewOrdinal';
 import type { Image } from '../../types/colmap';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
@@ -9,7 +10,9 @@ import { cameraCenter, estimateTrainingExtent } from './trainingPoints';
 import { tryPackCamera } from './trainingPose';
 
 const MAX_ANCHORS = 28;
+const MOBILE_MAX_ANCHORS = 16;
 const MAX_ADDED = 256_000;
+const MOBILE_MAX_ADDED = 120_000;
 const STRIDE = 3;
 const CAMERA_WORDS = 20;
 const ROLES = ['anchor', 'partner', 'witness'] as const;
@@ -53,7 +56,8 @@ export function planStereoPhotos(pairs: Rig<{ view: Photo }>[], budget: number, 
     }
   }
   // A texture array pads even portrait and landscape photos to a common size.
-  const layerBytes = width * height * 4;
+  // Each layer holds rgba8unorm (4 B) plus the r16float luma texture (2 B).
+  const layerBytes = width * height * 6;
   const capacity = Math.min(maxLayers, Math.floor(budget / layerBytes));
   if (capacity < ROLES.length) throw new Error('Stereo photos exceed the GPU cache budget. Downsample them without cropping.');
 
@@ -85,29 +89,34 @@ function separation(a: Pose, b: Pose, extent: number) {
     + (m[8] - n[8]) ** 2 + (m[9] - n[9]) ** 2 + (m[10] - n[10]) ** 2;
 }
 
-// Prefer nearby transverse baselines. An overlapping rotation-only view can
-// corroborate a distant color, but cannot establish a triangulated depth.
+// Prefer nearby transverse baselines. An overlapping rotation-only or wide-angle
+// view can corroborate a distant background shell, even when it cannot establish
+// reliable stereo patch-matched depth.
 function neighbor(poses: Pose[], anchor: Pose, extent: number, partner?: Pose) {
-  let best: Pose | undefined, score = Infinity, transverse = false;
+  let best: Pose | undefined, score = Infinity, transverse = false, stereoAlign = false;
   const m = anchor.camera;
   for (const pose of poses) {
     const n = pose.camera;
     const alignment = m[8] * n[8] + m[9] * n[9] + m[10] * n[10];
-    if (alignment < 0.86 || separation(anchor, pose, extent) < 1e-8
+    if (alignment < 0.50 || separation(anchor, pose, extent) < 1e-8
       || (partner && separation(partner, pose, extent) < 1e-8)) continue;
     const x = (pose.center[0] - anchor.center[0]) / extent;
     const y = (pose.center[1] - anchor.center[1]) / extent;
     const z = (pose.center[2] - anchor.center[2]) / extent;
     const lateral = Math.max(Math.abs(m[0] * x + m[1] * y + m[2] * z), Math.abs(m[4] * x + m[5] * y + m[6] * z));
     const useful = lateral > 0.01 && lateral > Math.abs(m[8] * x + m[9] * y + m[10] * z);
+    const aligned = alignment >= 0.78;
+    const rank = useful && aligned ? 2 : useful ? 1 : 0;
+    const bestRank = transverse && stereoAlign ? 2 : transverse ? 1 : 0;
     const cost = Math.abs(lateral - 0.06) + 2 * (1 - alignment);
-    if (useful === transverse ? cost < score : useful) {
+    if (rank === bestRank ? cost < score : rank > bestRank) {
       best = pose;
       score = cost;
       transverse = useful;
+      stereoAlign = aligned;
     }
   }
-  return best && { pose: best, transverse };
+  return best && { pose: best, transverse, stereoAlign };
 }
 
 function selectTriplets(poses: Pose[], extent: number): Selection[] {
@@ -118,17 +127,20 @@ function selectTriplets(poses: Pose[], extent: number): Selection[] {
     if (!partner) continue;
     const witness = neighbor(poses, anchor, extent, partner.pose);
     if (!witness) continue;
-    const maxDepth = partner.transverse && witness.transverse ? 20 * extent : 0;
+    const maxDepth = partner.transverse && witness.transverse && partner.stereoAlign && witness.stereoAlign
+      ? 20 * extent
+      : 0;
     candidates.push({ anchor, partner: partner.pose, witness: witness.pose, maxDepth });
   }
-  if (candidates.length <= MAX_ANCHORS) return candidates;
+  const maxAnchors = hasMobileSceneBudget() ? MOBILE_MAX_ANCHORS : MAX_ANCHORS;
+  if (candidates.length <= maxAnchors) return candidates;
 
   // COLMAP image order need not follow the trajectory. Sample farthest poses
   // in both position and viewing direction to cover all sides of an orbit.
   const chosen: Selection[] = [];
   const nearest = new Float64Array(candidates.length).fill(Infinity);
   let next = 0;
-  while (chosen.length < MAX_ANCHORS) {
+  while (chosen.length < maxAnchors) {
     const pair = candidates[next];
     chosen.push(pair);
     let farthest = 0;
@@ -169,23 +181,27 @@ function sampler(total: number, limit: number) {
 }
 
 async function assemble(
-  sparse: Float32Array, pairs: Triplet[], depths: Float32Array, extent: number, signal: AbortSignal,
+  sparse: Float32Array, pairs: Triplet[], depths: Float32Array, extent: number, sphere: readonly number[], signal: AbortSignal,
+  maxAddedLimit: number,
 ): Promise<Augmented> {
   // Only one float comes back per grid site. Positive depths are triangulated;
   // negative ones mark the lower-confidence, color-supported background.
+  if (maxAddedLimit <= 0) return { seeds: sparse };
   let measured = 0, distant = 0;
   for (let i = 0; i < depths.length; i++) {
     if (depths[i] > 0) measured++;
     else if (depths[i] < 0) distant++;
   }
-  const farCount = Math.min(distant, MAX_ADDED / 2, Math.max(MAX_ADDED / 4, MAX_ADDED - measured));
-  const nearCount = Math.min(measured, MAX_ADDED - farCount);
+  const nearCount = Math.min(measured, Math.max(Math.floor(maxAddedLimit * 0.55), maxAddedLimit - distant));
+  const farCount = Math.min(distant, maxAddedLimit - nearCount);
   if (!nearCount && !farCount) return { seeds: sparse };
   const takeNear = sampler(measured, nearCount), takeFar = sampler(distant, farCount);
   const seeds = new Float32Array(sparse.length + 6 * (nearCount + farCount));
   seeds.set(sparse);
   const stereoRadii = new Float32Array(nearCount + farCount);
-  const farPixels = farCount ? Math.min(6, Math.max(2.25, 1.5 * Math.sqrt(distant / farCount))) : 0;
+  const baseStereoRadius = 0.45 * extent;
+  const maxCapRadius = 16 * extent;
+  const farPixels = farCount ? Math.min(8.0, Math.max(2.5, 1.8 * Math.sqrt(distant / farCount))) : 0;
   let site = 0, dst = sparse.length, added = 0;
   for (let i = 0; i < pairs.length; i++) {
     if (i && i % 8 === 0) {
@@ -206,7 +222,9 @@ async function assemble(
           seeds[dst + c] = center[c] + z * (m[c] * u + m[4 + c] * v + m[8 + c]);
           seeds[dst + 3 + c] = rgba[pixel + c] / 255;
         }
-        stereoRadii[added++] = Math.max(extent * 1e-6, (d > 0 ? 1.5 : farPixels) * z / focal);
+        const dist = Math.hypot(seeds[dst] - sphere[0], seeds[dst + 1] - sphere[1], seeds[dst + 2] - sphere[2]);
+        const maxStereoRadius = Math.min(maxCapRadius, Math.max(baseStereoRadius, 0.12 * dist));
+        stereoRadii[added++] = Math.min(maxStereoRadius, Math.max(extent * 1e-6, (d > 0 ? 1.5 : farPixels) * z / focal));
         dst += 6;
       }
     }
@@ -220,8 +238,8 @@ export function isStereoView(view: TrainingView): boolean {
 
 /** Until decoded, assume every photo can support a matching window. If any
  * cannot, the caller must reselect with augmentSeeds using the actual views. */
-export function planStereoOverlap(images: readonly Image[], seeds: Float32Array) {
-  if (images.length <= ROLES.length || !seeds.length) return;
+export function planStereoOverlap(images: readonly Image[], seeds: Float32Array, maxAdded?: number) {
+  if (images.length <= ROLES.length || !seeds.length || (maxAdded !== undefined && maxAdded <= 0)) return;
   const poses: Pose[] = [];
   for (let index = 0; index < images.length; index++) {
     const camera = tryPackCamera(images[index]);
@@ -240,14 +258,17 @@ export function planStereoOverlap(images: readonly Image[], seeds: Float32Array)
     indices: [...needed].sort((a, b) => a - b),
     extent,
     run(device: GPUDevice, viewAt: ViewAt, signal: AbortSignal) {
-      return runStereo(device, { seeds, extent, poses, selected }, viewAt, signal);
+      return runStereo(device, { seeds, extent, poses, selected }, viewAt, signal, maxAdded);
     },
   };
 }
 
-export async function augmentSeeds(device: GPUDevice, data: TrainingData, signal: AbortSignal): Promise<Augmented> {
+export async function augmentSeeds(
+  device: GPUDevice, data: TrainingData, signal: AbortSignal, maxAdded?: number,
+): Promise<Augmented> {
   signal.throwIfAborted();
   const { views, seeds, extent } = data;
+  if (maxAdded !== undefined && maxAdded <= 0) return { seeds };
   const poses: Pose[] = [];
   if (views.length >= ROLES.length && seeds.length) {
     for (let index = 0; index < views.length; index++) {
@@ -257,18 +278,44 @@ export async function augmentSeeds(device: GPUDevice, data: TrainingData, signal
     }
   }
   const selected = selectTriplets(poses, extent);
-  return runStereo(device, { seeds, extent, poses, selected }, index => views[index], signal);
+  return runStereo(device, { seeds, extent, poses, selected }, index => views[index], signal, maxAdded);
+}
+
+function createUploadPacer(queue: GPUQueue, pendingLimit: number) {
+  let pendingBytes = 0;
+  let fences = 0;
+  let prevDone: Promise<undefined> | undefined;
+  return {
+    get fences() { return fences; },
+    async pace(bytes: number, flush: () => void, signal: AbortSignal) {
+      if (pendingBytes + bytes > pendingLimit) {
+        flush();
+        if (prevDone) {
+          await awaitWithAbort(prevDone, signal);
+          signal.throwIfAborted();
+        }
+        const done = queue.onSubmittedWorkDone();
+        done.catch(() => {});
+        prevDone = done;
+        pendingBytes = 0;
+        fences++;
+      }
+      pendingBytes += bytes;
+    },
+  };
 }
 
 /** Augment only the optimization input. Keep the sparse prefix and decoded
  * targets intact, and release all stereo scratch before allocating the model. */
 async function runStereo(
-  device: GPUDevice, geometry: StereoGeometry, viewAt: ViewAt, signal: AbortSignal,
+  device: GPUDevice, geometry: StereoGeometry, viewAt: ViewAt, signal: AbortSignal, maxAdded?: number,
 ): Promise<Augmented> {
   signal.throwIfAborted();
   performance.clearMeasures(STEREO_MEASURE);
   const { seeds, selected } = geometry;
-  if (!selected.length) return { seeds };
+  const mobile = hasMobileSceneBudget();
+  const maxAddedLimit = Math.max(0, Math.min(mobile ? MOBILE_MAX_ADDED : MAX_ADDED, maxAdded ?? Infinity));
+  if (!selected.length || maxAddedLimit <= 0) return { seeds };
   const started = performance.now();
   const bind = ({ index, center }: Pose) => ({ view: viewAt(index), center });
   const pairs = selected.map(({ anchor, partner, witness, maxDepth }) => {
@@ -429,10 +476,11 @@ async function runStereo(
     queue.writeBuffer(rig, 0, rigData);
     // Batch triplets into one command encoder until a layer eviction/upload
     // requires flushing so queue.writeTexture never overwrites an in-flight layer.
-    const pendingLimit = Math.min(budget, 4 * ROLES.length * plan.layerBytes);
-    let pendingBytes = 0, uploadedBytes = 0, uploads = 0, fences = 0;
+    const pendingLimit = Math.min(budget, 4 * ROLES.length * plan.width * plan.height * 4);
+    const pacer = createUploadPacer(queue, pendingLimit);
+    let uploadedBytes = 0, uploads = 0;
     let encoder: GPUCommandEncoder | undefined;
-    let prevDone: Promise<undefined> | undefined;
+    let tripletsInEncoder = 0;
     const dirtyLayers = new Set<number>();
     const pendingLuma: { layer: number; width: number; height: number }[] = [];
     const flushEncoder = (copyReadback = false) => {
@@ -440,6 +488,7 @@ async function runStereo(
       if (copyReadback) encoder.copyBufferToBuffer(depths, 0, readback, 0, depths.size);
       queue.submit([encoder.finish()]);
       encoder = undefined;
+      tripletsInEncoder = 0;
       dirtyLayers.clear();
     };
     for (let i = 0; i < pairs.length; i++) {
@@ -447,16 +496,18 @@ async function runStereo(
       const pair = pairs[i];
       const { columns, rows, maxDepth } = pair;
       const rigOffset = i * rigStride;
-      let needsUpload = false;
-      for (let r = 0; r < ROLES.length; r++) {
-        const { layer, upload } = plan.uses[i * ROLES.length + r];
-        if (upload && dirtyLayers.has(layer)) {
-          needsUpload = true;
-          break;
+      let needsUpload = mobile && tripletsInEncoder >= 2;
+      if (!needsUpload) {
+        for (let r = 0; r < ROLES.length; r++) {
+          const { layer, upload } = plan.uses[i * ROLES.length + r];
+          if (upload && dirtyLayers.has(layer)) {
+            needsUpload = true;
+            break;
+          }
         }
       }
       if (needsUpload) {
-        // Flush any queued triplets before uploading new texture layers.
+        // Flush any queued triplets before uploading new texture layers or exceeding the mobile watchdog window.
         flushEncoder();
       }
       for (let r = 0; r < ROLES.length; r++) {
@@ -464,22 +515,10 @@ async function runStereo(
         const { view: { width, height, rgba } } = pair[ROLES[r]];
         if (!upload) continue;
         const bytes = width * height * 4;
-        if (pendingBytes + bytes > pendingLimit) {
-          flushEncoder();
-          if (prevDone) {
-            await awaitWithAbort(prevDone, signal);
-            signal.throwIfAborted();
-          }
-          const done = queue.onSubmittedWorkDone();
-          done.catch(() => {});
-          prevDone = done;
-          pendingBytes = 0;
-          fences++;
-        }
+        await pacer.pace(bytes, flushEncoder, signal);
         queue.writeTexture({ texture: photos, origin: [0, 0, layer] }, rgba.buffer,
           { offset: rgba.byteOffset, bytesPerRow: width * 4 }, [width, height]);
         pendingLuma.push({ layer, width, height });
-        pendingBytes += bytes;
         uploadedBytes += bytes;
         uploads++;
       }
@@ -526,17 +565,18 @@ async function runStereo(
         select.dispatch(pass, rigOffset, x, y);
         pass.end();
       }
+      tripletsInEncoder++;
     }
     flushEncoder(true);
     await awaitWithAbort(readback.mapAsync(GPUMapMode.READ), signal);
     signal.throwIfAborted();
     releaseScratch();
-    const augmented = await assemble(seeds, pairs, new Float32Array(readback.getMappedRange()), geometry.extent, signal);
+    const augmented = await assemble(seeds, pairs, new Float32Array(readback.getMappedRange()), geometry.extent, sphere, signal, maxAddedLimit);
     signal.throwIfAborted();
     performance.measure(STEREO_MEASURE, {
       start: started,
       detail: {
-        triplets: pairs.length, uniquePhotos: plan.uniquePhotos, uploads, uploadedBytes, fences,
+        triplets: pairs.length, uniquePhotos: plan.uniquePhotos, uploads, uploadedBytes, fences: pacer.fences,
         layers: plan.layers, textureBytes: plan.layers * plan.layerBytes,
       },
     });

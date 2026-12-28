@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 import type { Camera, Image } from '../../types/colmap';
-import { VIZ_COLORS, RAINBOW } from '../../theme';
-import { cameraModelSupportsSplatMetric } from '../../splat/splatMetricCapability';
+import { VIZ_COLORS } from '../../theme';
+import { cameraModelSupportsSplatMetric } from '../../splat/core/splatMetricCapability';
 import {
   getFrustumBaseColor,
   getFrustumMetricColorScale,
@@ -18,11 +18,16 @@ import {
   setRainbowColor,
   type FrustumMatchesDisplayMode,
 } from './cameraFrustumStylePolicy';
+import {
+  buildCameraHitBvh,
+  collectCameraHitBvhCandidates,
+  writeSphereWorldBounds,
+} from './cameraHitBvh';
 import { FrustumPlaneHoverCard } from './FrustumPlaneHoverCard';
 import { syncMaterialOpacity } from './threeMaterialMutations';
 import { useTrackballDraggingReader } from './trackballControlsApi';
 import { useBatchedFrustumInteractions } from './useBatchedFrustumInteractions';
-import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './htmlOverlayStylePolicy';
+import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './shared/htmlOverlayStylePolicy';
 import { useFrustumHoverCardStoreFacade } from './useFrustumHoverCardStoreFacade';
 
 interface BatchedArrowMeshesProps {
@@ -65,6 +70,11 @@ const tempPosition = new THREE.Vector3();
 const tempQuaternion = new THREE.Quaternion();
 const tempScale = new THREE.Vector3(1, 1, 1);
 const tempEuler = new THREE.Euler();
+const invArrowWorldScratch = new THREE.Matrix4();
+const arrowLocalRayScratch = new THREE.Ray();
+const arrowCandidateIndices: number[] = [];
+const arrowInstanceMatrixScratch = new THREE.Matrix4();
+const arrowMeshScratch = new THREE.Mesh();
 
 export function BatchedArrowMeshes({
   frustums,
@@ -163,14 +173,10 @@ export function BatchedArrowMeshes({
     const shaft = shaftRef.current;
     const cone = coneRef.current;
 
-    const isSelectionAnimated = (selectionColorMode === 'blink' || selectionColorMode === 'rainbow') && selectedImageId !== null;
+    // Selected arrows render with scale=0 (replaced by SelectedCameraFrustumPlane),
+    // so only matched-image blink needs per-frame instance updates.
     const isMatchesAnimated = matchesDisplayMode === 'blink' && matchedImageIds.size > 0;
 
-    if (isSelectionAnimated) {
-      if (selectionColorMode === 'rainbow') {
-        rainbowHueRef.current = (rainbowHueRef.current + delta * selectionAnimationSpeed * RAINBOW.speedMultiplier) % 1;
-      }
-    }
     if (isMatchesAnimated) {
       matchesBlinkPhaseRef.current = (matchesBlinkPhaseRef.current + delta) % 2;
     }
@@ -181,7 +187,7 @@ export function BatchedArrowMeshes({
       hoveredImageId !== prevHoveredRef.current;
 
     const forceFullUpdate = stateChanged || needsUpdateRef.current;
-    if (!isSelectionAnimated && !isMatchesAnimated && !forceFullUpdate) {
+    if (!isMatchesAnimated && !forceFullUpdate) {
       return;
     }
 
@@ -269,28 +275,36 @@ export function BatchedArrowMeshes({
     };
 
     let updatedAny = false;
-    if ((isSelectionAnimated || isMatchesAnimated) && !forceFullUpdate) {
+    if (isMatchesAnimated && !forceFullUpdate) {
       const animatedIndices = new Set<number>();
-      if (isSelectionAnimated && selectedImageId !== null) {
-        const selectedIndex = imageIdToIndex.get(selectedImageId);
-        if (selectedIndex !== undefined) animatedIndices.add(selectedIndex);
-      }
-      if (isMatchesAnimated) {
-        matchedImageIds.forEach((imageId) => {
-          const index = imageIdToIndex.get(imageId);
-          if (index !== undefined) animatedIndices.add(index);
-        });
-      }
+      matchedImageIds.forEach((imageId) => {
+        const index = imageIdToIndex.get(imageId);
+        if (index !== undefined) animatedIndices.add(index);
+      });
       animatedIndices.forEach((index) => {
         updatedAny = updateArrow(index) || updatedAny;
+      });
+      if (!updatedAny) return;
+      shaft.instanceMatrix.clearUpdateRanges();
+      cone.instanceMatrix.clearUpdateRanges();
+      shaft.instanceColor?.clearUpdateRanges();
+      cone.instanceColor?.clearUpdateRanges();
+      animatedIndices.forEach((index) => {
+        shaft.instanceMatrix.addUpdateRange(index * 16, 16);
+        cone.instanceMatrix.addUpdateRange(index * 16, 16);
+        if (shaft.instanceColor) shaft.instanceColor.addUpdateRange(index * 3, 3);
+        if (cone.instanceColor) cone.instanceColor.addUpdateRange(index * 3, 3);
       });
     } else {
       for (let i = 0; i < frustums.length; i++) {
         updatedAny = updateArrow(i) || updatedAny;
       }
+      if (!updatedAny) return;
+      shaft.instanceMatrix.clearUpdateRanges();
+      cone.instanceMatrix.clearUpdateRanges();
+      shaft.instanceColor?.clearUpdateRanges();
+      cone.instanceColor?.clearUpdateRanges();
     }
-
-    if (!updatedAny) return;
 
     shaft.instanceMatrix.needsUpdate = true;
     cone.instanceMatrix.needsUpdate = true;
@@ -418,6 +432,55 @@ export function BatchedArrowMeshes({
     syncMaterialOpacity(coneMaterial, opacity);
   }, [shaftMaterial, coneMaterial, selectedImageId, frustumStandbyOpacity, unselectedCameraOpacity]);
 
+  const arrowBvh = useMemo(() => {
+    const count = frustums.length;
+    const bounds = new Float32Array(count * 6);
+    const radius = Math.max(cameraScale * 1.1, 0.01);
+    for (let i = 0; i < count; i++) {
+      writeSphereWorldBounds(frustums[i].position, radius, bounds, i * 6);
+    }
+    return buildCameraHitBvh(bounds, count);
+  }, [frustums, cameraScale]);
+
+  const raycastArrowMesh = useCallback((
+    target: THREE.InstancedMesh | null,
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    raycaster: THREE.Raycaster,
+    intersects: THREE.Intersection[],
+  ) => {
+    if (!target || arrowBvh.count === 0) return;
+    invArrowWorldScratch.copy(target.matrixWorld).invert();
+    arrowLocalRayScratch.copy(raycaster.ray).applyMatrix4(invArrowWorldScratch);
+    collectCameraHitBvhCandidates(arrowBvh, arrowLocalRayScratch, 0, Infinity, arrowCandidateIndices);
+    if (arrowCandidateIndices.length === 0) return;
+
+    arrowMeshScratch.geometry = geometry;
+    arrowMeshScratch.material = material;
+    const localHits: THREE.Intersection[] = [];
+    for (let i = 0; i < arrowCandidateIndices.length; i++) {
+      const instanceId = arrowCandidateIndices[i];
+      target.getMatrixAt(instanceId, arrowInstanceMatrixScratch);
+      arrowMeshScratch.matrixWorld.multiplyMatrices(target.matrixWorld, arrowInstanceMatrixScratch);
+      localHits.length = 0;
+      arrowMeshScratch.raycast(raycaster, localHits);
+      for (let h = 0; h < localHits.length; h++) {
+        const hit = localHits[h];
+        hit.instanceId = instanceId;
+        hit.object = target;
+        intersects.push(hit);
+      }
+    }
+  }, [arrowBvh]);
+
+  const shaftRaycast = useCallback((raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) => {
+    raycastArrowMesh(shaftRef.current, shaftGeometry, shaftMaterial, raycaster, intersects);
+  }, [raycastArrowMesh, shaftGeometry, shaftMaterial]);
+
+  const coneRaycast = useCallback((raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) => {
+    raycastArrowMesh(coneRef.current, coneGeometry, coneMaterial, raycaster, intersects);
+  }, [raycastArrowMesh, coneGeometry, coneMaterial]);
+
   if (frustums.length === 0) return null;
 
   const meshKey = `arrows-${frustums.length}-${frustums[0]?.image.imageId ?? 0}`;
@@ -428,6 +491,7 @@ export function BatchedArrowMeshes({
         key={meshKey}
         ref={shaftRef}
         dispose={null}
+        raycast={shaftRaycast}
         args={[shaftGeometry, shaftMaterial, frustums.length]}
         {...interactionHandlers}
       />
@@ -435,6 +499,7 @@ export function BatchedArrowMeshes({
         key={`${meshKey}-cone`}
         ref={coneRef}
         dispose={null}
+        raycast={coneRaycast}
         args={[coneGeometry, coneMaterial, frustums.length]}
         {...interactionHandlers}
       />

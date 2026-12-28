@@ -319,4 +319,110 @@ describe('SfmMatchVerifyCoordinator', () => {
     releaseVerifies();
     await expect(passPromise).rejects.toMatchObject({ name: 'AbortError' });
   });
+
+  it('omits distances for uniform RANSAC, tracks weak vs verifiedPairKeys, and upgrades weak on repair', async () => {
+    const cache = {
+      readFeatures: vi.fn(async () => null),
+      writeMatchBatch: vi.fn(async () => undefined),
+    } as unknown as SfmCache;
+    const signal = new AbortController().signal;
+    const featureStore = new SfmFeatureStore({
+      cache,
+      opfsDirectoryName: null,
+      fingerprint: 'fp',
+      signal,
+    });
+    featureStore.rememberFeatures('a', makeFeature(200));
+    featureStore.rememberFeatures('b', makeFeature(200));
+    featureStore.rememberFeatures('c', makeFeature(200));
+
+    const verifyTasks: Array<Record<string, unknown>> = [];
+    let pass = 0;
+    const pool = {
+      concurrency: 2,
+      runMatchPairs: vi.fn(async (pairs, _load, opts) => {
+        pass++;
+        const raw: RawPairMatchResult = {
+          idA: pairs[0].idA,
+          idB: pairs[0].idB,
+          pairs: new Uint32Array(400),
+          distances: new Float32Array(200).fill(0.25),
+          count: 200,
+        };
+        opts?.onPairDone?.(raw, 1, 1);
+        return { results: [], backend: 'wasm' as const };
+      }),
+      runVerifyPair: vi.fn(async (task) => {
+        verifyTasks.push(task as unknown as Record<string, unknown>);
+        const mask = new Float32Array(200);
+        // Pass 1: 20/200 = 10% (< 15% default gate) -> weak: true, relaxed spread (unique=8 >= ceil(20*0.35)=7, extent=15 >= 12)
+        // Pass 2 (repair): 20/200 = 10% (>= 8% bridge gate) -> upgraded to strong!
+        mask.fill(1, 0, 20);
+        return {
+          inlierMask: mask,
+          F: [
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+          ],
+          inlierCount: 20,
+          hInlierCount: null,
+          spread: { count: 20, uniqueA: 8, uniqueB: 8, extentA: 15, extentB: 15 },
+        };
+      }),
+    } as unknown as SfmWorkerPool;
+
+    const { BRIDGE_MIN_INLIER_RATIO, BRIDGE_RATIO_THRESHOLD } = await import(
+      './sfmMatchVerifyCoordinator'
+    );
+    expect(BRIDGE_MIN_INLIER_RATIO).toBe(0.08);
+    expect(BRIDGE_RATIO_THRESHOLD).toBe(0.90);
+
+    const coordinator = new SfmMatchVerifyCoordinator({
+      cache,
+      pool,
+      featureStore,
+      initialFingerprint: 'fp',
+      initialCachedBatch: new Map([
+        [
+          'a__c',
+          {
+            idA: 'a',
+            idB: 'c',
+            inliers: new Uint32Array(30),
+            F: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+            inlierCount: 15,
+          },
+        ],
+      ]),
+      signal,
+      abortRun: vi.fn(),
+      onProgress: vi.fn(),
+    });
+
+    // Seeded from initialCachedBatch.
+    expect(coordinator.getVerifiedPairKeys().has('a__c')).toBe(true);
+
+    // Stage 4: kept as weak, NOT in verifiedPairKeys.
+    await coordinator.runMatchPass([{ idA: 'a', idB: 'b' }], {
+      isRepair: false,
+      finishSession: false,
+    });
+    expect(pass).toBe(1);
+    expect('distances' in verifyTasks[0]).toBe(false);
+    expect(coordinator.verifiedMatches).toHaveLength(1);
+    expect(coordinator.verifiedMatches[0].weak).toBe(true);
+    expect(coordinator.getVerifiedPairKeys().has('a__b')).toBe(false);
+
+    // Stage 4C repair: retried with bridge ratio, upgraded in place to strong.
+    await coordinator.runMatchPass([{ idA: 'a', idB: 'b' }], {
+      isRepair: true,
+      finishSession: true,
+      ratioThreshold: BRIDGE_RATIO_THRESHOLD,
+    });
+    expect(pass).toBe(2);
+    expect(coordinator.verifiedMatches).toHaveLength(1);
+    expect(coordinator.verifiedMatches[0].weak).toBeUndefined();
+    expect(coordinator.getVerifiedPairKeys().has('a__b')).toBe(true);
+  });
 });

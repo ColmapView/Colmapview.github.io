@@ -7,7 +7,7 @@ import { parseCamerasBinary } from '../../parsers/cameras';
 import { parseImagesBinary } from '../../parsers/images';
 import { prepareCameraDataset, prepareLocalCameraDataset } from './prepareCameraDataset';
 import { normalizeSourceIndex } from './sourcePaths';
-import type { CameraDatasetSource } from './types';
+import type { CameraDatasetSource } from '../media/importerTypes';
 
 const file = (value: string | Uint8Array<ArrayBuffer>, name: string) => new NodeFile([value], name) as unknown as File;
 const projection = [5, 0, 4, 17, 0, 6, 2, 18, 0, 0, 1, 3];

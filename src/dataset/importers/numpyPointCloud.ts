@@ -1,7 +1,7 @@
 import { unzipSync } from 'fflate';
 import { IndexedZipBackend } from '../../archive/indexedZip';
 import { readNumpyCameraArray } from './numpyCameraArrays';
-import { importError, MAX_CAMERA_METADATA_BYTES } from './types';
+import { importError, MAX_CAMERA_METADATA_BYTES } from '../media/importerTypes';
 import { xyzRgbPly } from './pointCloudFile';
 
 /** Explicit numeric frame only: no pickle, code evaluation, topology or automatic timeline merging. */

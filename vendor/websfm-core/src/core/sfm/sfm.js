@@ -164,8 +164,10 @@ export async function reconstruct(input, hooks = {}) {
       ),
     )
   }
+  const initPairCache = new Map()
   let primary = await reconstructSingleModel(clone(input), {
     ...hooks,
+    initPairCache,
     progressRange: { start: primaryStart, end: primaryEnd },
   })
   if (primary.status !== 'done' || cfg.secondaryModels === false) return withRunRecord(primary)
@@ -231,6 +233,7 @@ export async function reconstruct(input, hooks = {}) {
         },
       },
       {
+        initPairCache,
         onLog: (message, level, category) => log(`Seed retry ${attempt + 1}: ${message}`, level, category),
         // Retries share the first half of the recovery budget, subdivided by the retry
         // cap (the actual count isn't known in advance — the loop exits early on a good
@@ -361,6 +364,7 @@ export async function reconstruct(input, hooks = {}) {
         settings: { ...(input.settings || {}), secondaryModels: false },
       },
       {
+        initPairCache,
         onLog: (message, level, category) => log(`Secondary ${ji + 1}: ${message}`, level, category),
         progressRange: secondaryRange(ji),
         onProgress: scopeProgress(hooks.onProgress, {

@@ -9,7 +9,7 @@ import type { WebGpuSplatUniformFrame } from './cameraUniforms';
 import {
   requireNonNegativeInteger as requireNonNegativeInt,
   requirePositiveInteger as requirePositiveInt,
-} from './webGpuConstants';
+} from '../core/webGpuConstants';
 
 const colmapToThreeCameraRotation = new THREE.Quaternion()
   .setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);

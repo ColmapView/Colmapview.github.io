@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useRigStore } from '../../store';
-import type { RigDisplayMode, RigColorMode } from '../../store/types';
+import type { RigDisplayMode, RigColorMode } from '../../store/core/types';
 
 export interface RigNodeActions {
   setVisible: (visible: boolean) => void;

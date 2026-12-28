@@ -1,4 +1,4 @@
-import { useNotificationStore, type NotificationState } from '../stores/notificationStore';
+import { useNotificationStore, type NotificationState } from '../core/notificationStore';
 
 export const notifyUser: NotificationState['addNotification'] = (type, message, duration) =>
   useNotificationStore.getState().addNotification(type, message, duration);

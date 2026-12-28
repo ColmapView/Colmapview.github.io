@@ -316,12 +316,42 @@ export function selectGlobalGauge(
   const isFlatCovis = covisibilityCounts instanceof Int32Array;
   const hasCovis = covisibilityCounts !== undefined && (isFlatCovis ? covisibilityCounts.length > 0 : covisibilityCounts.size > 0);
 
+  interface CovisCandidate {
+    readonly first: number;
+    readonly second: number;
+    readonly axis: 0 | 1 | 2;
+    readonly cov: number;
+    readonly norm: number;
+  }
+
+  const pickBestCovis = (
+    cands: readonly CovisCandidate[],
+  ): { first: number; second: number; axis: 0 | 1 | 2 } | null => {
+    if (cands.length === 0) return null;
+    let medianBaseline = cands[0].norm;
+    if (cands.length > 1) {
+      const norms = cands.map((c) => c.norm).sort((a, b) => a - b);
+      const mid = norms.length >>> 1;
+      medianBaseline =
+        (norms.length & 1) === 1 ? norms[mid] : 0.5 * (norms[mid - 1] + norms[mid]);
+    }
+    const minBaselineRef = Math.max(1e-6, medianBaseline * 0.25);
+    let best = cands[0];
+    let bestScore = best.cov * Math.min(1, best.norm / minBaselineRef);
+    for (let i = 1; i < cands.length; i++) {
+      const cand = cands[i];
+      const score = cand.cov * Math.min(1, cand.norm / minBaselineRef);
+      if (score > bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+    }
+    return { first: best.first, second: best.second, axis: best.axis };
+  };
+
   // When given a sparse Map<a * numImages + b, count>, scan its entries once per component
   // instead of an O(n^2) all-pairs loop.
-  const bestByComp = new Map<
-    number,
-    { first: number; second: number; axis: 0 | 1 | 2; score: number }
-  >();
+  const candsByComp = new Map<number, CovisCandidate[]>();
   if (hasCovis && !isFlatCovis) {
     for (const [key, cov] of covisibilityCounts.entries()) {
       if (cov <= 0) continue;
@@ -333,11 +363,12 @@ export function selectGlobalGauge(
       if (c < 0 || component[b] !== c) continue;
       const base = baselineMaxCoord(rotation, translation, b, a);
       if (base.maxAbs <= 1e-9) continue;
-      const score = cov * (1 + Math.min(base.norm, 10) * 1e-3);
-      const prev = bestByComp.get(c);
-      if (!prev || score > prev.score) {
-        bestByComp.set(c, { first: a, second: b, axis: base.argMax, score });
+      let list = candsByComp.get(c);
+      if (!list) {
+        list = [];
+        candsByComp.set(c, list);
       }
+      list.push({ first: a, second: b, axis: base.argMax, cov, norm: base.norm });
     }
   }
 
@@ -347,18 +378,19 @@ export function selectGlobalGauge(
     let bestFirst = images[0];
     let bestSecond = -1;
     let bestAxis: 0 | 1 | 2 = 0;
-    let bestScore = -1;
+    let bestFallbackScore = -1;
 
     if (hasCovis) {
       if (!isFlatCovis) {
-        const hit = bestByComp.get(compId);
+        const list = candsByComp.get(compId);
+        const hit = list ? pickBestCovis(list) : null;
         if (hit) {
           bestFirst = hit.first;
           bestSecond = hit.second;
           bestAxis = hit.axis;
-          bestScore = hit.score;
         }
       } else {
+        const cands: CovisCandidate[] = [];
         for (let i = 0; i < images.length; i++) {
           const a = images[i];
           for (let j = i + 1; j < images.length; j++) {
@@ -367,14 +399,21 @@ export function selectGlobalGauge(
             if (base.maxAbs <= 1e-9) continue;
             const key = a * numImages + b;
             const cov = covisibilityCounts[key];
-            const score = cov > 0 ? cov * (1 + Math.min(base.norm, 10) * 1e-3) : base.norm * 1e-6;
-            if (score > bestScore) {
-              bestScore = score;
+            if (cov > 0) {
+              cands.push({ first: a, second: b, axis: base.argMax, cov, norm: base.norm });
+            } else if (base.norm * 1e-6 > bestFallbackScore) {
+              bestFallbackScore = base.norm * 1e-6;
               bestFirst = a;
               bestSecond = b;
               bestAxis = base.argMax;
             }
           }
+        }
+        const hit = pickBestCovis(cands);
+        if (hit) {
+          bestFirst = hit.first;
+          bestSecond = hit.second;
+          bestAxis = hit.axis;
         }
       }
     }

@@ -1,7 +1,7 @@
 import type { ClearAllOptions } from '../../cache';
 import { clearAllCaches } from '../../cache';
 import { importConfigFile } from '../../config/configuration';
-import type { CommitReconstructionSceneParams, ReconstructionSourceType } from '../../store/reconstructionStore';
+import type { CommitReconstructionSceneParams, ReconstructionSourceType } from '../../store/stores/reconstructionStore';
 import type { LoadedFiles, Reconstruction } from '../../types/colmap';
 import type { UrlLoadProgress } from '../../types/manifest';
 import { collectImageFiles, findMissingImageFiles, hasMaskFiles } from '../../utils/imageFileUtils';
@@ -35,7 +35,7 @@ import { prepareNativeMedia } from '../nativeMedia';
 import { prepareManifestVideoImages } from '../video/videoFrameMedia';
 import { buildMediaLayerFromBindings } from '../mediaCatalog';
 import { createReadOnlyLocalSceneVfs } from '../sceneMediaActions';
-import { createEmptyMediaLayer, type MediaLayer } from '../../store/sceneLayers';
+import { createEmptyMediaLayer, type MediaLayer } from '../../store/core/sceneLayers';
 import type { SceneVfs } from '../../vfs';
 import { discoverAndPrepareCameraImport, emitCameraAndNativeMediaNotifications } from './fileDropzoneCameraImport';
 import {

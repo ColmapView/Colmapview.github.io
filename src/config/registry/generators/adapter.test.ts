@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { PartialAppConfiguration } from '../../configuration/types';
+import type { PartialAppConfiguration } from '../../types/configuration';
 import {
   applyConfigurationToStores,
   extractConfigurationFromStores,

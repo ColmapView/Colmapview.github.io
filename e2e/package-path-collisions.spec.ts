@@ -10,8 +10,8 @@ import { parseImagesBinary } from '../src/parsers/images';
 const output = resolve('.tmp/dataset-loading-review-6-2026-10-16');
 async function state(page: Page) {
   return page.evaluate(async () => {
-    const path = '/src/store/reconstructionStore.ts';
-    const { useReconstructionStore } = await import(path) as typeof import('../src/store/reconstructionStore');
+    const path = '/src/store/stores/reconstructionStore.ts';
+    const { useReconstructionStore } = await import(path) as typeof import('../src/store/stores/reconstructionStore');
     const store = useReconstructionStore.getState();
     return { error: store.error, names: [...(store.reconstruction?.images.values() ?? [])].map(image => image.name),
       matches: store.loadedFiles?.nativeMedia?.bindings.size };

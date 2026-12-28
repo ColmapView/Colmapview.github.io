@@ -2,7 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { buildCamera, buildImage, buildPoint2D, buildReconstruction } from '../../test/builders/colmapBuilders';
 import { unavailableObservationIntegrity } from '../../parsers/observationIntegrity';
-import type { MediaEntry, MediaLayer } from '../../store/sceneLayers';
+import type { MediaEntry, MediaLayer } from '../../store/core/sceneLayers';
 import type { VfsPath } from '../../vfs/types';
 import { useImageDetailModalData } from './useImageDetailModalData';
 

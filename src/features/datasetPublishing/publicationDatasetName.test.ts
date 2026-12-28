@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getPublicationDatasetName, PUBLICATION_DATASET_NAME_MAX } from './publicationDatasetName';
-import { bucketFolder } from '../bucketStorage/paths';
+import { bucketFolder } from '../shared/paths';
 
 describe('getPublicationDatasetName', () => {
   it('prefers the manifest name', () => {

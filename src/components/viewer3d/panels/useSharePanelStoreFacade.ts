@@ -9,11 +9,11 @@ import {
   useDrivePublicationStatus,
   type NotificationState,
 } from '../../../store';
-import type { CameraViewState } from '../../../store/types';
+import type { CameraViewState } from '../../../store/core/types';
 import type { Reconstruction } from '../../../types/colmap';
 import type { ColmapManifest } from '../../../types/manifest';
 import { hubShareLinks } from '../../../features/colmapviewHub/hubShareLinks';
-import { getHubSourceKey } from '../../../features/datasetPublishing/publicationSnapshot';
+import { getHubSourceKey } from '../../../features/shared/publicationSnapshot';
 
 interface SharePanelDataFacade {
   hasEdits: boolean;

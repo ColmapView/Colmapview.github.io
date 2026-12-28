@@ -3,12 +3,12 @@ import { disposeExport } from '../../archive/exportStorage';
 import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { DATASET_VIEWER_SETTINGS_FILE, serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
-import { HfError } from '../huggingface/http';
-import { publicationPath } from './publicationPaths';
+import { HfError } from '../shared/http';
+import { publicationPath } from '../shared/publicationPaths';
 import { createArchiveImageEncoder } from '../../archive/archiveService';
-import { releasePublicationAsset, releasePublicationAssets, stagedPublicationAsset } from './publicationAssets';
-import { summarizePublicationAssets } from './publicationSummary';
-import { PUBLICATION_JPEG_QUALITY, type PreparedPublication, type PublishAsset, type PublicationImageFormat } from './types';
+import { releasePublicationAsset, releasePublicationAssets, stagedPublicationAsset } from '../shared/publicationAssets';
+import { summarizePublicationAssets } from '../shared/publicationSummary';
+import { PUBLICATION_JPEG_QUALITY, type PreparedPublication, type PublishAsset, type PublicationImageFormat } from '../shared/types';
 
 export type ArchiveProgress = (message: string, filesDone: number, filesTotal: number) => void;
 const archiveTooLarge = () => new HfError('The dataset ZIP exceeds the 2 GiB archive limit. Use a smaller dataset or splat.', undefined, true);

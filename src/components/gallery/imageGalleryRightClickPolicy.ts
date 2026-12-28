@@ -1,4 +1,4 @@
-import type { CameraViewState, NavigationHistoryEntry } from '../../store/types';
+import type { CameraViewState, NavigationHistoryEntry } from '../../store/core/types';
 
 export type ImageGalleryRightClickAction =
   | {

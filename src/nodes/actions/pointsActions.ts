@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { usePointCloudStore } from '../../store';
-import type { ColorMode } from '../../store/types';
+import type { ColorMode } from '../../store/core/types';
 
 export interface PointsNodeActions {
   setVisible: (visible: boolean) => void;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 import { RAINBOW, VIZ_COLORS } from '../../theme';
 import { rainbowColor } from '../../utils/colorUtils';
 import type { FrustumPlaneSize } from './cameraFrustumViewModel';

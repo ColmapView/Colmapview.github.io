@@ -298,3 +298,49 @@ fn colReduce(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var k = 0u; k < P.nBlocks; k++) { cr = merge(cr, unpack(colPart[k * P.nB + j])); }
   colOut[j] = pack(cr);
 }
+
+struct SelectParams {
+  nA: u32,
+  nB: u32,
+  doCols: u32,
+  maxCompact: u32,
+  ratioSq: f32,
+  invScaleSq: f32,
+  _p0: u32,
+  _p1: u32,
+};
+
+@group(0) @binding(11) var<uniform> S: SelectParams;
+@group(0) @binding(12) var<storage, read> rowOutIn: array<vec4<u32>>;
+@group(0) @binding(13) var<storage, read> colOutIn: array<vec4<u32>>;
+@group(0) @binding(14) var<storage, read_write> matchHeader: array<atomic<u32>>;
+@group(0) @binding(15) var<storage, read_write> matchOut: array<vec4<u32>>;
+
+@compute @workgroup_size(64)
+fn selectMutualMatchesF32(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= S.nA) { return; }
+  let r = unpack(rowOutIn[i]);
+  if (r.b == NONE || r.b >= S.nB || r.s1 == SENT) { return; }
+  let d1 = max(0.0, normA[i] + r.s1);
+  var d2: f32 = SENT;
+  if (r.s2 != SENT) {
+    d2 = max(0.0, normA[i] + r.s2);
+  }
+  if (!(d1 < S.ratioSq * d2)) { return; }
+  let j = r.b;
+  if (S.doCols == 1u) {
+    let c = unpack(colOutIn[j]);
+    if (c.b != i || c.s1 == SENT) { return; }
+    let d1b = max(0.0, normB[j] + c.s1);
+    var d2b: f32 = SENT;
+    if (c.s2 != SENT) {
+      d2b = max(0.0, normB[j] + c.s2);
+    }
+    if (!(d1b < S.ratioSq * d2b)) { return; }
+  }
+  let slot = atomicAdd(&matchHeader[0], 1u);
+  if (slot < S.maxCompact) {
+    matchOut[slot] = vec4<u32>(i, j, bitcast<u32>(sqrt(d1)), 0u);
+  }
+}

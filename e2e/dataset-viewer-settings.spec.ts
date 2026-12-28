@@ -84,8 +84,8 @@ for (const format of ['zip', 'tar.zst'] as const) {
     });
     await page.goto('/?url=' + encodeURIComponent(baseUrl + 'manifest.json'));
     await expect.poll(() => page.evaluate(async () => {
-      const source = '/src/store/reconstructionStore.ts';
-      const { useReconstructionStore } = await import(source) as typeof import('../src/store/reconstructionStore');
+      const source = '/src/store/stores/reconstructionStore.ts';
+      const { useReconstructionStore } = await import(source) as typeof import('../src/store/stores/reconstructionStore');
       const state = useReconstructionStore.getState();
       return { points: state.wasmReconstruction?.pointCount ?? state.reconstruction?.points3D?.size,
         error: state.error, imageBase: state.imageUrlBase };

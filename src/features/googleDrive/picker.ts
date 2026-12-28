@@ -1,8 +1,8 @@
 import { googleDriveAuth } from './auth';
-import { assertGoogleDriveHostAllowed, getGoogleDrivePickerConfig } from './config';
-import { GOOGLE_DRIVE_ARCHIVE_MIME_TYPES, isGoogleDriveArchiveFilename } from './archivePolicy';
+import { assertGoogleDriveHostAllowed, getGoogleDrivePickerConfig } from '../shared/googleDriveConfig';
+import { GOOGLE_DRIVE_ARCHIVE_MIME_TYPES, isGoogleDriveArchiveFilename } from '../shared/archivePolicy';
 import { hasControlCharacters } from '../../utils/controlCharacters';
-export { getGoogleDrivePickerConfig, type GoogleDrivePickerConfig } from './config';
+export { getGoogleDrivePickerConfig, type GoogleDrivePickerConfig } from '../shared/googleDriveConfig';
 
 const PICKER_SCRIPT_URL = 'https://apis.google.com/js/api.js';
 const SAFE_DRIVE_ID = /^[A-Za-z0-9_-]{1,200}$/;

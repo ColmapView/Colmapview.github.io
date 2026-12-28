@@ -1,8 +1,7 @@
 import { useCallback } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
-import type { ViewDirection } from '../../store/stores/uiStore';
 import { HOTKEYS } from '../../config/hotkeys';
-import { useViewerControlHotkeyStoreFacade } from './useViewerControlHotkeyStoreFacade';
+import { useViewerControlHotkeyStoreFacade, type ViewDirection } from './useViewerControlHotkeyStoreFacade';
 
 export const COLMAP_JOKES = [
   "Why did COLMAP break up with the blurry photo? No future together.",

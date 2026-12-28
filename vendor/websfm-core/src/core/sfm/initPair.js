@@ -27,7 +27,7 @@ import { pluralize } from '../textFormat.js'
 // in the survey frame or null, sceneType ('aerial' | …), and preferTwinFor — a seed pair
 // key whose open ambiguity a retry resolves the other way.
 export async function selectInitPair(
-  { donePairs, Kmap, settings, imageByUuid, numStats, projDepth, evidence = {} },
+  { donePairs, Kmap, settings, imageByUuid, numStats, projDepth, evidence = {}, initPairCache = null },
   { onLog, onProgress } = {},
 ) {
   const log = onLog ?? (() => {})
@@ -189,6 +189,22 @@ export async function selectInitPair(
     return out.sort((a, b) => b.obs.length - a.obs.length).slice(0, 3)
   }
 
+  function cloneCachedInit(cached, entry, iA, iB) {
+    return {
+      ...cached,
+      entry,
+      iA,
+      iB,
+      cA: { R: cached.cA.R.map((r) => [...r]), t: [...cached.cA.t], K: { ...cached.cA.K } },
+      cB: { R: cached.cB.R.map((r) => [...r]), t: [...cached.cB.t], K: { ...cached.cB.K } },
+      points: cached.points.map((p) => ({ x: p.x, y: p.y, z: p.z, views: new Map(p.views) })),
+      esv: { ...cached.esv },
+      ...(cached.fEsv ? { fEsv: { ...cached.fEsv } } : {}),
+      reproj: { ...cached.reproj },
+      ...(cached.twinOf ? { twinOf: { ...cached.twinOf } } : {}),
+    }
+  }
+
   async function tryInitPair(entry) {
     const iA = imageByUuid(entry.idA)
     const iB = imageByUuid(entry.idB)
@@ -196,6 +212,17 @@ export async function selectInitPair(
     const KA = Kmap.get(entry.idA)
     const KB = Kmap.get(entry.idB)
     const matches = asPairList(entry.matches)
+    const pKey = pairKeyOf(entry)
+    const canCache = initPairCache != null && evidence.preferTwinFor !== pKey
+    const cacheKey = canCache
+      ? `${pKey}|${KA.fx.toFixed(3)},${KA.fy.toFixed(3)},${KA.cx.toFixed(2)},${KA.cy.toFixed(2)}|` +
+        `${KB.fx.toFixed(3)},${KB.fy.toFixed(3)},${KB.cx.toFixed(2)},${KB.cy.toFixed(2)}|${matches.length}`
+      : null
+    if (cacheKey && initPairCache.has(cacheKey)) {
+      const hit = initPairCache.get(cacheKey)
+      return hit.ok ? cloneCachedInit(hit, entry, iA, iB) : { ...hit }
+    }
+
     const pa = new Array(matches.length),
       pb = new Array(matches.length)
     for (let i = 0; i < matches.length; i++) {
@@ -203,7 +230,23 @@ export async function selectInitPair(
       pb[i] = { x: kpX(iB.kp, matches.b(i)), y: kpY(iB.kp, matches.b(i)) }
     }
     const fromF = fundamentalToEssential(entry.F, KA, KB)
-    const tried = [await poseCandidate(entry, iA, iB, KA, KB, pa, pb, matches, fromF, 'F')]
+    const cF = await poseCandidate(entry, iA, iB, KA, KB, pa, pb, matches, fromF, 'F')
+    const fEsv = essentialSingularValues(fromF)
+    const fRatio = fEsv.s1 > 0 ? fEsv.s2 / fEsv.s1 : 0
+    const fastOk =
+      cF != null &&
+      cF.cheiralKept >= Math.max(10, Math.floor(0.92 * matches.length)) &&
+      fRatio >= 0.94 &&
+      cF.reproj.median <= 1.25 * (settings.detectScaleFactor ?? 1) &&
+      evidence.sceneType !== 'aerial' &&
+      evidence.preferTwinFor !== pKey
+    if (fastOk) {
+      cF.fEsv = fEsv
+      if (cacheKey) initPairCache.set(cacheKey, cloneCachedInit(cF, entry, iA, iB))
+      return cF
+    }
+
+    const tried = [cF]
     if (initFivePoint && matches.length >= 5) {
       const na = pa.map((p) => [(p.x - KA.cx) / KA.fx, (p.y - KA.cy) / KA.fy])
       const nb = pb.map((p) => [(p.x - KB.cx) / KB.fx, (p.y - KB.cy) / KB.fy])
@@ -218,7 +261,9 @@ export async function selectInitPair(
     }
     const ok = tried.filter((c) => c && c.cheiralKept >= 10)
     if (!ok.length) {
-      return tried[0] ?? { ok: false, reason: 'pose recovery (essential decomposition) failed' }
+      const fail = tried[0] ?? { ok: false, reason: 'pose recovery (essential decomposition) failed' }
+      if (cacheKey) initPairCache.set(cacheKey, { ...fail })
+      return fail
     }
     // Keep the pose that explains the matches: most points in front of both cameras
     // (within 10 %), then the lower init reprojection …
@@ -244,7 +289,8 @@ export async function selectInitPair(
       pick.twinChoice = by
       best = pick
     }
-    best.fEsv = essentialSingularValues(fromF)
+    best.fEsv = fEsv
+    if (cacheKey) initPairCache.set(cacheKey, cloneCachedInit(best, entry, iA, iB))
     return best
   }
 

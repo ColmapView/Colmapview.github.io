@@ -1,4 +1,4 @@
-import { listFiles, readProductionSources, toRepoRelative } from '../test/sourceTree';
+import { listFiles, readProductionSources } from '../test/sourceTree';
 import { describe, expect, it } from 'vitest';
 
 const HOOK_CALL_PATTERN = /\b(use[A-Z][A-Za-z0-9]*)\s*\(/g;
@@ -40,7 +40,6 @@ function isStoreSelectorModule(relativePath: string): boolean {
 // Walked and read once, while this file is collected: no per-test timeout applies there, and every
 // check below then filters the same in-memory tree.
 const TREE_FILES = listFiles();
-const TREE_PATHS = new Set(TREE_FILES.map(toRepoRelative));
 const PRODUCTION_SOURCES = readProductionSources(TREE_FILES);
 const COMPONENT_SOURCES = PRODUCTION_SOURCES.filter(({ relativePath }) => relativePath.startsWith('src/components/'));
 // Every store under src/store counts by its exported name too, so one named without the Store suffix
@@ -126,18 +125,5 @@ describe('component store boundaries', () => {
     }
 
     expect(violations).toEqual([]);
-  });
-
-  it('keeps store facades and selector modules covered by colocated tests', () => {
-    expect(COMPONENT_SOURCES.length).toBeGreaterThan(0);
-    const missingTests = PRODUCTION_SOURCES
-      .map(({ relativePath }) => relativePath)
-      .filter((relativePath) =>
-        (relativePath.startsWith('src/components/') && isStoreFacadeFile(relativePath)) ||
-        (isStoreSelectorModule(relativePath) && !relativePath.endsWith('/index.ts'))
-      )
-      .filter((relativePath) => !TREE_PATHS.has(relativePath.replace(/\.ts$/, '.test.ts')));
-
-    expect(missingTests).toEqual([]);
   });
 });

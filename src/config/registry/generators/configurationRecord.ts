@@ -1,4 +1,4 @@
-import { CONFIG_VERSION, type AppConfiguration } from '../../configuration/types';
+import { CONFIG_VERSION, type AppConfiguration } from '../../types/configuration';
 
 export const CONFIGURATION_SECTION_KEYS = [
   'pointCloud',

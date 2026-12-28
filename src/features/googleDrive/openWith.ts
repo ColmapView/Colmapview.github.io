@@ -1,5 +1,5 @@
 import { parseGoogleDriveFileUrl, type GoogleDriveFileReference } from './googleDriveUrl';
-import { GOOGLE_DRIVE_ENABLED_ORIGIN } from './config';
+import { GOOGLE_DRIVE_ENABLED_ORIGIN } from '../shared/googleDriveConfig';
 
 export interface GoogleDriveOpenFile extends GoogleDriveFileReference {
   /** An account-selection hint from Drive, never proof of authorization. */

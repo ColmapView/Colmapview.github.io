@@ -43,6 +43,13 @@ describe('selection highlight panel view-model helpers', () => {
     });
   });
 
+  it('returns an off hint when selection highlight is hidden', () => {
+    expect(getSelectionHighlightHint('rainbow', false)).toEqual({
+      title: 'Off:',
+      lines: ['Selection highlight hidden.', 'Toggle on to highlight the selected camera.'],
+    });
+  });
+
   it('falls back to rainbow for stale selection color modes', () => {
     expect(getSupportedSelectionColorMode('off')).toBeNull();
     expect(shouldShowSelectionColorControl('off')).toBe(false);

@@ -1,4 +1,4 @@
-import { LazyToolModal } from './LazyToolModal';
+import { LazyToolModal } from './shared/LazyToolModal';
 
 const loadAutoHide = () => import('../modals/AutoHideModal').then(module => ({ default: module.AutoHideModal }));
 const loadConversion = () => import('../modals/CameraConversionModal').then(module => ({ default: module.CameraConversionModal }));

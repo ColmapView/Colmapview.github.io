@@ -6,8 +6,8 @@ import {
   HueSliderRow,
   SliderRow,
   type PanelType,
-} from '../ControlComponents';
-import type { HslColor } from '../viewerControlsViewModel';
+} from '../shared/ControlComponents';
+import type { HslColor } from '../shared/viewerControlsViewModel';
 import {
   BACKGROUND_PANEL_LABELS,
   BACKGROUND_PANEL_TITLE,

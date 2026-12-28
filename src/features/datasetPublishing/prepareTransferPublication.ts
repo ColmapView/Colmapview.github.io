@@ -1,14 +1,14 @@
-import { preparePublication, type PublicationInput } from './preparePublication';
-import { parseHfAssetUrl, pinHfAssetUrl } from './publicationPaths';
-import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, type PreparedPublication, type PublicationFormat, type PublicationImageFormat } from './types';
+import { preparePublication, type PublicationInput } from '../shared/preparePublication';
+import { parseHfAssetUrl, pinHfAssetUrl } from '../shared/publicationPaths';
+import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, type PreparedPublication, type PublicationFormat, type PublicationImageFormat } from '../shared/types';
 import { packageZipPublication } from './packagePublicationZip';
 import { ARCHIVE_SIZE_LIMIT } from '../../archive/zipValidation';
 import { fetchDatasetResource } from '../../utils/fetchDatasetResource';
 import { readBoundedResponse } from '../../config/publishedViewerState';
 import { buildMaskUrlCandidates, URL_MASK_ABSENCE_THRESHOLD } from '../../utils/imageFileLookupPolicy';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
-import '../huggingface/datasetAccess';
-import { HfError, boundedFetch } from '../huggingface/http';
+import '../shared/datasetAccess';
+import { HfError, boundedFetch } from '../shared/http';
 
 /** A malformed URL comes from the captured dataset, so it fails the same way on every retry. */
 function parseRemoteUrl(value: string): URL {

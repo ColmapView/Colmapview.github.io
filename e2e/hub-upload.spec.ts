@@ -65,7 +65,7 @@ test('gives a private bucket upload an unguessable Hub link and keeps it after t
     await expect(result.getByRole('link', { name: 'Delete Hub link' })).toHaveCount(0);
     // Marking an image for deletion is an edit: it resets the upload result, and the Hub link moves to Previous upload.
     await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
       const deletionStorePath = '/src/store/stores/deletionStore.ts';
       const { useReconstructionStore } = await import(/* @vite-ignore */ storePath);
       const { useDeletionStore } = await import(/* @vite-ignore */ deletionStorePath);

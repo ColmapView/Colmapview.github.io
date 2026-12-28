@@ -3,10 +3,10 @@ import { useThree } from '@react-three/fiber';
 import type { Matrix4 } from 'three';
 import { detectTouchDevice } from '../../../hooks/useIsTouchDevice';
 import { TOUCH_SPLAT_DISABLE_MIN_SPLATS } from '../../../splat/loadingPolicy';
-import { shouldPageSplat } from '../../../splat/pagedSplat';
-import type { SplatPageDisplay } from '../pagedSplatView';
-import { useSplatLoadProgressReporter } from '../useSplatLoadProgressReporter';
-import { SogBundleError, validateSogBundle } from '../../../splat/sogBundle';
+import { shouldPageSplat } from '../../../splat/loaders/pagedSplat';
+import type { SplatPageDisplay } from '../shared/pagedSplatView';
+import { useSplatLoadProgressReporter } from '../shared/useSplatLoadProgressReporter';
+import { SogBundleError, validateSogBundle } from '../../../splat/loaders/sogBundle';
 import { appLogger } from '../../../utils/logger';
 import {
   getSplatMeshSourceOptions,

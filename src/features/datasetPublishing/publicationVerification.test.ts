@@ -1,11 +1,11 @@
 import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHubClient } from '../huggingface/hubClient';
+import { createHubClient } from '../shared/hubClient';
 import { serializeDatasetViewerSettings } from '../../config/datasetViewerSettings';
-import { publicationManifest, publicationMetadata, publicationReceipt } from './publicationMetadata';
+import { publicationManifest, publicationMetadata, publicationReceipt } from '../shared/publicationMetadata';
 import { packageZipPublication } from './packagePublicationZip';
 import { createPublicationVerifier } from './publicationVerification';
-import type { PreparedPublication, PublicationVisibility } from './types';
+import type { PreparedPublication, PublicationVisibility } from '../shared/types';
 
 const sdk = vi.hoisted(() => ({ datasetInfo: vi.fn(), listFiles: vi.fn() }));
 vi.mock('@huggingface/hub', () => sdk);

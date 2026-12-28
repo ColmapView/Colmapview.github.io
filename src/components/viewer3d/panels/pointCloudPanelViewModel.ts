@@ -1,5 +1,5 @@
 import type { ColorMode, SplatFileSource } from '../../../types/colmap';
-import { isSplatColorMode } from '../../../store/types';
+import { isSplatColorMode } from '../../../store/core/types';
 
 interface SelectOption<T extends string> {
   value: T;

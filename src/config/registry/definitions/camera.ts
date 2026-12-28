@@ -1,7 +1,7 @@
 /**
  * Camera Property Definitions
  */
-import { defineSection } from '../types';
+import { defineSection } from '../../types/registry';
 import { VIZ_COLORS } from '../../../theme/colors';
 import { LINE_WIDTH } from '../../../theme/opacity';
 import { CSS_HEX_COLOR_PATTERN, CSS_HEX_COLOR_PATTERN_DESCRIPTION } from '../../../theme/hexColor';

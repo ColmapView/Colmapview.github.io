@@ -7,7 +7,7 @@ import type {
   MemoryItem,
   MemoryType,
   ResourceInfo,
-} from './types';
+} from './media/types';
 import { CacheManager } from '../cache/CacheManager';
 import { datasetHasImages, datasetHasMasks } from './DatasetManager';
 import { getVfsMediaCacheStats } from './vfsMediaAdapter';
@@ -15,8 +15,8 @@ import type { Reconstruction } from '../types/colmap';
 import { isReconstructionSnapshot, type ReconstructionSource } from '../reconstruction/reconstructionService';
 import { getModelPointCount } from '../wasm/modelPointCount';
 import { getLocalImageStats } from '../utils/imageFileUtils';
-import { getUrlImageCacheStats, getUrlMaskCacheStats, getUrlFileRetentionStats } from './urlImageFiles';
-import { getZipImageCacheStats, getZipMaskCacheStats } from './zipImageFiles';
+import { getUrlImageCacheStats, getUrlMaskCacheStats, getUrlFileRetentionStats } from './media/urlImageFiles';
+import { getZipImageCacheStats, getZipMaskCacheStats } from './media/zipImageFiles';
 import { getActiveZipStats } from '../archive/zipArchiveState';
 
 export interface DatasetDiagnosticsState extends DatasetState {

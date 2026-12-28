@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { useNavigationNode, useAxesNode, useCamerasNode, useSelectionNode } from '../../nodes';
 import { useNavigationNodeActions, useCamerasNodeActions, usePointsNodeActions } from '../../nodes';
 import { getCameraScaleValue } from './cameraFrustumViewModel';
-import type { CameraViewState } from '../../store/types';
+import type { CameraViewState } from '../../store/core/types';
 import { getWorldUp } from '../../utils/coordinateSystems';
 import { isSphericalCameraModel } from '../../utils/cameraModelRegistry';
 import { CONTROLS } from '../../theme';

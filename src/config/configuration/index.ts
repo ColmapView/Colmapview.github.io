@@ -8,8 +8,8 @@ export type {
   ExportConfig,
   ConfigValidationResult,
   ConfigValidationError,
-} from './types';
-export { CONFIG_VERSION } from './types';
+} from '../types/configuration';
+export { CONFIG_VERSION } from '../types/configuration';
 
 // Defaults
 export { getDefaultConfiguration } from './defaults';

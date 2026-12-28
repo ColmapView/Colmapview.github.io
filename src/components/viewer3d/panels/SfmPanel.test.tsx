@@ -1,10 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SFM_SETTINGS, computeDetectFingerprint } from '../../../sfm/settings';
-import { useNotificationStore } from '../../../store/stores/notificationStore';
-import type { SfmSessionLayer } from '../../../store/sceneLayers';
+import { useNotificationStore } from '../../../store/core/notificationStore';
+import type { SfmSessionLayer } from '../../../store/core/sceneLayers';
 import type { VfsPath } from '../../../vfs/types';
-import { clearPendingTrainingTrigger, subscribeOpenAndStartTraining } from '../trainingTrigger';
 import { SfmPanel, type SfmPanelProps } from './SfmPanel';
 
 const extractPendingVideoMock = vi.hoisted(() => vi.fn<(path: VfsPath) => Promise<void>>(async () => undefined));
@@ -17,7 +16,6 @@ vi.mock('../../../dataset/sceneMediaActions', () => ({
 
 afterEach(() => {
   cleanup();
-  clearPendingTrainingTrigger();
   extractPendingVideoMock.mockClear();
   dismissPendingVideoMock.mockClear();
   useNotificationStore.setState({ notifications: [] });
@@ -56,16 +54,20 @@ function renderPanel(overrides: Partial<SfmPanelProps> = {}) {
 }
 
 describe('SfmPanel', () => {
-  it('renders all 4 setting dropdowns and forwards changes', () => {
+  it('renders Resolution at top level and Pairing/Grouping/Lens inside collapsed Advanced', () => {
     const { props } = renderPanel();
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Max image size' }), {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Resolution' }), {
       target: { value: '2048' },
     });
     expect(props.onSettingsChange).toHaveBeenCalledWith({
       ...DEFAULT_SFM_SETTINGS,
       maxImageSize: 2048,
     });
+
+    const details = screen.getByTestId('sfm-advanced-section') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    fireEvent.click(screen.getByText('Advanced'));
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Pairing' }), {
       target: { value: 'exhaustive' },
@@ -83,7 +85,7 @@ describe('SfmPanel', () => {
       cameraGrouping: 'shared',
     });
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Lens model' }), {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Lens' }), {
       target: { value: 'opencv' },
     });
     expect(props.onSettingsChange).toHaveBeenCalledWith({
@@ -94,27 +96,35 @@ describe('SfmPanel', () => {
     expect(screen.getByText(/Inspired by/)).toBeInTheDocument();
     const link = screen.getByRole('link', { name: 'WebSfM' });
     expect(link).toHaveAttribute('href', 'https://github.com/fdahle/websfm');
-    const keystoneLink = screen.getByRole('link', { name: 'Keystone' });
-    expect(keystoneLink).toHaveAttribute('href', 'https://github.com/sithu31296/keystone');
   });
 
-  it('shows Reconstruct 3D for fresh unposed datasets', () => {
+  it('shows Reconstruct poses for fresh unposed datasets', () => {
     const { props } = renderPanel();
-    const button = screen.getByRole('button', { name: 'Reconstruct 3D' });
-    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: 'Reconstruct poses' }));
     expect(props.onRun).toHaveBeenCalledWith('fresh');
   });
 
-  it('shows Extend model primary and Re-run from scratch secondary when extendable', () => {
-    const { props } = renderPanel({
+  it('honors mode="extend" and mode="fresh" CTAs', () => {
+    const { props, rerender } = renderPanel({
+      mode: 'extend',
       sfmSessionLayer: makeSession(),
       unregisteredCount: 4,
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Extend model (+4)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Extend (+4)' }));
     expect(props.onRun).toHaveBeenCalledWith('extend');
+    fireEvent.click(screen.getByTestId('sfm-rerun-fresh-btn'));
+    expect(props.onRun).toHaveBeenLastCalledWith('fresh');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Re-run from scratch' }));
-    expect(props.onRun).toHaveBeenCalledWith('fresh');
+    rerender(
+      <SfmPanel
+        {...props}
+        mode="fresh"
+        sfmSessionLayer={makeSession()}
+        unregisteredCount={4}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Re-run poses' }));
+    expect(props.onRun).toHaveBeenLastCalledWith('fresh');
   });
 
   it('warns inline when session cannot be extended and only offers fresh re-run', () => {
@@ -126,16 +136,14 @@ describe('SfmPanel', () => {
       unregisteredCount: 3,
     });
     expect(screen.getByText('Model edited externally.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Extend model/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Re-run from scratch' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Extend/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Re-run poses' })).toBeInTheDocument();
   });
 
-  it('explains why imported sparse models must be reconstructed from scratch', () => {
+  it('shows concise note for imported sparse models without cached descriptors', () => {
     renderPanel({ isImportedSparseModel: true });
-    expect(
-      screen.getByText('Existing model has no cached SfM descriptors; running SfM will reconstruct from scratch.'),
-    ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Re-run from scratch' })).toBeInTheDocument();
+    expect(screen.getByText('Reconstructs poses from scratch.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Re-run poses' })).toBeInTheDocument();
   });
 
   it('renders Switch component button and active component label when secondary models exist', () => {
@@ -144,8 +152,7 @@ describe('SfmPanel', () => {
       sfmSessionLayer: makeSession({ activeComponentIndex: 2 }),
     });
     expect(screen.getByTestId('sfm-active-component')).toHaveTextContent('Active: Component 2 of 3');
-    const button = screen.getByRole('button', { name: 'Switch component (3)' });
-    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: 'Switch component (3)' }));
     expect(props.onSwitchComponent).toHaveBeenCalledTimes(1);
   });
 
@@ -164,7 +171,6 @@ describe('SfmPanel', () => {
     const extractButtons = screen.getAllByTestId('sfm-pending-video-extract-btn');
     expect(extractButtons[0]).toHaveTextContent('Extract a/clip.mp4');
     expect(extractButtons[1]).toHaveTextContent('Extract b/clip.mp4');
-    expect(extractButtons[0]).not.toHaveClass('text-xs');
 
     fireEvent.click(extractButtons[0]);
     await waitFor(() => {
@@ -172,7 +178,6 @@ describe('SfmPanel', () => {
     });
 
     const dismissButtons = screen.getAllByTestId('sfm-pending-video-dismiss-btn');
-    expect(dismissButtons[1]).not.toHaveClass('hover-ds-tertiary');
     fireEvent.click(dismissButtons[1]);
     expect(dismissPendingVideoMock).toHaveBeenCalledWith(pathB);
   });
@@ -205,31 +210,75 @@ describe('SfmPanel', () => {
       job: { status: 'failed', message: 'Worker crashed' },
     });
     expect(screen.getByRole('alert')).toHaveTextContent('Worker crashed');
-    expect(screen.getByRole('button', { name: 'Reconstruct 3D' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reconstruct poses' })).toBeDisabled();
   });
 
-  it('shows Refine poses (Keystone) and Train 3DGS buttons when a sparse model is present', () => {
-    const originalGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
-    Object.defineProperty(navigator, 'gpu', { value: {}, configurable: true });
-    const onRefineKeystone = vi.fn();
-    const onTrainTrigger = vi.fn();
-    const unsub = subscribeOpenAndStartTraining(onTrainTrigger);
+  it('locks non-extendable settings with an inline hint while in extend mode', () => {
+    renderPanel({
+      mode: 'extend',
+      sfmSessionLayer: makeSession(),
+      unregisteredCount: 3,
+    });
+    expect(screen.getByRole('combobox', { name: 'Resolution' })).toBeDisabled();
+    fireEvent.click(screen.getByText('Advanced'));
+    expect(screen.getByRole('combobox', { name: 'Pairing' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'Grouping' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Lens' })).toBeDisabled();
+    expect(screen.getByText(/match the existing session/i)).toBeInTheDocument();
+  });
 
-    try {
-      renderPanel({ hasSparseModel: true, onRefineKeystone });
+  it('scopes out Keystone refine failures from the SfM panel and renders stepBadge while running', () => {
+    const { rerender, props } = renderPanel({
+      job: { status: 'failed', message: 'Keystone diverged', operation: 'refine' },
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
 
-      fireEvent.click(screen.getByTestId('sfm-keystone-refine-btn'));
-      expect(onRefineKeystone).toHaveBeenCalledTimes(1);
+    rerender(
+      <SfmPanel
+        {...props}
+        stepBadge="Step 1/2 · Poses"
+        job={{
+          status: 'running',
+          mode: 'fresh',
+          progress: { stage: 'matching', label: 'Matching', completed: 1, total: 2 },
+        }}
+      />,
+    );
+    expect(screen.getByTestId('pipeline-step-badge')).toHaveTextContent('Step 1/2 · Poses');
+  });
 
-      fireEvent.click(screen.getByTestId('sfm-train-3dgs-btn'));
-      expect(onTrainTrigger).toHaveBeenCalledTimes(1);
-    } finally {
-      unsub();
-      if (originalGpu) {
-        Object.defineProperty(navigator, 'gpu', originalGpu);
-      } else {
-        delete (navigator as { gpu?: unknown }).gpu;
-      }
-    }
+  it('displays live elapsed time while running and last run breakdown when idle', () => {
+    const startedAt = performance.now() - 4200;
+    const { props, rerender } = renderPanel({
+      job: {
+        status: 'running',
+        mode: 'fresh',
+        startedAt,
+        progress: {
+          stage: 'matching',
+          label: 'Matching features',
+          completed: 2,
+          total: 4,
+        },
+      },
+    });
+    expect(screen.getByTestId('sfm-elapsed-time')).toHaveTextContent(/Elapsed [4-9]s/);
+
+    rerender(
+      <SfmPanel
+        {...props}
+        job={null}
+        lastTiming={{
+          totalMs: 4400,
+          stages: [
+            { label: 'Detect', durationMs: 1200 },
+            { label: 'Match', durationMs: 800 },
+            { label: 'Solve', durationMs: 2400 },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByTestId('sfm-last-timing')).toHaveTextContent('Last run: 4.4s');
+    expect(screen.getByTestId('sfm-last-timing')).toHaveTextContent('Detect 1.2s · Match 0.8s · Solve 2.4s');
   });
 });

@@ -35,7 +35,7 @@ for (const format of ['text', 'binary'] as const) {
     expect(await page.evaluate(() => performance.getEntriesByName('colmap-parse').length)).toBe(0);
 
     const result = await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
       const transformPath = '/src/store/actions/transformActions.ts';
       const transformStorePath = '/src/store/stores/transformStore.ts';
       const deletionPath = '/src/store/actions/deletionActions.ts';
@@ -74,8 +74,8 @@ for (const format of ['text', 'binary'] as const) {
     const imageDownload = page.waitForEvent('download', download => download.suggestedFilename() === 'images.bin');
     const pointDownload = page.waitForEvent('download', download => download.suggestedFilename() === 'points3D.bin');
     await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
-      const writerPath = '/src/parsers/writers.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
+      const writerPath = '/src/reconstruction/export/writers.ts';
       const { useReconstructionStore } = await import(/* @vite-ignore */ storePath);
       const { exportReconstructionBinary } = await import(/* @vite-ignore */ writerPath);
       const { reconstruction, wasmReconstruction } = useReconstructionStore.getState();
@@ -93,7 +93,7 @@ for (const format of ['text', 'binary'] as const) {
 
     const closed = worker.waitForEvent('close');
     await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
       const { useReconstructionStore } = await import(/* @vite-ignore */ storePath);
       useReconstructionStore.getState().clear();
     });
@@ -138,20 +138,20 @@ test('clearing a pending real worker load prevents snapshot installation', async
     ]);
     // Files and the scene remain staged until parsing succeeds; they are not a load-start signal.
     expect(await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
       const { useReconstructionStore } = await import(/* @vite-ignore */ storePath);
       const state = useReconstructionStore.getState();
       return { files: state.loadedFiles, reconstruction: state.reconstruction, loading: state.urlLoading };
     })).toEqual({ files: null, reconstruction: null, loading: true });
     const closed = worker.waitForEvent('close', { timeout: 10_000 });
     await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
       const { useReconstructionStore } = await import(/* @vite-ignore */ storePath);
       useReconstructionStore.getState().clear();
     });
     await closed;
     expect(await page.evaluate(async () => {
-      const storePath = '/src/store/reconstructionStore.ts';
+      const storePath = '/src/store/stores/reconstructionStore.ts';
       const { useReconstructionStore } = await import(/* @vite-ignore */ storePath);
       const state = useReconstructionStore.getState();
       return { files: state.loadedFiles, reconstruction: state.reconstruction, snapshot: state.wasmReconstruction, loading: state.urlLoading };

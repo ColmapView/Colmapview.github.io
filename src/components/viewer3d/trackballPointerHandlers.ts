@@ -1,7 +1,7 @@
 import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { CAMERA, CONTROLS } from '../../theme';
-import type { AutoRotateMode, CameraMode } from '../../store/types';
+import type { AutoRotateMode, CameraMode } from '../../store/core/types';
 import {
   getClampedPointerDelta,
   getPanMultiplier,

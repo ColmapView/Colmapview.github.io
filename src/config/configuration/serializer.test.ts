@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { camelToSnake, snakeToCamel } from './converter';
 import { parseConfigYaml, serializeConfigToYaml } from './serializer';
-import type { AppConfiguration } from './types';
+import type { AppConfiguration } from '../types/configuration';
 
 const config: AppConfiguration = {
   version: 1,

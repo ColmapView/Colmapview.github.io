@@ -1,16 +1,12 @@
 import {
-  AlignPanel,
   AxesGridPanel,
   BackgroundPanel,
   CameraDisplayPanel,
   CameraModePanel,
   ExportPanel,
   GalleryToggleButton,
-  MatchesPanel,
   PointCloudPanel,
-  RigPanel,
   ScreenshotPanel,
-  SelectionHighlightPanel,
   SettingsPanel,
   SharePanel,
   TransformPanel,
@@ -21,10 +17,7 @@ import type { ViewerControlsController } from './useViewerControlsController';
 import {
   TOOLBAR_GROUP_CLASS,
   TOOLBAR_GROUP_LABELS,
-  shouldShowCameraDependentPanels,
   shouldShowEditingPanels,
-  shouldShowMatchesPanel,
-  shouldShowRigPanel,
 } from './viewerControlsLayoutPolicy';
 
 export interface ViewerControlsToolbarProps {
@@ -53,12 +46,8 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
     cameraModePanel,
     backgroundPanel,
     transformPanel,
-    alignPanel,
     pointCloudPanel,
     cameraDisplayPanel,
-    matchesPanel,
-    selectionHighlightPanel,
-    rigPanel,
     reconstructPanel,
     screenshotPanel,
     sharePanel,
@@ -74,12 +63,7 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
         <AxesGridPanel {...axesGridPanel} />
         <CameraModePanel {...cameraModePanel} />
         <BackgroundPanel {...backgroundPanel} />
-        {shouldShowEditingPanels(touchMode) && (
-          <>
-            <TransformPanel {...transformPanel} />
-            <AlignPanel {...alignPanel} />
-          </>
-        )}
+        {shouldShowEditingPanels(touchMode) && <TransformPanel {...transformPanel} />}
       </div>
 
       <ToolbarDivider />
@@ -87,18 +71,6 @@ export function ViewerControlsToolbar({ controller }: ViewerControlsToolbarProps
       <div role="group" aria-label={TOOLBAR_GROUP_LABELS.data} className={TOOLBAR_GROUP_CLASS}>
         <PointCloudPanel {...pointCloudPanel} />
         <CameraDisplayPanel {...cameraDisplayPanel} />
-
-        {shouldShowCameraDependentPanels(cameraDisplayPanel.showCameras) && (
-          <>
-            {shouldShowMatchesPanel(cameraDisplayPanel.showCameras, cameraDisplayPanel.cameraDisplayMode, cameraDisplayPanel.cameraContext) && (
-              <MatchesPanel {...matchesPanel} />
-            )}
-
-            <SelectionHighlightPanel {...selectionHighlightPanel} />
-          </>
-        )}
-
-        {shouldShowRigPanel(touchMode, rigPanel.hasRigData) && <RigPanel {...rigPanel} />}
       </div>
 
       <ToolbarDivider />

@@ -126,8 +126,56 @@ export function computeTrainingTargetSize(
   return { width, height };
 }
 
+/**
+ * Return true when lens distortion at the target training resolution shifts any
+ * corner, edge midpoint, or interior quarter point by at least `maxShiftPx` (or
+ * has an invalid Jacobian).
+ */
+export function cameraNeedsRectification(
+  camera: Camera,
+  targetWidth: number,
+  targetHeight: number,
+  maxShiftPx = 0.25,
+): boolean {
+  const model = getCameraModelDescriptor(camera.modelId);
+  if (!model || model.projectionClass !== 'perspective-radial') return false;
+  const i = getCameraIntrinsics(camera);
+  if (!(i.k1 || i.k2 || i.k3 || i.k4 || i.k5 || i.k6 || i.p1 || i.p2)) return false;
+  if (!(camera.width > 0) || !(camera.height > 0) || !(i.fx > 0) || !(i.fy > 0)) return true;
+  const sx = targetWidth / camera.width;
+  const sy = targetHeight / camera.height;
+  const fx = i.fx * sx;
+  const fy = i.fy * sy;
+  const cx = i.cx * sx;
+  const cy = i.cy * sy;
+  const w = targetWidth;
+  const h = targetHeight;
+  const pts: readonly [number, number][] = [
+    [0, 0], [w, 0], [0, h], [w, h],
+    [0.5 * w, 0], [0.5 * w, h], [0, 0.5 * h], [w, 0.5 * h],
+    [0.25 * w, 0.25 * h], [0.75 * w, 0.25 * h], [0.25 * w, 0.75 * h], [0.75 * w, 0.75 * h],
+  ];
+  for (let p = 0; p < pts.length; p++) {
+    const px = pts[p][0];
+    const py = pts[p][1];
+    const rx = (px - cx) / fx;
+    const ry = (py - cy) / fy;
+    if (!evalBrownConradyForwardAndJacobian(rx, ry, i.k1, i.k2, i.p1, i.p2, i.k3, i.k4, i.k5, i.k6, _distortOut)) {
+      return true;
+    }
+    const u = _distortOut.x * fx + cx;
+    const v = _distortOut.y * fy + cy;
+    if (Math.hypot(u - px, v - py) >= maxShiftPx) return true;
+  }
+  return false;
+}
+
 export function planPhoto(
-  camera: Camera, photo: ImageDimensions, maxPixels: number, maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize,
+  camera: Camera,
+  photo: ImageDimensions,
+  maxPixels: number,
+  maxImageSize = DEFAULT_TRAINING_SETTINGS.maxImageSize,
+  skipRectification = false,
 ): PhotoPlan {
   const model = getCameraModelDescriptor(camera.modelId);
   if (!model || (model.projectionClass !== 'none' && model.projectionClass !== 'perspective-radial')) {
@@ -150,7 +198,7 @@ export function planPhoto(
   const sx = width / camera.width, sy = height / camera.height;
   i.fx *= sx; i.fy *= sy; i.cx *= sx; i.cy *= sy;
   const plan: PhotoPlan = { width, height, fx: i.fx, fy: i.fy, cx: i.cx, cy: i.cy };
-  if (i.k1 || i.k2 || i.k3 || i.k4 || i.k5 || i.k6 || i.p1 || i.p2) {
+  if (!skipRectification && (i.k1 || i.k2 || i.k3 || i.k4 || i.k5 || i.k6 || i.p1 || i.p2)) {
     const crop = inscribedScale(width, height, i);
     plan.fx /= crop;
     plan.fy /= crop;

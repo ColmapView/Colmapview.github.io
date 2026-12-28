@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
+import type { ThreeEvent } from '@react-three/fiber';
 import type { Camera, Image } from '../../types/colmap';
 import { getFrustumPlaneSize } from './cameraFrustumViewModel';
+import {
+  buildCameraHitBvh,
+  intersectRayUnitQuad,
+  raycastCameraHitBvh,
+  writeUnitQuadWorldBounds,
+} from './cameraHitBvh';
 import { FrustumPlaneHoverCard } from './FrustumPlaneHoverCard';
 import { useTrackballDraggingReader } from './trackballControlsApi';
 import { useBatchedFrustumInteractions } from './useBatchedFrustumInteractions';
-import {
-  composePlaneHitTargetMatrix,
-  getBatchedPlaneHitTargetMeshKey,
-} from './batchedPlaneHitTargetPolicy';
-import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './htmlOverlayStylePolicy';
+import { composePlaneHitTargetMatrix } from './batchedPlaneHitTargetPolicy';
+import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './shared/htmlOverlayStylePolicy';
 import { useFrustumHoverCardStoreFacade } from './useFrustumHoverCardStoreFacade';
 
 interface BatchedPlaneHitTargetsProps {
@@ -33,11 +37,19 @@ interface BatchedPlaneHitTargetsProps {
   touchMode?: boolean;
 }
 
-const tempMatrix = new THREE.Matrix4();
 const tempPosition = new THREE.Vector3();
 const tempForward = new THREE.Vector3();
 const tempScale = new THREE.Vector3(1, 1, 1);
+const invWorldScratch = new THREE.Matrix4();
+const localRayScratch = new THREE.Ray();
+const worldPointScratch = new THREE.Vector3();
 
+/**
+ * CPU-only BVH hit target for pinhole cameras.
+ * Replaces the GPU-backed invisible InstancedMesh so large reconstructions
+ * pay zero GPU matrix uploads, zero invisible triangle rasterization, and
+ * O(log N) hover / click / right-click picking.
+ */
 export function BatchedPlaneHitTargets({
   frustums,
   cameraScale,
@@ -51,10 +63,8 @@ export function BatchedPlaneHitTargets({
   touchMode = false,
 }: BatchedPlaneHitTargetsProps) {
   const { multiCamera } = useFrustumHoverCardStoreFacade();
-  const meshRef = useRef<THREE.InstancedMesh>(null);
-  const prevSelectedImageIdRef = useRef<number | null>(null);
+  const objectRef = useRef<THREE.Object3D>(null);
   const selectedImageIdRef = useRef<number | null>(selectedImageId);
-
   useLayoutEffect(() => {
     selectedImageIdRef.current = selectedImageId;
   }, [selectedImageId]);
@@ -71,104 +81,70 @@ export function BatchedPlaneHitTargets({
     onLongPress,
   });
 
-  const planeGeometry = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
-  const hitMaterial = useMemo(() => new THREE.MeshBasicMaterial({
-    transparent: true,
-    opacity: 0,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  }), []);
+  const { matrices, bvh } = useMemo(() => {
+    const count = frustums.length;
+    const matList: THREE.Matrix4[] = new Array(count);
+    const bounds = new Float32Array(count * 6);
+    for (let i = 0; i < count; i++) {
+      const frustum = frustums[i];
+      const planeSize = getFrustumPlaneSize(frustum.camera, cameraScale);
+      const matrix = new THREE.Matrix4();
+      composePlaneHitTargetMatrix({
+        matrix,
+        targetPosition: tempPosition,
+        targetForward: tempForward,
+        targetScale: tempScale,
+        frustumPosition: frustum.position,
+        frustumQuaternion: frustum.quaternion,
+        planeSize,
+        isSelected: false,
+        touchMode,
+      });
+      matList[i] = matrix;
+      writeUnitQuadWorldBounds(matrix, bounds, i * 6);
+    }
+    return { matrices: matList, bvh: buildCameraHitBvh(bounds, count) };
+  }, [frustums, cameraScale, touchMode]);
 
-  useEffect(() => {
-    return () => {
-      planeGeometry.dispose();
-      hitMaterial.dispose();
-    };
-  }, [planeGeometry, hitMaterial]);
-
-  const planeSizes = useMemo(() => {
-    return frustums.map(frustum => getFrustumPlaneSize(frustum.camera, cameraScale));
-  }, [frustums, cameraScale]);
-
-  const imageIdToIndex = useMemo(() => {
-    const map = new Map<number, number>();
-    frustums.forEach((frustum, index) => {
-      map.set(frustum.image.imageId, index);
-    });
-    return map;
-  }, [frustums]);
-
-  const writeHitTargetMatrix = useCallback((
-    mesh: THREE.InstancedMesh,
-    index: number,
-    isSelected: boolean
+  const bvhRaycast = useCallback((
+    raycaster: THREE.Raycaster,
+    intersects: THREE.Intersection[],
   ) => {
-    const frustum = frustums[index];
-    const size = planeSizes[index];
-    if (!frustum || !size) return;
+    const target = objectRef.current;
+    if (!target || bvh.count === 0) return;
 
-    composePlaneHitTargetMatrix({
-      matrix: tempMatrix,
-      targetPosition: tempPosition,
-      targetForward: tempForward,
-      targetScale: tempScale,
-      frustumPosition: frustum.position,
-      frustumQuaternion: frustum.quaternion,
-      planeSize: size,
-      isSelected,
-      touchMode,
+    // Transform the world ray into this object's local coordinate frame (handles Sim3D transforms).
+    invWorldScratch.copy(target.matrixWorld).invert();
+    localRayScratch.copy(raycaster.ray).applyMatrix4(invWorldScratch);
+    const skipId = selectedImageIdRef.current;
+
+    const hit = raycastCameraHitBvh(bvh, localRayScratch, 0, Infinity, (index, closestDist) => {
+      const frustum = frustums[index];
+      if (!frustum || frustum.image.imageId === skipId) return Infinity;
+      return intersectRayUnitQuad(localRayScratch, matrices[index], 0, closestDist);
     });
-    mesh.setMatrixAt(index, tempMatrix);
-  }, [frustums, planeSizes, touchMode]);
+    if (!hit) return;
 
-  useLayoutEffect(() => {
-    if (!meshRef.current) return;
-    const mesh = meshRef.current;
+    localRayScratch.at(hit.distance, worldPointScratch).applyMatrix4(target.matrixWorld);
+    const worldDist = raycaster.ray.origin.distanceTo(worldPointScratch);
+    if (worldDist < raycaster.near || worldDist > raycaster.far) return;
 
-    frustums.forEach((frustum, index) => {
-      writeHitTargetMatrix(mesh, index, frustum.image.imageId === selectedImageIdRef.current);
+    intersects.push({
+      distance: worldDist,
+      point: worldPointScratch.clone(),
+      object: target,
+      instanceId: hit.instanceId,
     });
-
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    prevSelectedImageIdRef.current = selectedImageIdRef.current;
-  }, [frustums, writeHitTargetMatrix]);
-
-  useLayoutEffect(() => {
-    if (!meshRef.current) return;
-    const previousSelectedImageId = prevSelectedImageIdRef.current;
-    if (previousSelectedImageId === selectedImageId) return;
-
-    const mesh = meshRef.current;
-    if (previousSelectedImageId !== null) {
-      const previousIndex = imageIdToIndex.get(previousSelectedImageId);
-      if (previousIndex !== undefined) {
-        writeHitTargetMatrix(mesh, previousIndex, false);
-      }
-    }
-    if (selectedImageId !== null) {
-      const nextIndex = imageIdToIndex.get(selectedImageId);
-      if (nextIndex !== undefined) {
-        writeHitTargetMatrix(mesh, nextIndex, true);
-      }
-    }
-
-    mesh.instanceMatrix.needsUpdate = true;
-    prevSelectedImageIdRef.current = selectedImageId;
-  }, [selectedImageId, imageIdToIndex, writeHitTargetMatrix]);
+  }, [bvh, frustums, matrices]);
 
   if (frustums.length === 0) return null;
 
-  const meshKey = getBatchedPlaneHitTargetMeshKey(frustums.length, frustums[0]?.image.imageId);
-
   return (
     <>
-      <instancedMesh
-        key={meshKey}
-        ref={meshRef}
-        dispose={null}
-        args={[planeGeometry, hitMaterial, frustums.length]}
-        {...interactionHandlers}
+      <object3D
+        ref={objectRef}
+        raycast={bvhRaycast}
+        {...(interactionHandlers as unknown as Record<string, (e: ThreeEvent<PointerEvent & MouseEvent>) => void>)}
       />
       {!touchMode && tooltipData !== null && tooltipFrustum && (
         <Html

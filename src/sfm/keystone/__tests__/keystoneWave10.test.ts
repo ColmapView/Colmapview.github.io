@@ -19,6 +19,7 @@ import {
   ensureViewingRays,
   packColmapParams,
   projectCamPoint,
+  projectCamPointWithJacobian,
 } from '../cameraModels';
 import {
   buildCorrespondenceGraph,
@@ -30,6 +31,7 @@ import {
   runKeystoneRefinement,
 } from '../runKeystoneRefinement';
 import {
+  buildPointObsCSR,
   mergeTracks,
   retriangulate,
   triangulateImages,
@@ -973,5 +975,242 @@ describe('Keystone Wave 10 regressions', () => {
     expect(retriangulate(rayState)).toBe(0);
     expect(rayState.pointOf[0]).toBe(-1);
     expect(UNMATCHED_POINT3D_ID).toBe(-1n);
+  });
+
+  it('rejects non-positive focal lengths, folding distortion Jacobians, bogus BA steps, and leaves raysDirty false when 0 steps accepted', () => {
+    const out = new Float64Array(2);
+    const dPt = new Float64Array(6);
+    const dPar = new Float64Array(2 * CAMERA_PARAM_STRIDE);
+
+    // Non-positive focal lengths rejected by projectCamPoint & projectCamPointWithJacobian.
+    const badFocal = Float64Array.from([0, 500, 400, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(projectCamPoint(badFocal, 0, KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE, 0.1, 0.1, 1.0, out, 0)).toBe(false);
+    expect(projectCamPoint(badFocal, 0, KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL, 0.1, 0.1, 1.0, out, 0)).toBe(false);
+    const badFy = Float64Array.from([800, -10, 500, 400, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(projectCamPoint(badFy, 0, KEYSTONE_CAMERA_MODEL.PINHOLE, 0.1, 0.1, 1.0, out, 0)).toBe(false);
+    expect(projectCamPoint(badFy, 0, KEYSTONE_CAMERA_MODEL.OPENCV, 0.1, 0.1, 1.0, out, 0)).toBe(false);
+
+    // Folding radial distortion Jacobian rejected for SIMPLE_RADIAL, RADIAL, and OPENCV.
+    const foldSimpleRadial = Float64Array.from([800, 500, 400, -0.5, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(
+      projectCamPointWithJacobian(foldSimpleRadial, 0, KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL, 1.2, 0.0, 1.0, out, dPt, dPar),
+    ).toBe(false);
+    const foldRadial = Float64Array.from([800, 500, 400, -0.5, -0.1, 0, 0, 0, 0, 0, 0, 0]);
+    expect(
+      projectCamPointWithJacobian(foldRadial, 0, KEYSTONE_CAMERA_MODEL.RADIAL, 1.2, 0.0, 1.0, out, dPt, dPar),
+    ).toBe(false);
+    const foldOpencv = Float64Array.from([800, 800, 500, 400, -0.5, 0, 0, 0, 0, 0, 0, 0]);
+    expect(
+      projectCamPointWithJacobian(foldOpencv, 0, KEYSTONE_CAMERA_MODEL.OPENCV, 1.2, 0.0, 1.0, out, dPt, dPar),
+    ).toBe(false);
+
+    // Verify 0 accepted LM steps does NOT set raysDirty = true.
+    const params = Float64Array.from([800, 800, 500, 400, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const pts: Array<[number, number, number]> = [
+      [-1, -1, 5],
+      [1, -1, 5],
+      [-1, 1, 5],
+      [1, 1, 5],
+      [0, 0, 6],
+    ];
+    const { state } = makeSceneFromPoses({
+      Rs: [
+        [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      ],
+      Cs: [
+        [0, 0, 0],
+        [1.0, 0, 0],
+      ],
+      pts,
+      cameraParams: params,
+      model: KEYSTONE_CAMERA_MODEL.PINHOLE,
+    });
+    state.raysDirty = false;
+    const gauge = selectGlobalGauge(2, state.component, new Uint8Array([1, 1]), state.rotation, state.translation);
+    const zeroStats = bundleAdjust(state, gauge, {
+      refineFocalLength: true,
+      refinePrincipalPoint: false,
+      refineExtraParams: false,
+      maxIterations: 10,
+      functionTolerance: 1e-8,
+      gradientTolerance: 1e-4,
+    });
+    expect(zeroStats.iterations).toBe(0);
+    expect(state.raysDirty).toBe(false);
+
+    // Verify existingCsr respects pointOf mutations from filterNegativeDepth without rebuild.
+    const csr = buildPointObsCSR(state);
+    state.pointOf[0] = -1; // detach obs of point 0 from img 0 (leaving only 1 obs -> skipped)
+    state.translation[3] += 0.05;
+    const csrStats = bundleAdjust(state, gauge, {
+      refineFocalLength: false,
+      refinePrincipalPoint: false,
+      refineExtraParams: false,
+      maxIterations: 20,
+      functionTolerance: 1e-8,
+      existingCsr: csr,
+    });
+    expect(csrStats.numObservations).toBe((pts.length - 1) * 2);
+    expect(csrStats.meanReprojErrorPx).toBeLessThan(0.05);
+  });
+
+  it('selectGlobalGauge down-weights near-zero-baseline pairs using median baseline', () => {
+    const R = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const rotation = new Float64Array([...R, ...R, ...R, ...R]);
+    // Cam 0 at origin, cam 1 almost coincident (baseline 0.01), cams 2 & 3 at x=2.0 and x=4.0.
+    const translation = new Float64Array([
+      0, 0, 0,
+      -0.01, 0, 0,
+      -2.0, 0, 0,
+      -4.0, 0, 0,
+    ]);
+    const comp = new Int32Array([0, 0, 0, 0]);
+    const obs = new Uint8Array([1, 1, 1, 1]);
+
+    // Map covisibility: pair (0,1) has huge covisibility (500) but tiny baseline (0.01);
+    // pairs (0,2) and (2,3) have lower covisibility (200, 150) but healthy baseline (2.0).
+    const covisMap = new Map<number, number>([
+      [0 * 4 + 1, 500],
+      [0 * 4 + 2, 200],
+      [2 * 4 + 3, 150],
+    ]);
+    const gMap = selectGlobalGauge(4, comp, obs, rotation, translation, covisMap);
+    expect(gMap.constantPose[0]).toBe(1);
+    expect(gMap.fixedTranslation).toHaveLength(1);
+    expect(gMap.fixedTranslation[0].image).toBe(2);
+
+    // Flat Int32Array covisibility path produces the same result.
+    const covisArr = new Int32Array(16);
+    covisArr[0 * 4 + 1] = 500;
+    covisArr[0 * 4 + 2] = 200;
+    covisArr[2 * 4 + 3] = 150;
+    const gArr = selectGlobalGauge(4, comp, obs, rotation, translation, covisArr);
+    expect(gArr.constantPose[0]).toBe(1);
+    expect(gArr.fixedTranslation).toHaveLength(1);
+    expect(gArr.fixedTranslation[0].image).toBe(2);
+  });
+
+  it('converges accurately in PCG mode (numY > 900) with fused applySchur and pre-accumulated pose/camera blocks', () => {
+    const rng = makeRng(4004);
+    // 151 cameras with 1 shared SIMPLE_RADIAL camera (4 free intrinsics):
+    // 150 free poses * 6 - 1 gauge + 4 intrinsics = 903 > DENSE_SCHUR_MAX_SIZE (900).
+    const numCams = 151;
+    const numPts = numCams * 2;
+    const params = Float64Array.from([800, 500, 400, -0.05, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const R = Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    const rotation = new Float64Array(numCams * 9);
+    const translation = new Float64Array(numCams * 3);
+    for (let i = 0; i < numCams; i++) {
+      rotation.set(R, i * 9);
+      translation[i * 3] = -i * 0.4;
+    }
+
+    const ptObs: number[][] = Array.from({ length: numPts }, () => []);
+    const xyz = new Float64Array(numPts * 3);
+    // Non-wrapping linear strip of 3-view tracks keeps all observations within the lens FOV.
+    for (let p = 0; p < numPts; p++) {
+      const baseCam = p % (numCams - 2);
+      const cams = [baseCam, baseCam + 1, baseCam + 2];
+      const cx = (cams[0] * 0.4 + cams[1] * 0.4 + cams[2] * 0.4) / 3;
+      xyz[p * 3] = cx + (rng() - 0.5) * 0.6;
+      xyz[p * 3 + 1] = (rng() - 0.5) * 1.2;
+      xyz[p * 3 + 2] = 5.0 + rng() * 1.5;
+      for (const c of cams) ptObs[p].push(c);
+    }
+
+    const imgCounts = new Int32Array(numCams);
+    for (let p = 0; p < numPts; p++) for (const c of ptObs[p]) imgCounts[c] += 1;
+    const imageOffset = new Int32Array(numCams + 1);
+    for (let i = 0; i < numCams; i++) imageOffset[i + 1] = imageOffset[i] + imgCounts[i];
+    const numKeypoints = imageOffset[numCams];
+    const xy = new Float64Array(numKeypoints * 2);
+    const imageOf = new Int32Array(numKeypoints);
+    const pointOf = new Int32Array(numKeypoints);
+    const write = new Int32Array(imageOffset.subarray(0, numCams));
+    const uv = new Float64Array(2);
+
+    for (let p = 0; p < numPts; p++) {
+      const px = xyz[p * 3];
+      const py = xyz[p * 3 + 1];
+      const pz = xyz[p * 3 + 2];
+      for (const c of ptObs[p]) {
+        const kp = write[c]++;
+        imageOf[kp] = c;
+        pointOf[kp] = p;
+        const xc = px + translation[c * 3];
+        const yc = py + translation[c * 3 + 1];
+        const zc = pz + translation[c * 3 + 2];
+        projectCamPoint(params, 0, KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL, xc, yc, zc, uv, 0);
+        xy[kp * 2] = uv[0];
+        xy[kp * 2 + 1] = uv[1];
+      }
+    }
+
+    const perturbedParams = params.slice();
+    perturbedParams[0] = 815; // slight focal perturbation
+    perturbedParams[3] = -0.03; // slight k1 perturbation
+    const perturbedT = translation.slice();
+    for (let i = 2; i < numCams; i++) perturbedT[i * 3 + 1] += (rng() - 0.5) * 0.04;
+
+    const state: KeystoneSceneState = {
+      numCameras: 1,
+      cameraIds: new Int32Array([1]),
+      cameraModel: new Uint8Array([KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL]),
+      cameraColmapModelId: new Int32Array([CameraModelId.SIMPLE_RADIAL]),
+      cameraWidth: new Int32Array([1000]),
+      cameraHeight: new Int32Array([800]),
+      cameraParams: perturbedParams,
+      initialParams: perturbedParams.slice(),
+      numImages: numCams,
+      imageIds: Int32Array.from({ length: numCams }, (_, i) => i + 1),
+      imageNames: Array.from({ length: numCams }, (_, i) => `cam_${i}.jpg`),
+      imageUuids: Array.from({ length: numCams }, (_, i) => `cam-${i}`),
+      imageCamera: new Int32Array(numCams),
+      registered: new Uint8Array(numCams).fill(1),
+      rotation,
+      translation: perturbedT,
+      component: new Int32Array(numCams),
+      imageOffset,
+      numKeypoints,
+      xy,
+      imageOf,
+      pointOf,
+      rays: new Float64Array(numKeypoints * 3),
+      raysDirty: false,
+      corrPtr: new Int32Array(numKeypoints + 1),
+      corrTarget: new Int32Array(0),
+      pairImages: new Int32Array(0),
+      matchPtr: new Int32Array(1),
+      matchKpA: new Int32Array(0),
+      matchKpB: new Int32Array(0),
+      pointCount: numPts,
+      xyz: xyz.slice(),
+      rgb: new Uint8Array(numPts * 3),
+      hasColor: new Uint8Array(numPts),
+      alive: new Uint8Array(numPts).fill(1),
+      pixelCenterOffset: 0,
+      maxAngleErrorRad: (2.0 * Math.PI) / 180.0,
+      minTriangulationAngleRad: (1.5 * Math.PI) / 180.0,
+      maxReprojectionErrorPx: 4.0,
+    };
+
+    const gauge = selectGlobalGauge(
+      numCams,
+      state.component,
+      new Uint8Array(numCams).fill(1),
+      state.rotation,
+      state.translation,
+    );
+    const stats = bundleAdjust(state, gauge, {
+      refineFocalLength: true,
+      refinePrincipalPoint: true,
+      refineExtraParams: true,
+      maxIterations: 20,
+      functionTolerance: 1e-8,
+    });
+    expect(stats.finalCost).toBeLessThan(stats.initialCost * 0.05);
+    expect(stats.meanReprojErrorPx).toBeLessThan(0.5);
+    expect(state.raysDirty).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import type { ReconstructionSourceType } from '../../store/reconstructionStore';
+import type { ReconstructionSourceType } from '../../store/stores/reconstructionStore';
 import type { UrlLoadError, UrlLoadProgress } from '../../types/manifest';
 import { appLogger } from '../../utils/logger';
 import { isSplatFilePath } from '../../utils/splatFilePolicy';

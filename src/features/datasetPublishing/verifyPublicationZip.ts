@@ -1,4 +1,4 @@
-import { HfError } from '../huggingface/http';
+import { HfError } from '../shared/http';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 
 type Request = (url: string, init?: RequestInit) => Promise<Response>;

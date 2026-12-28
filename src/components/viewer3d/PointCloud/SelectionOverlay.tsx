@@ -3,10 +3,10 @@
  * Renders points that are visible in the selected camera.
  */
 
-import React, { useMemo, useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { useSelectionAnimation } from '../../../hooks/pointCloud/useSelectionAnimation';
-import type { SelectionColorMode } from '../../../store/types';
+import type { SelectionColorMode } from '../../../store/core/types';
 import { appLogger } from '../../../utils/logger';
 
 export interface SelectionOverlayProps {
@@ -20,7 +20,8 @@ export interface SelectionOverlayProps {
 
 /**
  * Component that renders the selection overlay for highlighted points.
- * Supports animated color modes (rainbow, blink, static).
+ * Reuses a persistent BufferGeometry across selections and color changes to
+ * minimize GPU geometry churn.
  */
 export function SelectionOverlay(props: SelectionOverlayProps): React.JSX.Element {
   const {
@@ -39,11 +40,14 @@ export function SelectionOverlay(props: SelectionOverlayProps): React.JSX.Elemen
     selectionColor,
   });
 
-  const geometry = useMemo(() => {
-    if (!selectedPositions || selectedPositions.length === 0) return null;
+  const persistentGeometry = useMemo(() => new THREE.BufferGeometry(), []);
 
-    // Validate positions for NaN values before creating geometry
-    // NaN positions cause computeBoundingSphere to fail and points to disappear
+  const geometry = useMemo(() => {
+    if (!selectedPositions || selectedPositions.length === 0) {
+      persistentGeometry.setDrawRange(0, 0);
+      return null;
+    }
+
     let hasNaN = false;
     for (let i = 0; i < selectedPositions.length; i++) {
       if (!Number.isFinite(selectedPositions[i])) {
@@ -51,24 +55,26 @@ export function SelectionOverlay(props: SelectionOverlayProps): React.JSX.Elemen
         break;
       }
     }
-
     if (hasNaN) {
-      appLogger.warn('[SelectionOverlay] Positions contain NaN/Infinity values, skipping geometry creation');
+      appLogger.warn('[SelectionOverlay] Positions contain NaN/Infinity values, skipping geometry update');
+      persistentGeometry.setDrawRange(0, 0);
       return null;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(selectedPositions, 3));
-    geo.computeBoundingSphere();
-    return geo;
-  }, [selectedPositions]);
+    const attr = new THREE.BufferAttribute(selectedPositions, 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    persistentGeometry.setAttribute('position', attr);
+    persistentGeometry.setDrawRange(0, Math.floor(selectedPositions.length / 3));
+    persistentGeometry.computeBoundingSphere();
 
-  // Dispose geometry when it changes to prevent GPU memory leaks
+    return persistentGeometry;
+  }, [persistentGeometry, selectedPositions]);
+
   useEffect(() => {
     return () => {
-      geometry?.dispose();
+      persistentGeometry.dispose();
     };
-  }, [geometry]);
+  }, [persistentGeometry]);
 
   if (!geometry) return <></>;
 

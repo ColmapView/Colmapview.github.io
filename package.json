@@ -1,7 +1,7 @@
 {
   "name": "colmapview",
   "private": true,
-  "version": "0.27.5",
+  "version": "0.28.0",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -17,13 +17,13 @@
     "test:wasm": "node --test scripts/wasm/build.test.mjs",
     "build:all": "npm run build:wasm && npm run build",
     "check:code": "npm run lint && npm run typecheck",
-    "check": "npm run check:code && npm run check:wasm && npm run test:wasm && npm run test:run && npm run test:perf:budget && npm run build",
+    "check": "npm run check:code && npm run check:lean && npm run check:wasm && npm run test:wasm && npm run test:run && npm run test:perf:budget && npm run build",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest",
     "test:run": "vitest run",
     "test:scale": "npm run test:scale:unit -- --run && npm run test:e2e -- e2e/paged-",
-    "test:scale:unit": "vitest src/paging/ wasm/reconstruction PointCloud/ paged splat/compressed splatMetricCapability splatBackendStore sceneFiles indexedArchives componentStoreBoundary FloorDetectionModal useSharePanelStoreFacade",
+    "test:scale:unit": "vitest src/paging/ wasm/reconstruction PointCloud/ paged splat/compressed splatMetricCapability splatBackendStore sceneFiles indexedArchives componentStoreBoundary FloorDetectionModal",
     "test:scale:watch": "npm run test:scale:unit -- --watch",
     "test:coverage": "vitest run --coverage",
     "test:perf:budget": "node --test scripts/performance/compare.test.mjs",

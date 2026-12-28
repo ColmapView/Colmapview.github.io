@@ -1,15 +1,15 @@
-import { getActiveMediaEntries, type MediaEntry, type MediaLayer } from '../store/sceneLayers';
+import { getActiveMediaEntries, type MediaEntry, type MediaLayer } from '../store/core/sceneLayers';
 import { createCoalescedRequestState } from '../utils/imageFileRequestState';
 import { compressAndResizeToJpeg } from '../utils/imageFileCompression';
-import { getUrlImageCached } from './urlImageFiles';
-import { getZipImageCached } from './zipImageFiles';
+import { getUrlImageCached } from './media/urlImageFiles';
+import { getZipImageCached } from './media/zipImageFiles';
 import type { DroppedFilesMount } from '../vfs/droppedFilesMount';
 import { VFS_ROOT, hasPrefixVfsPath, stripPrefixVfsPath } from '../vfs/paths';
 import type { SceneVfs, VfsMountKind, VfsPath } from '../vfs/types';
-import type { DatasetSourceAdapter } from './datasetSourceAdapters';
+import type { DatasetSourceAdapter } from './media/datasetSourceAdapters';
 import { alphaMask } from './importers/importedMedia';
-import type { DatasetAccessOptions, DatasetState } from './types';
-import { createUrlFileCache } from './urlFileCache';
+import type { DatasetAccessOptions, DatasetState } from './media/types';
+import { createUrlFileCache } from './media/urlFileCache';
 import { registerMediaEvictionHandler } from '../utils/mediaEvictionRegistry';
 
 const DISPLAY_CACHE_BUDGET_BYTES = 64 * 1024 * 1024;

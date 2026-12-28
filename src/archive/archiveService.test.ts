@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createArchiveImageEncoder, openArchiveReader, type ArchiveWorker } from './archiveService';
 import type { ArchiveRequest, ArchiveResponse } from './protocol';
-import type { MediaPriority } from '../dataset/types';
+import type { MediaPriority } from '../dataset/media/types';
 import { removeArchiveTemporaryFile } from './temporaryStorage';
 import { HfError } from '../utils/huggingFaceHttpError';
 

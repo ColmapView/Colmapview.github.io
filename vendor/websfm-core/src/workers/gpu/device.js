@@ -74,7 +74,20 @@ async function initDevice() {
       const v = adapter.limits?.[k]
       if (typeof v === 'number') requiredLimits[k] = v
     }
-    const device = await adapter.requestDevice({ requiredLimits })
+    const requiredFeatures = []
+    if (adapter.features?.has?.('subgroups')) requiredFeatures.push('subgroups')
+    if (adapter.features?.has?.('shader-f16')) requiredFeatures.push('shader-f16')
+
+    let device
+    try {
+      device = await adapter.requestDevice(
+        requiredFeatures.length ? { requiredLimits, requiredFeatures } : { requiredLimits },
+      )
+    } catch (featErr) {
+      if (!requiredFeatures.length) throw featErr
+      console.warn?.('WebGPU optional features rejected; retrying without optional features', featErr)
+      device = await adapter.requestDevice({ requiredLimits })
+    }
     lastLoss = null // a new device: an earlier loss no longer explains its errors
 
     // Drop the cached promise if this device is lost, so ensureDevice() re-inits.
@@ -86,6 +99,9 @@ async function initDevice() {
       limits: device.limits,
       isFallback: !!adapter.isFallbackAdapter,
       lossInfo: null,
+      hasDp4a: Boolean(navigator.gpu?.wgslLanguageFeatures?.has?.('packed_4x8_integer_dot_product')),
+      hasSubgroups: Boolean(device.features?.has?.('subgroups')),
+      hasF16: Boolean(device.features?.has?.('shader-f16')),
     }
     device.lost.then((info) => {
       state.lossInfo = info ?? { reason: 'unknown', message: 'WebGPU device lost without details' }

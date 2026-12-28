@@ -5,7 +5,7 @@
 import { useRef, useEffect } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 import { RAINBOW } from '../../theme';
 import { rainbowColor } from '../../utils/colorUtils';
 

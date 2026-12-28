@@ -1,4 +1,4 @@
-import type { DatasetState } from '../../dataset/types';
+import type { DatasetState } from '../../dataset/media/types';
 
 export function buildDatasetState(overrides: Partial<DatasetState> = {}): DatasetState {
   return {

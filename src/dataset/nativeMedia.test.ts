@@ -3,10 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildCamera, buildImage, buildDatasetState } from '../test/builders';
 import { pngHeader } from '../test/imageHeaders';
 import { DatasetManager } from './DatasetManager';
-import { getDatasetSourceAdapter } from './datasetSourceAdapters';
+import { getDatasetSourceAdapter } from './media/datasetSourceAdapters';
 import { collectImageFiles } from '../utils/imageFileUtils';
 import { prepareNativeMedia, rememberNativeMediaSource } from './nativeMedia';
-import type { CameraDatasetSource } from './importers/types';
+import type { CameraDatasetSource } from './media/importerTypes';
 import type { SelectCameraDataset } from './importers/selection';
 import { setActiveZipArchive, clearActiveZipArchive } from '../archive/zipArchiveState';
 

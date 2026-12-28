@@ -29,39 +29,27 @@ function align100(n: number): number {
 }
 
 /** Compute a step-scaled optimization schedule and LR multiplier.
- * For 1000 < steps <= 3000 with default settings, every threshold matches the baseline constants exactly.
- * Short runs (<= 1000) scale densification/reset windows to fit without inflating LR above 1.0x. */
+ * Uses continuous per-step opacity decay (resetEvery = 0) during densification
+ * to avoid periodic global opacity-reset cliffs, scales densifyTo to 60% of steps,
+ * and staggers SH activation off structure-tensor observation ticks. */
 export function computeTrainingSchedule(steps: number, settings?: Partial<TrainingSettings>): TrainingSchedule {
   const shDegree = settings?.shDegree ?? DEFAULT_TRAINING_SETTINGS.shDegree;
-  let densifyFrom: number;
-  let densifyTo: number;
-  let resetEvery: number;
-  let structureEvery: number;
-  let blendPruneFrom: number;
-  if (steps > REFERENCE_STEPS) {
-    densifyFrom = align100(clamp(Math.round(steps * (100 / REFERENCE_STEPS)), 100, 500));
-    densifyTo = align100(clamp(Math.round(steps * (1600 / REFERENCE_STEPS)), densifyFrom, Math.max(densifyFrom, steps - 300)));
-    resetEvery = align100(clamp(Math.round(steps * (1200 / REFERENCE_STEPS)), 1200, 3000));
-    structureEvery = align100(clamp(Math.round(steps * (500 / REFERENCE_STEPS)), 500, 1000));
-    blendPruneFrom = align100(clamp(Math.round(steps * (700 / REFERENCE_STEPS)), 700, Math.max(700, densifyTo)));
-  } else if (steps <= 1000) {
-    densifyFrom = 100;
-    densifyTo = steps < 300
-      ? 0
-      : align100(clamp(Math.round(steps * (1600 / REFERENCE_STEPS)), 100, Math.max(100, steps - 300)));
-    resetEvery = align100(clamp(Math.round(steps * (1200 / REFERENCE_STEPS)), 400, 1200));
-    structureEvery = 500;
-    blendPruneFrom = align100(clamp(Math.round(steps * (700 / REFERENCE_STEPS)), 200, Math.max(200, densifyTo)));
-  } else {
-    densifyFrom = 100;
-    densifyTo = 1600;
-    resetEvery = 1200;
-    structureEvery = 500;
-    blendPruneFrom = 700;
-  }
-  const sh1Start = shDegree >= 1 ? Math.min(1000, Math.max(1, Math.round(steps * (500 / REFERENCE_STEPS)))) : SH_DISABLED_STEP;
-  const sh2Start = shDegree >= 2 ? Math.min(2000, Math.max(sh1Start + 1, Math.round(steps * (1000 / REFERENCE_STEPS)))) : SH_DISABLED_STEP;
-  const autoLrScale = steps <= REFERENCE_STEPS ? 1.0 : clamp(Math.sqrt(REFERENCE_STEPS / Math.max(1, steps)), 0.45, 1.0);
+  const densifyFrom = steps <= 7000
+    ? 100
+    : align100(clamp(Math.round(steps * (100 / REFERENCE_STEPS)), 100, 500));
+  const densifyTo = steps < 300
+    ? 0
+    : align100(clamp(Math.round(steps * 0.60), densifyFrom, Math.max(densifyFrom, steps - 300)));
+  const resetEvery = 0;
+  const structureEvery = steps <= REFERENCE_STEPS
+    ? 500
+    : align100(clamp(Math.round(steps * (500 / REFERENCE_STEPS)), 500, 1000));
+  const blendPruneFrom = steps < 300
+    ? 200
+    : align100(clamp(Math.round(steps * 0.25), 200, Math.max(200, densifyTo)));
+  const sh1Start = shDegree >= 1 ? Math.min(500, Math.max(1, Math.round(steps * 0.10))) : SH_DISABLED_STEP;
+  const sh2Start = shDegree >= 2 ? Math.min(1200, Math.max(sh1Start + 1, Math.round(steps * 0.25))) : SH_DISABLED_STEP;
+  const autoLrScale = steps <= 7000 ? 1.0 : clamp(Math.sqrt(7000 / Math.max(1, steps)), 0.6, 1.0);
   const userLrScale = clamp(settings?.lrScale ?? DEFAULT_TRAINING_SETTINGS.lrScale, 0.1, 4.0);
   const effectiveLrScale = autoLrScale * userLrScale;
   const densifyGradThreshold = clamp(settings?.densifyGradThreshold ?? DEFAULT_TRAINING_SETTINGS.densifyGradThreshold, 1e-5, 0.01);

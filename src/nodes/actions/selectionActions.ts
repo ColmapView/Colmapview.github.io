@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useCameraStore } from '../../store';
-import type { SelectionColorMode } from '../../store/types';
+import type { SelectionColorMode } from '../../store/core/types';
 
 export interface SelectionNodeActions {
   setVisible: (visible: boolean) => void;

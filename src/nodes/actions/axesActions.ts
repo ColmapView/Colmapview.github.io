@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useUIStore } from '../../store';
-import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/types';
+import type { AxesCoordinateSystem, AxisLabelMode } from '../../store/core/types';
 
 export interface AxesNodeActions {
   setVisible: (visible: boolean) => void;

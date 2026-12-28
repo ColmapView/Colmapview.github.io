@@ -1,195 +1,235 @@
-import { memo } from 'react';
+import { memo, useCallback, useId, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
-import { useFileDropzone } from '../../../hooks/useFileDropzone';
 import { TransformIcon } from '../../../icons';
 import { controlPanelStyles } from '../../../theme';
 import { HOTKEYS } from '../../../config/hotkeys';
 import {
   ControlButton,
+  PanelTabs,
   SliderRow,
   ToggleRow,
+  type PanelTabItem,
   type PanelType,
-} from '../ControlComponents';
+} from '../shared/ControlComponents';
 import {
   degreesToRadians,
   formatTransformDegreesValue,
   formatTransformScaleValue,
   formatTransformTranslationValue,
-  getTransformPanelState,
+  getTransformCommitState,
   radiansToDegrees,
   TRANSFORM_PENDING_HINT,
-} from './transformPanelViewModel';
-import { useTransformPanelStoreFacade } from './useTransformPanelStoreFacade';
+} from '../shared/transformPanelViewModel';
+import { TransformAlignTab } from './AlignPanel';
+import {
+  useTransformMoveTabStoreFacade,
+  useTransformPanelShellStoreFacade,
+} from './useTransformPanelStoreFacade';
 
 const styles = controlPanelStyles;
+
+type TransformPanelTab = 'move' | 'align';
 
 export interface TransformPanelProps {
   activePanel: PanelType;
   setActivePanel: (panel: PanelType) => void;
+  onOpenFloorModal: () => void;
 }
 
+interface TransformMoveTabProps {
+  showGizmo: boolean;
+  toggleGizmo: () => void;
+}
+
+const TransformMoveTab = memo(function TransformMoveTab({
+  showGizmo,
+  toggleGizmo,
+}: TransformMoveTabProps) {
+  const { transform, setTransform } = useTransformMoveTabStoreFacade();
+
+  return (
+    <div className={styles.panelContent}>
+      <ToggleRow label="Gizmo (T)" checked={showGizmo} onChange={toggleGizmo} />
+
+      <SliderRow
+        label="Scale"
+        value={transform.scale}
+        min={0.01}
+        max={10}
+        step={0.01}
+        onChange={(v) => setTransform({ scale: v })}
+        formatValue={formatTransformScaleValue}
+      />
+
+      <SliderRow
+        label="Rotate-X"
+        value={radiansToDegrees(transform.rotationX)}
+        min={-180}
+        max={180}
+        step={1}
+        onChange={(v) => setTransform({ rotationX: degreesToRadians(v) })}
+        formatValue={formatTransformDegreesValue}
+      />
+      <SliderRow
+        label="Rotate-Y"
+        value={radiansToDegrees(transform.rotationY)}
+        min={-180}
+        max={180}
+        step={1}
+        onChange={(v) => setTransform({ rotationY: degreesToRadians(v) })}
+        formatValue={formatTransformDegreesValue}
+      />
+      <SliderRow
+        label="Rotate-Z"
+        value={radiansToDegrees(transform.rotationZ)}
+        min={-180}
+        max={180}
+        step={1}
+        onChange={(v) => setTransform({ rotationZ: degreesToRadians(v) })}
+        formatValue={formatTransformDegreesValue}
+      />
+      <SliderRow
+        label="Translate-X"
+        value={transform.translationX}
+        min={-100}
+        max={100}
+        step={0.1}
+        onChange={(v) => setTransform({ translationX: v })}
+        formatValue={formatTransformTranslationValue}
+      />
+      <SliderRow
+        label="Translate-Y"
+        value={transform.translationY}
+        min={-100}
+        max={100}
+        step={0.1}
+        onChange={(v) => setTransform({ translationY: v })}
+        formatValue={formatTransformTranslationValue}
+      />
+      <SliderRow
+        label="Translate-Z"
+        value={transform.translationZ}
+        min={-100}
+        max={100}
+        step={0.1}
+        onChange={(v) => setTransform({ translationZ: v })}
+        formatValue={formatTransformTranslationValue}
+      />
+    </div>
+  );
+});
+
 /**
- * Toolbar entry point for EDITING the Sim3D transform by hand and committing
- * it: the gizmo — the button's own click, the `T` hotkey, and the toggle row —
- * plus the scale/rotate/translate sliders. Operations that COMPUTE a transform
- * from the scene (Center at Origin, Floor Detection, the point-picking tools)
- * live in the Align panel next door, so no control has two homes. Reset/Apply
- * are the exception on purpose: they act on the one pending transform in
- * `transformStore`, which both panels write, so both offer the commit.
+ * Consolidated desktop Transform & Align hover panel (`Move` | `Align`) over a
+ * shared Reset / Apply footer. Slider subscriptions stay isolated inside
+ * `TransformMoveTab` and point-picking subscriptions inside `TransformAlignTab`.
  */
 export const TransformPanel = memo(function TransformPanel({
   activePanel,
   setActivePanel,
+  onOpenFloorModal,
 }: TransformPanelProps) {
+  const tabsId = useId();
+  const [activeTab, setActiveTab] = useState<TransformPanelTab>('move');
   const {
-    data: {
-      reconstruction,
-      droppedFiles,
-    },
-    transform: {
-      transform,
-      setTransform,
-      resetTransform,
-    },
-    ui: {
-      showGizmo,
-      toggleGizmo,
-    },
-    actions: {
-      applyTransformToData,
-      confirmReload,
-    },
-  } = useTransformPanelStoreFacade();
-  const { reloadFiles } = useFileDropzone();
-  const reload = async () => {
-    if (!droppedFiles || !await confirmReload()) return;
-    void reloadFiles(droppedFiles);
-  };
-
-  const panelState = getTransformPanelState({
-    transform,
+    hasReconstruction,
+    hasPendingTransform,
+    resetTransform,
     showGizmo,
-    hasDroppedFiles: Boolean(droppedFiles),
-  });
+    toggleGizmo,
+    isPicking,
+    setPickingMode,
+    applyTransformToData,
+  } = useTransformPanelShellStoreFacade();
+
+  const commitState = getTransformCommitState(hasPendingTransform);
+  const tooltip = `Transform (T): ${showGizmo ? 'On' : 'Off'}${commitState.hasChanges ? ' (dbl-click to apply)' : ''}`;
+
+  const descriptionParts: string[] = [];
+  if (isPicking) descriptionParts.push('Point picking active (click to cancel)');
+  if (commitState.hasChanges) descriptionParts.push('Pending transform');
+  const description = descriptionParts.length > 0 ? descriptionParts.join(', ') : undefined;
+
+  const cancelPicking = useCallback(() => setPickingMode('off'), [setPickingMode]);
 
   useHotkeys(
     HOTKEYS.toggleGizmo.keys,
     toggleGizmo,
     { scopes: HOTKEYS.toggleGizmo.scopes },
-    [toggleGizmo]
+    [toggleGizmo],
   );
+
+  const tabs: readonly PanelTabItem<TransformPanelTab>[] = [
+    { id: 'move', label: 'Move', activeDot: showGizmo },
+    { id: 'align', label: 'Align', activeDot: isPicking },
+  ];
 
   return (
     <ControlButton
       panelId="transform"
       activePanel={activePanel}
       setActivePanel={setActivePanel}
-      icon={<TransformIcon className="w-6 h-6" />}
-      tooltip={panelState.tooltip}
-      isActive={showGizmo}
-      onClick={toggleGizmo}
-      onDoubleClick={panelState.canApplyTransform ? applyTransformToData : undefined}
+      icon={
+        <>
+          <TransformIcon className="w-6 h-6" />
+          {commitState.hasChanges && (
+            <span aria-hidden="true" className="control-button-dot bg-ds-accent" />
+          )}
+        </>
+      }
+      tooltip={tooltip}
+      description={description}
+      isActive={showGizmo || isPicking}
+      onClick={isPicking ? cancelPicking : toggleGizmo}
+      onDoubleClick={!isPicking && commitState.canApplyTransform ? applyTransformToData : undefined}
       panelTitle="Transform"
-      disabled={!reconstruction}
+      panelHeader={
+        <PanelTabs
+          tabs={tabs}
+          activeTab={activeTab}
+          onChange={setActiveTab}
+          ariaLabel="Transform sections"
+          idPrefix={tabsId}
+        />
+      }
+      disabled={!hasReconstruction}
     >
-      <div className={styles.panelContent}>
-        <ToggleRow label="Gizmo (T)" checked={showGizmo} onChange={toggleGizmo} />
+      <div
+        role="tabpanel"
+        id={`${tabsId}-tabpanel`}
+        aria-labelledby={`${tabsId}-tab-${activeTab}`}
+      >
+        {activeTab === 'move' ? (
+          <TransformMoveTab showGizmo={showGizmo} toggleGizmo={toggleGizmo} />
+        ) : (
+          <TransformAlignTab
+            hasPendingTransform={hasPendingTransform}
+            onOpenFloorModal={onOpenFloorModal}
+          />
+        )}
+      </div>
 
-        <SliderRow
-          label="Scale"
-          value={transform.scale}
-          min={0.01}
-          max={10}
-          step={0.01}
-          onChange={(v) => setTransform({ scale: v })}
-          formatValue={formatTransformScaleValue}
-        />
-
-        <SliderRow
-          label="Rotate-X"
-          value={radiansToDegrees(transform.rotationX)}
-          min={-180}
-          max={180}
-          step={1}
-          onChange={(v) => setTransform({ rotationX: degreesToRadians(v) })}
-          formatValue={formatTransformDegreesValue}
-        />
-        <SliderRow
-          label="Rotate-Y"
-          value={radiansToDegrees(transform.rotationY)}
-          min={-180}
-          max={180}
-          step={1}
-          onChange={(v) => setTransform({ rotationY: degreesToRadians(v) })}
-          formatValue={formatTransformDegreesValue}
-        />
-        <SliderRow
-          label="Rotate-Z"
-          value={radiansToDegrees(transform.rotationZ)}
-          min={-180}
-          max={180}
-          step={1}
-          onChange={(v) => setTransform({ rotationZ: degreesToRadians(v) })}
-          formatValue={formatTransformDegreesValue}
-        />
-        <SliderRow
-          label="Translate-X"
-          value={transform.translationX}
-          min={-100}
-          max={100}
-          step={0.1}
-          onChange={(v) => setTransform({ translationX: v })}
-          formatValue={formatTransformTranslationValue}
-        />
-        <SliderRow
-          label="Translate-Y"
-          value={transform.translationY}
-          min={-100}
-          max={100}
-          step={0.1}
-          onChange={(v) => setTransform({ translationY: v })}
-          formatValue={formatTransformTranslationValue}
-        />
-        <SliderRow
-          label="Translate-Z"
-          value={transform.translationZ}
-          min={-100}
-          max={100}
-          step={0.1}
-          onChange={(v) => setTransform({ translationZ: v })}
-          formatValue={formatTransformTranslationValue}
-        />
-
-        {/*
-          Reset/Apply act on the same pending transform the Align panel's ops
-          write, so that panel offers them too. Reload is this panel's alone: it
-          re-reads the dropped files rather than touching the transform.
-        */}
-        <div className={styles.actionGroup}>
+      <div className="mt-3 pt-3 border-t border-ds">
+        <div className="flex gap-2">
           <button
+            type="button"
             onClick={resetTransform}
-            disabled={!panelState.canResetTransform}
-            className={panelState.canResetTransform ? styles.actionButton : styles.actionButtonDisabled}
+            disabled={!commitState.canResetTransform}
+            className={commitState.canResetTransform ? styles.actionButton : styles.actionButtonDisabled}
           >
             Reset
           </button>
           <button
-            onClick={() => { void reload(); }}
-            disabled={!panelState.canReloadDroppedFiles}
-            className={panelState.canReloadDroppedFiles ? styles.actionButton : styles.actionButtonDisabled}
-          >
-            Reload
-          </button>
-          <button
+            type="button"
             onClick={applyTransformToData}
-            disabled={!panelState.canApplyTransform}
-            className={panelState.canApplyTransform ? styles.actionButtonPrimary : styles.actionButtonPrimaryDisabled}
+            disabled={!commitState.canApplyTransform}
+            className={commitState.canApplyTransform ? styles.actionButtonPrimary : styles.actionButtonPrimaryDisabled}
           >
             Apply
           </button>
         </div>
 
-        {panelState.hasChanges && (
+        {commitState.hasChanges && (
           <div className={styles.hint}>{TRANSFORM_PENDING_HINT}</div>
         )}
       </div>

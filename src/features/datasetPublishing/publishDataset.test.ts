@@ -2,13 +2,13 @@ import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import { cleanupArchiveTemporaryFiles } from '../../archive/temporaryStorage';
 import { stubStreamStorage } from '../../test/streamStorage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HubClient } from '../huggingface/hubClient';
-import { HfError } from '../huggingface/http';
+import type { HubClient } from '../shared/hubClient';
+import { HfError } from '../shared/http';
 import { createPublicationController } from './publishDataset';
 import { packageZipPublication } from './packagePublicationZip';
 import { unzipSync } from 'fflate';
-import { downloadRemoteFile } from './downloadRemoteFile';
-import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, MAX_PUBLICATION_BATCH_BYTES, MAX_PUBLICATION_BATCH_FILES, type PreparedPublication } from './types';
+import { downloadRemoteFile } from '../shared/downloadRemoteFile';
+import { MAX_BUFFERED_PUBLICATION_FILE_BYTES, MAX_PUBLICATION_BATCH_BYTES, MAX_PUBLICATION_BATCH_FILES, type PreparedPublication } from '../shared/types';
 import { createIdentityEuler } from '../../utils/sim3dTransforms';
 
 const details = { name: 'scene', description: 'Test dataset', license: 'cc-by-4.0', visibility: 'public' as const };

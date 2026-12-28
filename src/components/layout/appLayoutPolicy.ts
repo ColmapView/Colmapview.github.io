@@ -130,7 +130,7 @@ export function getGalleryPanelInnerStyle(
   minWidth = APP_LAYOUT_MIN_PANEL_WIDTH
 ): CSSProperties {
   return {
-    minWidth: `${minWidth}px`,
+    minWidth: `min(${minWidth}px, 100%)`,
   };
 }
 

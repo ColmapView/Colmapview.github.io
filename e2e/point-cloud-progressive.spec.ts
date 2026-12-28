@@ -3,8 +3,8 @@ import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures/test-fixtures';
 import { dropDatasetFiles } from './fixtures/load-test-data';
 import { writeCamerasBinary, writeImagesBinary, writePoints3DBinary } from '../src/parsers/colmapBinaryWriters';
-import { STORAGE_KEYS } from '../src/store/migration';
-import type * as ReconstructionStoreModule from '../src/store/reconstructionStore';
+import { STORAGE_KEYS } from '../src/store/core/migration';
+import type * as ReconstructionStoreModule from '../src/store/stores/reconstructionStore';
 import type { Point3D } from '../src/types/colmap';
 
 const total = 120_000;
@@ -160,7 +160,7 @@ async function waitForFullIdle(page: Page, count: number) {
 async function pointSource(page: Page) {
   return page.evaluate(async () => {
     // A static import would read the Playwright process's store, not the viewer's live snapshot.
-    const path = '/src/store/reconstructionStore.ts';
+    const path = '/src/store/stores/reconstructionStore.ts';
     const { useReconstructionStore } = await import(path) as typeof ReconstructionStoreModule;
     const source = useReconstructionStore.getState().wasmReconstruction;
     if (!source) throw new Error('Missing native point source');

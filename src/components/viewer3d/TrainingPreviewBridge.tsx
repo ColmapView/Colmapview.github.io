@@ -6,13 +6,13 @@ import {
   setTrainingPreviewBusy,
   subscribeTrainingPreview,
   type TrainingPreviewFrame,
-} from '../../splat/training/previewChannel';
+} from '../../splat/core/previewChannel';
 import {
   createSplatCanvasSession,
   sameSplatCameraFrame,
   type SplatCanvasSession,
 } from '../../splat/webgpu/splatCanvasSession';
-import { attachWebGpuSplatCanvas } from '../../splat/webgpu/webGpuSplatDevice';
+import { attachWebGpuSplatCanvas } from '../../splat/core/webGpuSplatDevice';
 import { WebGpuSplatCanvasBridge } from './WebGpuSplatCanvasLayer';
 import { resizeWebGpuSplatCanvas, type WebGpuSplatFrameSnapshot } from './WebGpuSplatCanvasRuntime';
 
