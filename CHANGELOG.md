@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-29
+
+### Added
+
+- Add full end-to-end SH degree 3 (`0 | 1 | 2 | 3`) support across WebGPU training kernels (`projectionSh3.wgsl`), live preview packing, PLY export/workers, and the `TrainingPanel` selector (`ultra` preset defaults to SH3).
+- Add single-warp half-tile `@workgroup_size(32)` backward raster kernel (`backwardWarp32`) with dual indirect dispatch gated on `subgroupMinSize >= 32`.
+- Add opt-in per-view 3×4 affine exposure compensation (`exposureCompensation`, default `false`), opt-in adaptive plateau early stopping (`earlyStop`, default `false`), and opt-in rolling-shutter SfM option (`rollingShutter`, default `'off'`).
+
+### Changed
+
+- Upgrade FP64 Schur bundle adjustment Cholesky solver to panel-sparse (`B=32`) `4×4` register-blocked factorization with skyline substitution and add `solveCholeskyEquilibrated` (`1.70×–19.35×` faster, `maxErr <= 1.8e-18`).
+- Improve Global SfM video reconstruction with post-BA2 wide-baseline re-triangulation (`trackPolicy`), adaptive sparse-graph co-visibility thresholds, and post-BA2 camera rescue + optional `ba3` polish.
+
 ## [0.28.1] - 2026-12-29
 
 ### Added
