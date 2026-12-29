@@ -8,6 +8,8 @@ import rasterBackwardSubgroupsWgsl from './rasterBackwardSubgroups.wgsl?raw';
 
 // Toggle optional shader-f16 packed TileSplat (48 B -> 32 B) for render and subgroup backward.
 const ENABLE_F16_RASTER = true;
+// Toggle optional single-warp half-tile backwardWarp32 (@workgroup_size(32), sgMin==sgMax==32).
+const ENABLE_WARP32_BACKWARD = true;
 
 // Full-resolution compositing and fused 7x7 SSIM; only the reverse traversal is sparse.
 // The sort scratch holds the acceptance bits for complete 64-splat batches.
@@ -113,7 +115,7 @@ function buildBackwardSubgroupsF16(): string {
 }`);
   s = replaceExact(s, 'cache[lane] = TileSplat(p.conic.xyz, id, p.color, p.center.xy);',
     'cache[lane] = TileSplat(p.center.xy, vec4<f16>(clamp(p.color, vec4f(-65500.0), vec4f(65500.0))), p.conic.x, p.conic.y, p.conic.z, id);');
-  s = replaceExact(s, 'let g = cache[k];\n          let d = pixel0 - g.center;',
+  s = replaceAllExact(s, 'let g = cache[k];\n          let d = pixel0 - g.center;',
     'let g = cache[k];\n          let gColor = vec4f(g.color);\n          let gLower = vec3f(g.lowerX, g.lowerY, g.lowerZ);\n          let d = pixel0 - g.center;');
   s = replaceAllExact(s, 'g.color.w', 'gColor.w');
   s = replaceAllExact(s, 'g.color.rgb', 'gColor.rgb');
@@ -156,6 +158,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const types: GPUBufferBindingType[] = [
     'uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage',
     'storage', 'storage', 'storage', 'storage', 'storage', 'read-only-storage', 'storage',
+    'read-only-storage', 'storage', 'storage',
   ];
   const makeSpecs = (buffers: GPUBuffer[], bindings: number[], readonlyMasksAndRays = false, readonlyImage = false) => bindings.map(binding => ({
     binding,
@@ -168,9 +171,30 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   }));
 
   const bins = await binsPromise;
+  const exposureEnabled = Boolean(ctx.exposureCompensation);
+  const viewCount = Math.max(1, ctx.viewCount ?? 1);
+  const exposureSize = exposureEnabled ? viewCount * 12 * 4 : 64;
+  const viewExposuresBuf = ctx.createBuffer({
+    label: 'Per-view affine exposures',
+    size: exposureSize,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    ...(exposureEnabled ? { mappedAtCreation: true } : {}),
+  });
+  if (exposureEnabled) {
+    const expInit = new Float32Array(viewExposuresBuf.getMappedRange());
+    for (let v = 0; v < viewCount; v++) {
+      const b = v * 12;
+      expInit[b] = 1;
+      expInit[b + 5] = 1;
+      expInit[b + 10] = 1;
+    }
+    viewExposuresBuf.unmap();
+  }
+  const exposureGradBuf = storage('Exposure gradient accumulator', 64);
+  const exposureMomentsBuf = storage('Exposure Adam moments', exposureEnabled ? viewCount * 28 * 4 : 64);
   const buffers = [
     ctx.frame, ctx.projected, bins.ranges, bins.pairs, ctx.target, ctx.gradients, ctx.stats, bins.scratch,
-    renderedBuf, raysBuf, bins.tileOrder, raysBuf,
+    renderedBuf, raysBuf, bins.tileOrder, raysBuf, viewExposuresBuf, exposureGradBuf, exposureMomentsBuf,
   ];
   const compile = (
     entryPoint: string,
@@ -227,11 +251,12 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const useSubgroups = Boolean(device.features?.has('subgroups'));
   const useBackwardSubgroups = useSubgroups;
   const useLossSubgroups = useSubgroups;
+  const useWarp32 = ENABLE_WARP32_BACKWARD && useBackwardSubgroups && ctx.subgroupMinSize >= 32;
   // Pair forward and backward precision: only enable f16 in render when backward also runs in f16.
   const useF16 = ENABLE_F16_RASTER && useBackwardSubgroups && Boolean(device.features?.has('shader-f16'));
   const renderBindings = [0, 1, 2, 3, 7, 8, 9, 10];
-  const lossBindings = [0, 4, 6, 8, 9];
-  const lossSubgroupsBindings = [0, 4, 6, 8, 11];
+  const lossBindings = [0, 4, 6, 8, 9, 12, 13];
+  const lossSubgroupsBindings = [0, 4, 6, 8, 11, 12, 13];
   const backwardBindings = [0, 1, 2, 3, 5, 7, 9, 10];
 
   let renderIsF16 = false;
@@ -302,13 +327,27 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const sgWide = ctx.subgroupMinSize >= 12 ? 1 : 0;
   let backwardReadonly = false;
   let backwardIsF16 = false;
+  let backwardIsWarp32 = false;
   const compileBackwardSubgroupsF32 = (trackMode = 2) => compileFromModuleWithFallback(
     () => createSharedSubgroupsMod(false),
     'backward',
     backwardBindings,
     () => {
       backwardReadonly = false;
+      backwardIsWarp32 = false;
       return compile('backward', backwardBindings, module);
+    },
+    true,
+    false,
+    { SG_WIDE: sgWide, TRACK_MODE: trackMode },
+  );
+  const compileBackwardWarp32F32 = (trackMode = 2) => compileFromModuleWithFallback(
+    () => createSharedSubgroupsMod(false),
+    'backwardWarp32',
+    backwardBindings,
+    () => {
+      backwardIsWarp32 = false;
+      return compileBackwardSubgroupsF32(trackMode);
     },
     true,
     false,
@@ -316,7 +355,38 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   );
   let backwardPromise: Promise<GPUComputePipeline>;
   let backwardNoTrackPromise: Promise<GPUComputePipeline> | null = null;
-  if (useBackwardSubgroups) {
+  if (useWarp32) {
+    backwardReadonly = true;
+    backwardIsWarp32 = true;
+    backwardPromise = useF16
+      ? (() => {
+        backwardIsF16 = true;
+        return compileFromModuleWithFallback(
+          () => createSharedSubgroupsMod(true),
+          'backwardWarp32',
+          backwardBindings,
+          () => {
+            backwardIsF16 = false;
+            return compileBackwardWarp32F32(1);
+          },
+          true,
+          false,
+          { SG_WIDE: sgWide, TRACK_MODE: 1 },
+        );
+      })()
+      : compileBackwardWarp32F32(1);
+    backwardNoTrackPromise = useF16
+      ? compileFromModuleWithFallback(
+        () => createSharedSubgroupsMod(true),
+        'backwardWarp32',
+        backwardBindings,
+        () => compileBackwardWarp32F32(0),
+        true,
+        false,
+        { SG_WIDE: sgWide, TRACK_MODE: 0 },
+      )
+      : compileBackwardWarp32F32(0);
+  } else if (useBackwardSubgroups) {
     backwardReadonly = true;
     backwardPromise = useF16
       ? (() => {
@@ -380,16 +450,83 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   } else {
     lossPromise = compile('loss', lossBindings, module);
   }
+  const exposureUpdatePromise = exposureEnabled
+    ? (() => {
+      const expMod = device.createShaderModule({
+        label: 'Per-view exposure Adam update',
+        code: `${COMMON}
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(12) var<storage, read_write> viewExposures: array<f32>;
+@group(0) @binding(13) var<storage, read_write> exposureGrad: array<atomic<i32>>;
+@group(0) @binding(14) var<storage, read_write> exposureMoments: array<f32>;
+
+@compute @workgroup_size(12)
+fn updateExposure(@builtin(local_invocation_index) lane: u32) {
+  if (frame.exposureEnabled == 0u || frame.viewIndex >= frame.exposureViewCount) { return; }
+  let v = frame.viewIndex;
+  let row = lane >> 2u;
+  let col = lane & 3u;
+  let isDiag = row == col;
+  let idVal = select(0.0, 1.0, isDiag);
+  let gRaw = f32(atomicExchange(&exposureGrad[lane], 0)) * (1.0 / 16777216.0);
+  let cur = viewExposures[v * 12u + lane];
+  let g = gRaw + 0.02 * (cur - idVal);
+  let mBase = v * 28u;
+  let t = exposureMoments[mBase + 24u] + 1.0;
+  workgroupBarrier();
+  if (lane == 0u) { exposureMoments[mBase + 24u] = t; }
+  let m = 0.9 * exposureMoments[mBase + lane] + 0.1 * g;
+  let vv = 0.999 * exposureMoments[mBase + 12u + lane] + 0.001 * g * g;
+  exposureMoments[mBase + lane] = m;
+  exposureMoments[mBase + 12u + lane] = vv;
+  let lr = 0.002 * frame.lrScale;
+  let bc1 = 1.0 - pow(0.9, t);
+  let bc2 = 1.0 - pow(0.999, t);
+  let delta = lr * (m / bc1) / (sqrt(vv / bc2) + 1e-8);
+  let lo = select(-0.25, 0.5, isDiag);
+  let hi = select(0.25, 2.0, isDiag);
+  viewExposures[v * 12u + lane] = clamp(cur - delta, lo, hi);
+  if (frame.step % 25u == 0u && frame.exposureViewCount >= 2u) {
+    workgroupBarrier();
+    let vc = frame.exposureViewCount;
+    var sumDrift = 0.0;
+    for (var k = 0u; k < vc; k++) {
+      sumDrift += viewExposures[k * 12u + lane] - idVal;
+    }
+    let meanDrift = sumDrift / f32(vc);
+    for (var k = 0u; k < vc; k++) {
+      let idx = k * 12u + lane;
+      viewExposures[idx] = clamp(viewExposures[idx] - meanDrift, lo, hi);
+    }
+  }
+}`,
+      });
+      return createDynamicPipeline(
+        device,
+        'updateExposure',
+        expMod,
+        'updateExposure',
+        [
+          { binding: 0, buffer: ctx.frame, type: 'uniform', dynamic: true, size: FRAME_BYTES },
+          { binding: 12, buffer: viewExposuresBuf, type: 'storage' },
+          { binding: 13, buffer: exposureGradBuf, type: 'storage' },
+          { binding: 14, buffer: exposureMomentsBuf, type: 'storage' },
+        ],
+      );
+    })()
+    : Promise.resolve(null);
   const resolved = await Promise.all([
     renderPromise,
     lossPromise,
     backwardPromise,
     backwardNoTrackPromise ?? Promise.resolve(null),
+    exposureUpdatePromise,
   ]);
   let render = resolved[0];
   const loss = resolved[1];
   let backward = resolved[2];
   let backwardNoTrack = resolved[3];
+  const exposureUpdate = resolved[4];
   // Guarantee forward & backward agree identically on MIN_ALPHA acceptance precision.
   if (renderIsF16 !== backwardIsF16) {
     if (renderIsF16) {
@@ -420,7 +557,12 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
       pass.dispatchWorkgroups(x, y);
     };
   }
-  function makeIndirectKernel(pipeline: GPUComputePipeline, bindings: number[], readonlyMasksAndRays = false) {
+  function makeIndirectKernel(
+    pipeline: GPUComputePipeline,
+    bindings: number[],
+    readonlyMasksAndRays = false,
+    indirectOffset = 0,
+  ) {
     const specs = makeSpecs(buffers, bindings, readonlyMasksAndRays);
     const cache = createFrameBindGroupCache(device, pipeline, specs, pipeline.label);
     return (pass: GPUComputePassEncoder, indirect: GPUBuffer, frameSlice?: BufferSlice) => {
@@ -428,15 +570,19 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
       const fOff = frameSlice?.offset ?? 0;
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, cache.get(f), [fOff]);
-      pass.dispatchWorkgroupsIndirect(indirect, 0);
+      pass.dispatchWorkgroupsIndirect(indirect, indirectOffset);
     };
   }
+  const backwardDispatchOffset = backwardIsWarp32 ? 16 : 0;
   const forward = makeKernel(render, renderBindings);
   const supervise = makeKernel(loss, activeLossBindings, false, lossReadonlyImage);
-  const reverseIndirect = makeIndirectKernel(backward, backwardBindings, backwardReadonly);
+  const reverseIndirect = makeIndirectKernel(backward, backwardBindings, backwardReadonly, backwardDispatchOffset);
   const reverseNoTrackIndirect = backwardNoTrack && backwardReadonly
-    ? makeIndirectKernel(backwardNoTrack, backwardBindings, backwardReadonly)
+    ? makeIndirectKernel(backwardNoTrack, backwardBindings, backwardReadonly, backwardDispatchOffset)
     : reverseIndirect;
+  const updateExp = exposureUpdate
+    ? makeKernel(exposureUpdate, [0, 12, 13, 14])
+    : undefined;
   function dispatchRaster(
     pass: GPUComputePassEncoder,
     width: number,
@@ -449,6 +595,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     const tiles = Math.ceil(height / 16);
     forward(pass, columns * tiles, 1, frameSlice);
     supervise(pass, columns, tiles * 2, frameSlice, photoSlice);
+    if (updateExp) updateExp(pass, 1, 1, frameSlice);
     (track === false ? reverseNoTrackIndirect : reverseIndirect)(pass, bins.rasterDispatch, frameSlice);
   }
   const run = ((encoder, count, width, height) => {

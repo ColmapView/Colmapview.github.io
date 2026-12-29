@@ -60,7 +60,7 @@ export async function createBins(ctx: KernelContext): Promise<{
   // Up to 64 splats, neither merging nor the raster's batch masks need it.
   const scratch = storage('Tile merge scratch', (capacity > 64 ? maxPairs : capacity) * 8);
   const tileOrder = storage('Tile schedule order', maxTiles * 4);
-  const rasterDispatch = storage('Raster indirect dispatch', DISPATCH_BYTES, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
+  const rasterDispatch = storage('Raster indirect dispatch', 2 * DISPATCH_BYTES, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
 
   const buffers = [frame, projected, offsets, pairs, ranges, stats, dispatch, jobs, scratch, tileOrder, rasterDispatch, activeIds];
   const types: GPUBufferBindingType[] = [
@@ -95,7 +95,7 @@ export async function createBins(ctx: KernelContext): Promise<{
     const tiles = Math.ceil(width / 16) * Math.ceil(height / 16);
     if (!count) {
       encoder.clearBuffer(ranges, 0, tiles * 8);
-      encoder.clearBuffer(rasterDispatch, 0, DISPATCH_BYTES);
+      encoder.clearBuffer(rasterDispatch, 0, 2 * DISPATCH_BYTES);
       return;
     }
     encoder.clearBuffer(offsets, 0, (1 + tiles) * 4);

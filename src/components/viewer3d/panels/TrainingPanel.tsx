@@ -26,7 +26,8 @@ const styles = controlPanelStyles;
 const SH_DEGREE_OPTIONS = [
   { value: '0', label: '0 (DC)' },
   { value: '1', label: '1' },
-  { value: '2', label: '2 (Full)' },
+  { value: '2', label: '2' },
+  { value: '3', label: '3 (Max)' },
 ];
 const MAX_SPLATS_OPTIONS = [
   { value: '0', label: 'Auto' },
@@ -199,7 +200,7 @@ export function TrainingPanel({
               label="SH degree"
               value={String(settings.shDegree)}
               options={SH_DEGREE_OPTIONS}
-              onChange={(value) => onSettingsChange({ ...settings, shDegree: Number(value) as 0 | 1 | 2 })}
+              onChange={(value) => onSettingsChange({ ...settings, shDegree: Number(value) as 0 | 1 | 2 | 3 })}
             />
             <div
               data-testid="training-schedule-readout"

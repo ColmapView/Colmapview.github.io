@@ -6,6 +6,7 @@ import {
   smallestEigenvectorNxN,
   so3LeftMultiply,
   solveCholesky,
+  solveCholeskyEquilibrated,
 } from '../linearAlgebra';
 
 describe('keystone linearAlgebra', () => {
@@ -60,6 +61,99 @@ describe('keystone linearAlgebra', () => {
 
     const bad = new Float64Array([1, 0, 0, -2]);
     expect(solveCholesky(bad, new Float64Array([1, 1]), new Float64Array(2), 2)).toBe(false);
+  });
+
+  it('solveCholeskyEquilibrated solves ill-conditioned arrowhead matrices accurately', () => {
+    // Mixed-scale SPD arrowhead matrix (diagonal spans 1e-4 to 1e6 -> cond ~ 1e10).
+    const n = 4;
+    const d = [1e6, 1e4, 1e2, 1e-4];
+    const A = new Float64Array(n * n);
+    for (let i = 0; i < n; i++) A[i * n + i] = d[i];
+    for (let j = 0; j < n - 1; j++) A[(n - 1) * n + j] = 0.25 * Math.sqrt(d[n - 1] * d[j]);
+    const xTrue = new Float64Array([1.5, -2.0, 0.75, 3.0]);
+    const b = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let sum = 0;
+      for (let j = 0; j < n; j++) {
+        const aij = i >= j ? A[i * n + j] : A[j * n + i];
+        sum += aij * xTrue[j];
+      }
+      b[i] = sum;
+    }
+    const x = new Float64Array(n);
+    expect(solveCholeskyEquilibrated(new Float64Array(A), b, x, n)).toBe(true);
+    for (let i = 0; i < n; i++) {
+      expect(x[i]).toBeCloseTo(xTrue[i], 9);
+    }
+    const zeroDiag = new Float64Array([1, 0, 0, 0]);
+    expect(solveCholeskyEquilibrated(zeroDiag, new Float64Array([1, 1]), new Float64Array(2), 2)).toBe(false);
+  });
+
+  it('panel-sparse blocked solveCholesky handles dense, banded+loop+arrowhead, and indefinite matrices', () => {
+    const verifySolve = (n: number, A: Float64Array) => {
+      const xTrue = new Float64Array(n);
+      for (let i = 0; i < n; i++) xTrue[i] = Math.sin(i * 0.37) + 0.5;
+      const b = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        let sum = 0;
+        for (let j = 0; j < n; j++) {
+          const aij = i >= j ? A[i * n + j] : A[j * n + i];
+          sum += aij * xTrue[j];
+        }
+        b[i] = sum;
+      }
+      const x = new Float64Array(n);
+      expect(solveCholesky(new Float64Array(A), b, x, n)).toBe(true);
+      for (let i = 0; i < n; i++) {
+        expect(x[i]).toBeCloseTo(xTrue[i], 9);
+      }
+    };
+
+    // 1. Dense n=80 SPD
+    {
+      const n = 80;
+      const A = new Float64Array(n * n);
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j <= i; j++) {
+          A[i * n + j] = i === j ? n * 2.0 + 1.0 : ((i * 19 + j * 13) % 37 - 18) * 0.01;
+        }
+      }
+      verifySolve(n, A);
+    }
+
+    // 2. Banded + loop-closure corner + shared-camera arrowhead n=128 SPD
+    {
+      const n = 128;
+      const A = new Float64Array(n * n);
+      for (let i = 0; i < n; i++) {
+        A[i * n + i] = 20.0;
+        for (let j = Math.max(0, i - 18); j < i; j++) {
+          A[i * n + j] = ((i * 7 + j * 11) % 19 - 9) * 0.02;
+        }
+      }
+      // Loop closure connecting early rows [0..8) to late pose rows [118..126)
+      for (let i = 118; i < 126; i++) {
+        for (let j = 0; j < 8; j++) {
+          A[i * n + j] = 0.05;
+        }
+      }
+      // Arrowhead camera rows [126..128) coupled to all poses
+      for (let i = 126; i < 128; i++) {
+        for (let j = 0; j < 126; j++) {
+          A[i * n + j] = ((i + j) % 5 - 2) * 0.01;
+        }
+        A[i * n + i] = 50.0;
+      }
+      verifySolve(n, A);
+    }
+
+    // 3. Indefinite n=64 rejected cleanly
+    {
+      const n = 64;
+      const A = new Float64Array(n * n);
+      for (let i = 0; i < n; i++) A[i * n + i] = i === 45 ? -1.0 : 5.0;
+      expect(solveCholesky(A, new Float64Array(n).fill(1), new Float64Array(n), n)).toBe(false);
+    }
   });
 
   it('lmDampDiagonal clamps non-positive and non-finite inputs', () => {

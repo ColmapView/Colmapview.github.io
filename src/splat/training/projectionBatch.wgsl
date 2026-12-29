@@ -139,7 +139,7 @@ fn accumulateWorldGrads(@builtin(global_invocation_id) id: vec3u, @builtin(local
 
           if (sh1Active && (isFirst || hasColor)) {
             if (!hasColor) {
-              worldGradBands[i] = Bands(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+              worldGradBands[i] = Bands();
             } else {
               let dc3 = coreDc.xyz;
               let b = a.band1;
@@ -160,13 +160,31 @@ fn accumulateWorldGrads(@builtin(global_invocation_id) id: vec3u, @builtin(local
                 let s4 = vec4f(g6.yz, g7.xy);
                 let s5 = vec4f(g7.z, g8);
                 if (isFirst) {
-                  worldGradBands[i] = Bands(s0, s1, s2, s3, s4, s5);
+                  worldGradBands[i][0] = s0;
+                  worldGradBands[i][1] = s1;
+                  worldGradBands[i][2] = s2;
+                  worldGradBands[i][3] = s3;
+                  worldGradBands[i][4] = s4;
+                  worldGradBands[i][5] = s5;
                 } else {
                   let pb = worldGradBands[i];
-                  worldGradBands[i] = Bands(pb[0] + s0, pb[1] + s1, pb[2] + s2, pb[3] + s3, pb[4] + s4, pb[5] + s5);
+                  worldGradBands[i][0] = pb[0] + s0;
+                  worldGradBands[i][1] = pb[1] + s1;
+                  worldGradBands[i][2] = pb[2] + s2;
+                  worldGradBands[i][3] = pb[3] + s3;
+                  worldGradBands[i][4] = pb[4] + s4;
+                  worldGradBands[i][5] = pb[5] + s5;
+                }
+                if (frame.maxShDegree >= 3u && frame.step >= frame.sh3Start) {
+                  writeSh3WorldGrad(i, isFirst, true, a.direction, dc3);
+                } else if (isFirst) {
+                  writeSh3WorldGrad(i, true, false, a.direction, dc3);
                 }
               } else if (isFirst) {
-                worldGradBands[i] = Bands(s0, s1, vec4f(g3.z, 0.0, 0.0, 0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+                worldGradBands[i] = Bands();
+                worldGradBands[i][0] = s0;
+                worldGradBands[i][1] = s1;
+                worldGradBands[i][2] = vec4f(g3.z, 0.0, 0.0, 0.0);
               } else {
                 let pb = worldGradBands[i];
                 worldGradBands[i][0] = pb[0] + s0;
@@ -193,7 +211,7 @@ fn accumulateWorldGrads(@builtin(global_invocation_id) id: vec3u, @builtin(local
 }
 
 fn updateBandsFromWorld(i: u32, bg: Bands, rates: AdamRates, missed: Coast, seed: u32) {
-  let emptySh = Bands(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+  let emptySh = Bands();
   let stepF = f32(frame.step);
   let w1 = bandWarmup(stepF, frame.sh1Start);
   let mw1 = select(1.0, bandWarmup(missed.meanStep, frame.sh1Start), missed.meanStep > 0.0);
@@ -224,6 +242,9 @@ fn updateBandsFromWorld(i: u32, bg: Bands, rates: AdamRates, missed: Coast, seed
   updateBandSlot(i, 3u, emptySh, false, bg[3], r2, mr2, rates.epsilon, missed, seed + 28u, f2);
   updateBandSlot(i, 4u, emptySh, false, bg[4], r2, mr2, rates.epsilon, missed, seed + 32u, f2);
   updateBandSlot(i, 5u, emptySh, false, bg[5], r2, mr2, rates.epsilon, missed, seed + 36u, f2);
+  if (frame.maxShDegree >= 3u && frame.step >= frame.sh3Start) {
+    updateSh3BandsFromWorld(i, bg, rates, missed, seed);
+  }
 }
 
 fn applyBatchAdamOne(i: u32, rates: AdamRates, flush: bool) {
@@ -253,7 +274,7 @@ fn applyBatchAdamOne(i: u32, rates: AdamRates, flush: bool) {
     }
   }
   history[i].updates = frame.step;
-  let seed = frame.step * 0x9e3779b9u + i * 48u;
+  let seed = frame.step * 0x9e3779b9u + i * select(48u, 64u, SH_SLOTS > 6u);
   var m = moments[i];
   let posDistScale = select(
     1.0,

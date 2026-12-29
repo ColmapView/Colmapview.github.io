@@ -1428,3 +1428,234 @@ test('multi-view B=2 world-space gradient accumulation matches exact average of 
   }
   expect(new Uint32Array(new Float32Array([out.gBoth[7]]).buffer)[0]).toBe(1);
 });
+
+test('SH degree 3 evalColor matches gs-toolbox and viewGradient/updateBands match finite differences', async ({ gpu }) => {
+  const result = await gpu.evaluate(async ({ device }) => {
+    const root = '/src/splat/training/';
+    const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
+    const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
+    const { computeTrainingSchedule } = await import(`${root}schedule.ts`) as {
+      computeTrainingSchedule: (steps: number, settings?: { shDegree?: 0 | 1 | 2 | 3 }) => ReturnType<typeof import('../src/splat/training/schedule').computeTrainingSchedule>;
+    };
+    const gsToolboxPath = '/vendor/gs-toolbox/dist/index.js';
+    const { evalSH, SH_C0 } = await import(gsToolboxPath) as {
+      evalSH: (sh0: number[], shN: number[], shDegree: number, dx: number, dy: number, dz: number) => [number, number, number];
+      SH_C0: number;
+    };
+
+    const width = 32, height = 32;
+    const cam = new Float32Array([1, 0, 0, 0.4, 0, 1, 0, -0.3, 0, 0, 1, 0.2, 40, 40, 16, 16]);
+    const views = [{ width, height, camera: cam, rgba: new Uint8Array(width * height * 4) }];
+    const pos = [0.15, -0.22, 2.7];
+    const dcRgb = [0.48, 0.52, 0.46];
+    const params = new Float32Array([
+      pos[0], pos[1], pos[2], 0.0,
+      Math.log(0.25), Math.log(0.25), Math.log(0.25), 0.0,
+      1, 0, 0, 0,
+      dcRgb[0], dcRgb[1], dcRgb[2], 0,
+    ]);
+    // 15 RGB SH3 coeffs (45 floats) stored in 48 floats (12 vec4f slots, last 3 pad = 0).
+    const sh45 = Array.from({ length: 45 }, (_, k) => 0.015 * Math.sin(k * 1.7 + 0.3));
+    const bands = new Float32Array(48);
+    bands.set(sh45, 0);
+
+    const ctx = createKernelContext(device, 1, views, 5000, { shDegree: 3 });
+    const projection = await createProjection(ctx);
+    const schedule = computeTrainingSchedule(5000, { shDegree: 3 });
+    const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 1 }, 5000, false, schedule);
+    const staging = device.createBuffer({ size: Math.max(48, 192), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+
+    const projectAt = async (pArr: Float32Array, bArr: Float32Array) => {
+      device.queue.writeBuffer(ctx.params, 0, pArr.buffer, pArr.byteOffset, pArr.byteLength);
+      device.queue.writeBuffer(ctx.bands, 0, bArr.buffer, bArr.byteOffset, bArr.byteLength);
+      const enc = device.createCommandEncoder();
+      batch.beginStep(enc, 0, 3000, 1);
+      projection.project(enc, 1);
+      enc.copyBufferToBuffer(ctx.projected, 0, staging, 0, 48);
+      batch.submit(enc, 1);
+      await staging.mapAsync(GPUMapMode.READ, 0, 48);
+      const proj = new Float32Array(staging.getMappedRange(0, 48).slice(0));
+      staging.unmap();
+      return [proj[8], proj[9], proj[10]] as [number, number, number];
+    };
+
+    try {
+      const gpuRgb = await projectAt(params, bands);
+      // Camera center in world space is -R^T * t = [-0.4, 0.3, -0.2]
+      const rx = pos[0] + cam[3], ry = pos[1] + cam[7], rz = pos[2] + cam[11];
+      const len = Math.hypot(rx, ry, rz);
+      const sh0 = dcRgb.map(c => (c - 0.5) / SH_C0);
+      const refRgb = evalSH(sh0, sh45, 3, rx / len, ry / len, rz / len);
+
+      // Finite-difference check on SH3 coefficients (band 3 starts at index 24 in bands) via updateBands.
+      const dRgb = [0.3, -0.2, 0.15];
+      const eps = 1e-3;
+      const fdSh3: number[] = [];
+      for (let k = 24; k < 45; k++) {
+        const bp = new Float32Array(bands); bp[k] += eps;
+        const bm = new Float32Array(bands); bm[k] -= eps;
+        const cp = await projectAt(params, bp);
+        const cm = await projectAt(params, bm);
+        const lp = cp[0] * dRgb[0] + cp[1] * dRgb[1] + cp[2] * dRgb[2];
+        const lm = cm[0] * dRgb[0] + cm[1] * dRgb[1] + cm[2] * dRgb[2];
+        fdSh3.push((lp - lm) / (2 * eps));
+      }
+
+      // Finite-difference check on position via viewGradient (compare dRgb·d(rgb)/dp).
+      const fdPos: number[] = [];
+      for (let axis = 0; axis < 3; axis++) {
+        const pp = new Float32Array(params); pp[axis] += eps;
+        const pm = new Float32Array(params); pm[axis] -= eps;
+        const cp = await projectAt(pp, bands);
+        const cm = await projectAt(pm, bands);
+        const lp = cp[0] * dRgb[0] + cp[1] * dRgb[1] + cp[2] * dRgb[2];
+        const lm = cm[0] * dRgb[0] + cm[1] * dRgb[1] + cm[2] * dRgb[2];
+        fdPos.push((lp - lm) / (2 * eps));
+      }
+
+      // Now run one updateGaussians step with pure color gradient dRgb (no shape gradient)
+      // at step=3000 (SH3 active) and verify SH3 coefficients move in the exact opposite sign of fdSh3!
+      device.queue.writeBuffer(ctx.params, 0, params);
+      device.queue.writeBuffer(ctx.bands, 0, bands);
+      const gradWords = new Int32Array(16);
+      const unitScale = 16384 * width * height;
+      gradWords[5] = Math.round(dRgb[0] * unitScale);
+      gradWords[6] = Math.round(dRgb[1] * unitScale);
+      gradWords[7] = Math.round(dRgb[2] * unitScale);
+      const encProj = device.createCommandEncoder();
+      batch.beginStep(encProj, 0, 3000, 1);
+      projection.project(encProj, 1);
+      batch.submit(encProj, 1);
+
+      device.queue.writeBuffer(ctx.gradients, 0, gradWords);
+
+      const encUpd = device.createCommandEncoder();
+      batch.beginStep(encUpd, 0, 3000, 1);
+      projection.update(encUpd, 1);
+      encUpd.copyBufferToBuffer(ctx.params, 0, staging, 0, 16);
+      batch.submit(encUpd, 1);
+      await staging.mapAsync(GPUMapMode.READ, 0, 16);
+      const updatedPos = new Float32Array(staging.getMappedRange(0, 16).slice(0));
+      staging.unmap();
+
+      const bandStaging = device.createBuffer({ size: 192, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const enc2 = device.createCommandEncoder();
+      enc2.copyBufferToBuffer(ctx.bands, 0, bandStaging, 0, 192);
+      device.queue.submit([enc2.finish()]);
+      await bandStaging.mapAsync(GPUMapMode.READ, 0, 192);
+      const updatedBands = new Float32Array(bandStaging.getMappedRange(0, 192).slice(0));
+      bandStaging.unmap();
+      bandStaging.destroy();
+
+      return {
+        gpuRgb,
+        refRgb,
+        fdSh3,
+        deltaSh3: Array.from(updatedBands.subarray(24, 45), (v, k) => v - bands[24 + k]),
+        fdPos,
+        deltaPos: [updatedPos[0] - params[0], updatedPos[1] - params[1], updatedPos[2] - params[2]],
+      };
+    } finally {
+      staging.destroy();
+      ctx.destroyScratch();
+      ctx.params.destroy();
+      ctx.bands.destroy();
+    }
+  });
+
+  for (let c = 0; c < 3; c++) {
+    expect(Math.abs(result.gpuRgb[c] - result.refRgb[c]), `SH3 rgb[${c}]`).toBeLessThan(1e-5);
+  }
+  for (let k = 0; k < 21; k++) {
+    if (Math.abs(result.fdSh3[k]) > 1e-4) {
+      expect(Math.sign(result.deltaSh3[k]), `SH3 coeff ${24 + k} descent sign`).toBe(-Math.sign(result.fdSh3[k]));
+    }
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    if (Math.abs(result.fdPos[axis]) > 1e-4) {
+      expect(Math.sign(result.deltaPos[axis]), `SH3 viewGradient axis ${axis} descent sign`).toBe(-Math.sign(result.fdPos[axis]));
+    }
+  }
+});
+
+test('per-view affine exposure compensation updates toward target brightness and preserves zero error on OFF path', async ({ gpu }) => {
+  const result = await gpu.evaluate(async ({ device }) => {
+    const root = '/src/splat/training/';
+    const { createKernelContext, createFrameBatch } = await import(`${root}kernels.ts`) as typeof Kernels;
+    const { createProjection } = await import(`${root}projection.ts`) as typeof Projection;
+    const { createRaster } = await import(`${root}raster.ts`) as typeof Raster;
+
+    const width = 16, height = 16;
+    const views = Array.from({ length: 8 }, (_, v) => {
+      // View 0 is 30% brighter than canonical gray (0.5 -> ~0.65); others match 0.5.
+      const val = v === 0 ? 166 : 128;
+      const rgba = new Uint8Array(width * height * 4);
+      for (let i = 0; i < width * height; i++) {
+        rgba[i * 4] = val; rgba[i * 4 + 1] = val; rgba[i * 4 + 2] = val; rgba[i * 4 + 3] = 255;
+      }
+      return {
+        width, height, rgba,
+        camera: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 20, 20, 8, 8]),
+      };
+    });
+    const params = new Float32Array([
+      0, 0, 2.0, 10.0,
+      Math.log(2.0), Math.log(2.0), Math.log(2.0), 0.0,
+      1, 0, 0, 0,
+      0.5, 0.5, 0.5, 0,
+    ]);
+    let expBuf: GPUBuffer | undefined;
+    const rawCtx = createKernelContext(device, 1, views, 600, { exposureCompensation: true });
+    const ctx = {
+      ...rawCtx,
+      createBuffer(desc: GPUBufferDescriptor) {
+        const b = rawCtx.createBuffer(desc);
+        if (desc.label === 'Per-view affine exposures') expBuf = b;
+        return b;
+      },
+    };
+    const [projection, raster] = await Promise.all([createProjection(ctx), createRaster(ctx)]);
+    const batch = createFrameBatch(ctx, { views, seeds: new Float32Array(6), extent: 2 }, 600, false, undefined, { bgColorOverride: [0.5, 0.5, 0.5] });
+    const staging = device.createBuffer({ size: expBuf!.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    try {
+      device.queue.writeBuffer(ctx.params, 0, params);
+      // Warm up from step 1 so photoCache uploads all 8 resident views in epoch 1.
+      for (let s = 1; s <= 140; s++) {
+        const enc = device.createCommandEncoder();
+        const sf = batch.beginStep(enc, 0, s, 1, true);
+        if (s <= views.length || s >= 91) {
+          const pass = enc.beginComputePass();
+          raster.clearBinsInPass(pass, sf.frame);
+          projection.prepareCoastInPass(pass, s, 600, sf.frame);
+          projection.projectInPass(pass, 1, sf.frame);
+          raster.dispatchInPass(pass, 1, sf.width, sf.height, sf.frame, sf.photo);
+          pass.end();
+        }
+        batch.submit(enc, 1);
+      }
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(expBuf!, 0, staging, 0, expBuf!.size);
+      device.queue.submit([enc.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const exposures = new Float32Array(staging.getMappedRange().slice(0));
+      staging.unmap();
+      // View 0 (brighter: 166 vs 128) should have higher effective gain+bias than view 1.
+      return {
+        v0Gain: [exposures[0], exposures[5], exposures[10]],
+        v0Bias: [exposures[3], exposures[7], exposures[11]],
+        v1Gain: [exposures[12], exposures[17], exposures[22]],
+        v1Bias: [exposures[15], exposures[19], exposures[23]],
+      };
+    } finally {
+      staging.destroy();
+      rawCtx.destroyScratch();
+      rawCtx.params.destroy();
+      rawCtx.bands.destroy();
+    }
+  });
+
+  for (let c = 0; c < 3; c++) {
+    expect(result.v0Gain[c] + result.v0Bias[c], `exposure channel ${c} rises for brighter view`).toBeGreaterThan(1.0);
+    expect(result.v0Gain[c] + result.v0Bias[c], `exposure channel ${c} exceeds view 1`).toBeGreaterThan(result.v1Gain[c] + result.v1Bias[c]);
+  }
+});

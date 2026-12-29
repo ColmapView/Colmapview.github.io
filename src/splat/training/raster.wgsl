@@ -25,6 +25,8 @@ struct Ray {
 @group(0) @binding(8) var<storage, read_write> image: array<f32>;
 @group(0) @binding(9) var<storage, read_write> rays: array<Ray>;
 @group(0) @binding(10) var<storage, read> tileOrder: array<u32>;
+@group(0) @binding(12) var<storage, read> viewExposures: array<vec4f>;
+@group(0) @binding(13) var<storage, read_write> exposureGrad: array<atomic<i32>>;
 
 struct TileSplat {
   center: vec2f,
@@ -276,11 +278,23 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
   let local = vec2u(lane & 15u, lane >> 4u);
   let xy = halfOrigin + local;
   let valid = tileValid && all(xy < dims);
+  let useExposure = frame.exposureEnabled != 0u;
+  var expR0 = vec4f(1.0, 0.0, 0.0, 0.0);
+  var expR1 = vec4f(0.0, 1.0, 0.0, 0.0);
+  var expR2 = vec4f(0.0, 0.0, 1.0, 0.0);
+  if (useExposure) {
+    let eb = frame.viewIndex * 3u;
+    expR0 = viewExposures[eb];
+    expR1 = viewExposures[eb + 1u];
+    expR2 = viewExposures[eb + 2u];
+  }
+  var xRaw = vec3f(0.0);
   var x = vec3f(0.0);
   var y = vec3f(0.0);
   if (valid) {
     let i = xy.y * dims.x + xy.x;
-    x = loadRgb(i, pixels);
+    xRaw = loadRgb(i, pixels);
+    x = select(xRaw, vec3f(dot(expR0.xyz, xRaw) + expR0.w, dot(expR1.xyz, xRaw) + expR1.w, dot(expR2.xyz, xRaw) + expR2.w), useExposure);
     y = unpack4x8unorm(photographs[i]).rgb;
   }
   var dSsim = vec3f(0.0);
@@ -311,7 +325,14 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
         let px = inOrigin + vec2i(i32(lx), i32(ly));
         var xv = 0.0;
         if (all(px >= vec2i(0)) && all(px < dimsI)) {
-          xv = image[planeBase + u32(px.y) * dims.x + u32(px.x)];
+          let pIdx = u32(px.y) * dims.x + u32(px.x);
+          if (useExposure) {
+            let prgb = loadRgb(pIdx, pixels);
+            let er = select(select(expR0, expR1, channel == 1u), expR2, channel == 2u);
+            xv = dot(er.xyz, prgb) + er.w;
+          } else {
+            xv = image[planeBase + pIdx];
+          }
         }
         slWorkB[idx] = xv;
         lx += 16u;
@@ -399,6 +420,7 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
   }
   var err = 0u;
   var cnt = 0u;
+  var expGradOut = vec3f(0.0);
   let cellSlot = (tileRow * tileCols + tileCol) * BATCH + halfIdx * 32u + (local.y >> 1u) * 8u + (local.x >> 1u);
   let sub = ((local.y & 1u) << 1u) | (local.x & 1u);
   if (valid) {
@@ -408,26 +430,36 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
     // Average RGB here; projection normalizes by the full pixel count.
     let charb = diff * inverseSqrt(diff * diff + 1e-4);
     let grad = ((1.0 - frame.ssimWeight) * charb - frame.ssimWeight * clampedSsim + diff) / 3.0;
+    expGradOut = grad;
+    let gradOut = select(
+      grad,
+      vec3f(
+        expR0.x * grad.x + expR1.x * grad.y + expR2.x * grad.z,
+        expR0.y * grad.x + expR1.y * grad.y + expR2.y * grad.z,
+        expR0.z * grad.x + expR1.z * grad.y + expR2.z * grad.z,
+      ),
+      useExposure,
+    );
     switch sub {
       case 0u: {
-        rays[cellSlot].g0_t0.x = grad.x;
-        rays[cellSlot].g0_t0.y = grad.y;
-        rays[cellSlot].g0_t0.z = grad.z;
+        rays[cellSlot].g0_t0.x = gradOut.x;
+        rays[cellSlot].g0_t0.y = gradOut.y;
+        rays[cellSlot].g0_t0.z = gradOut.z;
       }
       case 1u: {
-        rays[cellSlot].g1_t1.x = grad.x;
-        rays[cellSlot].g1_t1.y = grad.y;
-        rays[cellSlot].g1_t1.z = grad.z;
+        rays[cellSlot].g1_t1.x = gradOut.x;
+        rays[cellSlot].g1_t1.y = gradOut.y;
+        rays[cellSlot].g1_t1.z = gradOut.z;
       }
       case 2u: {
-        rays[cellSlot].g2_t2.x = grad.x;
-        rays[cellSlot].g2_t2.y = grad.y;
-        rays[cellSlot].g2_t2.z = grad.z;
+        rays[cellSlot].g2_t2.x = gradOut.x;
+        rays[cellSlot].g2_t2.y = gradOut.y;
+        rays[cellSlot].g2_t2.z = gradOut.z;
       }
       default: {
-        rays[cellSlot].g3_t3.x = grad.x;
-        rays[cellSlot].g3_t3.y = grad.y;
-        rays[cellSlot].g3_t3.z = grad.z;
+        rays[cellSlot].g3_t3.x = gradOut.x;
+        rays[cellSlot].g3_t3.y = gradOut.y;
+        rays[cellSlot].g3_t3.z = gradOut.z;
       }
     }
     err = u32(round(dot(abs(diff), vec3f(1024.0 / 3.0))));
@@ -474,6 +506,37 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
     if (totalCnt != 0u) { atomicAdd(&stats[1], totalCnt); }
     if (all(block.xy == vec2u(0u))) {
       atomicStore(&stats[3], frame.count);
+    }
+  }
+  if (useExposure) {
+    // Ensure lane 0 finished reading slWorkB[0]/slWorkB[128] for stats before reusing slWorkB.
+    workgroupBarrier();
+    let pxScale = 16777216.0 / max(1.0, f32(pixels));
+    let xr = vec4f(xRaw, 1.0);
+    for (var row = 0u; row < 3u; row++) {
+      let gv = select(vec4f(0.0), expGradOut[row] * xr, valid);
+      slWorkB[lane] = gv.x;
+      slWorkB[128u + lane] = gv.y;
+      slWorkB[256u + lane] = gv.z;
+      slWorkB[384u + lane] = gv.w;
+      workgroupBarrier();
+      for (var s = 64u; s > 0u; s >>= 1u) {
+        if (lane < s) {
+          slWorkB[lane] += slWorkB[lane + s];
+          slWorkB[128u + lane] += slWorkB[128u + lane + s];
+          slWorkB[256u + lane] += slWorkB[256u + lane + s];
+          slWorkB[384u + lane] += slWorkB[384u + lane + s];
+        }
+        workgroupBarrier();
+      }
+      if (lane < 4u) {
+        let sum = slWorkB[lane * 128u];
+        let fixed = i32(round(clamp(sum * pxScale, -134217728.0, 134217728.0)));
+        if (fixed != 0) {
+          atomicAdd(&exposureGrad[row * 4u + lane], fixed);
+        }
+      }
+      workgroupBarrier();
     }
   }
 }

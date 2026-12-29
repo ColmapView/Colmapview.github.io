@@ -2,10 +2,10 @@ import { hasMobileSceneBudget } from '../../paging/policy';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { gaussianPlyLayout } from '../core/gaussianPlyBatch';
 import type { Vec3Tuple, WebGpuGaussianCloudBounds } from '../core/gaussianCloudPacking';
-import { CORE_BYTES, GAUSSIAN_BYTES, type KernelContext, SH_BYTES } from './kernels';
+import { CORE_BYTES, gaussianBytesForDegree, type KernelContext, shBytesForDegree } from './kernels';
 import { createGaussianPlyWriter } from './model';
 import type { PlyChunkReply, PlyChunkRequest } from './plyExport.worker';
-import { SH_DEGREE } from './seed';
+import { SH_DEGREE, type TrainingShDegree } from './seed';
 
 type GaussianModel = Pick<KernelContext, 'device' | 'params' | 'bands'>;
 
@@ -21,15 +21,16 @@ export function mapGaussianPlanes(
   staging: GPUBuffer,
   start: number,
   rows: number,
-  shDegree: 0 | 1 | 2 = SH_DEGREE,
+  shDegree: TrainingShDegree = SH_DEGREE,
 ): Promise<void> {
   const copyBands = shDegree > 0;
-  const rowBytes = copyBands ? GAUSSIAN_BYTES : CORE_BYTES;
+  const shBytes = shBytesForDegree(shDegree);
+  const rowBytes = copyBands ? gaussianBytesForDegree(shDegree) : CORE_BYTES;
   const encoder = device.createCommandEncoder({ label: 'Read Gaussian parameter planes' });
   const coreBytes = rows * CORE_BYTES;
   encoder.copyBufferToBuffer(params, start * CORE_BYTES, staging, 0, coreBytes);
   if (copyBands) {
-    encoder.copyBufferToBuffer(bands, start * SH_BYTES, staging, coreBytes, rows * SH_BYTES);
+    encoder.copyBufferToBuffer(bands, start * shBytes, staging, coreBytes, rows * shBytes);
   }
   device.queue.submit([encoder.finish()]);
   return staging.mapAsync(GPUMapMode.READ, 0, rows * rowBytes);
@@ -41,20 +42,21 @@ export async function exportGaussianPly(
   count: number,
   signal: AbortSignal,
   onBounds?: (bounds: WebGpuGaussianCloudBounds) => void,
-  shDegree: 0 | 1 | 2 = SH_DEGREE,
+  shDegree: TrainingShDegree = SH_DEGREE,
 ): Promise<File> {
   signal.throwIfAborted();
   const copyBands = shDegree > 0;
+  const shBytes = shBytesForDegree(shDegree);
   if (
     !Number.isInteger(count)
     || count < 1
     || count * CORE_BYTES > model.params.size
-    || (copyBands && count * SH_BYTES > model.bands.size)
+    || (copyBands && count * shBytes > model.bands.size)
   ) {
     throw new Error('Invalid Gaussian count for PLY export.');
   }
   const mobile = hasMobileSceneBudget();
-  const rowBytes = copyBands ? GAUSSIAN_BYTES : CORE_BYTES;
+  const rowBytes = copyBands ? gaussianBytesForDegree(shDegree) : CORE_BYTES;
   const chunkBytes = (mobile ? 4 : 16) * 1024 * 1024;
   const chunkRows = Math.max(1, Math.floor(chunkBytes / rowBytes));
   const chunkCount = Math.ceil(count / chunkRows);

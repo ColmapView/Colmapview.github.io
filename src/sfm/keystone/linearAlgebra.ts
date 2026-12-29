@@ -145,10 +145,25 @@ export function invertSym3x3(
   return true;
 }
 
+const CHOL_PANEL = 32;
+let _cholFirstNz = new Int32Array(0);
+let _cholActive = new Int32Array(0);
+
+function ensureCholScratch(n: number): { firstNz: Int32Array; active: Int32Array } {
+  if (_cholFirstNz.length < n) {
+    _cholFirstNz = new Int32Array(n);
+  }
+  if (_cholActive.length < n) {
+    _cholActive = new Int32Array(n);
+  }
+  return { firstNz: _cholFirstNz, active: _cholActive };
+}
+
 /**
  * In-place dense Cholesky factorization and solve `A x = b` for SPD symmetric matrix `A` (n×n).
  * Reads and writes ONLY the lower triangle of `A`.
- * Uses `invDiag`, 4-wide unrolled dot products, and row-contiguous axpy back-substitution.
+ * Uses exact panel-sparse (B=32) 4×4 register-blocked right-looking Cholesky with skyline
+ * forward/back substitution for n > 32, and a fast scalar path for n <= 32.
  * Returns `false` if matrix is not positive definite.
  */
 export function solveCholesky(
@@ -162,39 +177,223 @@ export function solveCholesky(
   const invDiag =
     invDiagScratch && invDiagScratch.length >= n ? invDiagScratch : new Float64Array(n);
 
-  // Factor A = L L^T in lower triangle of A.
+  if (n <= CHOL_PANEL) {
+    for (let i = 0; i < n; i++) {
+      const rowI = i * n;
+      for (let j = 0; j <= i; j++) {
+        const rowJ = j * n;
+        let sum = A[rowI + j];
+        let k = 0;
+        let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (; k + 3 < j; k += 4) {
+          s0 += A[rowI + k] * A[rowJ + k];
+          s1 += A[rowI + k + 1] * A[rowJ + k + 1];
+          s2 += A[rowI + k + 2] * A[rowJ + k + 2];
+          s3 += A[rowI + k + 3] * A[rowJ + k + 3];
+        }
+        sum -= (s0 + s1) + (s2 + s3);
+        for (; k < j; k++) {
+          sum -= A[rowI + k] * A[rowJ + k];
+        }
+        if (i === j) {
+          if (!(sum > 0) || !Number.isFinite(sum)) return false;
+          const d = Math.sqrt(sum);
+          A[rowI + i] = d;
+          invDiag[i] = 1.0 / d;
+        } else {
+          A[rowI + j] = sum * invDiag[j];
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const rowI = i * n;
+      let sum = b[i];
+      let k = 0;
+      for (; k + 3 < i; k += 4) {
+        sum -=
+          A[rowI + k] * x[k] +
+          A[rowI + k + 1] * x[k + 1] +
+          A[rowI + k + 2] * x[k + 2] +
+          A[rowI + k + 3] * x[k + 3];
+      }
+      for (; k < i; k++) {
+        sum -= A[rowI + k] * x[k];
+      }
+      x[i] = sum * invDiag[i];
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      const val = x[i] * invDiag[i];
+      if (!Number.isFinite(val)) return false;
+      x[i] = val;
+      const rowI = i * n;
+      for (let j = 0; j < i; j++) {
+        x[j] -= A[rowI + j] * val;
+      }
+    }
+    return true;
+  }
+
+  // Exact panel-sparse (B=32) 4×4 register-blocked right-looking Cholesky.
+  const { firstNz, active } = ensureCholScratch(n);
   for (let i = 0; i < n; i++) {
     const rowI = i * n;
-    for (let j = 0; j <= i; j++) {
-      const rowJ = j * n;
-      let sum = A[rowI + j];
-      let k = 0;
-      for (; k + 3 < j; k += 4) {
-        sum -=
-          A[rowI + k] * A[rowJ + k] +
-          A[rowI + k + 1] * A[rowJ + k + 1] +
-          A[rowI + k + 2] * A[rowJ + k + 2] +
-          A[rowI + k + 3] * A[rowJ + k + 3];
+    let f = i;
+    for (let j = 0; j < i; j++) {
+      if (A[rowI + j] !== 0) {
+        f = j;
+        break;
       }
-      for (; k < j; k++) {
-        sum -= A[rowI + k] * A[rowJ + k];
+    }
+    firstNz[i] = f;
+  }
+
+  for (let p = 0; p < n; p += CHOL_PANEL) {
+    const pEnd = p + CHOL_PANEL < n ? p + CHOL_PANEL : n;
+    // 1. Factor diagonal panel [p..pEnd) in place.
+    for (let i = p; i < pEnd; i++) {
+      const ri = i * n;
+      for (let j = p; j <= i; j++) {
+        const rj = j * n;
+        let s = A[ri + j];
+        let k = p;
+        for (; k + 3 < j; k += 4) {
+          s -=
+            A[ri + k] * A[rj + k] +
+            A[ri + k + 1] * A[rj + k + 1] +
+            A[ri + k + 2] * A[rj + k + 2] +
+            A[ri + k + 3] * A[rj + k + 3];
+        }
+        for (; k < j; k++) s -= A[ri + k] * A[rj + k];
+        if (i === j) {
+          if (!(s > 0) || !Number.isFinite(s)) return false;
+          const d = Math.sqrt(s);
+          A[ri + i] = d;
+          invDiag[i] = 1.0 / d;
+        } else {
+          A[ri + j] = s * invDiag[j];
+        }
       }
-      if (i === j) {
-        if (!(sum > 0) || !Number.isFinite(sum)) return false;
-        const d = Math.sqrt(sum);
-        A[rowI + i] = d;
-        invDiag[i] = 1.0 / d;
-      } else {
-        A[rowI + j] = sum * invDiag[j];
+    }
+    if (pEnd >= n) break;
+
+    // 2. Collect exact per-panel active rows (handles banded + closed-loop + arrowhead sparsity).
+    let na = 0;
+    for (let i = pEnd; i < n; i++) {
+      const f = firstNz[i];
+      if (f >= pEnd) continue;
+      const ri = i * n;
+      let hasNz = false;
+      const scanStart = f > p ? f : p;
+      for (let k = scanStart; k < pEnd; k++) {
+        if (A[ri + k] !== 0) {
+          hasNz = true;
+          break;
+        }
+      }
+      if (hasNz) active[na++] = i;
+    }
+    if (na === 0) continue;
+
+    // 3. TRSM: solve L21 * L11^T = A21 for all active rows.
+    for (let ai = 0; ai < na; ai++) {
+      const i = active[ai];
+      const ri = i * n;
+      const f = firstNz[i];
+      const k0 = f > p ? f : p;
+      for (let j = k0; j < pEnd; j++) {
+        const rj = j * n;
+        let s = A[ri + j];
+        let k = k0;
+        for (; k + 3 < j; k += 4) {
+          s -=
+            A[ri + k] * A[rj + k] +
+            A[ri + k + 1] * A[rj + k + 1] +
+            A[ri + k + 2] * A[rj + k + 2] +
+            A[ri + k + 3] * A[rj + k + 3];
+        }
+        for (; k < j; k++) s -= A[ri + k] * A[rj + k];
+        A[ri + j] = s * invDiag[j];
+      }
+    }
+
+    // 4. SYRK: A22 -= L21 * L21^T over active rows only, 4×4 register-blocked.
+    let ai = 0;
+    for (; ai + 3 < na; ai += 4) {
+      const r0 = active[ai] * n;
+      const r1 = active[ai + 1] * n;
+      const r2 = active[ai + 2] * n;
+      const r3 = active[ai + 3] * n;
+      let aj = 0;
+      for (; aj + 3 < ai; aj += 4) {
+        const j0 = active[aj];
+        const j1 = active[aj + 1];
+        const j2 = active[aj + 2];
+        const j3 = active[aj + 3];
+        const c0 = j0 * n;
+        const c1 = j1 * n;
+        const c2 = j2 * n;
+        const c3 = j3 * n;
+        let t00 = 0, t01 = 0, t02 = 0, t03 = 0;
+        let t10 = 0, t11 = 0, t12 = 0, t13 = 0;
+        let t20 = 0, t21 = 0, t22 = 0, t23 = 0;
+        let t30 = 0, t31 = 0, t32 = 0, t33 = 0;
+        for (let k = p; k < pEnd; k++) {
+          const a0 = A[r0 + k], a1 = A[r1 + k], a2 = A[r2 + k], a3 = A[r3 + k];
+          const b0 = A[c0 + k], b1 = A[c1 + k], b2 = A[c2 + k], b3 = A[c3 + k];
+          t00 += a0 * b0; t01 += a0 * b1; t02 += a0 * b2; t03 += a0 * b3;
+          t10 += a1 * b0; t11 += a1 * b1; t12 += a1 * b2; t13 += a1 * b3;
+          t20 += a2 * b0; t21 += a2 * b1; t22 += a2 * b2; t23 += a2 * b3;
+          t30 += a3 * b0; t31 += a3 * b1; t32 += a3 * b2; t33 += a3 * b3;
+        }
+        A[r0 + j0] -= t00; A[r0 + j1] -= t01; A[r0 + j2] -= t02; A[r0 + j3] -= t03;
+        A[r1 + j0] -= t10; A[r1 + j1] -= t11; A[r1 + j2] -= t12; A[r1 + j3] -= t13;
+        A[r2 + j0] -= t20; A[r2 + j1] -= t21; A[r2 + j2] -= t22; A[r2 + j3] -= t23;
+        A[r3 + j0] -= t30; A[r3 + j1] -= t31; A[r3 + j2] -= t32; A[r3 + j3] -= t33;
+      }
+      for (; aj < ai; aj++) {
+        const j = active[aj];
+        const cj = j * n;
+        let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+        for (let k = p; k < pEnd; k++) {
+          const b0 = A[cj + k];
+          t0 += A[r0 + k] * b0;
+          t1 += A[r1 + k] * b0;
+          t2 += A[r2 + k] * b0;
+          t3 += A[r3 + k] * b0;
+        }
+        A[r0 + j] -= t0;
+        A[r1 + j] -= t1;
+        A[r2 + j] -= t2;
+        A[r3 + j] -= t3;
+      }
+      for (let u = 0; u < 4; u++) {
+        const ru = active[ai + u] * n;
+        for (let v = 0; v <= u; v++) {
+          const jv = active[ai + v];
+          const cv = jv * n;
+          let s = 0;
+          for (let k = p; k < pEnd; k++) s += A[ru + k] * A[cv + k];
+          A[ru + jv] -= s;
+        }
+      }
+    }
+    for (; ai < na; ai++) {
+      const ri = active[ai] * n;
+      for (let aj = 0; aj <= ai; aj++) {
+        const j = active[aj];
+        const cj = j * n;
+        let s = 0;
+        for (let k = p; k < pEnd; k++) s += A[ri + k] * A[cj + k];
+        A[ri + j] -= s;
       }
     }
   }
 
-  // Forward substitution L y = b (4-wide unrolled inner dot product).
+  // Forward substitution L y = b with exact skyline start.
   for (let i = 0; i < n; i++) {
     const rowI = i * n;
     let sum = b[i];
-    let k = 0;
+    let k = firstNz[i];
     for (; k + 3 < i; k += 4) {
       sum -=
         A[rowI + k] * x[k] +
@@ -208,15 +407,61 @@ export function solveCholesky(
     x[i] = sum * invDiag[i];
   }
 
-  // Back substitution L^T x = y (row-contiguous axpy over lower triangle).
+  // Back substitution L^T x = y with exact skyline start.
   for (let i = n - 1; i >= 0; i--) {
     const val = x[i] * invDiag[i];
     if (!Number.isFinite(val)) return false;
     x[i] = val;
     const rowI = i * n;
-    for (let j = 0; j < i; j++) {
+    const f = firstNz[i];
+    let j = f;
+    for (; j + 3 < i; j += 4) {
+      x[j] -= A[rowI + j] * val;
+      x[j + 1] -= A[rowI + j + 1] * val;
+      x[j + 2] -= A[rowI + j + 2] * val;
+      x[j + 3] -= A[rowI + j + 3] * val;
+    }
+    for (; j < i; j++) {
       x[j] -= A[rowI + j] * val;
     }
+  }
+  return true;
+}
+
+/**
+ * Diagonally equilibrated in-place dense Cholesky solve `A x = b`.
+ * Improves conditioning on mixed-scale arrowhead Schur systems (poses + focal + distortion).
+ * Reads and writes ONLY the lower triangle of `A`.
+ */
+export function solveCholeskyEquilibrated(
+  A: Float64Array,
+  b: Float64Array,
+  x: Float64Array,
+  n: number,
+  diagScaleScratch?: Float64Array,
+  invDiagScratch?: Float64Array,
+): boolean {
+  if (n === 0) return true;
+  const s =
+    diagScaleScratch && diagScaleScratch.length >= n ? diagScaleScratch : new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const d = A[i * n + i];
+    if (!(d > 0) || !Number.isFinite(d)) return false;
+    s[i] = 1.0 / Math.sqrt(Math.max(d, 1e-18));
+  }
+  for (let i = 0; i < n; i++) {
+    const rowI = i * n;
+    const si = s[i];
+    for (let j = 0; j <= i; j++) {
+      A[rowI + j] *= si * s[j];
+    }
+    x[i] = b[i] * si;
+  }
+  if (!solveCholesky(A, x, x, n, invDiagScratch)) return false;
+  for (let i = 0; i < n; i++) {
+    const xi = x[i] * s[i];
+    if (!Number.isFinite(xi)) return false;
+    x[i] = xi;
   }
   return true;
 }

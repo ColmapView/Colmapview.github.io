@@ -77,7 +77,11 @@ describe('createKernelContext', () => {
     }
   });
 
-  it.each([1, 2] as const)('allocates capacity * SH_BYTES for bands when shDegree === %i', shDegree => {
+  it.each([
+    [1, 96],
+    [2, 96],
+    [3, 192],
+  ] as const)('allocates capacity * %i bytes for bands when shDegree === %i', (shDegree, perSplatBytes) => {
     vi.stubGlobal('GPUBufferUsage', {
       STORAGE: 128, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, INDIRECT: 256,
     });
@@ -86,7 +90,7 @@ describe('createKernelContext', () => {
       const count = 25;
       const ctx = createKernelContext(device, count, [makeView(16, 16)], 250, { shDegree });
       expect(ctx.shDegree).toBe(shDegree);
-      expect(ctx.bands.size).toBe(count * SH_BYTES);
+      expect(ctx.bands.size).toBe(count * perSplatBytes);
       ctx.destroyScratch();
     } finally {
       vi.unstubAllGlobals();

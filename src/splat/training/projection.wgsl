@@ -7,8 +7,8 @@ struct Moments {
   color: vec4u,
 }
 
-// Tightly packed BF16 moments matching Bands (96 B): 6 vec4u slots.
-alias BandMoments = array<vec4u, 6>;
+// Tightly packed BF16 moments matching Bands (96 B for SH2, 192 B for SH3).
+alias BandMoments = array<vec4u, SH_SLOTS>;
 
 struct AdamRates {
   position: f32,
@@ -110,6 +110,9 @@ fn appearance(i: u32, sh: Bands) -> Appearance {
   a.band2 = c;
   a.last = (0.5 * SH_XY) * (n.x * n.x - n.y * n.y);
   a.rgb += c.x * sh4 + c.y * sh5 + c.z * sh6 + c.w * sh7 + a.last * sh8;
+  if (frame.maxShDegree >= 3u && frame.step >= frame.sh3Start) {
+    a.rgb += addSh3ColorLoaded(n, sh);
+  }
   return a;
 }
 
@@ -142,6 +145,9 @@ fn evalColor(i: u32) -> vec3f {
                 SH_ZZ * (3.0 * n.z * n.z - 1.0), -SH_XY * n.x * n.z);
   let last = (0.5 * SH_XY) * (n.x * n.x - n.y * n.y);
   rgb += c.x * sh4 + c.y * sh5 + c.z * sh6 + c.w * sh7 + last * sh8;
+  if (frame.maxShDegree >= 3u && frame.step >= frame.sh3Start) {
+    rgb += addSh3Color(n, i);
+  }
   return rgb;
 }
 
@@ -167,6 +173,9 @@ fn viewGradient(sh: Bands, a: Appearance, dc: vec3f) -> vec3f {
     dn += vec3f(SH_XY * (xy * n.y - xz * n.z + diff * n.x),
                 SH_XY * (xy * n.x - yz * n.z - diff * n.y),
                 6.0 * SH_ZZ * zz * n.z - SH_XY * (yz * n.y + xz * n.x));
+    if (frame.maxShDegree >= 3u && frame.step >= frame.sh3Start) {
+      dn += addSh3ViewGrad(n, sh, dc);
+    }
   }
   return (dn - n * dot(n, dn)) * a.invDistance;
 }
@@ -567,6 +576,9 @@ fn updateBands(i: u32, sh: Bands, shLoaded: bool, a: Appearance, dc: vec4f, rate
   updateBandSlot(i, 3u, sh, shLoaded, vec4f(g5, g6.x), r2, mr2, rates.epsilon, missed, seed + 28u, f2);
   updateBandSlot(i, 4u, sh, shLoaded, vec4f(g6.yz, g7.xy), r2, mr2, rates.epsilon, missed, seed + 32u, f2);
   updateBandSlot(i, 5u, sh, shLoaded, vec4f(g7.z, g8), r2, mr2, rates.epsilon, missed, seed + 36u, f2);
+  if (frame.maxShDegree >= 3u && frame.step >= frame.sh3Start) {
+    updateSh3Bands(i, sh, shLoaded, a.direction, dc3, rates, missed, seed);
+  }
 }
 
 fn safeNormalize4(v: vec4f) -> vec4f {
@@ -689,7 +701,7 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
   }
   history[i].updates = frame.step;
   // Keep stochastic rounding indexed by the original interleaved parameter order.
-  let seed = frame.step * 0x9e3779b9u + i * 48u;
+  let seed = frame.step * 0x9e3779b9u + i * select(48u, 64u, SH_SLOTS > 6u);
   var m = moments[i];
   let posDistScale = select(
     1.0,

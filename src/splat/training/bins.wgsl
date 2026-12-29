@@ -350,6 +350,10 @@ fn allocateTiles(@builtin(local_invocation_index) lane: u32) {
       rasterDispatch[1] = 1u;
       rasterDispatch[2] = 1u;
       rasterDispatch[3] = tiles;
+      rasterDispatch[4] = nonEmpty * 2u;
+      rasterDispatch[5] = 1u;
+      rasterDispatch[6] = 1u;
+      rasterDispatch[7] = tiles;
     }
   }
   workgroupBarrier();

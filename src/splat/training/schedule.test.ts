@@ -14,6 +14,7 @@ describe('training settings and schedule', () => {
       blendPruneFrom: 800,
       sh1Start: 300,
       sh2Start: 750,
+      sh3Start: 0xffff_ffff,
       shDegree: 2,
       autoLrScale: Math.sqrt(7000 / 3000),
       effectiveLrScale: Math.sqrt(7000 / 3000),
@@ -116,7 +117,16 @@ describe('training settings and schedule', () => {
     const sh1 = computeTrainingSchedule(3000, { shDegree: 1, lrScale: 0.5 });
     expect(sh1.sh1Start).toBe(300);
     expect(sh1.sh2Start).toBe(0xffff_ffff);
+    expect(sh1.sh3Start).toBe(0xffff_ffff);
     expect(sh1.effectiveLrScale).toBeCloseTo(lr3000 * 0.5, 6);
+
+    const sh3 = computeTrainingSchedule(3000, { shDegree: 3 });
+    expect(sh3.sh1Start).toBe(300);
+    expect(sh3.sh2Start).toBe(750);
+    expect(sh3.sh3Start).toBe(1350);
+
+    const sh3Long = computeTrainingSchedule(15000, { shDegree: 3 });
+    expect(sh3Long.sh3Start).toBe(2000);
 
     const tiny = computeTrainingSchedule(200);
     expect(tiny.densifyTo).toBe(0);

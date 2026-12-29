@@ -13,8 +13,8 @@ import type { TrainingData, TrainingProgress } from './types';
 
 export type { TrainingProgress };
 import {
-    CORE_BYTES, createFrameBatch, createKernelContext, FRAME_BYTES, FRAME_COUNT_OFFSET, GAUSSIAN_BYTES,
-    type KernelContext, type Population, STATS_BYTES, trainingDeviceDescriptor,
+    CORE_BYTES, createFrameBatch, createKernelContext, FRAME_BYTES, FRAME_COUNT_OFFSET,
+    gaussianBytesForDegree, type KernelContext, type Population, STATS_BYTES, trainingDeviceDescriptor,
 } from './kernels';
 import { createMipFilter } from './mip';
 import { seedGaussiansAsync } from './model';
@@ -94,7 +94,7 @@ export async function trainGaussians(
     // Capture bounds before the seeding worker consumes the input arrays.
     const preview = getBrowserWebGpuCompatibilityBlockReason() ? undefined
       : await optionalDisplay(device, () => createTrainingPreview(ctx, previewBounds(data), session));
-    const { count: finalCount, loss } = await optimize(ctx, data, session, report, steps, true, preview?.pack, schedule);
+    const { count: finalCount, loss } = await optimize(ctx, data, session, report, steps, true, preview?.pack, schedule, Boolean(normalized.earlyStop));
     session.throwIfAborted();
     ctx.destroyScratch();
     data.views.length = 0;
@@ -164,14 +164,14 @@ export async function optimizeGaussians(
     session.throwIfAborted();
     const trainingData = appendBackgroundShellSeeds(data, normalized.steps, normalized.maxGaussians);
     const ctx = createKernelContext(device, trainingData.seeds.length / 6, trainingData.views, normalized.steps, normalized, adapter.info);
-    const { count } = await optimize(ctx, trainingData, session, report, normalized.steps, false, undefined, schedule);
+    const { count } = await optimize(ctx, trainingData, session, report, normalized.steps, false, undefined, schedule, Boolean(normalized.earlyStop));
     session.throwIfAborted();
     ctx.destroyScratch();
 
     // Only this raw API needs a full CPU array. Copy the exact live rows out
     // of the mapping before destroying the staging buffer and private device.
     const hasBands = ctx.shDegree > 0;
-    const size = count * (hasBands ? GAUSSIAN_BYTES : CORE_BYTES);
+    const size = count * (hasBands ? gaussianBytesForDegree(ctx.shDegree) : CORE_BYTES);
     const readback = device.createBuffer({
       label: 'Optimized Gaussians', size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
@@ -184,7 +184,7 @@ export async function optimizeGaussians(
       const mapped = readback.getMappedRange();
       const core = new Float32Array(mapped, 0, count * CORE_FLOATS);
       const bands = hasBands ? new Float32Array(mapped, core.byteLength) : undefined;
-      return { value: interleaveGaussians(core, bands) };
+      return { value: interleaveGaussians(core, bands, ctx.shDegree) };
     } finally {
       readback.destroy();
     }
@@ -372,6 +372,7 @@ async function optimize(
   releasePhotos = false,
   publish?: (count: number, step: number, copySh?: boolean) => void,
   schedule: TrainingSchedule = computeTrainingSchedule(steps),
+  earlyStop = false,
 ): Promise<{ count: number; loss: number }> {
   signal.throwIfAborted();
   const { device } = ctx;
@@ -575,6 +576,10 @@ async function optimize(
 
   const started = performance.now();
   let completedAt = started;
+  let emaLoss: number | undefined;
+  let lastEarlyCheckStep = 0;
+  let lastEarlyCheckLoss = Infinity;
+  let earlyStaleChecks = 0;
   try {
     // Pack step one before submitting any later changes to the same parameters.
     let batch = submitBatch(0, 1);
@@ -604,11 +609,24 @@ async function optimize(
           observe.dispose();
           observe = undefined;
         }
-        if (end === 1 || final || batch.grew || now - lastReport >= REPORT_INTERVAL_MS) {
-          const loss = stats[0] / (1024 * stats[1]);
-          report({ stage: 'Training', completed: end, total: steps, loss, splats: count });
+        const curLoss = stats[0] / (1024 * stats[1]);
+        if (earlyStop && end >= schedule.densifyTo + 400 && !final && !pending?.grew) {
+          emaLoss = emaLoss === undefined ? curLoss : 0.9 * emaLoss + 0.1 * curLoss;
+          if (end - lastEarlyCheckStep >= 400) {
+            if (lastEarlyCheckStep > 0 && lastEarlyCheckLoss > 1e-9) {
+              const relGain = (lastEarlyCheckLoss - emaLoss) / lastEarlyCheckLoss;
+              earlyStaleChecks = relGain < 0.003 ? earlyStaleChecks + 1 : 0;
+            }
+            lastEarlyCheckStep = end;
+            lastEarlyCheckLoss = emaLoss;
+          }
+        }
+        const stopEarly = earlyStop && earlyStaleChecks >= 3 && !pending?.grew;
+        if (end === 1 || final || stopEarly || batch.grew || now - lastReport >= REPORT_INTERVAL_MS) {
+          const loss = curLoss;
+          report({ stage: 'Training', completed: final || stopEarly ? steps : end, total: steps, loss, splats: count });
           signal.throwIfAborted();
-          if (final) {
+          if (final || stopEarly) {
             performance.clearMeasures(OPTIMIZATION_MEASURE);
             performance.measure(OPTIMIZATION_MEASURE, { start: started, end: now });
             return { count, loss };

@@ -18,6 +18,8 @@ export interface SfmSettings {
   readonly useGpuSift?: boolean;
   /** Prefer FastMap WebGPU Global SfM with automatic fallback to incremental WebSfM (defaults to true). */
   readonly useGpuGlobalSfm?: boolean;
+  /** Estimate rolling-shutter readout time during incremental SfM BA (defaults to 'off'). */
+  readonly rollingShutter?: 'off' | 'on';
 }
 
 export interface SfmSecondaryModelSummary {

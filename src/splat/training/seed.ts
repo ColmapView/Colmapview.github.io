@@ -1,13 +1,25 @@
 // Raw optimizer rows concatenate two GPU planes: four vec4s for position/logit,
-// log scales/mip sigma, quaternion and DC RGB, then six packed SH2 vec4s (96 B).
+// log scales/mip sigma, quaternion and DC RGB, then six packed SH2 vec4s (96 B)
+// or twelve packed SH3 vec4s (192 B, holding 15 RGB coefficients + 3 pad floats).
+export type TrainingShDegree = 0 | 1 | 2 | 3;
 export const GAUSSIAN_FLOATS = 40;
 export const CORE_FLOATS = 16;
 export const SH_FLOATS = GAUSSIAN_FLOATS - CORE_FLOATS;
+export const SH3_FLOATS = 48;
+export const SH3_GAUSSIAN_FLOATS = CORE_FLOATS + SH3_FLOATS;
 export const SH_DEGREE = 2;
 const SEED_FLOATS = 6;
 const INITIAL_LOGIT = Math.log(0.1 / 0.9);
 const SHELL_INITIAL_LOGIT = Math.log(0.85 / 0.15);
 const LEAF_SIZE = 16;
+
+export function shFloatsForDegree(shDegree: TrainingShDegree): number {
+  return shDegree === 3 ? SH3_FLOATS : SH_FLOATS;
+}
+
+export function shVec4sForDegree(shDegree: TrainingShDegree): number {
+  return shDegree === 3 ? 12 : 6;
+}
 
 export interface SeedRequest {
   seeds: Float32Array;
@@ -19,15 +31,21 @@ export interface SeedRequest {
 }
 
 /** Materialize raw optimizer rows in one pass, preserving every float's bits. */
-export function interleaveGaussians(core: Float32Array, bands?: Float32Array): Float32Array<ArrayBuffer> {
-  const raw = new Uint32Array(core.length / CORE_FLOATS * GAUSSIAN_FLOATS);
+export function interleaveGaussians(
+  core: Float32Array,
+  bands?: Float32Array,
+  shDegree: TrainingShDegree = SH_DEGREE,
+): Float32Array<ArrayBuffer> {
+  const shFloats = shFloatsForDegree(shDegree);
+  const rowFloats = CORE_FLOATS + shFloats;
+  const raw = new Uint32Array(core.length / CORE_FLOATS * rowFloats);
   const params = new Uint32Array(core.buffer, core.byteOffset, core.length);
   const sh = bands && new Uint32Array(bands.buffer, bands.byteOffset, bands.length);
   let src = 0, coeff = 0;
-  for (let p = 0; p < raw.length; p += GAUSSIAN_FLOATS) {
+  for (let p = 0; p < raw.length; p += rowFloats) {
     for (let k = 0; k < CORE_FLOATS; k++) raw[p + k] = params[src++];
     if (sh) {
-      for (let k = 0; k < SH_FLOATS; k++) raw[p + CORE_FLOATS + k] = sh[coeff++];
+      for (let k = 0; k < shFloats; k++) raw[p + CORE_FLOATS + k] = sh[coeff++];
     }
   }
   return new Float32Array(raw.buffer);

@@ -9,7 +9,8 @@ export type TrainingSchedule = {
   readonly blendPruneFrom: number;
   readonly sh1Start: number;
   readonly sh2Start: number;
-  readonly shDegree: 0 | 1 | 2;
+  readonly sh3Start: number;
+  readonly shDegree: 0 | 1 | 2 | 3;
   readonly autoLrScale: number;
   readonly effectiveLrScale: number;
   readonly densifyGradThreshold: number;
@@ -49,6 +50,7 @@ export function computeTrainingSchedule(steps: number, settings?: Partial<Traini
     : align100(clamp(Math.round(steps * 0.25), 200, Math.max(200, densifyTo)));
   const sh1Start = shDegree >= 1 ? Math.min(500, Math.max(1, Math.round(steps * 0.10))) : SH_DISABLED_STEP;
   const sh2Start = shDegree >= 2 ? Math.min(1200, Math.max(sh1Start + 1, Math.round(steps * 0.25))) : SH_DISABLED_STEP;
+  const sh3Start = shDegree >= 3 ? Math.min(2000, Math.max(sh2Start + 1, Math.round(steps * 0.45))) : SH_DISABLED_STEP;
   const autoLrScale = steps < 200
     ? 1.0
     : clamp(Math.sqrt(7000 / Math.max(1, steps)), 0.6, 1.65);
@@ -66,6 +68,7 @@ export function computeTrainingSchedule(steps: number, settings?: Partial<Traini
     blendPruneFrom,
     sh1Start,
     sh2Start,
+    sh3Start,
     shDegree,
     autoLrScale,
     effectiveLrScale,

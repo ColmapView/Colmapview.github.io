@@ -11,7 +11,7 @@ const SH_C0 = 0.2820947918;
 @group(0) @binding(0) var<storage, read> params: array<Gaussian>;
 @group(0) @binding(1) var<storage, read> bands: array<Bands>;
 @group(0) @binding(2) var<storage, read_write> splats: array<ViewerGaussian>;
-@group(0) @binding(3) var<storage, read_write> sh: array<array<vec4f, 6>>;
+@group(0) @binding(3) var<storage, read_write> sh: array<Bands>;
 @group(0) @binding(4) var<storage, read_write> sh1: array<f32>;
 
 fn packCore(i: u32) {

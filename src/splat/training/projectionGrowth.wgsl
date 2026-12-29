@@ -297,7 +297,7 @@ fn newGaussian(dst: u32, parent: u32, child: Gaussian, baseMoments: Moments, shA
   if (shActive) {
     if (dst != parent) { bands[dst] = bands[parent]; }
     let mask = vec4u(0x0000ffffu);
-    for (var k = 0u; k < 6u; k++) {
+    for (var k = 0u; k < SH_SLOTS; k++) {
       bandMoments[dst][k] = bandMoments[parent][k] & mask;
     }
   }

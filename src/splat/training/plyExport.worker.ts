@@ -1,11 +1,11 @@
 import { createGaussianPlyWriter, type GaussianChunkBounds } from './model';
-import { SH_DEGREE } from './seed';
+import { SH_DEGREE, type TrainingShDegree } from './seed';
 
 export interface PlyChunkRequest {
   index: number;
   params: Float32Array<ArrayBuffer>;
   computeBounds?: boolean;
-  shDegree?: 0 | 1 | 2;
+  shDegree?: TrainingShDegree;
 }
 
 export interface PlyChunkReply {
@@ -15,9 +15,9 @@ export interface PlyChunkReply {
   bounds?: GaussianChunkBounds;
 }
 
-const writers = new Map<0 | 1 | 2, ReturnType<typeof createGaussianPlyWriter>>();
+const writers = new Map<TrainingShDegree, ReturnType<typeof createGaussianPlyWriter>>();
 
-function getWriter(shDegree: 0 | 1 | 2) {
+function getWriter(shDegree: TrainingShDegree) {
   let writer = writers.get(shDegree);
   if (!writer) {
     writer = createGaussianPlyWriter('planar', shDegree);

@@ -5,12 +5,14 @@ export type TrainingQualityPreset = 'fast' | 'balanced' | 'high' | 'ultra';
 export type TrainingSettings = {
   steps: number;                // 1000 | 3000 | 7000 | 15000 | 30000 (default 3000)
   maxImageSize: number;         // 640 | 960 | 1280 | 1600 | 2048 (default 1280)
-  shDegree: 0 | 1 | 2;          // default 2
+  shDegree: 0 | 1 | 2 | 3;      // default 2
   maxGaussians: number;         // 0 = Auto, else cap (250_000 | 500_000 | 1_000_000 | 1_850_000)
   lrScale: number;              // user multiplier on auto-scaled LR (default 1.0)
   densifyGradThreshold: number; // default 0.00060
   ssimWeight: number;           // D-SSIM lambda in [0, 0.5] (default 0.3)
   batchViews?: 0 | 1 | 2 | 4;   // 0 = Auto (resolves to 1 after Wave 6 kernel fusion; 2/4 opt-in)
+  earlyStop?: boolean;          // opt-in adaptive plateau halting (default false)
+  exposureCompensation?: boolean; // opt-in per-view 3x4 affine exposure compensation (default false)
 };
 
 export const DEFAULT_TRAINING_SETTINGS: TrainingSettings = {
@@ -47,7 +49,7 @@ export const TRAINING_PRESETS: Record<TrainingQualityPreset, TrainingSettings> =
   ultra: {
     steps: 15000,
     maxImageSize: 1600,
-    shDegree: 2,
+    shDegree: 3,
     maxGaussians: 1_850_000,
     lrScale: 1.0,
     densifyGradThreshold: 0.0003,
@@ -60,8 +62,8 @@ function clampFinite(value: number | undefined, fallback: number, min: number, m
   return Math.min(max, Math.max(min, value));
 }
 
-function normalizeShDegree(value: number | undefined): 0 | 1 | 2 {
-  if (value === 0 || value === 1 || value === 2) return value;
+function normalizeShDegree(value: number | undefined): 0 | 1 | 2 | 3 {
+  if (value === 0 || value === 1 || value === 2 || value === 3) return value;
   return DEFAULT_TRAINING_SETTINGS.shDegree;
 }
 
@@ -91,5 +93,7 @@ export function normalizeTrainingSettings(partial?: Partial<TrainingSettings>): 
     densifyGradThreshold: clampFinite(partial?.densifyGradThreshold, d.densifyGradThreshold, 1e-5, 0.01),
     ssimWeight: clampFinite(partial?.ssimWeight, d.ssimWeight, 0.0, 0.5),
     batchViews: normalizeBatchViews(partial?.batchViews),
+    ...(partial?.earlyStop ? { earlyStop: true } : {}),
+    ...(partial?.exposureCompensation ? { exposureCompensation: true } : {}),
   };
 }

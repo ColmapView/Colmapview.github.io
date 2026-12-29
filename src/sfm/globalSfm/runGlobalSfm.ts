@@ -2041,6 +2041,10 @@ async function retriangulateAllRegistered(
   pairs: readonly GlobalSfmPairInput[],
   maxReprojPx: number,
   minTriangAngleDeg: number,
+  trackPolicy?: {
+    readonly minTwoViewDeg: number;
+    readonly maxMultiViewReprojPx: number;
+  },
 ): Promise<{ updated: number; added: number }> {
   const regOrigToLocal = new Int32Array(state.numImages).fill(-1);
   const regLocalToOrig: number[] = [];
@@ -2195,6 +2199,7 @@ async function retriangulateAllRegistered(
     const inlierObs: number[] = [];
     const alivePtsInTrack = new Set<number>();
     let rSum = 0, gSum = 0, bSum = 0, cCount = 0;
+    let maxObsErr = 0;
 
     for (let k = s; k < e; k++) {
       const img = allTracks.obsImg[k];
@@ -2209,6 +2214,7 @@ async function retriangulateAllRegistered(
       if (!projectCamPoint(state.cameraParams, camIdx, state.cameraModel[camIdx], xc, yc, zc, projUV, 0)) continue;
       const err = Math.hypot(projUV[0] - state.xy[gKp * 2], projUV[1] - state.xy[gKp * 2 + 1]);
       if (!Number.isFinite(err) || err > maxReprojPx) continue;
+      if (err > maxObsErr) maxObsErr = err;
       inlierObs.push(k);
       const curPt = state.pointOf[gKp];
       if (curPt >= 0 && state.alive[curPt]) {
@@ -2313,6 +2319,24 @@ async function retriangulateAllRegistered(
       }
       if (attached > 0) updated += 1;
     } else {
+      if (trackPolicy) {
+        if (inlierObs.length >= 3) {
+          if (maxObsErr > trackPolicy.maxMultiViewReprojPx) continue;
+        } else {
+          // Enforce strict parallax floor on new 2-view tracks.
+          const imgA = allTracks.obsImg[inlierObs[0]];
+          const imgB = allTracks.obsImg[inlierObs[1]];
+          const vxA = px - curCenters[imgA * 3];
+          const vyA = py - curCenters[imgA * 3 + 1];
+          const vzA = pz - curCenters[imgA * 3 + 2];
+          const vxB = px - curCenters[imgB * 3];
+          const vyB = py - curCenters[imgB * 3 + 1];
+          const vzB = pz - curCenters[imgB * 3 + 2];
+          const lenAB = Math.hypot(vxA, vyA, vzA) * Math.hypot(vxB, vyB, vzB);
+          const minCos = Math.cos((trackPolicy.minTwoViewDeg * Math.PI) / 180);
+          if (!(lenAB > 1e-12) || (vxA * vxB + vyA * vyB + vzA * vzB) / lenAB > minCos) continue;
+        }
+      }
       newPtEpoch += 1;
       const newPtIdx = state.pointCount + added;
       const newImgs = new Set<number>();
@@ -2687,7 +2711,9 @@ async function runGlobalSfmInternal(
   // --- G4: Exact FP64 Cholesky / GPU Schur-PCG BA + Parallax/Covisibility Polish ---
   progress(4, 6, 'FastMap G4: Bundle Adjustment polish');
   const tG4 = now();
-  let activeAnchorIdx = mst.anchorIdx;
+  const activeAnchorInit = mst.anchorIdx;
+  let activeAnchorIdx = activeAnchorInit;
+  const minSharedMultiView = images.length <= 40 ? 3 : 6;
   const minTwoViewDeg = Math.max(opts.minTriangAngleDeg, 1.5);
   const minMultiViewDeg = Math.min(opts.minTriangAngleDeg, 1.0);
   const tightThresh = Math.min(opts.maxReprojPx, 3.0 * effDetectScaleFactor);
@@ -2726,7 +2752,7 @@ async function runGlobalSfmInternal(
   );
   totalAdded += rtPreCovis.added;
 
-  const covisAfterBa1 = enforceCovisibilityComponent(state, activeAnchorIdx, 6);
+  const covisAfterBa1 = enforceCovisibilityComponent(state, activeAnchorIdx, minSharedMultiView);
   activeAnchorIdx = covisAfterBa1.anchorIdx;
   if (covisAfterBa1.demoted > 0) {
     log(`[FastMap] Demoted ${covisAfterBa1.demoted} disconnected post-BA1 camera(s) for PnP re-localization`);
@@ -2781,8 +2807,8 @@ async function runGlobalSfmInternal(
     refineFocalLength: true,
     refinePrincipalPoint: false,
     refineExtraParams: effectiveRefineExtra,
-    maxIterations: 40,
-    functionTolerance: 1e-6,
+    maxIterations: 30,
+    functionTolerance: 5e-6,
     gradientTolerance: 1e-5,
   });
   stageMs.g4Ba2 = now() - tBa2;
@@ -2813,7 +2839,27 @@ async function runGlobalSfmInternal(
 
   let finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
   const lowParKilled = pruneLowParallaxPoints(state, minTwoViewDeg, minMultiViewDeg);
-  const covisAfterBa2 = enforceCovisibilityComponent(state, activeAnchorIdx, 6);
+  // Post-BA2 wide-baseline re-triangulation with converged intrinsics/distortion:
+  // allow 3+-view tracks down to 0.75 deg parallax when tightly reprojected (< 0.65 * tightThresh).
+  const tPostRetri = now();
+  const rtPostBa2 = await retriangulateAllRegistered(
+    device,
+    state,
+    images,
+    pairs,
+    tightThresh,
+    0.75,
+    {
+      minTwoViewDeg,
+      maxMultiViewReprojPx: tightThresh * 0.65,
+    },
+  );
+  totalAdded += rtPostBa2.added;
+  stageMs.g4PostRetri = now() - tPostRetri;
+  const postBa2AddedSignificant =
+    rtPostBa2.added > Math.max(100, Math.floor(state.pointCount * 0.08));
+
+  const covisAfterBa2 = enforceCovisibilityComponent(state, activeAnchorIdx, minSharedMultiView);
   activeAnchorIdx = covisAfterBa2.anchorIdx;
   if (covisAfterBa2.demoted > 0) {
     log(`[FastMap] Demoted ${covisAfterBa2.demoted} disconnected post-BA2 camera(s)`);
@@ -2826,10 +2872,28 @@ async function runGlobalSfmInternal(
   if (finalDemoted > 0) {
     log(`[FastMap] Dropped ${finalDemoted} under-constrained/outlier cameras after final BA`);
   }
-  const mvScaleAfterBa2 = enforceMultiViewScaleComponent(state, activeAnchorIdx, 6);
+  const mvScaleAfterBa2 = enforceMultiViewScaleComponent(state, activeAnchorIdx, minSharedMultiView);
   activeAnchorIdx = mvScaleAfterBa2.anchorIdx;
   if (mvScaleAfterBa2.demoted > 0) {
     log(`[FastMap] Detached ${mvScaleAfterBa2.demoted} camera(s) lacking 3+-view scale lock to primary component`);
+  }
+
+  // Sparse-capture rescue pass if cameras were demoted after BA2.
+  if (covisAfterBa2.demoted > 0 || finalDemoted > 0 || mvScaleAfterBa2.demoted > 0) {
+    const postRescued = rescueUnregisteredImages(state, images, pairs, opts.maxReprojPx, edges);
+    if (postRescued > 0) {
+      rescued += postRescued;
+      log(`[FastMap] Post-BA2 rescue re-localized ${postRescued} camera(s)`);
+      const rtRescue = await retriangulateAllRegistered(
+        device,
+        state,
+        images,
+        pairs,
+        tightThresh,
+        opts.minTriangAngleDeg,
+      );
+      totalAdded += rtRescue.added;
+    }
   }
 
   let regAfterPrune = 0;
@@ -2840,28 +2904,33 @@ async function runGlobalSfmInternal(
     covisAfterBa2.demoted > 0 ||
     finalDemoted > 0 ||
     mvScaleAfterBa2.demoted > 0 ||
+    postBa2AddedSignificant ||
     lowParKilled > Math.max(50, Math.floor(state.pointCount * 0.05));
   if (needsBa3 && regAfterPrune >= 3) {
     const tBa3 = now();
     const gauge3 = buildGauge(state, activeAnchorIdx);
+    const ba3Iters =
+      covisAfterBa2.demoted > 0 || finalDemoted > 0 || mvScaleAfterBa2.demoted > 0
+        ? 15
+        : 8;
     await runBaPass(device, state, gauge3, {
       refineFocalLength: true,
       refinePrincipalPoint: false,
       refineExtraParams: effectiveRefineExtra,
-      maxIterations: 15,
+      maxIterations: ba3Iters,
       functionTolerance: 1e-5,
       gradientTolerance: 1e-4,
     });
     stageMs.g4Ba3 = now() - tBa3;
     finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
-    const covisFinal = enforceCovisibilityComponent(state, activeAnchorIdx, 6);
+    const covisFinal = enforceCovisibilityComponent(state, activeAnchorIdx, minSharedMultiView);
     activeAnchorIdx = covisFinal.anchorIdx;
-    const mvScaleFinal = enforceMultiViewScaleComponent(state, activeAnchorIdx, 6);
+    const mvScaleFinal = enforceMultiViewScaleComponent(state, activeAnchorIdx, minSharedMultiView);
     activeAnchorIdx = mvScaleFinal.anchorIdx;
     if (covisFinal.demoted > 0 || mvScaleFinal.demoted > 0) {
       finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
     }
-  } else if (lowParKilled > 0 || covisAfterBa2.demoted > 0 || finalDemoted > 0 || mvScaleAfterBa2.demoted > 0) {
+  } else if (rtPostBa2.added > 0 || lowParKilled > 0 || covisAfterBa2.demoted > 0 || finalDemoted > 0 || mvScaleAfterBa2.demoted > 0) {
     stageMs.g4Ba3 = 0;
     finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
   } else {
@@ -2871,8 +2940,8 @@ async function runGlobalSfmInternal(
 
   // --- Quality Gate, Secondary Models & Pack ---
   progress(5, 6, 'FastMap: Quality gate & packing');
-  const covisCheck = enforceCovisibilityComponent(state, activeAnchorIdx, 6);
-  const mvScaleCheck = enforceMultiViewScaleComponent(state, covisCheck.anchorIdx, 6);
+  const covisCheck = enforceCovisibilityComponent(state, activeAnchorIdx, minSharedMultiView);
+  const mvScaleCheck = enforceMultiViewScaleComponent(state, covisCheck.anchorIdx, minSharedMultiView);
   const agreement = computePoseGraphAgreement(state, edges);
   const packed = packSerializedOutput(state, images);
   const selfCalDistortion = extractSelfCalDistortion(state, camMeta);

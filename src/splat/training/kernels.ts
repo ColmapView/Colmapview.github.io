@@ -4,7 +4,7 @@ import type { TrainingData, TrainingView } from './types';
 import { MAX_GAUSSIANS, MOBILE_MAX_GAUSSIANS, modelMaxGaussians, trainingPhotoBytes } from './photoBudget';
 export { modelMaxGaussians };
 import { computeTrainingSchedule, type TrainingSchedule } from './schedule';
-import { CORE_FLOATS, GAUSSIAN_FLOATS, SH_FLOATS } from './seed';
+import { CORE_FLOATS, GAUSSIAN_FLOATS, SH_FLOATS, shFloatsForDegree, shVec4sForDegree, type TrainingShDegree } from './seed';
 import { trainingSceneCenter } from './trainingPoints';
 import { normalizeTrainingSettings, type TrainingSettings } from './settings';
 
@@ -14,9 +14,11 @@ export type KernelContext = {
   destroyScratch: () => void;
   capacity: number;
   maxTiles: number;
-  shDegree: 0 | 1 | 2;
+  shDegree: TrainingShDegree;
   ssimWeight: number;
   batchViews: 1 | 2 | 4;
+  viewCount: number;
+  exposureCompensation: boolean;
   frame: GPUBuffer;
   params: GPUBuffer;
   bands: GPUBuffer;
@@ -38,9 +40,12 @@ export const RESET_EVERY = 1200;
 const GRADIENT_WORDS = 16; // 12 signed low words, then four triples of signed carries
 const PROJECTION_GROUP = 128;
 
-export const COMMON = /* wgsl */ `
+export function commonWgsl(shDegree: TrainingShDegree = 2): string {
+  const shSlots = shVec4sForDegree(shDegree);
+  return /* wgsl */ `
 const DENSIFY_EVERY = ${DENSIFY_EVERY}u;
 const PROJECTION_GROUP = ${PROJECTION_GROUP}u;
+const SH_SLOTS = ${shSlots}u;
 
 struct Frame {
   row0: vec4f, row1: vec4f, row2: vec4f, intrinsics: vec4f,
@@ -50,12 +55,13 @@ struct Frame {
   blendPruneFrom: u32, sh1Start: u32, sh2Start: u32, maxShDegree: u32,
   lrScale: f32, densifyGradThresh: f32, ssimWeight: f32, growthBudget: u32,
   sceneCenter: vec4f, bgColor: vec4f,
+  sh3Start: u32, viewIndex: u32, exposureEnabled: u32, exposureViewCount: u32,
 }
 struct Gaussian {
   position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f,
 }
-// Eight RGB degree-1/2 SH coefficients packed tightly into six vec4s (96 B).
-alias Bands = array<vec4f, 6>;
+// Packed RGB degree-1/2 (6 vec4s = 96 B) or degree-1/2/3 (12 vec4s = 192 B) SH coefficients.
+alias Bands = array<vec4f, SH_SLOTS>;
 // conic.xyz stores the subtraction-free Cholesky factor L of Q = L * L^T.
 struct Projected { center: vec4f, conic: vec4f, color: vec4f }
 const GRADIENT_WORDS = ${GRADIENT_WORDS}u;
@@ -66,15 +72,26 @@ fn shortRamp(step: u32, steps: u32) -> f32 {
   return 0.5 - 0.5 * cos(3.14159265359 * t);
 }
 `;
+}
+
+export const COMMON = commonWgsl(2);
 
 export const CORE_BYTES = CORE_FLOATS * 4;
 export const SH_BYTES = SH_FLOATS * 4;
 export const GAUSSIAN_BYTES = GAUSSIAN_FLOATS * 4;
+
+export function shBytesForDegree(shDegree: TrainingShDegree): number {
+  return shFloatsForDegree(shDegree) * 4;
+}
+
+export function gaussianBytesForDegree(shDegree: TrainingShDegree): number {
+  return CORE_BYTES + shBytesForDegree(shDegree);
+}
 // Only the loss, pixel count, overflow flag and live count come back to the CPU.
 // The following three words are the GPU's dispatchWorkgroupsIndirect command.
 export const STATS_BYTES = 16;
 const DISPATCH_BYTES = 3 * 4;
-export const FRAME_BYTES = 44 * 4;
+export const FRAME_BYTES = 48 * 4;
 export const FRAME_COUNT_OFFSET = 23 * 4;
 const GRADIENT_BYTES = GRADIENT_WORDS * 4;
 const STREAMING_BATCH_STEPS = 8;
@@ -278,12 +295,14 @@ export function createKernelContext(
     ? count
     : count + 2 * pixels;
   const maxAllowed = normalized.maxGaussians > 0 ? Math.min(MAX_GAUSSIANS, normalized.maxGaussians) : MAX_GAUSSIANS;
+  const rowBytes = gaussianBytesForDegree(normalized.shDegree);
+  const shBytes = shBytesForDegree(normalized.shDegree);
   // Budget both arrays together; raw optimization still reads back a full model.
   const bytes = Math.min(modelBudget(), bindingLimit);
-  const capacity = Math.min(requested, maxAllowed, Math.floor(bytes / GAUSSIAN_BYTES));
+  const capacity = Math.min(requested, maxAllowed, Math.floor(bytes / rowBytes));
   if (count > capacity) throw new Error(`This GPU can train at most ${capacity} Gaussians. Reduce the initial point cloud.`);
   const maxStoragePerStage = device.limits?.maxStorageBuffersPerShaderStage ?? 8;
-  const canBatch = maxStoragePerStage >= 10 && capacity * SH_BYTES <= bindingLimit;
+  const canBatch = maxStoragePerStage >= 10 && capacity * shBytes <= bindingLimit;
   const reqBatch = normalized.batchViews ?? 0;
   let batchViews: 1 | 2 | 4 = 1;
   if (canBatch) {
@@ -305,7 +324,7 @@ export function createKernelContext(
   }
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const storage = (label: string, size: number) => createBuffer({ label, size, usage });
-  const bandsBytes = normalized.shDegree === 0 ? SH_BYTES : capacity * SH_BYTES;
+  const bandsBytes = normalized.shDegree === 0 ? SH_BYTES : capacity * shBytes;
   // Multi-view runs that span more than one epoch use the batched photoCache path,
   // so ctx.target is never bound directly; keep a tiny 64 B placeholder instead.
   const info = adapterInfo ?? (device as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
@@ -313,8 +332,11 @@ export function createKernelContext(
   const subgroupMaxSize = typeof info?.subgroupMaxSize === 'number' ? info.subgroupMaxSize : 0;
   const activeIdsCapacity = Math.ceil(capacity / PROJECTION_GROUP) * PROJECTION_GROUP;
   const batchedMultiView = views.length > 1 && steps * batchViews > views.length;
+  const exposureCompensation = normalized.exposureCompensation === true && views.length >= 8 && steps >= 500;
   return {
     device, capacity, maxTiles, shDegree: normalized.shDegree, ssimWeight: schedule.ssimWeight, batchViews, photoBytes, createBuffer,
+    viewCount: views.length,
+    exposureCompensation,
     subgroupMinSize,
     subgroupMaxSize,
     destroyScratch() {
@@ -326,7 +348,7 @@ export function createKernelContext(
     }),
     params: device.createBuffer({ label: 'Training Gaussians', size: capacity * CORE_BYTES, usage }),
     bands: device.createBuffer({
-      label: normalized.shDegree === 0 ? 'Training SH (unused)' : 'Training SH2',
+      label: normalized.shDegree === 0 ? 'Training SH (unused)' : normalized.shDegree === 3 ? 'Training SH3' : 'Training SH2',
       size: bandsBytes,
       usage,
     }),
@@ -579,6 +601,11 @@ export function createFrameBatch(
       floats[base + 42] = 0.0;
     }
     floats[base + 43] = batchWeight;
+    const exposureWarmup = Math.min(400, Math.round(steps * 0.15));
+    words[base + 44] = schedule.sh3Start;
+    words[base + 45] = index;
+    words[base + 46] = ctx.exposureCompensation && step > exposureWarmup ? 1 : 0;
+    words[base + 47] = views.length;
     // Keep word 23 (count) written by growth until that batch's statistics retire.
     const known = typeof count === 'number';
     if (known) {

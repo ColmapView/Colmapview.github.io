@@ -996,7 +996,7 @@ async function executeSfmPipeline(
         pairs: assembled.webSfmPairs,
         settings: {
           refineIntrinsics,
-          rollingShutter: 'off',
+          rollingShutter: settings.rollingShutter ?? 'off',
         },
         ...(baseSession ? { base: buildExtendBasePayload(baseSession) } : {}),
       };

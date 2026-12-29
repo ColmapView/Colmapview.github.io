@@ -6,9 +6,10 @@ import { createGaussianPlyWriter } from './model';
 import { exportGaussianPly } from './plyExport';
 import type { PlyChunkReply, PlyChunkRequest } from './plyExport.worker';
 
-function makeMockModel(count: number, shDegree: 0 | 1 | 2) {
+function makeMockModel(count: number, shDegree: 0 | 1 | 2 | 3) {
   const coreFloats = count * 16;
-  const bandFloats = shDegree === 0 ? 24 : count * 24;
+  const bandFloatsPerSplat = shDegree === 3 ? 48 : 24;
+  const bandFloats = shDegree === 0 ? 24 : count * bandFloatsPerSplat;
   const coreData = new Float32Array(coreFloats);
   const bandData = new Float32Array(bandFloats);
   for (let i = 0; i < count; i++) {
@@ -137,6 +138,7 @@ describe('plyExport: multi-chunk worker pool, SH sizes, bounds, errors & abort',
     [0, 56],
     [1, 92],
     [2, 152],
+    [3, 236],
   ] as const)('exports exact SH%i PLY byte stride (%i B/splat) and folds bounds', async (shDegree, expectedStride) => {
     const count = 13;
     const { model, staging, isDestroyed } = makeMockModel(count, shDegree);

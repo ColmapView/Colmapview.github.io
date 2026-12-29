@@ -1,12 +1,82 @@
 import {
-  type BufferSlice, COMMON, CORE_BYTES, createComputeKernel,
+  type BufferSlice, commonWgsl, CORE_BYTES, createComputeKernel,
   DENSIFY_EVERY, dispatchGaussians, FRAME_BYTES, FRAME_COUNT_OFFSET,
-  type KernelContext, type Population, SH_BYTES, STATS_BYTES,
+  type KernelContext, type Population, SH_BYTES, shBytesForDegree, STATS_BYTES,
 } from './kernels';
 import commonProjection from './commonProjection.wgsl?raw';
 import projection from './projection.wgsl?raw';
+import projectionSh3 from './projectionSh3.wgsl?raw';
 import projectionBatch from './projectionBatch.wgsl?raw';
 import growth from './projectionGrowth.wgsl?raw';
+
+const SH3_STUBS = /* wgsl */ `
+fn addSh3Color(n: vec3f, i: u32) -> vec3f { return vec3f(0.0); }
+fn addSh3ColorLoaded(n: vec3f, sh: Bands) -> vec3f { return vec3f(0.0); }
+fn addSh3ViewGrad(n: vec3f, sh: Bands, dc: vec3f) -> vec3f { return vec3f(0.0); }
+fn updateSh3Bands(i: u32, sh: Bands, shLoaded: bool, n: vec3f, dc3: vec3f,
+                  rates: AdamRates, missed: Coast, seed: u32) {}
+`;
+
+const SH3_BATCH_STUBS = /* wgsl */ `
+fn writeSh3WorldGrad(i: u32, isFirst: bool, hasColor: bool, n: vec3f, dc3: vec3f) {}
+fn updateSh3BandsFromWorld(i: u32, bg: Bands, rates: AdamRates, missed: Coast, seed: u32) {}
+`;
+
+const SH3_BATCH = /* wgsl */ `
+fn writeSh3WorldGrad(i: u32, isFirst: bool, hasColor: bool, n: vec3f, dc3: vec3f) {
+  if (!hasColor) {
+    for (var s = 6u; s < 12u; s++) { worldGradBands[i][s] = vec4f(0.0); }
+    return;
+  }
+  let ba = sh3BasisA(n);
+  let bb = sh3BasisB(n);
+  let g9 = ba.x * dc3;
+  let g10 = ba.y * dc3;
+  let g11 = ba.z * dc3;
+  let g12 = ba.w * dc3;
+  let g13 = bb.x * dc3;
+  let g14 = bb.y * dc3;
+  let g15 = bb.z * dc3;
+  let s6 = vec4f(g9, g10.x);
+  let s7 = vec4f(g10.yz, g11.xy);
+  let s8 = vec4f(g11.z, g12);
+  let s9 = vec4f(g13, g14.x);
+  let s10 = vec4f(g14.yz, g15.xy);
+  let s11 = vec4f(g15.z, 0.0, 0.0, 0.0);
+  if (isFirst) {
+    worldGradBands[i][6] = s6;
+    worldGradBands[i][7] = s7;
+    worldGradBands[i][8] = s8;
+    worldGradBands[i][9] = s9;
+    worldGradBands[i][10] = s10;
+    worldGradBands[i][11] = s11;
+  } else {
+    worldGradBands[i][6] += s6;
+    worldGradBands[i][7] += s7;
+    worldGradBands[i][8] += s8;
+    worldGradBands[i][9] += s9;
+    worldGradBands[i][10] += s10;
+    worldGradBands[i][11] += s11;
+  }
+}
+
+fn updateSh3BandsFromWorld(i: u32, bg: Bands, rates: AdamRates, missed: Coast, seed: u32) {
+  let emptySh = Bands();
+  let stepF = f32(frame.step);
+  let w3 = bandWarmup(stepF, frame.sh3Start);
+  let mw3 = select(1.0, bandWarmup(missed.meanStep, frame.sh3Start), missed.meanStep > 0.0);
+  let r3 = vec4f(rates.rest * w3);
+  let mr3 = vec4f(missed.rates.rest * mw3);
+  let v3 = select(0.0, 1e-15, frame.step > frame.sh3Start);
+  let f3 = vec4f(v3);
+  updateBandSlot(i, 6u, emptySh, false, bg[6], r3, mr3, rates.epsilon, missed, seed + 40u, f3);
+  updateBandSlot(i, 7u, emptySh, false, bg[7], r3, mr3, rates.epsilon, missed, seed + 44u, f3);
+  updateBandSlot(i, 8u, emptySh, false, bg[8], r3, mr3, rates.epsilon, missed, seed + 48u, f3);
+  updateBandSlot(i, 9u, emptySh, false, bg[9], r3, mr3, rates.epsilon, missed, seed + 52u, f3);
+  updateBandSlot(i, 10u, emptySh, false, bg[10], r3, mr3, rates.epsilon, missed, seed + 56u, f3);
+  updateBandSlot(i, 11u, emptySh, false, bg[11], r3, mr3, rates.epsilon, missed, seed + 60u, vec4f(v3, 0.0, 0.0, 0.0));
+}
+`;
 
 const SCORE_BINS = 256;
 const HISTORY_BYTES = 40;
@@ -59,13 +129,16 @@ export async function createProjection(ctx: KernelContext): Promise<{
 }> {
   const { device, capacity, frame, params, projected, gradients, activeIds, activeDispatch } = ctx;
   const useBatch = ctx.batchViews > 1;
+  const useSh3 = ctx.shDegree === 3;
+  const shBytes = shBytesForDegree(ctx.shDegree);
   const module = device.createShaderModule({
     label: 'Gaussian projection, Adam and density control',
-    code: `${COMMON}
+    code: `${commonWgsl(ctx.shDegree)}
       const SCORE_BINS = ${SCORE_BINS}u;
       ${commonProjection}
+      ${useSh3 ? projectionSh3 : SH3_STUBS}
       ${projection}
-      ${useBatch ? projectionBatch : ''}
+      ${useBatch ? `${useSh3 ? SH3_BATCH : SH3_BATCH_STUBS}\n${projectionBatch}` : ''}
       ${growth}`,
   });
   const moments = ctx.createBuffer({
@@ -75,7 +148,7 @@ export async function createProjection(ctx: KernelContext): Promise<{
   });
   const bandMoments = ctx.createBuffer({
     label: ctx.shDegree === 0 ? 'Gaussian SH packed Adam moments (unused)' : 'Gaussian SH packed Adam moments',
-    size: ctx.shDegree === 0 ? SH_BYTES : capacity * SH_BYTES,
+    size: ctx.shDegree === 0 ? SH_BYTES : capacity * shBytes,
     usage: GPUBufferUsage.STORAGE,
   });
   const history = ctx.createBuffer({
@@ -102,7 +175,7 @@ export async function createProjection(ctx: KernelContext): Promise<{
   }) : undefined;
   const worldGradBands = useBatch ? ctx.createBuffer({
     label: ctx.shDegree === 0 ? 'Batch world-space SH gradients (unused)' : 'Batch world-space SH gradients',
-    size: ctx.shDegree === 0 ? SH_BYTES : capacity * SH_BYTES,
+    size: ctx.shDegree === 0 ? SH_BYTES : capacity * shBytes,
     usage: GPUBufferUsage.STORAGE,
   }) : undefined;
   const batchActiveIds = useBatch ? ctx.createBuffer({

@@ -2012,4 +2012,61 @@ describe('FastMap Global SfM — Pure Geometry Modules', () => {
     expect(stats.meanReprojErrorPx).toBeLessThan(0.05);
     expect(Array.from(state.pointOf)).toEqual(Array.from(savedPointOf));
   });
+
+  it('searchGlobalFocalScale recovers genuine wide-angle scale at lower boundary while rejecting pure-translation collapse', () => {
+    const w = 640, h = 480, cx = 320, cy = 240;
+    const fPrior = 768; // 1.2 * maxDim (typical default prior)
+    const fTrue = 368;  // ~0.48 * fPrior (wide-angle action-cam / drone)
+    const pts = makeScenePoints(40, 123);
+    const numCams = 6;
+    const imgs: GlobalSfmImageInput[] = [];
+    const Rs: Float64Array[] = [];
+    const ts: Float64Array[] = [];
+    for (let i = 0; i < numCams; i++) {
+      const ang = (i - 2.5) * 0.22;
+      const R = rotY(ang);
+      const t = new Float64Array([-(i - 2.5) * 0.5, 0.1 * Math.sin(i), 3.8]);
+      Rs.push(R);
+      ts.push(t);
+      const xy = new Float32Array(pts.length * 2);
+      for (let p = 0; p < pts.length; p++) {
+        const [u, v] = projectPoint(R, t, pts[p], fTrue, cx, cy);
+        xy[p * 2] = u;
+        xy[p * 2 + 1] = v;
+      }
+      imgs.push({ uuid: `w${i}`, width: w, height: h, focalPriorPx: fPrior, cx, cy, xy });
+    }
+    const widePairs: GlobalSfmPairInput[] = [];
+    for (let i = 0; i < numCams; i++) {
+      for (let j = i + 1; j < numCams; j++) {
+        // R_ij = R_j * R_i^T, t_ij = t_j - R_ij * t_i
+        const Rij = mul3x3(Rs[j], transpose3(Rs[i]));
+        const tij = new Float64Array([
+          ts[j][0] - (Rij[0] * ts[i][0] + Rij[1] * ts[i][1] + Rij[2] * ts[i][2]),
+          ts[j][1] - (Rij[3] * ts[i][0] + Rij[4] * ts[i][1] + Rij[5] * ts[i][2]),
+          ts[j][2] - (Rij[6] * ts[i][0] + Rij[7] * ts[i][1] + Rij[8] * ts[i][2]),
+        ]);
+        const F = buildFundamental(Rij, tij, fTrue, cx, cy, fTrue, cx, cy);
+        const inliers = new Uint32Array(pts.length * 2);
+        for (let p = 0; p < pts.length; p++) {
+          inliers[p * 2] = p;
+          inliers[p * 2 + 1] = p;
+        }
+        widePairs.push({ idxA: i, idxB: j, F, inliers, inlierCount: pts.length });
+      }
+    }
+    const sWide = searchGlobalFocalScale(imgs, widePairs);
+    expect(sWide).toBeGreaterThan(0.35);
+    expect(sWide).toBeLessThan(0.65);
+
+    // Pure-translation skew-symmetric E must still return 1.0 (no focal collapse).
+    const transImgs: GlobalSfmImageInput[] = imgs.map((im) => ({ ...im }));
+    const transPairs: GlobalSfmPairInput[] = widePairs.map((pair) => {
+      const I = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+      const t = new Float64Array([0, 0, 1]);
+      const F = buildFundamental(I, t, fPrior, cx, cy, fPrior, cx, cy);
+      return { ...pair, F };
+    });
+    expect(searchGlobalFocalScale(transImgs, transPairs)).toBe(1.0);
+  });
 });

@@ -72,6 +72,9 @@ describe('TrainingPanel', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'SH degree' }), { target: { value: '1' } });
     expect(props.onSettingsChange).toHaveBeenLastCalledWith({ ...TRAINING_PRESETS.high, shDegree: 1 });
 
+    fireEvent.change(screen.getByRole('combobox', { name: 'SH degree' }), { target: { value: '3' } });
+    expect(props.onSettingsChange).toHaveBeenLastCalledWith({ ...TRAINING_PRESETS.high, shDegree: 3 });
+
     expect(screen.queryByRole('combobox', { name: 'Densify' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'LR scale' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'SSIM' })).toBeNull();

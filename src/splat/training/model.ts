@@ -2,7 +2,7 @@ import { SH_C0 } from 'gs-toolbox';
 import { awaitWithAbort } from '../../utils/awaitWithAbort';
 import { IS_LITTLE_ENDIAN } from '../../utils/endianness';
 import { gaussianPlyLayout } from '../core/gaussianPlyBatch';
-import { CORE_FLOATS, GAUSSIAN_FLOATS, seedGaussians, type SeedRequest, SH_DEGREE, SH_FLOATS } from './seed';
+import { CORE_FLOATS, seedGaussians, type SeedRequest, SH_DEGREE, shFloatsForDegree, type TrainingShDegree } from './seed';
 
 export { seedGaussians };
 
@@ -56,11 +56,12 @@ function axisDelta(logScale: number, logFilter: number): number {
 /** Snapshot each encoded chunk as an immutable Blob before reusing the scratch space. */
 export function createGaussianPlyWriter(
   order: 'interleaved' | 'planar' = 'interleaved',
-  shDegree: 0 | 1 | 2 = SH_DEGREE,
+  shDegree: TrainingShDegree = SH_DEGREE,
 ) {
   const layout = gaussianPlyLayout(shDegree);
   const planar = order === 'planar';
-  const inputRowFloats = planar && shDegree === 0 ? CORE_FLOATS : GAUSSIAN_FLOATS;
+  const rowFloats = CORE_FLOATS + shFloatsForDegree(shDegree);
+  const inputRowFloats = planar && shDegree === 0 ? CORE_FLOATS : rowFloats;
   const parts: Blob[] = [];
   let body: ArrayBuffer | undefined;
   let count = 0;
@@ -108,11 +109,13 @@ function writeGaussianRecordsFast(
   out: Float32Array,
   rows: number,
   planar: boolean,
-  shDegree: 0 | 1 | 2,
+  shDegree: TrainingShDegree,
   bounds?: GaussianChunkBounds,
 ) {
-  const coreStride = planar ? CORE_FLOATS : GAUSSIAN_FLOATS;
-  const bandStride = planar ? SH_FLOATS : GAUSSIAN_FLOATS;
+  const shFloats = shFloatsForDegree(shDegree);
+  const rowFloats = CORE_FLOATS + shFloats;
+  const coreStride = planar ? CORE_FLOATS : rowFloats;
+  const bandStride = planar ? shFloats : rowFloats;
   const bandStart = planar ? rows * CORE_FLOATS : CORE_FLOATS;
   const shCoeffs = (shDegree + 1) ** 2 - 1;
   const shOutFloats = shCoeffs * 3;
@@ -136,7 +139,11 @@ function writeGaussianRecordsFast(
 
     // WGSL stores packed RGB triples (up to 8 x 3 = 24 floats); Graphdeco PLY groups by channel.
     let dst = o + 6;
-    if (shDegree === 2) {
+    if (shDegree === 3) {
+      for (let c = 0; c < 3; c++) {
+        for (let k = 0; k < 15; k++) out[dst++] = params[b + k * 3 + c];
+      }
+    } else if (shDegree === 2) {
       out[dst] = params[b];
       out[dst + 1] = params[b + 3];
       out[dst + 2] = params[b + 6];
@@ -225,11 +232,13 @@ function writeGaussianRecords(
   view: DataView,
   rows: number,
   planar: boolean,
-  shDegree: 0 | 1 | 2,
+  shDegree: TrainingShDegree,
   bounds?: GaussianChunkBounds,
 ) {
-  const coreStride = planar ? CORE_FLOATS : GAUSSIAN_FLOATS;
-  const bandStride = planar ? SH_FLOATS : GAUSSIAN_FLOATS;
+  const shFloats = shFloatsForDegree(shDegree);
+  const rowFloats = CORE_FLOATS + shFloats;
+  const coreStride = planar ? CORE_FLOATS : rowFloats;
+  const bandStride = planar ? shFloats : rowFloats;
   const bandStart = planar ? rows * CORE_FLOATS : CORE_FLOATS;
   const shCoeffs = (shDegree + 1) ** 2 - 1;
   let minX = Infinity, minY = Infinity, minZ = Infinity;

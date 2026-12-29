@@ -959,14 +959,13 @@ export function bundleAdjust(
           ptBlkWOff[blkCount] = wCount * 3;
           blkCount += 1;
           for (let i = 0; i < pLen; i++) {
-            const local = wCount++;
-            ptYIdx[local] = pStart + i;
-            const l3 = local * 3;
+            const l3 = (wCount + i) * 3;
             const wi = wBase + i * 3;
             ptW[l3] = obsW[wi];
             ptW[l3 + 1] = obsW[wi + 1];
             ptW[l3 + 2] = obsW[wi + 2];
           }
+          wCount += pLen;
         }
         for (let i = pLen; i < len; i++) {
           const gi = obsIdx[csrBase + i];
