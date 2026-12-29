@@ -132,6 +132,8 @@ export interface SfmRunOptions {
   readonly prewarmTraining?: {
     readonly maxImageSize?: number;
     readonly hasBudget: (bytes: number) => boolean;
+    readonly reserveBudget?: (bytes: number) => boolean;
+    readonly releaseBudget?: (bytes: number) => void;
     readonly onDecoded: (
       registeredName: string,
       entry: {
@@ -282,10 +284,14 @@ async function executeSfmPipeline(
     const queuedOrProcessedDetect = new Set<string>();
     const detectQueue: Array<{ photo: PreparedSfmPhoto; blob: Blob | null }> = [];
     const detectWakeWaiters: Array<() => void> = [];
+    const pendingFeatureWrites: Promise<void>[] = [];
     let stage1Done = false;
     let detectError: unknown = null;
     let detectedCount = 0;
-    let detectTotalHint = options.mediaLayer.order.length;
+    let detectTotalHint = activeEntries.length;
+    let gpuSiftAvailable = true;
+    let gpuSiftEverSucceeded = false;
+    let gpuSiftConsecutiveFailures = 0;
 
     const wakeDetectWorkers = () => {
       while (detectWakeWaiters.length > 0) {
@@ -389,12 +395,20 @@ async function executeSfmPipeline(
         const trainImageIdx = trainIndexByUuid.get(photo.uuid);
         const activeSession = coordinator!.activeMatchSession;
         const canUseGpuSift =
+          gpuSiftAvailable &&
           settings.useGpuSift !== false &&
           !maskSpec &&
           !mightBeTiffBlob(blob) &&
           Boolean(activeSession?.isGpuActive && activeSession.detectPhotoGpu);
 
         let prewarmTarget: { readonly targetWidth: number; readonly targetHeight: number } | null = null;
+        let reservedPrewarmBytes = 0;
+        const releasePrewarmReservation = () => {
+          if (reservedPrewarmBytes > 0) {
+            options.prewarmTraining?.releaseBudget?.(reservedPrewarmBytes);
+            reservedPrewarmBytes = 0;
+          }
+        };
         if (options.prewarmTraining && options.prewarmPlanner && photo.width > 0 && photo.height > 0) {
           try {
             const planned = options.prewarmPlanner({
@@ -403,160 +417,185 @@ async function executeSfmPipeline(
               totalPhotos: detectTotalHint,
               maxImageSize: options.prewarmTraining.maxImageSize,
             });
-            if (planned && options.prewarmTraining.hasBudget(planned.targetWidth * planned.targetHeight * 4)) {
-              if (canUseGpuSift) {
+            if (planned) {
+              const fitsSource = canUseGpuSift
                 // gpuSift keeps full native inputTex on GPU, so it can prewarm even if SfM size < 3DGS size.
-                if (planned.targetWidth <= photo.width && planned.targetHeight <= photo.height) {
+                ? planned.targetWidth <= photo.width && planned.targetHeight <= photo.height
+                : (() => {
+                    const detectScaled = computeDetectScale(photo.width, photo.height, settings.maxImageSize);
+                    return (
+                      detectScaled.targetWidth >= planned.targetWidth &&
+                      detectScaled.targetHeight >= planned.targetHeight
+                    );
+                  })();
+              if (fitsSource) {
+                const reqBytes = planned.targetWidth * planned.targetHeight * 4;
+                const reserved = options.prewarmTraining.reserveBudget
+                  ? options.prewarmTraining.reserveBudget(reqBytes)
+                  : options.prewarmTraining.hasBudget(reqBytes);
+                if (reserved) {
                   prewarmTarget = planned;
-                }
-              } else {
-                const detectScaled = computeDetectScale(photo.width, photo.height, settings.maxImageSize);
-                if (detectScaled.targetWidth >= planned.targetWidth && detectScaled.targetHeight >= planned.targetHeight) {
-                  prewarmTarget = planned;
+                  reservedPrewarmBytes = reqBytes;
                 }
               }
             }
           } catch {
+            releasePrewarmReservation();
             prewarmTarget = null;
           }
         }
 
-        let gpuOut: Awaited<ReturnType<NonNullable<NonNullable<typeof activeSession>['detectPhotoGpu']>>> = null;
-        if (canUseGpuSift) {
-          let preDecoded: ImageBitmap | undefined;
-          if (typeof createImageBitmap === 'function') {
-            try {
-              preDecoded = await createImageBitmap(blob);
-            } catch {
-              preDecoded = undefined;
+        try {
+          let gpuOut: Awaited<ReturnType<NonNullable<NonNullable<typeof activeSession>['detectPhotoGpu']>>> = null;
+          if (canUseGpuSift) {
+            let preDecoded: ImageBitmap | undefined;
+            if (typeof createImageBitmap === 'function') {
+              try {
+                preDecoded = await createImageBitmap(blob);
+              } catch {
+                preDecoded = undefined;
+              }
+            }
+            gpuOut = await activeSession!.detectPhotoGpu!({
+              uuid: photo.uuid,
+              blob,
+              ...(preDecoded ? { bitmap: preDecoded } : {}),
+              maxImageSize: settings.maxImageSize,
+              maxKeypoints: DEFAULT_MAX_KEYPOINTS,
+              contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
+              ...(prewarmTarget ? { prewarmTarget } : {}),
+            });
+            if (gpuOut) {
+              gpuSiftEverSucceeded = true;
+              gpuSiftConsecutiveFailures = 0;
+            } else if (preDecoded && photo.width >= 16 && photo.height >= 16) {
+              gpuSiftConsecutiveFailures += 1;
+              if (!gpuSiftEverSucceeded || gpuSiftConsecutiveFailures >= 3) {
+                gpuSiftAvailable = false;
+              }
             }
           }
-          gpuOut = await activeSession!.detectPhotoGpu!({
-            uuid: photo.uuid,
-            blob,
-            ...(preDecoded ? { bitmap: preDecoded } : {}),
-            maxImageSize: settings.maxImageSize,
-            maxKeypoints: DEFAULT_MAX_KEYPOINTS,
-            contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
-            ...(prewarmTarget ? { prewarmTarget } : {}),
-          });
-        }
 
-        if (gpuOut) {
-          if (
-            options.prewarmTraining &&
-            gpuOut.prewarmRgba &&
-            gpuOut.prewarmWidth &&
-            gpuOut.prewarmHeight
-          ) {
-            options.prewarmTraining.onDecoded(catalogLookupName, {
-              width: gpuOut.prewarmWidth,
-              height: gpuOut.prewarmHeight,
-              sourceWidth: photo.width,
-              sourceHeight: photo.height,
-              rgba: gpuOut.prewarmRgba,
-            });
-          }
-          const gpuFeatures = {
-            width: gpuOut.width,
-            height: gpuOut.height,
-            detectScale: gpuOut.detectScale,
-            count: gpuOut.count,
-            xyScaleRespAngle: gpuOut.xyScaleRespAngle,
-            rgb: gpuOut.rgb,
-            descriptorsU8: gpuOut.descriptorsU8,
-          };
-          if (trainImageIdx !== undefined && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
-            inFlightCodebookSamples.set(
-              photo.uuid,
-              sampleImageRowsU8(
-                gpuFeatures.descriptorsU8,
-                SIFT_DESC_LEN,
-                prePerImageSamples,
-                1,
-                trainImageIdx,
-              ),
-            );
-          }
-          featureStore.rememberFeatures(photo.uuid, gpuFeatures);
-          await cache.writeFeatures(key, gpuFeatures, signal);
-          if (!gpuOut.cachedOnGpu && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
-            activeSession?.preloadDescriptor?.(photo.uuid, gpuFeatures.descriptorsU8);
-          }
-        } else {
-          const out = await pool.runDetect({
-            uuid: photo.uuid,
-            blob,
-            maxImageSize: settings.maxImageSize,
-            width: photo.width,
-            height: photo.height,
-            maxKeypoints: DEFAULT_MAX_KEYPOINTS,
-            contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
-            mask: maskSpec,
-            sampleForCodebook:
-              trainImageIdx !== undefined
-                ? {
-                    maxSamples: prePerImageSamples,
-                    seed: 1,
-                    imageIndex: trainImageIdx,
-                  }
-                : null,
-            cacheDirect: opfsDirectoryName ? { dirName: opfsDirectoryName, key } : null,
-            prewarmTraining: prewarmTarget,
-          });
-
-          if (
-            options.prewarmTraining &&
-            out.prewarmRgba &&
-            out.prewarmWidth &&
-            out.prewarmHeight
-          ) {
-            options.prewarmTraining.onDecoded(catalogLookupName, {
-              width: out.prewarmWidth,
-              height: out.prewarmHeight,
-              sourceWidth: photo.width,
-              sourceHeight: photo.height,
-              rgba: out.prewarmRgba,
-            });
-          }
-
-          if (out.skippedMaskReason) {
-            options.onLog?.(out.skippedMaskReason, 'info', 'Mask');
-          }
-          if (out.codebookSample && out.codebookSample.length > 0) {
-            inFlightCodebookSamples.set(photo.uuid, out.codebookSample);
-          }
-
-          if (out.storedDirect) {
-            // Keep only lightweight keypoints + RGB resident so verifyOnePair never hits OPFS,
-            // while descriptors remain strictly in OPFS until needed.
-            if (out.xyScaleRespAngle && out.rgb) {
-              featureStore.rememberKeypoints(photo.uuid, {
-                width: out.width,
-                height: out.height,
-                detectScale: out.detectScale,
-                count: out.count,
-                xyScaleRespAngle: out.xyScaleRespAngle,
-                rgb: out.rgb,
-              });
-            } else {
-              featureStore.setFeatureMeta(photo.uuid, {
-                width: out.width,
-                height: out.height,
-                detectScale: out.detectScale,
-                count: out.count,
+          if (gpuOut) {
+            if (
+              options.prewarmTraining &&
+              gpuOut.prewarmRgba &&
+              gpuOut.prewarmWidth &&
+              gpuOut.prewarmHeight
+            ) {
+              releasePrewarmReservation();
+              options.prewarmTraining.onDecoded(photo.registeredName, {
+                width: gpuOut.prewarmWidth,
+                height: gpuOut.prewarmHeight,
+                sourceWidth: photo.width,
+                sourceHeight: photo.height,
+                rgba: gpuOut.prewarmRgba,
               });
             }
-          } else {
-            featureStore.rememberFeatures(photo.uuid, out.features);
-            await cache.writeFeatures(key, out.features, signal);
-            if (out.features.descriptorsU8.length >= SIFT_DESC_LEN) {
-              coordinator!.activeMatchSession?.preloadDescriptor?.(
+            const gpuFeatures = {
+              width: gpuOut.width,
+              height: gpuOut.height,
+              detectScale: gpuOut.detectScale,
+              count: gpuOut.count,
+              xyScaleRespAngle: gpuOut.xyScaleRespAngle,
+              rgb: gpuOut.rgb,
+              descriptorsU8: gpuOut.descriptorsU8,
+            };
+            if (trainImageIdx !== undefined && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
+              inFlightCodebookSamples.set(
                 photo.uuid,
-                out.features.descriptorsU8,
+                sampleImageRowsU8(
+                  gpuFeatures.descriptorsU8,
+                  SIFT_DESC_LEN,
+                  prePerImageSamples,
+                  1,
+                  trainImageIdx,
+                ),
               );
             }
+            featureStore.rememberFeatures(photo.uuid, gpuFeatures);
+            pendingFeatureWrites.push(cache.writeFeatures(key, gpuFeatures, signal));
+            if (!gpuOut.cachedOnGpu && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
+              activeSession?.preloadDescriptor?.(photo.uuid, gpuFeatures.descriptorsU8);
+            }
+          } else {
+            const out = await pool.runDetect({
+              uuid: photo.uuid,
+              blob,
+              maxImageSize: settings.maxImageSize,
+              width: photo.width,
+              height: photo.height,
+              maxKeypoints: DEFAULT_MAX_KEYPOINTS,
+              contrastThreshold: DEFAULT_CONTRAST_THRESHOLD,
+              mask: maskSpec,
+              sampleForCodebook:
+                trainImageIdx !== undefined
+                  ? {
+                      maxSamples: prePerImageSamples,
+                      seed: 1,
+                      imageIndex: trainImageIdx,
+                    }
+                  : null,
+              cacheDirect: opfsDirectoryName ? { dirName: opfsDirectoryName, key } : null,
+              prewarmTraining: prewarmTarget,
+            });
+
+            if (
+              options.prewarmTraining &&
+              out.prewarmRgba &&
+              out.prewarmWidth &&
+              out.prewarmHeight
+            ) {
+              releasePrewarmReservation();
+              options.prewarmTraining.onDecoded(photo.registeredName, {
+                width: out.prewarmWidth,
+                height: out.prewarmHeight,
+                sourceWidth: photo.width,
+                sourceHeight: photo.height,
+                rgba: out.prewarmRgba,
+              });
+            }
+
+            if (out.skippedMaskReason) {
+              options.onLog?.(out.skippedMaskReason, 'info', 'Mask');
+            }
+            if (out.codebookSample && out.codebookSample.length > 0) {
+              inFlightCodebookSamples.set(photo.uuid, out.codebookSample);
+            }
+
+            if (out.storedDirect) {
+              // Keep only lightweight keypoints + RGB resident so verifyOnePair never hits OPFS,
+              // while descriptors remain strictly in OPFS until needed.
+              if (out.xyScaleRespAngle && out.rgb) {
+                featureStore.rememberKeypoints(photo.uuid, {
+                  width: out.width,
+                  height: out.height,
+                  detectScale: out.detectScale,
+                  count: out.count,
+                  xyScaleRespAngle: out.xyScaleRespAngle,
+                  rgb: out.rgb,
+                });
+              } else {
+                featureStore.setFeatureMeta(photo.uuid, {
+                  width: out.width,
+                  height: out.height,
+                  detectScale: out.detectScale,
+                  count: out.count,
+                });
+              }
+            } else {
+              featureStore.rememberFeatures(photo.uuid, out.features);
+              pendingFeatureWrites.push(cache.writeFeatures(key, out.features, signal));
+              if (out.features.descriptorsU8.length >= SIFT_DESC_LEN) {
+                coordinator!.activeMatchSession?.preloadDescriptor?.(
+                  photo.uuid,
+                  out.features.descriptorsU8,
+                );
+              }
+            }
           }
+        } finally {
+          releasePrewarmReservation();
         }
       } else {
         handedBlob = null;
@@ -687,6 +726,7 @@ async function executeSfmPipeline(
       wakeDetectWorkers();
       wakeDetectQueueWaiters();
       await Promise.allSettled(detectWorkers);
+      await Promise.allSettled(pendingFeatureWrites);
       throw err;
     }
 
@@ -721,8 +761,10 @@ async function executeSfmPipeline(
     wakeDetectWorkers();
     await Promise.all(detectWorkers);
     if (detectError) {
+      await Promise.allSettled(pendingFeatureWrites);
       throw detectError;
     }
+    await Promise.all(pendingFeatureWrites);
 
     // All Stage 1 handoff blobs are no longer needed once Stage 2 finishes.
     blobHandoff?.clear();
@@ -754,6 +796,7 @@ async function executeSfmPipeline(
       vladVecLen,
       simTopIndex,
       simTopK,
+      similarityMatrix,
     } = await selectPairs(
       preparedPhotos,
       strategy,
@@ -787,6 +830,7 @@ async function executeSfmPipeline(
       sequentialOrderHint,
       simTopIndex,
       simTopK,
+      similarityMatrix,
     );
     const bridgePairs = extendClass
       ? filterExtendPairs(rawBridgePairs, extendClass.existingRegisteredUuids)
@@ -827,45 +871,63 @@ async function executeSfmPipeline(
       });
       const uuidToIdx = new Map<string, number>();
       const globalImages: GlobalSfmImageInput[] = [];
-      let allLoaded = true;
-      for (let i = 0; i < preparedPhotos.length; i++) {
-        const photo = preparedPhotos[i];
-        const kp = await featureStore.loadKeypoints(photo.uuid);
-        if (!kp || kp.count === 0) {
-          allLoaded = false;
-          break;
+      const loadedKps = new Array<Awaited<ReturnType<typeof featureStore.loadKeypoints>>>(preparedPhotos.length);
+      const loadConcurrency = Math.max(1, Math.min(preparedPhotos.length, Math.max(4, pool.concurrency)));
+      let nextKpIdx = 0;
+      let loadFailed = false;
+      await Promise.all(
+        Array.from({ length: loadConcurrency }, async () => {
+          while (!loadFailed && !signal.aborted) {
+            const idx = nextKpIdx++;
+            if (idx >= preparedPhotos.length) return;
+            const kp = await featureStore.loadKeypoints(preparedPhotos[idx].uuid);
+            if (!kp) {
+              loadFailed = true;
+              return;
+            }
+            loadedKps[idx] = kp;
+          }
+        }),
+      );
+      if (!loadFailed && !signal.aborted) {
+        for (let i = 0; i < preparedPhotos.length; i++) {
+          const photo = preparedPhotos[i];
+          const kp = loadedKps[i]!;
+          rawKeypointsByUuid.set(photo.uuid, kp.xyScaleRespAngle);
+          // Skip 0-keypoint photos cleanly instead of aborting GPU Global SfM.
+          if (kp.count === 0) continue;
+          const xy = new Float32Array(kp.count * 2);
+          for (let k = 0; k < kp.count; k++) {
+            xy[k * 2] = kp.xyScaleRespAngle[k * 5];
+            xy[k * 2 + 1] = kp.xyScaleRespAngle[k * 5 + 1];
+          }
+          const meta = photo.metadata as { focalLength35?: number; fx?: number };
+          const focalPriorPx =
+            typeof meta.fx === 'number' && Number.isFinite(meta.fx) && meta.fx > 0
+              ? meta.fx
+              : typeof meta.focalLength35 === 'number' && Number.isFinite(meta.focalLength35) && meta.focalLength35 > 0
+                ? (meta.focalLength35 / 36) * Math.max(photo.width, photo.height)
+                : Math.max(photo.width, photo.height) * 1.2;
+          uuidToIdx.set(photo.uuid, globalImages.length);
+          globalImages.push({
+            uuid: photo.uuid,
+            width: photo.width,
+            height: photo.height,
+            focalPriorPx,
+            cx: (photo.width - 1) * 0.5,
+            cy: (photo.height - 1) * 0.5,
+            detectScale: kp.detectScale,
+            sensorId: photo.sensorId ?? null,
+            cameraGroupKey: photo.sensorGroupKey,
+            xy,
+            rgb: kp.rgb.length === kp.count * 3 ? kp.rgb : undefined,
+          });
         }
-        rawKeypointsByUuid.set(photo.uuid, kp.xyScaleRespAngle);
-        const xy = new Float32Array(kp.count * 2);
-        for (let k = 0; k < kp.count; k++) {
-          xy[k * 2] = kp.xyScaleRespAngle[k * 5];
-          xy[k * 2 + 1] = kp.xyScaleRespAngle[k * 5 + 1];
-        }
-        const meta = photo.metadata as { focalLength35?: number; fx?: number };
-        const focalPriorPx =
-          typeof meta.fx === 'number' && Number.isFinite(meta.fx) && meta.fx > 0
-            ? meta.fx
-            : typeof meta.focalLength35 === 'number' && Number.isFinite(meta.focalLength35) && meta.focalLength35 > 0
-              ? (meta.focalLength35 / 36) * Math.max(photo.width, photo.height)
-              : Math.max(photo.width, photo.height) * 1.2;
-        uuidToIdx.set(photo.uuid, globalImages.length);
-        globalImages.push({
-          uuid: photo.uuid,
-          width: photo.width,
-          height: photo.height,
-          focalPriorPx,
-          cx: (photo.width - 1) * 0.5,
-          cy: (photo.height - 1) * 0.5,
-          sensorId: photo.sensorId ?? null,
-          cameraGroupKey: photo.sensorGroupKey,
-          xy,
-          rgb: kp.rgb.length === kp.count * 3 ? kp.rgb : undefined,
-        });
       }
-      if (allLoaded && globalImages.length >= 4) {
+      if (!loadFailed && !signal.aborted && globalImages.length >= 4) {
         const globalPairs: GlobalSfmPairInput[] = [];
         for (const m of coordinator.verifiedMatches) {
-          if (!m.F || m.F.length !== 9 || m.inlierCount < 16) continue;
+          if (m.weak || !m.F || m.F.length !== 9 || m.inlierCount < 16) continue;
           const idxA = uuidToIdx.get(m.idA);
           const idxB = uuidToIdx.get(m.idB);
           if (idxA === undefined || idxB === undefined || idxA === idxB) continue;

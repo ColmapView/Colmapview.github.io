@@ -1,6 +1,5 @@
 import { CameraModelId } from '../../types/colmap';
 import {
-  evalBrownConradyForward,
   evalBrownConradyForwardAndJacobian,
   undistortBrownConradyScalar,
   type BrownConradyOut,
@@ -251,6 +250,13 @@ export function projectCamPoint(
     const radial = 1.0 + k1 * r2;
     mx = a * radial;
     my = b * radial;
+    const j00 = radial + 2.0 * a * a * k1;
+    const j01 = 2.0 * a * b * k1;
+    const j11 = radial + 2.0 * b * b * k1;
+    const det = j00 * j11 - j01 * j01;
+    if (!Number.isFinite(mx) || !Number.isFinite(my) || !(det > 0) || !(j00 > 0) || !(j11 > 0)) {
+      return false;
+    }
   } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
     fx = params[o];
     if (!(fx > 0)) return false;
@@ -260,9 +266,18 @@ export function projectCamPoint(
     const k1 = params[o + 3];
     const k2 = params[o + 4];
     const r2 = a * a + b * b;
-    const radial = 1.0 + k1 * r2 + k2 * r2 * r2;
+    const r4 = r2 * r2;
+    const radial = 1.0 + k1 * r2 + k2 * r4;
+    const rp = k1 + 2.0 * k2 * r2;
     mx = a * radial;
     my = b * radial;
+    const j00 = radial + 2.0 * a * a * rp;
+    const j01 = 2.0 * a * b * rp;
+    const j11 = radial + 2.0 * b * b * rp;
+    const det = j00 * j11 - j01 * j01;
+    if (!Number.isFinite(mx) || !Number.isFinite(my) || !(det > 0) || !(j00 > 0) || !(j11 > 0)) {
+      return false;
+    }
   } else {
     let k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0;
     if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
@@ -290,7 +305,7 @@ export function projectCamPoint(
       k5 = params[o + 10];
       k6 = params[o + 11];
     }
-    if (!evalBrownConradyForward(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch)) {
+    if (!evalBrownConradyForwardAndJacobian(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch) || !_bcScratch.valid) {
       return false;
     }
     mx = _bcScratch.x;

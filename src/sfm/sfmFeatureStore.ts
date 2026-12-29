@@ -166,13 +166,21 @@ export class SfmFeatureStore {
     }
     this.featuresByUuid.set(uuid, feat);
     this.featuresLruBytes += estimateFeatureBytes(feat);
+    const descBuf = feat.descriptorsU8.buffer;
+    // Detach lightweight keypoint/RGB slices from zero-copy SFMF buffers so evicting
+    // descriptorsU8 actually frees the ~1.28 MB descriptor payload per photo.
+    const xyScaleRespAngle =
+      feat.xyScaleRespAngle.buffer === descBuf
+        ? feat.xyScaleRespAngle.slice()
+        : feat.xyScaleRespAngle;
+    const rgb = feat.rgb.buffer === descBuf ? feat.rgb.slice() : feat.rgb;
     this.rememberKeypoints(uuid, {
       width: feat.width,
       height: feat.height,
       detectScale: feat.detectScale,
       count: feat.count,
-      xyScaleRespAngle: feat.xyScaleRespAngle,
-      rgb: feat.rgb,
+      xyScaleRespAngle,
+      rgb,
     });
     if (this.useBoundedLru) {
       while (this.featuresLruBytes > this.featureLruMaxBytes && this.featuresByUuid.size > 2) {
@@ -248,13 +256,17 @@ export class SfmFeatureStore {
     }
     const mem = this.featuresByUuid.get(uuid);
     if (mem) {
+      const descBuf = mem.descriptorsU8.buffer;
       const entry: ResidentKeypoints = {
         width: mem.width,
         height: mem.height,
         detectScale: mem.detectScale,
         count: mem.count,
-        xyScaleRespAngle: mem.xyScaleRespAngle,
-        rgb: mem.rgb,
+        xyScaleRespAngle:
+          mem.xyScaleRespAngle.buffer === descBuf
+            ? mem.xyScaleRespAngle.slice()
+            : mem.xyScaleRespAngle,
+        rgb: mem.rgb.buffer === descBuf ? mem.rgb.slice() : mem.rgb,
       };
       this.rememberKeypoints(uuid, entry);
       return entry;

@@ -3,7 +3,6 @@ import {
   DEFAULT_KMEANS_ITERATIONS,
   initCodebookKmeansPP,
   prepareVladCodebookU8,
-  reduceKmeansLloydPartials,
   topKSimilarSymmetric,
   VLAD_MAX_DESCRIPTORS,
   vladEncodeU8,
@@ -11,8 +10,6 @@ import {
 
 export const GPU_VLAD_MAX_TOPK = 64;
 const GPU_KMEANS_MAX_SAMPLES = 65_536;
-const GPU_KMEANS_INV_SCALE = 1 / 1024;
-const GPU_KMEANS_CONVERGE_EPS_SQ = 1e-10;
 const MIN_BUFFER_BYTES = 16;
 const MAX_CHUNK_BYTES = 64 * 1024 * 1024;
 const WORKGROUP_SIZE = 64;
@@ -22,6 +19,7 @@ export interface GpuVladTopKResult {
   readonly index: Int32Array;
   readonly score: Float32Array;
   readonly k: number;
+  readonly similarity?: Float32Array;
 }
 
 export interface GpuResidentVladInput {
@@ -84,11 +82,68 @@ export interface GpuVladRunner {
 }
 
 interface CachedCodebookGpu {
-  codebook: Float32Array;
+  fp: number;
+  cbU32: Uint32Array;
   dim: number;
   words: number;
   cbBuf: GPUBuffer;
   normBuf: GPUBuffer;
+}
+
+function computeCodebookFingerprint(codebook: Float32Array, len: number): { fp: number; view: Uint32Array } {
+  const u32 = new Uint32Array(codebook.buffer, codebook.byteOffset, len);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < len; i++) {
+    h ^= u32[i];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return { fp: h, view: u32 };
+}
+
+function u32Equal(a: Uint32Array, b: Uint32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function extractTopKFromSimilarity(
+  sim: Float32Array,
+  n: number,
+  k: number,
+): { index: Int32Array; score: Float32Array; k: number } {
+  const total = n * k;
+  const index = new Int32Array(total).fill(-1);
+  const score = new Float32Array(total).fill(NaN);
+  const bestI = new Int32Array(k);
+  const bestS = new Float64Array(k);
+
+  for (let i = 0; i < n; i++) {
+    const rowOff = i * n;
+    let have = 0;
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      const raw = sim[rowOff + j];
+      const s = Number.isFinite(raw) ? raw : 0;
+      if (have === k && !(s > bestS[k - 1])) continue;
+      let p = have < k ? have : k - 1;
+      if (have < k) have++;
+      while (p > 0 && bestS[p - 1] < s) {
+        bestS[p] = bestS[p - 1];
+        bestI[p] = bestI[p - 1];
+        p--;
+      }
+      bestS[p] = s;
+      bestI[p] = j;
+    }
+    const outBase = i * k;
+    for (let q = 0; q < have; q++) {
+      index[outBase + q] = bestI[q];
+      score[outBase + q] = bestS[q];
+    }
+  }
+  return { index, score, k };
 }
 
 function alignUp(n: number, alignment: number): number {
@@ -129,10 +184,20 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     return null;
   }
 
+  const hasScopes =
+    typeof device.pushErrorScope === 'function' &&
+    typeof device.popErrorScope === 'function';
+  if (hasScopes) {
+    device.pushErrorScope('out-of-memory');
+    device.pushErrorScope('validation');
+  }
+
   let assignPipeline: GPUComputePipeline;
   let normalizePipeline: GPUComputePipeline;
   let topKPipeline: GPUComputePipeline;
+  let simSymPipeline: GPUComputePipeline;
   let kmeansPipeline: GPUComputePipeline;
+  let kmeansUpdatePipeline: GPUComputePipeline;
   try {
     const module = device.createShaderModule({ code: shaderSrc });
     assignPipeline = device.createComputePipeline({
@@ -147,13 +212,32 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
       layout: 'auto',
       compute: { module, entryPoint: 'topKCosine' },
     });
+    simSymPipeline = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module, entryPoint: 'computeSimSymmetric' },
+    });
     kmeansPipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module, entryPoint: 'kmeansAssignAccum' },
     });
+    kmeansUpdatePipeline = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module, entryPoint: 'kmeansUpdateCentroids' },
+    });
   } catch {
+    if (hasScopes) {
+      void device.popErrorScope().catch(() => null);
+      void device.popErrorScope().catch(() => null);
+    }
     return null;
   }
+
+  const initErrorPromise: Promise<boolean> = hasScopes
+    ? Promise.all([
+        device.popErrorScope().catch(() => null),
+        device.popErrorScope().catch(() => null),
+      ]).then(([v, o]) => Boolean(v || o))
+    : Promise.resolve(false);
 
   const maxBindBytes = Math.min(
     lim?.maxStorageBufferBindingSize ?? MAX_CHUNK_BYTES,
@@ -168,8 +252,9 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
   let cachedCb: CachedCodebookGpu | null = null;
 
   const enqueueOp = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = opChain.then(() => {
+    const run = opChain.then(async () => {
       if (disposed) throw new Error('GpuVladRunner has been disposed.');
+      await initErrorPromise;
       return fn();
     });
     opChain = run.then(
@@ -187,11 +272,14 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
   };
 
   const ensureCodebook = (codebook: Float32Array, dim: number, words: number): CachedCodebookGpu => {
+    const len = words * dim;
+    const { fp, view } = computeCodebookFingerprint(codebook, len);
     if (
       cachedCb &&
-      cachedCb.codebook === codebook &&
+      cachedCb.fp === fp &&
       cachedCb.dim === dim &&
-      cachedCb.words === words
+      cachedCb.words === words &&
+      u32Equal(cachedCb.cbU32, view)
     ) {
       return cachedCb;
     }
@@ -223,7 +311,7 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
       normsF32.byteOffset,
       normsF32.byteLength,
     );
-    cachedCb = { codebook, dim, words, cbBuf, normBuf };
+    cachedCb = { fp, cbU32: view.slice(), dim, words, cbBuf, normBuf };
     return cachedCb;
   };
 
@@ -392,6 +480,7 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     const cbBytes = words * dim * 4;
     const normBytes = words * 4;
     if (
+      (await initErrorPromise) ||
       dim <= 0 ||
       (dim & 3) !== 0 ||
       words <= 0 ||
@@ -580,6 +669,7 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     const cbBytes = words * dim * 4;
     const normBytes = words * 4;
     if (
+      (await initErrorPromise) ||
       dim <= 0 ||
       (dim & 3) !== 0 ||
       words <= 0 ||
@@ -654,9 +744,88 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     }
 
     const vecBytes = n * dim * 4;
+    const simBytes = n * n * 4;
+    const simWg = Math.ceil(n / 16);
+    const canSimSgemm =
+      !(await initErrorPromise) &&
+      (dim & 3) === 0 &&
+      vecBytes <= maxBindBytes &&
+      simBytes <= maxBindBytes &&
+      simBytes <= maxChunkBytes &&
+      simWg <= maxWorkgroups;
+
+    if (canSimSgemm) {
+      const dim4 = dim >>> 2;
+      const S = GPUBufferUsage;
+      const paramsBuf = device.createBuffer({
+        size: 16,
+        usage: S.UNIFORM | S.COPY_DST,
+      });
+      const vecBuf = device.createBuffer({
+        size: Math.max(MIN_BUFFER_BYTES, vecBytes),
+        usage: S.STORAGE | S.COPY_DST,
+      });
+      const simBuf = device.createBuffer({
+        size: Math.max(MIN_BUFFER_BYTES, simBytes),
+        usage: S.STORAGE | S.COPY_SRC,
+      });
+      const readSimBuf = device.createBuffer({
+        size: Math.max(MIN_BUFFER_BYTES, simBytes),
+        usage: S.COPY_DST | S.MAP_READ,
+      });
+      try {
+        device.queue.writeBuffer(paramsBuf, 0, new Uint32Array([n, dim4, 0, 0]));
+        device.queue.writeBuffer(vecBuf, 0, vectors.buffer, vectors.byteOffset, vecBytes);
+
+        const bg = device.createBindGroup({
+          layout: simSymPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 9, resource: { buffer: vecBuf } },
+            { binding: 18, resource: { buffer: paramsBuf } },
+            { binding: 19, resource: { buffer: simBuf } },
+          ],
+        });
+
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(simSymPipeline);
+        pass.setBindGroup(0, bg);
+        pass.dispatchWorkgroups(simWg, simWg, 1);
+        pass.end();
+        encoder.copyBufferToBuffer(simBuf, 0, readSimBuf, 0, simBytes);
+        device.queue.submit([encoder.finish()]);
+
+        await readSimBuf.mapAsync(GPUMapMode.READ, 0, simBytes);
+        let similarity: Float32Array;
+        try {
+          similarity = new Float32Array(readSimBuf.getMappedRange(0, simBytes).slice(0));
+        } finally {
+          readSimBuf.unmap();
+        }
+        const extracted = extractTopKFromSimilarity(similarity, n, Math.min(k, n - 1));
+        if (extracted.k === k) {
+          return { ...extracted, similarity };
+        }
+        // Pad output if requested k > n - 1.
+        const index = new Int32Array(n * k).fill(-1);
+        const score = new Float32Array(n * k).fill(NaN);
+        for (let i = 0; i < n; i++) {
+          index.set(extracted.index.subarray(i * extracted.k, (i + 1) * extracted.k), i * k);
+          score.set(extracted.score.subarray(i * extracted.k, (i + 1) * extracted.k), i * k);
+        }
+        return { index, score, k, similarity };
+      } finally {
+        paramsBuf.destroy();
+        vecBuf.destroy();
+        simBuf.destroy();
+        readSimBuf.destroy();
+      }
+    }
+
     const outBytes = alignUp(n * k * 4, 4);
-    const numWorkgroups = Math.ceil(n / WORKGROUP_SIZE);
+    const numWorkgroups = n;
     if (
+      (await initErrorPromise) ||
       k > GPU_VLAD_MAX_TOPK ||
       (dim & 3) !== 0 ||
       vecBytes > maxBindBytes ||
@@ -805,6 +974,7 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     const nSamples = dim > 0 ? Math.floor(samples.length / dim) : 0;
     const words = Math.floor(requestedWords);
     if (
+      (await initErrorPromise) ||
       dim <= 0 ||
       (dim & 3) !== 0 ||
       words < 1 ||
@@ -819,14 +989,14 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     const normBytes = words * 4;
     const sumsBytes = cbBytes;
     const countsBytes = normBytes;
-    const countsOffset = sumsBytes;
-    const readBytes = sumsBytes + countsBytes;
+    const readBytes = cbBytes + countsBytes;
     const numWorkgroups = Math.ceil(nSamples / WORKGROUP_SIZE);
     if (
       sampleBytes > maxBindBytes ||
       cbBytes > maxBindBytes ||
       normBytes > maxBindBytes ||
-      numWorkgroups > maxWorkgroups
+      numWorkgroups > maxWorkgroups ||
+      words > maxWorkgroups
     ) {
       return null;
     }
@@ -839,9 +1009,15 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     const dim4 = dim >>> 2;
     const totalCbLen = words * dim;
     const centroidNorms = new Float32Array(words);
-    const prevCodebook = new Float32Array(totalCbLen);
-    const sumsF64 = new Float64Array(totalCbLen);
-    const countsI32 = new Int32Array(words);
+    for (let w = 0; w < words; w++) {
+      const ow = w * dim;
+      let normSq = 0;
+      for (let d = 0; d < dim; d++) {
+        const c = codebook[ow + d];
+        normSq += c * c;
+      }
+      centroidNorms[w] = normSq;
+    }
 
     const S = GPUBufferUsage;
     const paramsBuf = device.createBuffer({
@@ -854,7 +1030,7 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     });
     const centroidsBuf = device.createBuffer({
       size: Math.max(MIN_BUFFER_BYTES, cbBytes),
-      usage: S.STORAGE | S.COPY_DST,
+      usage: S.STORAGE | S.COPY_DST | S.COPY_SRC,
     });
     const normsBuf = device.createBuffer({
       size: Math.max(MIN_BUFFER_BYTES, normBytes),
@@ -862,7 +1038,7 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
     });
     const sumsBuf = device.createBuffer({
       size: Math.max(MIN_BUFFER_BYTES, sumsBytes),
-      usage: S.STORAGE | S.COPY_DST | S.COPY_SRC,
+      usage: S.STORAGE | S.COPY_DST,
     });
     const countsBuf = device.createBuffer({
       size: Math.max(MIN_BUFFER_BYTES, countsBytes),
@@ -878,8 +1054,10 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
       const paramsData = new Uint32Array([nSamples, dim4, words, 0]);
       device.queue.writeBuffer(paramsBuf, 0, paramsData);
       device.queue.writeBuffer(samplesBuf, 0, samples.buffer, samples.byteOffset, sampleBytes);
+      device.queue.writeBuffer(centroidsBuf, 0, codebook.buffer, codebook.byteOffset, cbBytes);
+      device.queue.writeBuffer(normsBuf, 0, centroidNorms.buffer, centroidNorms.byteOffset, normBytes);
 
-      const bg = device.createBindGroup({
+      const bgAssign = device.createBindGroup({
         layout: kmeansPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 12, resource: { buffer: paramsBuf } },
@@ -891,99 +1069,69 @@ export function createGpuVladRunner(device: GPUDevice): GpuVladRunner | null {
         ],
       });
 
-      const runLloydIteration = async (): Promise<void> => {
-        for (let w = 0; w < words; w++) {
-          const ow = w * dim;
-          let normSq = 0;
-          for (let d = 0; d < dim; d++) {
-            const c = codebook[ow + d];
-            normSq += c * c;
-          }
-          centroidNorms[w] = normSq;
-        }
+      const bgUpdate = device.createBindGroup({
+        layout: kmeansUpdatePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 12, resource: { buffer: paramsBuf } },
+          { binding: 20, resource: { buffer: sumsBuf } },
+          { binding: 21, resource: { buffer: countsBuf } },
+          { binding: 22, resource: { buffer: centroidsBuf } },
+          { binding: 23, resource: { buffer: normsBuf } },
+        ],
+      });
 
-        device.queue.writeBuffer(centroidsBuf, 0, codebook.buffer, codebook.byteOffset, cbBytes);
-        device.queue.writeBuffer(
-          normsBuf,
-          0,
-          centroidNorms.buffer,
-          centroidNorms.byteOffset,
-          normBytes,
-        );
-
-        const encoder = device.createCommandEncoder();
+      // Fuse all Lloyd iterations into ONE command submit + ONE readback.
+      const encoder = device.createCommandEncoder();
+      for (; iterations < maxIterations; iterations++) {
         encoder.clearBuffer(sumsBuf, 0, sumsBytes);
         encoder.clearBuffer(countsBuf, 0, countsBytes);
 
         const pass = encoder.beginComputePass();
         pass.setPipeline(kmeansPipeline);
-        pass.setBindGroup(0, bg);
+        pass.setBindGroup(0, bgAssign);
         pass.dispatchWorkgroups(numWorkgroups, 1, 1);
+
+        pass.setPipeline(kmeansUpdatePipeline);
+        pass.setBindGroup(0, bgUpdate);
+        pass.dispatchWorkgroups(words, 1, 1);
         pass.end();
+      }
 
-        encoder.copyBufferToBuffer(sumsBuf, 0, readBuf, 0, sumsBytes);
-        encoder.copyBufferToBuffer(countsBuf, 0, readBuf, countsOffset, countsBytes);
-        device.queue.submit([encoder.finish()]);
+      encoder.copyBufferToBuffer(centroidsBuf, 0, readBuf, 0, cbBytes);
+      encoder.copyBufferToBuffer(countsBuf, 0, readBuf, cbBytes, countsBytes);
+      device.queue.submit([encoder.finish()]);
 
-        await readBuf.mapAsync(GPUMapMode.READ, 0, readBytes);
-        try {
-          const range = readBuf.getMappedRange(0, readBytes);
-          const rawSums = new Int32Array(range, 0, totalCbLen);
-          const rawCounts = new Uint32Array(range, countsOffset, words);
-          for (let i = 0; i < totalCbLen; i++) {
-            sumsF64[i] = rawSums[i] * GPU_KMEANS_INV_SCALE;
-          }
-          for (let w = 0; w < words; w++) {
-            countsI32[w] = rawCounts[w];
-          }
-        } finally {
-          readBuf.unmap();
+      await readBuf.mapAsync(GPUMapMode.READ, 0, readBytes);
+      const emptyWords: number[] = [];
+      try {
+        const range = readBuf.getMappedRange(0, readBytes);
+        const outCb = new Float32Array(range, 0, totalCbLen);
+        const outCounts = new Uint32Array(range, cbBytes, words);
+        codebook.set(outCb);
+        for (let w = 0; w < words; w++) {
+          if (outCounts[w] === 0) emptyWords.push(w);
         }
-      };
+      } finally {
+        readBuf.unmap();
+      }
 
-      for (; iterations < maxIterations; iterations++) {
-        await runLloydIteration();
-
-        prevCodebook.set(codebook);
-        const reduced = reduceKmeansLloydPartials(
-          [{ sums: sumsF64, counts: countsI32, changed: 1 }],
-          words,
-          dim,
-          codebook,
-        );
-
-        if (reduced.emptyWords.length > 0) {
-          const skipWords = new Set<number>(reduced.emptyWords);
-          const usedSamples = new Set<number>();
-          for (const emptyWord of reduced.emptyWords) {
-            const farIdx = findFarthestSampleRow(
-              samples,
-              nSamples,
-              dim,
-              codebook,
-              words,
-              skipWords,
-              usedSamples,
-            );
-            usedSamples.add(farIdx);
-            skipWords.delete(emptyWord);
-            const srcBase = farIdx * dim;
-            codebook.set(samples.subarray(srcBase, srcBase + dim), emptyWord * dim);
-          }
-        } else {
-          let maxMoveSq = 0;
-          for (let w = 0; w < words; w++) {
-            const ow = w * dim;
-            let moveSq = 0;
-            for (let d = 0; d < dim; d++) {
-              const diff = codebook[ow + d] - prevCodebook[ow + d];
-              moveSq += diff * diff;
-            }
-            if (moveSq > maxMoveSq) maxMoveSq = moveSq;
-          }
-          if (maxMoveSq <= GPU_KMEANS_CONVERGE_EPS_SQ) {
-            break;
-          }
+      if (emptyWords.length > 0) {
+        const skipWords = new Set<number>(emptyWords);
+        const usedSamples = new Set<number>();
+        for (const emptyWord of emptyWords) {
+          const farIdx = findFarthestSampleRow(
+            samples,
+            nSamples,
+            dim,
+            codebook,
+            words,
+            skipWords,
+            usedSamples,
+          );
+          usedSamples.add(farIdx);
+          skipWords.delete(emptyWord);
+          const srcBase = farIdx * dim;
+          codebook.set(samples.subarray(srcBase, srcBase + dim), emptyWord * dim);
         }
       }
     } finally {

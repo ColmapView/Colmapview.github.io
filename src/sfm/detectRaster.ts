@@ -248,11 +248,21 @@ export async function rasterizeDetectBlob(
           const { ctx: prewarmCtx, release: releasePrewarm } = getContext(prewarmW, prewarmH);
           try {
             const prevOp = prewarmCtx.globalCompositeOperation;
+            const prevSmoothing = prewarmCtx.imageSmoothingEnabled;
+            const prevQuality = 'imageSmoothingQuality' in prewarmCtx ? prewarmCtx.imageSmoothingQuality : undefined;
             prewarmCtx.globalCompositeOperation = 'source-over';
+            prewarmCtx.imageSmoothingEnabled = true;
+            if ('imageSmoothingQuality' in prewarmCtx) {
+              prewarmCtx.imageSmoothingQuality = 'high';
+            }
             prewarmCtx.fillStyle = '#000';
             prewarmCtx.fillRect(0, 0, prewarmW, prewarmH);
             prewarmCtx.drawImage(bitmap, 0, 0, prewarmW, prewarmH);
             prewarmCtx.globalCompositeOperation = prevOp;
+            prewarmCtx.imageSmoothingEnabled = prevSmoothing;
+            if (prevQuality !== undefined && 'imageSmoothingQuality' in prewarmCtx) {
+              prewarmCtx.imageSmoothingQuality = prevQuality;
+            }
             const prewarmData = prewarmCtx.getImageData(0, 0, prewarmW, prewarmH);
             prewarmRgba = toArrayBufferUint8(prewarmData.data);
           } finally {
@@ -268,7 +278,7 @@ export async function rasterizeDetectBlob(
   }
 
   if (!maskLut && input.mask && !(input.mask.channel === 'alpha' && !input.mask.blob)) {
-    const maskSource = input.mask.channel === 'alpha' ? input.blob : input.mask.blob;
+    const maskSource = input.mask.blob ?? (input.mask.channel === 'alpha' ? input.blob : null);
     if (maskSource) {
       const translated = await translateMaskToWebSfmLut(maskSource, {
         width: targetWidth,

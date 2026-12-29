@@ -80,8 +80,10 @@ export function mapKeystoneCamera(
   dimsByUuid: ReadonlyMap<string, SfmCameraDims>,
 ): SfmSolvedCamera {
   const dims = dimsByUuid.get(cam.uuid);
-  const width = dims && dims.width > 0 ? dims.width : Math.round(cam.K.cx * 2 + 1);
-  const height = dims && dims.height > 0 ? dims.height : Math.round(cam.K.cy * 2 + 1);
+  const camW = typeof cam.width === 'number' && Number.isFinite(cam.width) && cam.width > 0 ? Math.round(cam.width) : 0;
+  const camH = typeof cam.height === 'number' && Number.isFinite(cam.height) && cam.height > 0 ? Math.round(cam.height) : 0;
+  const width = camW > 0 ? camW : dims && dims.width > 0 ? dims.width : Math.round(cam.K.cx * 2 + 1);
+  const height = camH > 0 ? camH : dims && dims.height > 0 ? dims.height : Math.round(cam.K.cy * 2 + 1);
   return {
     uuid: cam.uuid,
     width,

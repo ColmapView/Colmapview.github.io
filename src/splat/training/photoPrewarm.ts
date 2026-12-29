@@ -45,6 +45,8 @@ let activeSceneKey: unknown = null;
 let activeController: AbortController | null = null;
 let activeWorkers: (Worker | undefined)[] = [];
 let cachedBytes = 0;
+let workerReservedBytes = 0;
+let externalReservedBytes = 0;
 const entries = new Map<string, CachedPrewarmPhoto>();
 
 function terminateActiveWorkers(): void {
@@ -141,6 +143,7 @@ export function stopTrainingPhotoPrewarmWorkers(): void {
   generation++;
   activeController?.abort();
   activeController = null;
+  workerReservedBytes = 0;
   terminateActiveWorkers();
 }
 
@@ -148,6 +151,8 @@ export function clearTrainingPhotoPrewarm(): void {
   stopTrainingPhotoPrewarmWorkers();
   entries.clear();
   cachedBytes = 0;
+  workerReservedBytes = 0;
+  externalReservedBytes = 0;
   activeSceneKey = null;
 }
 
@@ -218,7 +223,11 @@ export function takePrewarmedPhotoEntry(
     && Math.max(entry.width, entry.height) <= maxImageSize
     && entry.width >= 0.8 * targetWidth
     && entry.height >= 0.8 * targetHeight;
-  if (!exact && !compatible) return null;
+  if (!exact && !compatible) {
+    entries.delete(name);
+    cachedBytes -= entry.rgba.byteLength;
+    return null;
+  }
   entries.delete(name);
   cachedBytes -= entry.rgba.byteLength;
   return { width: entry.width, height: entry.height, rgba: entry.rgba };
@@ -241,7 +250,24 @@ export function rebindTrainingPhotoPrewarmSceneKey(prevSceneKey: unknown, nextSc
 
 export function getTrainingPhotoPrewarmRemainingBytes(sceneKey: unknown): number {
   if (sceneKey !== activeSceneKey) return 0;
-  return Math.max(0, trainingPhotoBytes() - cachedBytes);
+  return Math.max(0, trainingPhotoBytes() - cachedBytes - workerReservedBytes - externalReservedBytes);
+}
+
+/** Atomically reserve prewarm budget before dispatching an async decode. */
+export function reserveTrainingPhotoPrewarmBytes(sceneKey: unknown, bytes: number): boolean {
+  if (sceneKey !== activeSceneKey || bytes <= 0) return false;
+  const budgetBytes = trainingPhotoBytes();
+  if (cachedBytes + workerReservedBytes + externalReservedBytes + bytes > budgetBytes) {
+    return false;
+  }
+  externalReservedBytes += bytes;
+  return true;
+}
+
+/** Release a budget reservation created by `reserveTrainingPhotoPrewarmBytes`. */
+export function releaseTrainingPhotoPrewarmBytes(sceneKey: unknown, bytes: number): void {
+  if (sceneKey !== activeSceneKey || bytes <= 0) return;
+  externalReservedBytes = Math.max(0, externalReservedBytes - bytes);
 }
 
 export function putPrewarmedPhoto(
@@ -300,6 +326,7 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
       if (cachedBytes >= budgetBytes) return;
       const entry = selected[next++];
       if (entries.has(entry.registeredName)) continue;
+      let reserved = 0;
       if (entry.width && entry.height && entry.width > 0 && entry.height > 0) {
         try {
           const estimate = computeTrainingTargetSize(
@@ -307,7 +334,10 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
             maxPixels,
             maxImageSize,
           );
-          if (cachedBytes + estimate.width * estimate.height * 4 > budgetBytes) continue;
+          const estBytes = estimate.width * estimate.height * 4;
+          if (cachedBytes + workerReservedBytes + externalReservedBytes + estBytes > budgetBytes) continue;
+          workerReservedBytes += estBytes;
+          reserved = estBytes;
         } catch {
           continue;
         }
@@ -348,6 +378,10 @@ export function startTrainingPhotoPrewarm(input: StartTrainingPhotoPrewarmInput)
         if (runId !== generation || signal.aborted) return;
         workers[slot]?.terminate();
         workers[slot] = undefined;
+      } finally {
+        if (reserved > 0 && runId === generation) {
+          workerReservedBytes = Math.max(0, workerReservedBytes - reserved);
+        }
       }
     }
   }

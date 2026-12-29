@@ -26,6 +26,8 @@ export interface VerifiedPairRelPose {
   readonly inliers: Uint32Array;
   readonly weight: number;
   readonly cheiralityScore: number;
+  /** Median triangulation parallax angle (degrees) across positive-depth inliers. */
+  readonly parallaxDeg?: number;
 }
 
 export interface MstInitResult {

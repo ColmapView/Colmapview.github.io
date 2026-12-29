@@ -602,21 +602,26 @@ export function generateProsacHypotheses(
   const hyps = new Float32Array(hypTarget * HYP_FLOATS);
 
   const prosacIters = Math.max(1, Math.floor(hypTarget * 0.65));
-  const maxAttempts = hypTarget * 4;
+  const maxAttempts = count === 8 ? 1 : hypTarget * 4;
   let valid = 0;
 
   for (let attempt = 0; attempt < maxAttempts && valid < hypTarget; attempt++) {
-    // Progressive pool expansion from top-ranked correspondences to full set,
-    // followed by full-pool RANSAC sampling for resilience against weak ordering.
+    // Strictly expanding progressive pool from top-ranked correspondences to full set
+    // (avoiding duplicate copies of {order[0..7]} on early quadratic steps), followed by
+    // full-pool RANSAC sampling for resilience against weak ordering.
     const inProsac = hasValidOrder && attempt < prosacIters && count > 8;
+    const prog = attempt / prosacIters;
     const pool = inProsac
-      ? Math.min(count, 8 + Math.floor((count - 8) * (attempt / prosacIters) * (attempt / prosacIters)))
+      ? Math.min(count, 8 + Math.max(attempt, Math.floor((count - 8) * prog * prog)))
       : count;
 
     let filled = 0;
     if (inProsac && pool < count) {
-      sample[0] = order[pool - 1];
-      filled = 1;
+      const forced = order[pool - 1];
+      if (forced < count) {
+        sample[0] = forced;
+        filled = 1;
+      }
     }
 
     const pickLimit = inProsac && pool < count ? pool - 1 : pool;
@@ -763,31 +768,91 @@ export function scoreFundamentalBatchCpu(
   return { hypIdx: bestHyp, inlierCount: bestInliers, truncCost: bestTrunc };
 }
 
-function evaluateModel(
+interface PolishScratch {
+  cap: number;
+  e2A: Float64Array;
+  denomA: Float64Array;
+  e2B: Float64Array;
+  denomB: Float64Array;
+  inlierIndices: Int32Array;
+  inlierWeights: Float64Array;
+  subNormA: Float64Array;
+  subNormB: Float64Array;
+  bestF: Float64Array;
+  candidateF: Float64Array;
+  solver: SolverScratch;
+}
+
+const _polishScratch: PolishScratch = {
+  cap: 0,
+  e2A: new Float64Array(0),
+  denomA: new Float64Array(0),
+  e2B: new Float64Array(0),
+  denomB: new Float64Array(0),
+  inlierIndices: new Int32Array(0),
+  inlierWeights: new Float64Array(0),
+  subNormA: new Float64Array(0),
+  subNormB: new Float64Array(0),
+  bestF: new Float64Array(9),
+  candidateF: new Float64Array(9),
+  solver: createSolverScratch(),
+};
+
+function ensurePolishScratch(count: number): PolishScratch {
+  if (_polishScratch.cap < count) {
+    const cap = Math.max(count, Math.ceil(_polishScratch.cap * 1.5), 256);
+    _polishScratch.cap = cap;
+    _polishScratch.e2A = new Float64Array(cap);
+    _polishScratch.denomA = new Float64Array(cap);
+    _polishScratch.e2B = new Float64Array(cap);
+    _polishScratch.denomB = new Float64Array(cap);
+    _polishScratch.inlierIndices = new Int32Array(cap);
+    _polishScratch.inlierWeights = new Float64Array(cap);
+    _polishScratch.subNormA = new Float64Array(cap * 2);
+    _polishScratch.subNormB = new Float64Array(cap * 2);
+  }
+  return _polishScratch;
+}
+
+function evaluateModelCached(
   f: Float64Array,
   ptsA: Float32Array,
   ptsB: Float32Array,
   count: number,
   threshSq: number,
-  maskOut?: Float32Array,
+  e2Out: Float64Array,
+  denomOut: Float64Array,
 ): { inlierCount: number; truncCost: number } {
+  const f0 = f[0], f1 = f[1], f2 = f[2];
+  const f3 = f[3], f4 = f[4], f5 = f[5];
+  const f6 = f[6], f7 = f[7], f8 = f[8];
   let inlierCount = 0;
   let truncCost = 0;
   for (let i = 0; i < count; i++) {
-    const e2 = sampsonErrorSq(
-      f,
-      ptsA[i * 2],
-      ptsA[i * 2 + 1],
-      ptsB[i * 2],
-      ptsB[i * 2 + 1],
-    );
+    const ax = ptsA[i * 2];
+    const ay = ptsA[i * 2 + 1];
+    const bx = ptsB[i * 2];
+    const by = ptsB[i * 2 + 1];
+    const fxa0 = f0 * ax + f1 * ay + f2;
+    const fxa1 = f3 * ax + f4 * ay + f5;
+    const fxa2 = f6 * ax + f7 * ay + f8;
+    const ftxb0 = f0 * bx + f3 * by + f6;
+    const ftxb1 = f1 * bx + f4 * by + f7;
+    const denom = fxa0 * fxa0 + fxa1 * fxa1 + ftxb0 * ftxb0 + ftxb1 * ftxb1;
+    denomOut[i] = denom;
+    if (!(denom > EPS_DENOM)) {
+      e2Out[i] = INVALID_E2;
+      truncCost += threshSq;
+      continue;
+    }
+    const num = bx * fxa0 + by * fxa1 + fxa2;
+    const e2 = (num * num) / denom;
+    e2Out[i] = e2;
     if (e2 <= threshSq) {
       inlierCount++;
       truncCost += e2;
-      if (maskOut) maskOut[i] = 1;
     } else {
       truncCost += threshSq;
-      if (maskOut) maskOut[i] = 0;
     }
   }
   return { inlierCount, truncCost };
@@ -804,6 +869,7 @@ function toMatrix3x3(f: Float64Array): readonly (readonly number[])[] {
 /**
  * 2-iteration LO-RANSAC weighted 8-point fundamental matrix polish in `Float64Array`
  * using Sampson-normalized Tukey biweight IRLS on the winning inlier set.
+ * Caches per-correspondence `e2` / `denom` across iterations (6 -> 3 passes, zero temp allocs).
  */
 export function polishFundamentalLoRansac(
   ptsA: Float32Array,
@@ -817,41 +883,34 @@ export function polishFundamentalLoRansac(
     return null;
   }
 
-  const bestF = new Float64Array(9);
+  const ps = ensurePolishScratch(count);
+  let bestF = ps.bestF;
+  let candidateF = ps.candidateF;
   for (let i = 0; i < 9; i++) {
     const v = initialF[i];
     if (!Number.isFinite(v)) return null;
     bestF[i] = v;
   }
 
-  let bestEval = evaluateModel(bestF, ptsA, ptsB, count, threshSq);
+  let bestE2 = ps.e2A;
+  let bestDenom = ps.denomA;
+  let candE2 = ps.e2B;
+  let candDenom = ps.denomB;
+
+  let bestEval = evaluateModelCached(bestF, ptsA, ptsB, count, threshSq, bestE2, bestDenom);
   if (bestEval.inlierCount < 8) return null;
 
-  const scratch = createSolverScratch();
-  const inlierIndices = new Int32Array(count);
-  const inlierWeights = new Float64Array(count);
-  const subNormA = new Float64Array(count * 2);
-  const subNormB = new Float64Array(count * 2);
-  const candidateF = new Float64Array(9);
+  const { solver: scratch, inlierIndices, inlierWeights, subNormA, subNormB } = ps;
+  const invThreshSq = 1 / threshSq;
 
   for (let iter = 0; iter < iterations; iter++) {
     let subCount = 0;
     for (let i = 0; i < count; i++) {
-      const ax = ptsA[i * 2];
-      const ay = ptsA[i * 2 + 1];
-      const bx = ptsB[i * 2];
-      const by = ptsB[i * 2 + 1];
-      const fxa0 = bestF[0] * ax + bestF[1] * ay + bestF[2];
-      const fxa1 = bestF[3] * ax + bestF[4] * ay + bestF[5];
-      const fxa2 = bestF[6] * ax + bestF[7] * ay + bestF[8];
-      const ftxb0 = bestF[0] * bx + bestF[3] * by + bestF[6];
-      const ftxb1 = bestF[1] * bx + bestF[4] * by + bestF[7];
-      const denom = fxa0 * fxa0 + fxa1 * fxa1 + ftxb0 * ftxb0 + ftxb1 * ftxb1;
+      const denom = bestDenom[i];
       if (!(denom > EPS_DENOM)) continue;
-      const num = bx * fxa0 + by * fxa1 + fxa2;
-      const e2 = (num * num) / denom;
+      const e2 = bestE2[i];
       if (e2 <= threshSq) {
-        const t = 1 - e2 / threshSq;
+        const t = 1 - e2 * invThreshSq;
         if (t <= 1e-4) continue;
         inlierIndices[subCount] = i;
         // Sampson-normalized Tukey biweight row weight (sqrt(w) = 1 - e2/threshSq):
@@ -887,7 +946,7 @@ export function polishFundamentalLoRansac(
     }
 
     if (!solveNullspaceFromR9(scratch, ta, tb, candidateF)) break;
-    const candEval = evaluateModel(candidateF, ptsA, ptsB, count, threshSq);
+    const candEval = evaluateModelCached(candidateF, ptsA, ptsB, count, threshSq, candE2, candDenom);
     if (
       isBetter(
         candEval.inlierCount,
@@ -896,7 +955,9 @@ export function polishFundamentalLoRansac(
         bestEval.truncCost,
       )
     ) {
-      bestF.set(candidateF);
+      const tmpF = bestF; bestF = candidateF; candidateF = tmpF;
+      const tmpE2 = bestE2; bestE2 = candE2; candE2 = tmpE2;
+      const tmpD = bestDenom; bestDenom = candDenom; candDenom = tmpD;
       bestEval = candEval;
     } else {
       break;
@@ -904,20 +965,27 @@ export function polishFundamentalLoRansac(
   }
 
   const inlierMask = new Float32Array(count);
-  const finalEval = evaluateModel(bestF, ptsA, ptsB, count, threshSq, inlierMask);
-  if (finalEval.inlierCount < 8) return null;
+  let finalCount = 0;
+  for (let i = 0; i < count; i++) {
+    if (bestE2[i] <= threshSq) {
+      inlierMask[i] = 1;
+      finalCount++;
+    }
+  }
+  if (finalCount < 8) return null;
 
   const spread = computeInlierSpread(
     ptsA.subarray(0, count * 2),
     ptsB.subarray(0, count * 2),
     inlierMask,
   );
+  const fFlat = bestF.slice();
   return {
-    F: toMatrix3x3(bestF),
-    fFlat: bestF,
+    F: toMatrix3x3(fFlat),
+    fFlat,
     inlierMask,
-    inlierCount: finalEval.inlierCount,
-    truncCost: finalEval.truncCost,
+    inlierCount: finalCount,
+    truncCost: bestEval.truncCost,
     spread,
   };
 }

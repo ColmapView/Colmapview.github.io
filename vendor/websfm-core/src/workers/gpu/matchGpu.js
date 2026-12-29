@@ -44,6 +44,7 @@ const SENT_I32 = 0x7fffffff
 const MAX_DP4A_DIM = 256
 const MAX_BATCH_PAIRS = 16
 const MAX_COMPACT_MATCHES = 4096
+const BATCH_SCRATCH_POOL_SIZE = 2
 const COMPACT_HEADER_BYTES = 16
 const COMPACT_MATCH_BYTES = MAX_COMPACT_MATCHES * RECORD // 65,536 B
 const COMPACT_STAGING_BYTES = COMPACT_HEADER_BYTES + COMPACT_MATCH_BYTES // 65,552 B
@@ -95,6 +96,19 @@ fn nn2TileDp4aSg(@builtin(local_invocation_id) lid: vec3<u32>,
 
   let lr = t / KV_VEC4;
   let lq = t % KV_VEC4;
+
+  // Hoist normA loads into registers once across all B tiles.
+  let row0 = rowBase + ty;
+  var nA0: i32 = 0;
+  var nA1: i32 = 0;
+  var nA2: i32 = 0;
+  var nA3: i32 = 0;
+  if (P.doCols == 1u) {
+    if (row0 < P.nA) { nA0 = i32(normA[row0]); }
+    if (row0 + 16u < P.nA) { nA1 = i32(normA[row0 + 16u]); }
+    if (row0 + 32u < P.nA) { nA2 = i32(normA[row0 + 32u]); }
+    if (row0 + 48u < P.nA) { nA3 = i32(normA[row0 + 48u]); }
+  }
 
   let nTilesB = (P.nB + TB - 1u) / TB;
   for (var tb = 0u; tb < nTilesB; tb++) {
@@ -175,11 +189,10 @@ fn nn2TileDp4aSg(@builtin(local_invocation_id) lid: vec3<u32>,
     }
 
     if (P.doCols == 1u) {
-      let row0 = rowBase + ty;
-      sh[tx * 16u + ty] = packInt(colTop2Int(acc0.x, acc1.x, acc2.x, acc3.x, row0));
-      sh[(tx + 16u) * 16u + ty] = packInt(colTop2Int(acc0.y, acc1.y, acc2.y, acc3.y, row0));
-      sh[(tx + 32u) * 16u + ty] = packInt(colTop2Int(acc0.z, acc1.z, acc2.z, acc3.z, row0));
-      sh[(tx + 48u) * 16u + ty] = packInt(colTop2Int(acc0.w, acc1.w, acc2.w, acc3.w, row0));
+      sh[tx * 16u + ty] = packInt(colTop2IntCached(acc0.x, acc1.x, acc2.x, acc3.x, row0, nA0, nA1, nA2, nA3));
+      sh[(tx + 16u) * 16u + ty] = packInt(colTop2IntCached(acc0.y, acc1.y, acc2.y, acc3.y, row0, nA0, nA1, nA2, nA3));
+      sh[(tx + 32u) * 16u + ty] = packInt(colTop2IntCached(acc0.z, acc1.z, acc2.z, acc3.z, row0, nA0, nA1, nA2, nA3));
+      sh[(tx + 48u) * 16u + ty] = packInt(colTop2IntCached(acc0.w, acc1.w, acc2.w, acc3.w, row0, nA0, nA1, nA2, nA3));
       workgroupBarrier();
       if (t < TB) {
         var cr = T2I(NONE, SENT_I32, SENT_I32);
@@ -192,14 +205,10 @@ fn nn2TileDp4aSg(@builtin(local_invocation_id) lid: vec3<u32>,
   }
 
   if (tx == 0u) {
-    let r0 = rowBase + ty;
-    if (r0 < P.nA) { rowOut[r0] = packInt(run0); }
-    let r1 = r0 + 16u;
-    if (r1 < P.nA) { rowOut[r1] = packInt(run1); }
-    let r2 = r0 + 32u;
-    if (r2 < P.nA) { rowOut[r2] = packInt(run2); }
-    let r3 = r0 + 48u;
-    if (r3 < P.nA) { rowOut[r3] = packInt(run3); }
+    if (row0 < P.nA) { rowOut[row0] = packInt(run0); }
+    if (row0 + 16u < P.nA) { rowOut[row0 + 16u] = packInt(run1); }
+    if (row0 + 32u < P.nA) { rowOut[row0 + 32u] = packInt(run2); }
+    if (row0 + 48u < P.nA) { rowOut[row0 + 48u] = packInt(run3); }
   }
 }
 `
@@ -397,6 +406,27 @@ function destroyBatchScratch(bs) {
   bs.stagingCap = 0
 }
 
+function createBatchScratchPool() {
+  const slots = Array.from({ length: BATCH_SCRATCH_POOL_SIZE }, () => createBatchScratch())
+  return { slots, free: [...slots], waiters: [] }
+}
+
+function acquireBatchScratch(r) {
+  const pool = r.batchScratchPool
+  if (pool.free.length > 0) return pool.free.pop()
+  return new Promise((resolve) => pool.waiters.push(resolve))
+}
+
+function releaseBatchScratch(r, bs) {
+  if (!bs || !r.batchScratchPool) return
+  const pool = r.batchScratchPool
+  if (pool.waiters.length > 0) {
+    pool.waiters.shift()(bs)
+  } else {
+    pool.free.push(bs)
+  }
+}
+
 function acquireScratchSlot(r) {
   const pool = r.scratchPool
   if (pool.free.length > 0) return pool.free.pop()
@@ -479,8 +509,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
     stagedBytes: 0,
     gate: null,
     scratchPool: createScratchPool(),
-    batchScratch: createBatchScratch(),
-    batchChain: Promise.resolve(),
+    batchScratchPool: createBatchScratchPool(),
+    normParamBuf: null,
   }
   return {
     ok: true,
@@ -539,8 +569,15 @@ function releaseEntries(r) {
     r.scratchPool.free.length = 0
     while (r.scratchPool.waiters.length > 0) r.scratchPool.waiters.shift()(null)
   }
-  destroyBatchScratch(r.batchScratch)
-  r.batchScratch = null
+  if (r.batchScratchPool) {
+    for (const bs of r.batchScratchPool.slots) destroyBatchScratch(bs)
+    r.batchScratchPool.free.length = 0
+    while (r.batchScratchPool.waiters.length > 0) r.batchScratchPool.waiters.shift()(null)
+  }
+  if (r.normParamBuf) {
+    r.normParamBuf.destroy()
+    r.normParamBuf = null
+  }
 }
 
 function destroyEntry(e) {
@@ -607,14 +644,17 @@ function createEntry(r, stored, dim, allocErrs, { ephemeral = false } = {}) {
     }
     if (normIsU32) {
       if (n > 0) {
+        if (!r.normParamBuf) {
+          r.normParamBuf = device.createBuffer({ size: 32, usage: S.UNIFORM | S.COPY_DST })
+        }
         const dim4 = dim / 4
         const up = new Uint32Array([n, 0, dim4, 0, 0, 0, 0, 0])
-        device.queue.writeBuffer(normParamBuf, 0, up)
+        device.queue.writeBuffer(r.normParamBuf, 0, up)
         r.stagedBytes += up.byteLength
         const bgNorm = device.createBindGroup({
           layout: pipes.computeNormsU8.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: { buffer: normParamBuf, offset: 0, size: 32 } },
+            { binding: 0, resource: { buffer: r.normParamBuf, offset: 0, size: 32 } },
             { binding: 1, resource: { buffer: buf } },
             { binding: 7, resource: { buffer: normBuf } },
           ],
@@ -627,7 +667,10 @@ function createEntry(r, stored, dim, allocErrs, { ephemeral = false } = {}) {
         pass.end()
         device.queue.submit([enc.finish()])
         r.seq++
+      }
+      if (normParamBuf) {
         normParamBuf.destroy()
+        normParamBuf = null
       }
     } else {
       norms = descriptorNormsU8(stored, dim)
@@ -887,13 +930,15 @@ export async function registerGpuDescriptorsDirect({ runId, id, descU32Buf, n, d
     usage: S.STORAGE | S.COPY_DST | S.COPY_SRC,
   })
   if (safeN > 0) {
+    if (!r.normParamBuf) {
+      r.normParamBuf = device.createBuffer({ size: 32, usage: S.UNIFORM | S.COPY_DST })
+    }
     const dim4 = dim / 4
-    const paramBuf = device.createBuffer({ size: 32, usage: S.UNIFORM | S.COPY_DST })
-    device.queue.writeBuffer(paramBuf, 0, new Uint32Array([safeN, 0, dim4, 0, 0, 0, 0, 0]))
+    device.queue.writeBuffer(r.normParamBuf, 0, new Uint32Array([safeN, 0, dim4, 0, 0, 0, 0, 0]))
     const bgNorm = device.createBindGroup({
       layout: pipes.computeNormsU8.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: { buffer: paramBuf, offset: 0, size: 32 } },
+        { binding: 0, resource: { buffer: r.normParamBuf, offset: 0, size: 32 } },
         { binding: 1, resource: { buffer: descU32Buf } },
         { binding: 7, resource: { buffer: normBuf } },
       ],
@@ -906,7 +951,6 @@ export async function registerGpuDescriptorsDirect({ runId, id, descU32Buf, n, d
     pass.end()
     device.queue.submit([enc.finish()])
     r.seq++
-    paramBuf.destroy()
   }
 
   const entry = {
@@ -1494,20 +1538,22 @@ export async function matchDescriptorBatchGpu({ runId, pairs }) {
   }
   await waitForStagingGate(r, estimateBatchUploads)
 
-  // Serialize access to the shared batch scratch buffers on this run.
-  let releaseChain
-  const prevChain = r.batchChain
-  r.batchChain = new Promise((res) => (releaseChain = res))
-  await prevChain
+  // Acquire one of 2 double-buffered batch scratch slots so GPU execution of batch N+1
+  // overlaps with CPU readback/sorting of batch N.
+  let bs = acquireBatchScratch(r)
+  if (bs && typeof bs.then === 'function') {
+    bs = await bs
+    if (!bs || run !== r) throw new Error('GPU match run ended (call beginGpuMatchRun)')
+  }
   try {
     if (run !== r) throw new Error('GPU match run ended (call beginGpuMatchRun)')
-    return await executeBatchLocked(r, pairs)
+    return await executeBatchLocked(r, pairs, bs)
   } finally {
-    releaseChain()
+    releaseBatchScratch(r, bs)
   }
 }
 
-async function executeBatchLocked(r, pairs) {
+async function executeBatchLocked(r, pairs, bs) {
   const { device, pipes } = r
   const lim = device.limits
   const bindCap = Math.min(lim.maxStorageBufferBindingSize ?? Infinity, lim.maxBufferSize ?? Infinity)
@@ -1610,7 +1656,7 @@ async function executeBatchLocked(r, pairs) {
     for (let start = 0; start < resolved.length; start += MAX_BATCH_PAIRS) {
       const end = Math.min(resolved.length, start + MAX_BATCH_PAIRS)
       const sub = resolved.slice(start, end)
-      const subRes = await runCompactSubBatch(r, sub, bindCap)
+      const subRes = await runCompactSubBatch(r, sub, bindCap, bs)
       for (let i = 0; i < sub.length; i++) {
         allResults[start + i] = subRes[i]
       }
@@ -1621,10 +1667,9 @@ async function executeBatchLocked(r, pairs) {
   return { needs: [], results: allResults }
 }
 
-async function runCompactSubBatch(r, sub, bindCap) {
+async function runCompactSubBatch(r, sub, bindCap, bs) {
   const { device, pipes } = r
   const lim = device.limits
-  const bs = r.batchScratch
   const S = GPUBufferUsage
   const nPairs = sub.length
   const transientBufs = []

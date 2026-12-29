@@ -95,28 +95,94 @@ function polyGrad(p, x, y, z) {
   }
   return [gx, gy, gz]
 }
+// Pre-allocated scratch for polishRoot (zero heap alloc per Gauss-Newton step).
+const _prJtJ = [
+  [0, 0, 0],
+  [0, 0, 0],
+  [0, 0, 0],
+]
+const _prJtr = [0, 0, 0]
+
 // Gauss–Newton on the ten cubic constraints: the eigen step gives each root to
 // ~1e-4..1e-8; a few steps bring it to machine precision.
+// Evaluates all 20 monomials once per step using plain multiplies (no Math.pow).
 function polishRoot(eqs, x, y, z) {
   for (let it = 0; it < 6; it++) {
-    const JtJ = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ],
-      Jtr = [0, 0, 0]
+    const x2 = x * x,
+      y2 = y * y,
+      z2 = z * z
+    const xy = x * y,
+      xz = x * z,
+      yz = y * z
+    const x3 = x2 * x,
+      x2y = x2 * y,
+      x2z = x2 * z
+    const xy2 = x * y2,
+      xyz = xy * z,
+      xz2 = x * z2
+    const y3 = y2 * y,
+      y2z = y2 * z,
+      yz2 = y * z2,
+      z3 = z2 * z
+
+    let j00 = 0,
+      j01 = 0,
+      j02 = 0,
+      j11 = 0,
+      j12 = 0,
+      j22 = 0
+    let b0 = 0,
+      b1 = 0,
+      b2 = 0
     let rr = 0
-    for (const e of eqs) {
-      const r = polyEval(e, x, y, z),
-        g = polyGrad(e, x, y, z)
+
+    for (let ei = 0; ei < 10; ei++) {
+      const p = eqs[ei]
+      const c0 = p[0], c1 = p[1], c2 = p[2], c3 = p[3], c4 = p[4]
+      const c5 = p[5], c6 = p[6], c7 = p[7], c8 = p[8], c9 = p[9]
+      const c10 = p[10], c11 = p[11], c12 = p[12], c13 = p[13], c14 = p[14]
+      const c15 = p[15], c16 = p[16], c17 = p[17], c18 = p[18], c19 = p[19]
+
+      const r =
+        c0 * x3 + c1 * x2y + c2 * x2z + c3 * xy2 + c4 * xyz + c5 * xz2 +
+        c6 * y3 + c7 * y2z + c8 * yz2 + c9 * z3 +
+        c10 * x2 + c11 * xy + c12 * xz + c13 * y2 + c14 * yz + c15 * z2 +
+        c16 * x + c17 * y + c18 * z + c19
+      const gx =
+        3 * c0 * x2 + 2 * c1 * xy + 2 * c2 * xz + c3 * y2 + c4 * yz + c5 * z2 +
+        2 * c10 * x + c11 * y + c12 * z + c16
+      const gy =
+        c1 * x2 + 2 * c3 * xy + c4 * xz + 3 * c6 * y2 + 2 * c7 * yz + c8 * z2 +
+        c11 * x + 2 * c13 * y + c14 * z + c17
+      const gz =
+        c2 * x2 + c4 * xy + 2 * c5 * xz + c7 * y2 + 2 * c8 * yz + 3 * c9 * z2 +
+        c12 * x + c14 * y + 2 * c15 * z + c18
+
       rr += r * r
-      for (let i = 0; i < 3; i++) {
-        Jtr[i] += g[i] * r
-        for (let j = 0; j < 3; j++) JtJ[i][j] += g[i] * g[j]
-      }
+      b0 += gx * r
+      b1 += gy * r
+      b2 += gz * r
+      j00 += gx * gx
+      j01 += gx * gy
+      j02 += gx * gz
+      j11 += gy * gy
+      j12 += gy * gz
+      j22 += gz * gz
     }
     if (rr < 1e-30) break
-    const d = solve3(JtJ, Jtr, 1e-300)
+    _prJtJ[0][0] = j00
+    _prJtJ[0][1] = j01
+    _prJtJ[0][2] = j02
+    _prJtJ[1][0] = j01
+    _prJtJ[1][1] = j11
+    _prJtJ[1][2] = j12
+    _prJtJ[2][0] = j02
+    _prJtJ[2][1] = j12
+    _prJtJ[2][2] = j22
+    _prJtr[0] = b0
+    _prJtr[1] = b1
+    _prJtr[2] = b2
+    const d = solve3(_prJtJ, _prJtr, 1e-300)
     if (!d) break
     x -= d[0]
     y -= d[1]
@@ -366,17 +432,25 @@ function realEigenvalues(Min) {
   return out
 }
 
+// Pre-allocated scratch for 10×10 nullVector.
+const _nvA = Array.from({ length: 10 }, () => new Float64Array(10))
+const _nvPerm = new Int32Array(10)
+const _nvXPerm = new Float64Array(10)
+const _nvOut = new Float64Array(10)
+
 // Right null vector of (M − λI) (10×10): Gaussian elimination with complete
 // (row + column) pivoting (~330 flops vs ~30,000 flops for Jacobi on BᵀB).
 // Falls back to jacobiEig(BᵀB) only if degenerate or non-finite.
 function nullVector(M, lambda) {
   const n = M.length
-  const A = Array.from({ length: n }, (_, i) => {
-    const row = new Float64Array(n)
-    for (let j = 0; j < n; j++) row[j] = M[i][j] - (i === j ? lambda : 0)
-    return row
-  })
-  const colPerm = new Int32Array(n)
+  const useScratch = n === 10
+  const A = useScratch ? _nvA : Array.from({ length: n }, () => new Float64Array(n))
+  for (let i = 0; i < n; i++) {
+    const src = M[i]
+    const dst = A[i]
+    for (let j = 0; j < n; j++) dst[j] = src[j] - (i === j ? lambda : 0)
+  }
+  const colPerm = useScratch ? _nvPerm : new Int32Array(n)
   for (let i = 0; i < n; i++) colPerm[i] = i
 
   const last = n - 1
@@ -426,7 +500,7 @@ function nullVector(M, lambda) {
     }
   }
   if (ok) {
-    const xPerm = new Float64Array(n)
+    const xPerm = useScratch ? _nvXPerm : new Float64Array(n)
     xPerm[last] = 1
     for (let r = last - 1; r >= 0; r--) {
       const Ar = A[r]
@@ -434,7 +508,7 @@ function nullVector(M, lambda) {
       for (let c = r + 1; c < n; c++) s += Ar[c] * xPerm[c]
       xPerm[r] = -s / Ar[r]
     }
-    const out = new Float64Array(n)
+    const out = useScratch ? _nvOut : new Float64Array(n)
     let normSq = 0
     for (let i = 0; i < n; i++) {
       const v = xPerm[i]
@@ -465,115 +539,311 @@ function nullVector(M, lambda) {
   return jacobiEig(BtB).vectors[0]
 }
 
+// ── Zero-alloc scratch & degree-specialized polynomial helpers for fivePoint ──
+const _fpA = new Float64Array(45) // 5×9 epipolar system
+const _fpPerm = new Int32Array(9)
+const _fpNs = [new Float64Array(9), new Float64Array(9), new Float64Array(9), new Float64Array(9)]
+const _fpE = Array.from({ length: 9 }, () => new Float64Array(4)) // [x, y, z, 1]
+const _fpEEt = Array.from({ length: 9 }, () => new Float64Array(10)) // [x2, xy, xz, y2, yz, z2, x, y, z, 1]
+const _fpTr = new Float64Array(10)
+const _fpTmpQ = new Float64Array(10)
+const _fpEqs = Array.from({ length: 10 }, () => new Float64Array(20))
+const _fpM = Array.from({ length: 10 }, () => new Float64Array(20))
+const _fpAct = Array.from({ length: 10 }, () => new Float64Array(10))
+
+// MONOMIALS index map for degree ≤ 2 (10 terms, matching MONOMIALS[10..19]):
+// 0:x2, 1:xy, 2:xz, 3:y2, 4:yz, 5:z2, 6:x, 7:y, 8:z, 9:1
+// Linear polynomial layout: [x, y, z, 1]
+// out += s * (a * b) where a, b are length-4 linear, out is length-10 quadratic.
+function mulLinLinAdd(a, b, s, out) {
+  const a0 = a[0] * s, a1 = a[1] * s, a2 = a[2] * s, a3 = a[3] * s
+  const b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3]
+  out[0] += a0 * b0
+  out[1] += a0 * b1 + a1 * b0
+  out[2] += a0 * b2 + a2 * b0
+  out[3] += a1 * b1
+  out[4] += a1 * b2 + a2 * b1
+  out[5] += a2 * b2
+  out[6] += a0 * b3 + a3 * b0
+  out[7] += a1 * b3 + a3 * b1
+  out[8] += a2 * b3 + a3 * b2
+  out[9] += a3 * b3
+}
+
+// out += s * (q * l) where q is length-10 quadratic, l is length-4 linear, out is length-20 cubic.
+// Cubic indices match MONOMIALS[0..19]:
+// 0:x3 1:x2y 2:x2z 3:xy2 4:xyz 5:xz2 6:y3 7:y2z 8:yz2 9:z3
+// 10:x2 11:xy 12:xz 13:y2 14:yz 15:z2 16:x 17:y 18:z 19:1
+function mulQuadLinAdd(q, l, s, out) {
+  const q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3], q4 = q[4]
+  const q5 = q[5], q6 = q[6], q7 = q[7], q8 = q[8], q9 = q[9]
+  const lx = l[0] * s, ly = l[1] * s, lz = l[2] * s, l1 = l[3] * s
+  out[0] += q0 * lx
+  out[1] += q0 * ly + q1 * lx
+  out[2] += q0 * lz + q2 * lx
+  out[3] += q1 * ly + q3 * lx
+  out[4] += q1 * lz + q2 * ly + q4 * lx
+  out[5] += q2 * lz + q5 * lx
+  out[6] += q3 * ly
+  out[7] += q3 * lz + q4 * ly
+  out[8] += q4 * lz + q5 * ly
+  out[9] += q5 * lz
+  out[10] += q0 * l1 + q6 * lx
+  out[11] += q1 * l1 + q6 * ly + q7 * lx
+  out[12] += q2 * l1 + q6 * lz + q8 * lx
+  out[13] += q3 * l1 + q7 * ly
+  out[14] += q4 * l1 + q7 * lz + q8 * ly
+  out[15] += q5 * l1 + q8 * lz
+  out[16] += q6 * l1 + q9 * lx
+  out[17] += q7 * l1 + q9 * ly
+  out[18] += q8 * l1 + q9 * lz
+  out[19] += q9 * l1
+}
+
+// Direct 5×9 nullspace via full-pivoting Gauss-Jordan + Modified Gram-Schmidt (~350 flops
+// vs ~58,000 flops for AtA + 60-sweep Jacobi). Returns null on near-singular 5-point configs.
+function nullSpace5x9Fast(x1, x2) {
+  const A = _fpA
+  for (let k = 0; k < 5; k++) {
+    const u1 = x1[k][0], v1 = x1[k][1]
+    const u2 = x2[k][0], v2 = x2[k][1]
+    const o = k * 9
+    A[o] = u2 * u1
+    A[o + 1] = u2 * v1
+    A[o + 2] = u2
+    A[o + 3] = v2 * u1
+    A[o + 4] = v2 * v1
+    A[o + 5] = v2
+    A[o + 6] = u1
+    A[o + 7] = v1
+    A[o + 8] = 1
+  }
+  const perm = _fpPerm
+  for (let j = 0; j < 9; j++) perm[j] = j
+
+  for (let k = 0; k < 5; k++) {
+    let pr = k, pc = k, maxAbs = 0
+    for (let r = k; r < 5; r++) {
+      const ro = r * 9
+      for (let c = k; c < 9; c++) {
+        const v = Math.abs(A[ro + c])
+        if (v > maxAbs) {
+          maxAbs = v
+          pr = r
+          pc = c
+        }
+      }
+    }
+    if (!(maxAbs > 1e-12) || !Number.isFinite(maxAbs)) return null
+    if (pr !== k) {
+      const ko = k * 9, po = pr * 9
+      for (let c = k; c < 9; c++) {
+        const t = A[ko + c]
+        A[ko + c] = A[po + c]
+        A[po + c] = t
+      }
+    }
+    if (pc !== k) {
+      for (let r = 0; r < 5; r++) {
+        const ro = r * 9
+        const t = A[ro + k]
+        A[ro + k] = A[ro + pc]
+        A[ro + pc] = t
+      }
+      const tp = perm[k]
+      perm[k] = perm[pc]
+      perm[pc] = tp
+    }
+    const ko = k * 9
+    const invPiv = 1 / A[ko + k]
+    A[ko + k] = 1
+    for (let c = k + 1; c < 9; c++) A[ko + c] *= invPiv
+    for (let r = 0; r < 5; r++) {
+      if (r === k) continue
+      const ro = r * 9
+      const f = A[ro + k]
+      if (f === 0) continue
+      A[ro + k] = 0
+      for (let c = k + 1; c < 9; c++) A[ro + c] -= f * A[ko + c]
+    }
+  }
+
+  // Extract [-B; I_4] unpermuted and orthonormalize via Modified Gram-Schmidt.
+  for (let b = 0; b < 4; b++) {
+    const v = _fpNs[b]
+    v.fill(0)
+    v[perm[5 + b]] = 1
+    for (let r = 0; r < 5; r++) v[perm[r]] = -A[r * 9 + 5 + b]
+    for (let prev = 0; prev < b; prev++) {
+      const u = _fpNs[prev]
+      let dot = 0
+      for (let i = 0; i < 9; i++) dot += u[i] * v[i]
+      for (let i = 0; i < 9; i++) v[i] -= dot * u[i]
+    }
+    let n2 = 0
+    for (let i = 0; i < 9; i++) n2 += v[i] * v[i]
+    if (!(n2 > 1e-24) || !Number.isFinite(n2)) return null
+    const inv = 1 / Math.sqrt(n2)
+    for (let i = 0; i < 9; i++) v[i] *= inv
+  }
+  return _fpNs
+}
+
 /**
  * Essential matrices consistent with five normalised correspondences.
  * x1, x2: arrays of [x, y] (≥ 5; exactly the first five are used).
  * Returns up to 10 row-major 9-arrays (real solutions only).
  */
 export function fivePoint(x1, x2) {
-  // Epipolar constraint rows: coefficient of E_ij is x2_i · x1_j (homogeneous).
-  const A = []
-  for (let k = 0; k < 5; k++) {
-    const [u1, v1] = x1[k],
-      [u2, v2] = x2[k]
-    A.push([u2 * u1, u2 * v1, u2, v2 * u1, v2 * v1, v2, u1, v1, 1])
+  let ns = nullSpace5x9Fast(x1, x2)
+  if (!ns) {
+    const A = []
+    for (let k = 0; k < 5; k++) {
+      const [u1, v1] = x1[k],
+        [u2, v2] = x2[k]
+      A.push([u2 * u1, u2 * v1, u2, v2 * u1, v2 * v1, v2, u1, v1, 1])
+    }
+    const AtA = Array.from({ length: 9 }, (_, i) =>
+      Array.from({ length: 9 }, (_, j) => {
+        let s = 0
+        for (let k = 0; k < 5; k++) s += A[k][i] * A[k][j]
+        return s
+      }),
+    )
+    ns = jacobiEig(AtA).vectors.slice(0, 4) // X, Y, Z, W
   }
-  const AtA = Array.from({ length: 9 }, (_, i) =>
-    Array.from({ length: 9 }, (_, j) => {
-      let s = 0
-      for (let k = 0; k < 5; k++) s += A[k][i] * A[k][j]
-      return s
-    }),
-  )
-  const ns = jacobiEig(AtA).vectors.slice(0, 4) // X, Y, Z, W
-  // E entries as linear polynomials x·X + y·Y + z·Z + W.
-  const iX = MONO_INDEX.get(monoKey(1, 0, 0)),
-    iY = MONO_INDEX.get(monoKey(0, 1, 0))
-  const iZ = MONO_INDEX.get(monoKey(0, 0, 1)),
-    i1 = MONO_INDEX.get(monoKey(0, 0, 0))
-  const E = Array.from({ length: 3 }, (_, r) =>
-    Array.from({ length: 3 }, (_, c) => {
-      const p = new Float64Array(20)
-      p[iX] = ns[0][3 * r + c]
-      p[iY] = ns[1][3 * r + c]
-      p[iZ] = ns[2][3 * r + c]
-      p[i1] = ns[3][3 * r + c]
-      return p
-    }),
-  )
-  // Constraints: det(E) = 0 and 2 E Eᵀ E − tr(E Eᵀ) E = 0.
-  const eqs = []
-  const det = polyAdd(
-    polyAdd(
-      polyMul(E[0][0], polyAdd(polyMul(E[1][1], E[2][2]), polyMul(E[1][2], E[2][1]), -1)),
-      polyMul(E[0][1], polyAdd(polyMul(E[1][0], E[2][2]), polyMul(E[1][2], E[2][0]), -1)),
-      -1,
-    ),
-    polyMul(E[0][2], polyAdd(polyMul(E[1][0], E[2][1]), polyMul(E[1][1], E[2][0]), -1)),
-  )
-  eqs.push(det)
-  const EEt = Array.from({ length: 3 }, (_, r) =>
-    Array.from({ length: 3 }, (_, c) => {
-      let p = polyMul(E[r][0], E[c][0])
-      p = polyAdd(p, polyMul(E[r][1], E[c][1]))
-      return polyAdd(p, polyMul(E[r][2], E[c][2]))
-    }),
-  )
-  const tr = polyAdd(polyAdd(EEt[0][0], EEt[1][1]), EEt[2][2])
+
+  // E entries as length-4 linear polynomials [x, y, z, 1].
+  const ns0 = ns[0], ns1 = ns[1], ns2 = ns[2], ns3 = ns[3]
+  const E = _fpE
+  for (let i = 0; i < 9; i++) {
+    const p = E[i]
+    p[0] = ns0[i]
+    p[1] = ns1[i]
+    p[2] = ns2[i]
+    p[3] = ns3[i]
+  }
+
+  const eqs = _fpEqs
+  const det = eqs[0]
+  det.fill(0)
+  // det(E) = E00*(E11*E22 - E12*E21) - E01*(E10*E22 - E12*E20) + E02*(E10*E21 - E11*E20)
+  const tmpQ = _fpTmpQ
+  tmpQ.fill(0)
+  mulLinLinAdd(E[4], E[8], 1, tmpQ)
+  mulLinLinAdd(E[5], E[7], -1, tmpQ)
+  mulQuadLinAdd(tmpQ, E[0], 1, det)
+
+  tmpQ.fill(0)
+  mulLinLinAdd(E[3], E[8], 1, tmpQ)
+  mulLinLinAdd(E[5], E[6], -1, tmpQ)
+  mulQuadLinAdd(tmpQ, E[1], -1, det)
+
+  tmpQ.fill(0)
+  mulLinLinAdd(E[3], E[7], 1, tmpQ)
+  mulLinLinAdd(E[4], E[6], -1, tmpQ)
+  mulQuadLinAdd(tmpQ, E[2], 1, det)
+
+  // EEt[r*3+c] = sum_k E[r*3+k] * E[c*3+k] (symmetric).
+  const EEt = _fpEEt
   for (let r = 0; r < 3; r++) {
-    for (let c = 0; c < 3; c++) {
-      let p = polyMul(EEt[r][0], E[0][c])
-      p = polyAdd(p, polyMul(EEt[r][1], E[1][c]))
-      p = polyAdd(p, polyMul(EEt[r][2], E[2][c]))
-      eqs.push(polyAdd(polyScale(p, 2), polyMul(tr, E[r][c]), -1))
+    for (let c = r; c < 3; c++) {
+      const q = EEt[r * 3 + c]
+      q.fill(0)
+      mulLinLinAdd(E[r * 3], E[c * 3], 1, q)
+      mulLinLinAdd(E[r * 3 + 1], E[c * 3 + 1], 1, q)
+      mulLinLinAdd(E[r * 3 + 2], E[c * 3 + 2], 1, q)
+      if (c !== r) EEt[c * 3 + r].set(q)
     }
   }
+  const tr = _fpTr
+  for (let i = 0; i < 10; i++) tr[i] = EEt[0][i] + EEt[4][i] + EEt[8][i]
+
+  // 2 E Eᵀ E − tr(E Eᵀ) E = 0.
+  let eqIdx = 1
+  for (let r = 0; r < 3; r++) {
+    const r3 = r * 3
+    for (let c = 0; c < 3; c++) {
+      const eq = eqs[eqIdx++]
+      eq.fill(0)
+      mulQuadLinAdd(EEt[r3], E[c], 2, eq)
+      mulQuadLinAdd(EEt[r3 + 1], E[3 + c], 2, eq)
+      mulQuadLinAdd(EEt[r3 + 2], E[6 + c], 2, eq)
+      mulQuadLinAdd(tr, E[r3 + c], -1, eq)
+    }
+  }
+
   // Gauss–Jordan on the 10×20 system: each cubic monomial in terms of the basis.
-  const M = eqs.map((e) => Float64Array.from(e))
+  const M = _fpM
+  for (let i = 0; i < 10; i++) M[i].set(eqs[i])
   for (let col = 0; col < 10; col++) {
     let piv = col
-    for (let r = col + 1; r < 10; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r
-    if (Math.abs(M[piv][col]) < 1e-14) return []
-    ;[M[col], M[piv]] = [M[piv], M[col]]
-    const d = M[col][col]
-    for (let j = col; j < 20; j++) M[col][j] /= d
+    let best = Math.abs(M[col][col])
+    for (let r = col + 1; r < 10; r++) {
+      const v = Math.abs(M[r][col])
+      if (v > best) {
+        best = v
+        piv = r
+      }
+    }
+    if (best < 1e-14) return []
+    if (piv !== col) {
+      const tmp = M[col]
+      M[col] = M[piv]
+      M[piv] = tmp
+    }
+    const mc = M[col]
+    const invD = 1 / mc[col]
+    for (let j = col; j < 20; j++) mc[j] *= invD
     for (let r = 0; r < 10; r++) {
-      if (r === col || M[r][col] === 0) continue
-      const f = M[r][col]
-      for (let j = col; j < 20; j++) M[r][j] -= f * M[col][j]
+      if (r === col) continue
+      const mr = M[r]
+      const f = mr[col]
+      if (f === 0) continue
+      for (let j = col; j < 20; j++) mr[j] -= f * mc[j]
     }
   }
+
   // Action matrix of multiplication by x on the basis (row i: x·b_i in the basis).
-  const act = BASIS.map(([a, b, c]) => {
-    const row = new Float64Array(10)
+  const act = _fpAct
+  for (let i = 0; i < 10; i++) {
+    const row = act[i]
+    row.fill(0)
+    const [a, b, c] = BASIS[i]
     const k = MONO_INDEX.get(monoKey(a + 1, b, c))
-    if (k >= 10) row[k - 10] = 1
-    else for (let j = 0; j < 10; j++) row[j] = -M[k][10 + j]
-    return row
-  })
+    if (k >= 10) {
+      row[k - 10] = 1
+    } else {
+      const mk = M[k]
+      for (let j = 0; j < 10; j++) row[j] = -mk[10 + j]
+    }
+  }
+
   const out = []
-  const bx = MONO_INDEX.get(monoKey(1, 0, 0)) - 10,
-    by = MONO_INDEX.get(monoKey(0, 1, 0)) - 10
-  const bz = MONO_INDEX.get(monoKey(0, 0, 1)) - 10,
-    b1 = MONO_INDEX.get(monoKey(0, 0, 0)) - 10
   let lambdas
   try {
-    lambdas = realEigenvalues(act.map((r) => Array.from(r)))
+    lambdas = realEigenvalues(act)
   } catch {
     return []
   }
-  for (const lam of lambdas) {
-    const v = nullVector(
-      act.map((r) => Array.from(r)),
-      lam,
-    )
-    if (Math.abs(v[b1]) < 1e-12) continue
-    const [x, y, z] = polishRoot(eqs, v[bx] / v[b1], v[by] / v[b1], v[bz] / v[b1])
+  // Basis indices for x, y, z, 1 are fixed: MONOMIALS[16..19] -> 6, 7, 8, 9.
+  for (let li = 0; li < lambdas.length; li++) {
+    const v = nullVector(act, lambdas[li])
+    if (Math.abs(v[9]) < 1e-12) continue
+    const inv1 = 1 / v[9]
+    const [x, y, z] = polishRoot(eqs, v[6] * inv1, v[7] * inv1, v[8] * inv1)
     const e = new Array(9)
-    for (let i = 0; i < 9; i++) e[i] = x * ns[0][i] + y * ns[1][i] + z * ns[2][i] + ns[3][i]
-    const nrm = Math.hypot(...e)
+    let n2 = 0
+    for (let i = 0; i < 9; i++) {
+      const val = x * ns0[i] + y * ns1[i] + z * ns2[i] + ns3[i]
+      e[i] = val
+      n2 += val * val
+    }
+    const nrm = Math.sqrt(n2)
     if (!(nrm > 0) || !Number.isFinite(nrm)) continue
-    out.push(e.map((w) => w / nrm))
+    const invN = 1 / nrm
+    for (let i = 0; i < 9; i++) e[i] *= invN
+    out.push(e)
   }
   return out
 }

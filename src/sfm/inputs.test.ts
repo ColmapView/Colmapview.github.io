@@ -19,6 +19,8 @@ vi.mock('websfm-core/sensor', () => ({
 import {
   createSfmBlobHandoffCache,
   prepareSfmMediaMetadata,
+  probePngExifContainer,
+  probeWebpExifContainer,
   SFM_MAX_PHOTO_BYTES,
   SFM_REMOTE_CONCURRENCY,
 } from './inputs';
@@ -497,5 +499,101 @@ describe('prepareSfmMediaMetadata', () => {
     expect(streamed).toHaveLength(2);
     expect(streamed.find((s) => s.uuid === 'u-0')?.blob).toBe(f1);
     expect(streamed.find((s) => s.uuid === 'u-1')?.blob).toBe(f2);
+  });
+});
+
+describe('container EXIF chunk probes', () => {
+  it('reads trailing WebP EXIF chunk past 64 KiB via file.slice when VP8X EXIF bit is set', async () => {
+    const vp8PayloadSize = 70_000;
+    // Minimal little-endian TIFF header with Orientation = 6 (Rotate 90 CW)
+    const exifPayload = new Uint8Array(26);
+    const ev = new DataView(exifPayload.buffer);
+    exifPayload.set([0x49, 0x49, 0x2a, 0x00], 0);
+    ev.setUint32(4, 8, true);
+    ev.setUint16(8, 1, true);
+    ev.setUint16(10, 274, true); // Orientation tag
+    ev.setUint16(12, 3, true); // SHORT
+    ev.setUint32(14, 1, true);
+    ev.setUint16(18, 6, true); // value = 6
+
+    const totalSize = 12 + 18 + (8 + vp8PayloadSize) + (8 + exifPayload.byteLength);
+    const webp = new Uint8Array(totalSize);
+    const wv = new DataView(webp.buffer);
+    webp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    wv.setUint32(4, totalSize - 8, true);
+    webp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    webp.set([0x56, 0x50, 0x38, 0x58], 12); // VP8X
+    wv.setUint32(16, 10, true);
+    webp[20] = 0x08; // EXIF flag bit 3
+    webp.set([0x56, 0x50, 0x38, 0x20], 30); // 'VP8 '
+    wv.setUint32(34, vp8PayloadSize, true);
+    const exifOff = 38 + vp8PayloadSize;
+    webp.set([0x45, 0x58, 0x49, 0x46], exifOff); // EXIF
+    wv.setUint32(exifOff + 4, exifPayload.byteLength, true);
+    webp.set(exifPayload, exifOff + 8);
+
+    const blob = new Blob([webp], { type: 'image/webp' });
+    const sliceSpy = vi.spyOn(blob, 'slice');
+    const head = webp.subarray(0, 64 * 1024);
+
+    const container = await probeWebpExifContainer(blob, head);
+    expect(container).not.toBeNull();
+    expect(container!.byteLength).toBe(12 + 18 + 8 + exifPayload.byteLength);
+    expect(new TextDecoder().decode(container!.subarray(30, 34))).toBe('EXIF');
+    // Must not read the 70 KiB VP8 body.
+    expect(sliceSpy.mock.calls.every(([s, e]) => Number(e) - Number(s) < 1024)).toBe(true);
+
+    // Without VP8X EXIF flag, returns null immediately without slicing.
+    const noFlagHead = head.slice();
+    noFlagHead[20] = 0x00;
+    sliceSpy.mockClear();
+    expect(await probeWebpExifContainer(blob, noFlagHead)).toBeNull();
+    expect(sliceSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips PNG IDAT bodies via 8-byte header slices and finds trailing eXIf chunks', async () => {
+    const idatLen = 80_000;
+    const exifPayload = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]);
+    const makePng = (withExif: boolean): Uint8Array => {
+      const exifChunkLen = withExif ? 12 + exifPayload.byteLength : 0;
+      const total = 8 + 25 + (12 + idatLen) + exifChunkLen + 12;
+      const png = new Uint8Array(total);
+      const pv = new DataView(png.buffer);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      pv.setUint32(8, 13, false);
+      png.set([0x49, 0x48, 0x44, 0x52], 12); // IHDR
+      pv.setUint32(16, 640, false);
+      pv.setUint32(20, 480, false);
+      let off = 8 + 25;
+      pv.setUint32(off, idatLen, false);
+      png.set([0x49, 0x44, 0x41, 0x54], off + 4); // IDAT
+      off += 12 + idatLen;
+      if (withExif) {
+        pv.setUint32(off, exifPayload.byteLength, false);
+        png.set([0x65, 0x58, 0x49, 0x66], off + 4); // eXIf
+        png.set(exifPayload, off + 8);
+        off += 12 + exifPayload.byteLength;
+      }
+      pv.setUint32(off, 0, false);
+      png.set([0x49, 0x45, 0x4e, 0x44], off + 4); // IEND
+      return png;
+    };
+
+    const pngNoExif = makePng(false);
+    const blobNoExif = new Blob([pngNoExif as BlobPart], { type: 'image/png' });
+    const spyNoExif = vi.spyOn(blobNoExif, 'slice');
+    expect(await probePngExifContainer(blobNoExif, pngNoExif.subarray(0, 64 * 1024))).toBeNull();
+    // Only 8-byte chunk header read past 64 KiB (IDAT body skipped).
+    expect(spyNoExif).toHaveBeenCalledTimes(1);
+    expect(Number(spyNoExif.mock.calls[0][1]) - Number(spyNoExif.mock.calls[0][0])).toBe(8);
+
+    const pngWithExif = makePng(true);
+    const blobWithExif = new Blob([pngWithExif as BlobPart], { type: 'image/png' });
+    const spyWithExif = vi.spyOn(blobWithExif, 'slice');
+    const container = await probePngExifContainer(blobWithExif, pngWithExif.subarray(0, 64 * 1024));
+    expect(container).not.toBeNull();
+    expect(new TextDecoder().decode(container!.subarray(12, 16))).toBe('IHDR');
+    expect(new TextDecoder().decode(container!.subarray(37, 41))).toBe('eXIf');
+    expect(spyWithExif.mock.calls.every(([s, e]) => Number(e) - Number(s) <= exifPayload.byteLength)).toBe(true);
   });
 });

@@ -147,4 +147,92 @@ describe('createKernelContext', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('preserves initialCount in growthBudget when releasePhotos clears data.seeds', () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      STORAGE: 128, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, INDIRECT: 256,
+    });
+    try {
+      const writes: { buffer: GPUBuffer; offset: number; data: Uint32Array }[] = [];
+      const device = {
+        limits: {
+          maxBufferSize: 512 * 1024 * 1024,
+          maxStorageBufferBindingSize: 256 * 1024 * 1024,
+          minUniformBufferOffsetAlignment: 256,
+          minStorageBufferOffsetAlignment: 256,
+          maxStorageBuffersPerShaderStage: 12,
+        },
+        createBuffer: vi.fn((desc: GPUBufferDescriptor) => ({
+          label: desc.label,
+          size: desc.size,
+          usage: desc.usage,
+          destroy: vi.fn(),
+        })),
+        queue: {
+          writeBuffer: vi.fn((buffer: GPUBuffer, offset: number, data: ArrayBufferLike, byteOffset: number, size: number) => {
+            writes.push({ buffer, offset, data: new Uint32Array(data.slice(byteOffset, byteOffset + size)) });
+          }),
+        },
+      } as unknown as GPUDevice;
+      const initialCount = 10_000;
+      const views = [makeView(64, 64), makeView(64, 64)];
+      const ctx = createKernelContext(device, initialCount, views, 1000);
+      // Simulate uploadSeeds clearing data.seeds when releasePhotos = true.
+      const batch = createFrameBatch(
+        ctx,
+        { views, extent: 2, seeds: new Float32Array(0) },
+        1000,
+        true,
+        undefined,
+        { initialCount },
+      );
+      const encoder = { copyBufferToBuffer: vi.fn(), clearBuffer: vi.fn() } as unknown as GPUCommandEncoder;
+      batch.beginStep(encoder, 0, 150, initialCount, true);
+      batch.flushUniforms(1);
+      const frameWrite = writes.find(w => w.buffer.label === 'Frame batch');
+      expect(frameWrite).toBeDefined();
+      const growthBudget = frameWrite!.data[35];
+      expect(growthBudget).toBeGreaterThanOrEqual(initialCount);
+      ctx.destroyScratch();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses steps * batchViews > views.length for photoCache epoch check matching createKernelContext', () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      STORAGE: 128, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, INDIRECT: 256,
+    });
+    try {
+      const device = {
+        limits: {
+          maxBufferSize: 512 * 1024 * 1024,
+          maxStorageBufferBindingSize: 256 * 1024 * 1024,
+          minUniformBufferOffsetAlignment: 256,
+          minStorageBufferOffsetAlignment: 256,
+          maxStorageBuffersPerShaderStage: 12,
+        },
+        createBuffer: vi.fn((desc: GPUBufferDescriptor) => ({
+          label: desc.label,
+          size: desc.size,
+          usage: desc.usage,
+          destroy: vi.fn(),
+        })),
+        queue: { writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+      const views = [makeView(32, 32), makeView(32, 32), makeView(32, 32), makeView(32, 32)];
+      // steps=2, batchViews=4 => steps <= views.length (2 <= 4) BUT steps * batchViews > views.length (8 > 4)
+      const ctx = createKernelContext(device, 10, views, 2, { batchViews: 4 });
+      expect(ctx.batchViews).toBe(4);
+      expect(ctx.target.size).toBe(64);
+      const batch = createFrameBatch(ctx, { views, extent: 2, seeds: new Float32Array(10 * 6) }, 2);
+      const encoder = { copyBufferToBuffer: vi.fn(), clearBuffer: vi.fn() } as unknown as GPUCommandEncoder;
+      const mf = batch.beginMicroStep(encoder, 0, 1, 0, 4, 10);
+      expect(mf.photo.buffer.label).toBe('Training photos');
+      expect(mf.photo.buffer.size).toBeGreaterThanOrEqual(views.length * 32 * 32 * 4);
+      ctx.destroyScratch();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

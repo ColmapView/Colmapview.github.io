@@ -44,7 +44,6 @@ export function createBatchTimer(device: GPUDevice) {
   return {
     bytes,
     begin: { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } },
-    end: { timestampWrites: { querySet, endOfPassWriteIndex: 1 } },
     resolve(encoder: GPUCommandEncoder, readback: GPUBuffer) {
       // Queue order protects both resources: only the mapped copies overlap.
       encoder.resolveQuerySet(querySet, 0, 2, result, 0);

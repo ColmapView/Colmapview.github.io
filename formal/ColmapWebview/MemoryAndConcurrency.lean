@@ -8,7 +8,7 @@ Pure Lean 4.37.1 (zero external dependencies) formalizations of:
 3. `CacheManager` priority-ordered eviction, DAG dependency ordering, and bounded LRU
    (matching `src/cache/CacheManager.ts`).
 4. `GaussianSceneHandle` refcounted borrow/dispose state machine
-   (matching `src/splat/training/resident.ts`).
+   (matching `src/splat/core/resident.ts`).
 -/
 
 namespace ColmapWebview.MemoryAndConcurrency

@@ -1,9 +1,15 @@
-import { sceneBudget } from '../../paging/policy';
+import { hasMobileSceneBudget, sceneBudget } from '../../paging/policy';
 import type { Image, Reconstruction } from '../../types/colmap';
 import { supportsJpegDecode } from './trainingJpeg';
 
 const WORKSTATION_CACHE_BYTES = 192 * 1024 * 1024;
 const DECODE_SCRATCH_BYTES = 1024 ** 3;
+export const MAX_GAUSSIANS = 1_850_000;
+export const MOBILE_MAX_GAUSSIANS = 250_000;
+
+export function modelMaxGaussians(mobile = hasMobileSceneBudget()): number {
+  return mobile ? MOBILE_MAX_GAUSSIANS : MAX_GAUSSIANS;
+}
 
 /** Packed RGBA targets, shared by input sizing and the GPU upload cache. */
 export function trainingPhotoBytes(): number {

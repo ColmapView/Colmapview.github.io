@@ -215,7 +215,7 @@ export function buildKeystoneStateFromDataset(
     if (pt.track.length > 0) {
       for (const el of pt.track) {
         const iIdx = imgIdToIdx.get(el.imageId);
-        if (iIdx === undefined) continue;
+        if (iIdx === undefined || !registered[iIdx]) continue;
         const off = imageOffset[iIdx];
         const len = imageOffset[iIdx + 1] - off;
         if (el.point2DIdx >= 0 && el.point2DIdx < len) {
@@ -229,6 +229,7 @@ export function buildKeystoneStateFromDataset(
   const p3dIdToIdx = new Map<bigint, number>();
   for (let p = 0; p < pointCount; p++) p3dIdToIdx.set(ptsEntries[p].point3DId, p);
   for (let i = 0; i < imgEntries.length; i++) {
+    if (!registered[i]) continue;
     const img = imgEntries[i];
     const off = imageOffset[i];
     for (let k = 0; k < img.points2D.length; k++) {
@@ -238,6 +239,12 @@ export function buildKeystoneStateFromDataset(
       const pIdx = p3dIdToIdx.get(pid);
       if (pIdx !== undefined) pointOf[off + k] = pIdx;
     }
+  }
+
+  // Defensive pass: ensure unregistered images have no lingering track links.
+  for (let i = 0; i < numImages; i++) {
+    if (registered[i]) continue;
+    pointOf.fill(-1, imageOffset[i], imageOffset[i + 1]);
   }
 
   // 5. Build correspondence graph from explicit verified pairs OR existing 3D tracks.
@@ -268,6 +275,74 @@ export function buildKeystoneStateFromDataset(
 
   const graph = buildCorrespondenceGraph(numImages, imageOffset, verifiedPairs);
 
+  // Union track-level image adjacency into `component` so images connected only via
+  // existing 3D tracks (and not explicit verified pairs) share a connected component.
+  const component = graph.component.slice();
+  if (dataset.pairs && dataset.pairs.length > 0 && pointCount > 0) {
+    const parent = new Int32Array(numImages);
+    const hasEdge = new Uint8Array(numImages);
+    for (let i = 0; i < numImages; i++) {
+      parent[i] = i;
+      if (component[i] >= 0) hasEdge[i] = 1;
+    }
+    const find = (x: number): number => {
+      let r = x;
+      while (parent[r] !== r) r = parent[r];
+      let cur = x;
+      while (cur !== r) {
+        const next = parent[cur];
+        parent[cur] = r;
+        cur = next;
+      }
+      return r;
+    };
+    const union = (a: number, b: number): void => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+    // Seed from existing graph components.
+    const firstByComp = new Map<number, number>();
+    for (let i = 0; i < numImages; i++) {
+      const c = component[i];
+      if (c < 0) continue;
+      const f = firstByComp.get(c);
+      if (f === undefined) firstByComp.set(c, i);
+      else union(f, i);
+    }
+    // Union consecutive images sharing each live 3D point (O(obs)).
+    const firstImgOfPt = new Int32Array(pointCount).fill(-1);
+    for (let kp = 0; kp < totalKp; kp++) {
+      const p = pointOf[kp];
+      if (p < 0 || !alive[p]) continue;
+      const img = imageOf[kp];
+      const f = firstImgOfPt[p];
+      if (f < 0) {
+        firstImgOfPt[p] = img;
+      } else if (f !== img) {
+        union(f, img);
+        hasEdge[f] = 1;
+        hasEdge[img] = 1;
+      }
+    }
+    // Re-compact component labels.
+    const rootToComp = new Map<number, number>();
+    let nextComp = 0;
+    for (let i = 0; i < numImages; i++) {
+      if (!hasEdge[i]) {
+        component[i] = -1;
+        continue;
+      }
+      const root = find(i);
+      let cId = rootToComp.get(root);
+      if (cId === undefined) {
+        cId = nextComp++;
+        rootToComp.set(root, cId);
+      }
+      component[i] = cId;
+    }
+  }
+
   // Ensure default model id isn't dropped from import (strict type hygiene).
   void CameraModelId.PINHOLE;
 
@@ -288,7 +363,7 @@ export function buildKeystoneStateFromDataset(
     registered,
     rotation,
     translation,
-    component: graph.component,
+    component,
     imageOffset,
     numKeypoints: totalKp,
     xy,

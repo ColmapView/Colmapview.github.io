@@ -106,6 +106,13 @@ export async function bundleAdjustGpu(
   const numPtsWg = Math.ceil(numPts / WG_SIZE);
   const maxWg = Math.max(numObsWg, numPtsWg);
   const totalObsEntries = obsPtr[numObs];
+  const { pcgBlockCount, pcgDataLen } = buildPcgBlockMetadata(
+    state.numImages,
+    state.numCameras,
+    imgPoseLen,
+    camFreeCols,
+  );
+  const numBlockWg = Math.ceil(pcgBlockCount / WG_SIZE);
 
   const sizes = computeBufferSizes(
     numObs,
@@ -117,8 +124,10 @@ export async function bundleAdjustGpu(
     totalObsEntries,
     totalPoseBlockCells,
     maxWg,
+    pcgBlockCount,
+    pcgDataLen,
   );
-  if (!checkGpuLimits(device.limits, sizes, maxWg, state.numImages, numCamChunks)) {
+  if (!checkGpuLimits(device.limits, sizes, maxWg, state.numImages, numCamChunks, numBlockWg)) {
     return null;
   }
 
@@ -182,14 +191,14 @@ export async function bundleAdjustGpu(
     createTrackedBuffer(device, createdBuffers, label, size, usage);
 
   try {
-    const uniformBuf = makeBuf('uniforms', 32, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    const uniformBuf = makeBuf('uniforms', 48, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     const obsStaticBuf = makeBuf('obsStatic', sizes.obsStaticBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const imgStaticBuf = makeBuf('imgStatic', sizes.imgStaticBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const camStaticBuf = makeBuf('camStatic', sizes.camStaticBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const entityStaticBuf = makeBuf('entityStatic', sizes.entityStaticBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     const sceneParamsBuf = makeBuf('sceneParams', sizes.sceneParamsBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     const ptXyzBuf = makeBuf('ptXyz', sizes.ptXyzBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     const obsEvalBuf = makeBuf('obsEval', sizes.obsEvalBytes, GPUBufferUsage.STORAGE);
     const obsJyBuf = makeBuf('obsJy', sizes.obsJyBytes, GPUBufferUsage.STORAGE);
+    const obsSBuf = makeBuf('obsS', sizes.obsSBytes, GPUBufferUsage.STORAGE);
     const wgStatsBuf = makeBuf('wgStats', sizes.wgStatsBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
     const ptPtrBuf = makeBuf('ptPtr', sizes.ptPtrBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     const ptNormalBuf = makeBuf('ptNormal', sizes.ptNormalBytes, GPUBufferUsage.STORAGE);
@@ -216,22 +225,16 @@ export async function bundleAdjustGpu(
     const deltaXStage = makeBuf('deltaXStage', sizes.deltaXBytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
 
     // Resident-GPU batched PCG buffers (eliminates per-iteration mapAsync).
-    const { pcgBlockCount, pcgDataLen } = buildPcgBlockMetadata(
-      state.numImages,
-      state.numCameras,
-      imgPoseLen,
-      camFreeCols,
-    );
     const pcgParamsBuf = makeBuf('pcgParams', 16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
-    const pcgScalarsBuf = makeBuf('pcgScalars', 32, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-    const pcgScalarsStage = makeBuf('pcgScalarsStage', 32, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    const pcgXRZBuf = makeBuf('pcgXRZ', Math.max(16, numY * 16), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-    const pcgXRZStage = makeBuf('pcgXRZStage', Math.max(16, numY * 16), GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    const pcgBlocksBuf = makeBuf('pcgBlocks', Math.max(16, pcgBlockCount * 16), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const pcgBlockDataBuf = makeBuf('pcgBlockData', Math.max(16, pcgDataLen * 4), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const rhsYBuf = makeBuf('rhsY', sizes.vecYBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const pcgIndirectBuf = makeBuf('pcgIndirect', 48, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
-    const pcgIndirectInit = new Uint32Array(12);
+    const pcgScalarsBuf = makeBuf('pcgScalars', sizes.pcgScalarsBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+    const pcgScalarsStage = makeBuf('pcgScalarsStage', sizes.pcgScalarsBytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+    const pcgXRZBuf = makeBuf('pcgXRZ', sizes.pcgXRZBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+    const pcgXRZStage = makeBuf('pcgXRZStage', sizes.pcgXRZBytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+    const pcgBlocksBuf = makeBuf('pcgBlocks', sizes.pcgBlocksBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const pcgBlockDataBuf = makeBuf('pcgBlockData', sizes.pcgBlockDataBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const rhsYBuf = makeBuf('rhsY', sizes.rhsYBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const pcgIndirectBuf = makeBuf('pcgIndirect', sizes.pcgIndirectBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
+    const pcgIndirectInit = new Uint32Array(16);
     const pcgParamsData = new Uint32Array([numY, pcgBlockCount, numCamChunks, PCG_MAX_ITERS]);
     const pcgScalarsInit = new Float32Array(8);
     const pcgScalarsTmp = new Float32Array(8);
@@ -242,8 +245,7 @@ export async function bundleAdjustGpu(
 
     // Upload static topology buffers once.
     writeTyped(device, obsStaticBuf, packed.obsStaticBufData);
-    writeTyped(device, imgStaticBuf, packed.imgStaticData);
-    writeTyped(device, camStaticBuf, packed.camStaticData);
+    writeTyped(device, entityStaticBuf, packed.entityStaticData);
     writeTyped(device, ptPtrBuf, packed.ptPtrU32);
     writeTyped(device, imgObsListBuf, imgObsList);
     writeTyped(device, camObsListBuf, camObsList);
@@ -251,71 +253,86 @@ export async function bundleAdjustGpu(
       writeTyped(device, camChunksBuf, camChunks);
     }
 
-    // Create bind groups once (matching explicit layouts).
+    // Create bind groups once (matching explicit layouts in gpuSchurBaPipelines.ts).
     const mkBg = (entry: typeof pipelines.evalObs, items: Array<[number, GPUBuffer]>) =>
       createBindGroup(device, entry, items);
 
     const bgEvalObs = mkBg(pipelines.evalObs, [
-      [0, uniformBuf], [1, obsStaticBuf], [2, imgStaticBuf], [3, camStaticBuf],
-      [4, sceneParamsBuf], [5, ptXyzBuf], [6, obsEvalBuf], [7, obsJyBuf], [8, wgStatsBuf],
+      [0, uniformBuf], [1, obsStaticBuf], [2, entityStaticBuf],
+      [3, sceneParamsBuf], [4, ptXyzBuf], [5, obsEvalBuf], [7, obsJyBuf], [11, wgStatsBuf],
     ]);
     const bgReducePoints = mkBg(pipelines.reducePoints, [
-      [0, uniformBuf], [9, ptPtrBuf], [10, obsEvalBuf], [11, ptNormalBuf], [8, wgStatsBuf],
+      [0, uniformBuf], [12, ptPtrBuf], [6, obsEvalBuf], [13, ptNormalBuf], [9, obsSBuf], [11, wgStatsBuf],
     ]);
     const bgInvertPoints = mkBg(pipelines.invertPointsAndRhsObs, [
-      [0, uniformBuf], [9, ptPtrBuf], [12, ptNormalBuf], [13, ptVinvBuf], [6, obsEvalBuf], [8, wgStatsBuf],
+      [0, uniformBuf], [12, ptPtrBuf], [14, ptNormalBuf], [6, obsEvalBuf],
+      [15, ptVinvBuf], [9, obsSBuf], [11, wgStatsBuf],
     ]);
     const bgBuildPoseBlocks = mkBg(pipelines.buildPoseBlocks, [
-      [0, uniformBuf], [2, imgStaticBuf], [16, imgObsListBuf], [1, obsStaticBuf],
-      [10, obsEvalBuf], [15, obsJyBuf], [20, poseBlocksBuf], [21, diagYBuf],
+      [0, uniformBuf], [2, entityStaticBuf], [17, imgObsListBuf], [1, obsStaticBuf],
+      [8, obsJyBuf], [23, diagYBuf],
+    ]);
+    const bgBuildPoseSchurBlocks = mkBg(pipelines.buildPoseSchurBlocks, [
+      [0, uniformBuf], [2, entityStaticBuf], [17, imgObsListBuf], [1, obsStaticBuf],
+      [6, obsEvalBuf], [8, obsJyBuf], [16, ptVinvBuf], [22, poseBlocksBuf],
     ]);
     const bgBuildCamBlocks = mkBg(pipelines.buildCamBlocksChunked, [
-      [0, uniformBuf], [18, camChunksBuf], [3, camStaticBuf], [17, camObsListBuf],
-      [1, obsStaticBuf], [2, imgStaticBuf], [10, obsEvalBuf], [15, obsJyBuf], [23, camBlockPartialsBuf],
+      [0, uniformBuf], [19, camChunksBuf], [2, entityStaticBuf], [18, camObsListBuf],
+      [1, obsStaticBuf], [8, obsJyBuf], [26, camBlockPartialsBuf],
     ]);
     const bgReducePoses = mkBg(pipelines.reducePoses, [
-      [0, uniformBuf], [2, imgStaticBuf], [16, imgObsListBuf], [1, obsStaticBuf],
-      [10, obsEvalBuf], [15, obsJyBuf], [19, outYBuf],
+      [0, uniformBuf], [2, entityStaticBuf], [17, imgObsListBuf], [1, obsStaticBuf],
+      [10, obsSBuf], [8, obsJyBuf], [20, outYBuf],
     ]);
     const bgReduceCams = mkBg(pipelines.reduceCamsChunked, [
-      [0, uniformBuf], [18, camChunksBuf], [17, camObsListBuf], [3, camStaticBuf],
-      [1, obsStaticBuf], [2, imgStaticBuf], [10, obsEvalBuf], [15, obsJyBuf], [22, camPartialsBuf],
+      [0, uniformBuf], [19, camChunksBuf], [18, camObsListBuf], [2, entityStaticBuf],
+      [1, obsStaticBuf], [10, obsSBuf], [8, obsJyBuf], [24, camPartialsBuf],
     ]);
     const bgSchurMatVec = mkBg(pipelines.schurMatVecPoints, [
-      [0, uniformBuf], [9, ptPtrBuf], [1, obsStaticBuf], [15, obsJyBuf],
-      [14, ptVinvBuf], [24, inYBuf], [6, obsEvalBuf],
+      [0, uniformBuf], [12, ptPtrBuf], [1, obsStaticBuf], [2, entityStaticBuf],
+      [8, obsJyBuf], [6, obsEvalBuf], [16, ptVinvBuf], [27, inYBuf], [9, obsSBuf],
     ]);
     const bgBackSub = mkBg(pipelines.backSubstituteX, [
-      [0, uniformBuf], [9, ptPtrBuf], [1, obsStaticBuf], [15, obsJyBuf],
-      [10, obsEvalBuf], [14, ptVinvBuf], [24, inYBuf], [25, deltaXBuf], [8, wgStatsBuf],
+      [0, uniformBuf], [12, ptPtrBuf], [1, obsStaticBuf], [2, entityStaticBuf],
+      [8, obsJyBuf], [6, obsEvalBuf], [16, ptVinvBuf], [35, pcgXRZBuf], [29, deltaXBuf],
     ]);
     const bgModelChange = mkBg(pipelines.evalModelChange, [
-      [0, uniformBuf], [1, obsStaticBuf], [10, obsEvalBuf], [15, obsJyBuf],
-      [26, deltaXBuf], [24, inYBuf], [8, wgStatsBuf],
+      [0, uniformBuf], [1, obsStaticBuf], [2, entityStaticBuf], [6, obsEvalBuf],
+      [8, obsJyBuf], [30, deltaXBuf], [35, pcgXRZBuf], [11, wgStatsBuf],
     ]);
     const bgTrialCost = mkBg(pipelines.evalTrialCost, [
-      [0, uniformBuf], [1, obsStaticBuf], [3, camStaticBuf], [4, sceneParamsBuf],
-      [5, ptXyzBuf], [26, deltaXBuf], [10, obsEvalBuf], [8, wgStatsBuf],
+      [0, uniformBuf], [1, obsStaticBuf], [2, entityStaticBuf], [3, sceneParamsBuf],
+      [4, ptXyzBuf], [30, deltaXBuf], [6, obsEvalBuf], [11, wgStatsBuf],
     ]);
-    const bgPcgInit = mkBg(pipelines.pcgInit, [
-      [27, pcgParamsBuf], [28, pcgScalarsBuf], [29, pcgXRZBuf],
-      [31, inYBuf], [32, pcgBlocksBuf], [33, pcgBlockDataBuf], [36, pcgIndirectBuf],
+    const bgPcgInitSetup = mkBg(pipelines.pcgInitSetup, [
+      [31, pcgParamsBuf], [32, pcgScalarsBuf], [34, pcgXRZBuf], [39, pcgIndirectBuf],
+    ]);
+    const bgPcgApplyBlocks = mkBg(pipelines.pcgApplyBlocks, [
+      [31, pcgParamsBuf], [33, pcgScalarsBuf], [34, pcgXRZBuf], [36, pcgBlocksBuf], [37, pcgBlockDataBuf],
+    ]);
+    const bgPcgInitDot = mkBg(pipelines.pcgInitDot, [
+      [31, pcgParamsBuf], [32, pcgScalarsBuf], [34, pcgXRZBuf], [28, inYBuf], [39, pcgIndirectBuf],
     ]);
     const bgPcgFold = mkBg(pipelines.pcgFoldApAndDot, [
-      [27, pcgParamsBuf], [3, camStaticBuf], [18, camChunksBuf], [24, inYBuf],
-      [28, pcgScalarsBuf], [29, pcgXRZBuf], [30, outYBuf], [34, camPartialsBuf], [36, pcgIndirectBuf],
+      [31, pcgParamsBuf], [2, entityStaticBuf], [19, camChunksBuf], [27, inYBuf],
+      [32, pcgScalarsBuf], [34, pcgXRZBuf], [21, outYBuf], [25, camPartialsBuf], [39, pcgIndirectBuf],
     ]);
-    const bgPcgStep = mkBg(pipelines.pcgStepUpdate, [
-      [27, pcgParamsBuf], [28, pcgScalarsBuf], [29, pcgXRZBuf],
-      [31, inYBuf], [32, pcgBlocksBuf], [33, pcgBlockDataBuf], [35, rhsYBuf], [36, pcgIndirectBuf],
+    const bgPcgStepPrimal = mkBg(pipelines.pcgStepPrimal, [
+      [31, pcgParamsBuf], [32, pcgScalarsBuf], [34, pcgXRZBuf], [27, inYBuf], [38, rhsYBuf], [39, pcgIndirectBuf],
+    ]);
+    const bgPcgStepBeta = mkBg(pipelines.pcgStepBeta, [
+      [31, pcgParamsBuf], [32, pcgScalarsBuf], [35, pcgXRZBuf], [28, inYBuf], [39, pcgIndirectBuf],
     ]);
 
     const readBuffersF32 = async (
       reads: ReadonlyArray<{ readonly buf: GPUBuffer; readonly bytes: number; readonly dst: Float32Array }>,
     ): Promise<void> => {
       if (reads.length === 0) return;
-      await Promise.all(reads.map((r) => r.buf.mapAsync(GPUMapMode.READ, 0, r.bytes)));
+      const mapPromises = reads.map((r) => r.buf.mapAsync(GPUMapMode.READ, 0, r.bytes));
+      const settled = await Promise.allSettled(mapPromises);
+      const firstErr = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
       try {
+        if (firstErr) throw firstErr.reason;
         for (const r of reads) {
           r.dst.set(new Float32Array(r.buf.getMappedRange(0, r.bytes)));
         }
@@ -354,6 +371,7 @@ export async function bundleAdjustGpu(
 
     // Host Float64 / Float32 scratch arrays.
     const yTmpF32 = new Float32Array(Math.max(1, numY));
+    const diagYTmpF32 = new Float32Array(Math.max(1, numY));
     const camPartialsTmpF32 = new Float32Array(Math.max(1, numCamChunks * MAX_CAM_FREE));
     const camBlockPartialsTmpF32 = new Float32Array(Math.max(1, numCamChunks * CAM_BLOCK_STRIDE));
     const poseBlocksTmpF32 = new Float32Array(Math.max(1, totalPoseBlockCells));
@@ -369,7 +387,7 @@ export async function bundleAdjustGpu(
     const deltaY = new Float64Array(numY);
     const schurDiag = new Float64Array(numY);
 
-    const basePoseBlock = new Float64Array(totalPoseBlockCells);
+    const schurPoseBlock = new Float64Array(totalPoseBlockCells);
     const poseBlockL = new Float64Array(totalPoseBlockCells);
     const poseBlockInvD = new Float64Array(state.numImages * 6);
     const poseBlockValid = new Uint8Array(state.numImages);
@@ -379,7 +397,7 @@ export async function bundleAdjustGpu(
     const camBlockInvD = new Float64Array(state.numCameras * CAMERA_PARAM_STRIDE);
     const camBlockValid = new Uint8Array(state.numCameras);
 
-    // Evaluate Jacobians, normal equations, block-Jacobi preconditioner, and current cost.
+    // Evaluate Jacobians, point normals, diagY, cam blocks, and current gradient gY.
     const evaluateAtCurrent = async (): Promise<{ cost: number; meanErr: number; maxGrad: number } | null> => {
       packSceneAndPoints(
         state,
@@ -400,8 +418,9 @@ export async function bundleAdjustGpu(
       device.queue.writeBuffer(ptXyzBuf, 0, ptXyzF32);
       device.queue.writeBuffer(uniformBuf, 0, uniformsData);
 
-      // Fused single submit: evalObs -> reducePoints + pose/cam blocks + pose/cam rhs reductions.
-      // `evalObs` initializes obsEval.s = (wrx, wry); all downstream kernels read obsEval/obsJy disjointly.
+      // pass1: evalObs
+      // pass2: reducePoints (writes obsSRW = (wrx, wry)) + buildPoseBlocks (diagY) + buildCamBlocksChunked
+      // pass3: reducePoses + reduceCamsChunked (reads split 8 B obsSR)
       const enc = device.createCommandEncoder();
       const pass1 = enc.beginComputePass();
       pass1.setPipeline(pipelines.evalObs.pipeline);
@@ -418,34 +437,38 @@ export async function bundleAdjustGpu(
         pass2.setPipeline(pipelines.buildPoseBlocks.pipeline);
         pass2.setBindGroup(0, bgBuildPoseBlocks);
         pass2.dispatchWorkgroups(state.numImages);
-        pass2.setPipeline(pipelines.reducePoses.pipeline);
-        pass2.setBindGroup(0, bgReducePoses);
-        pass2.dispatchWorkgroups(state.numImages);
       }
       if (numY > 0 && numCamChunks > 0) {
         pass2.setPipeline(pipelines.buildCamBlocksChunked.pipeline);
         pass2.setBindGroup(0, bgBuildCamBlocks);
         pass2.dispatchWorkgroups(numCamChunks);
-        pass2.setPipeline(pipelines.reduceCamsChunked.pipeline);
-        pass2.setBindGroup(0, bgReduceCams);
-        pass2.dispatchWorkgroups(numCamChunks);
       }
       pass2.end();
-
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage2, 0, numPtsWg * 16);
+
       const reads: Array<{ buf: GPUBuffer; bytes: number; dst: Float32Array }> = [
         { buf: wgStatsStage, bytes: numObsWg * 16, dst: wgStatsTmpF32 },
         { buf: wgStatsStage2, bytes: numPtsWg * 16, dst: wgStatsTmp2F32 },
       ];
+
       if (numY > 0) {
-        if (totalPoseBlockCells > 0) {
-          enc.copyBufferToBuffer(poseBlocksBuf, 0, poseBlocksStage, 0, totalPoseBlockCells * 4);
-          reads.push({ buf: poseBlocksStage, bytes: totalPoseBlockCells * 4, dst: poseBlocksTmpF32 });
+        const pass3 = enc.beginComputePass();
+        if (state.numImages > 0) {
+          pass3.setPipeline(pipelines.reducePoses.pipeline);
+          pass3.setBindGroup(0, bgReducePoses);
+          pass3.dispatchWorkgroups(state.numImages);
         }
+        if (numCamChunks > 0) {
+          pass3.setPipeline(pipelines.reduceCamsChunked.pipeline);
+          pass3.setBindGroup(0, bgReduceCams);
+          pass3.dispatchWorkgroups(numCamChunks);
+        }
+        pass3.end();
+
         enc.copyBufferToBuffer(diagYBuf, 0, diagYStage, 0, numY * 4);
-        // Copy outY into outYStage and wait for diagY separately since both share yTmpF32? Use a local view after copy.
-        reads.push({ buf: diagYStage, bytes: numY * 4, dst: yTmpF32 });
+        reads.push({ buf: diagYStage, bytes: numY * 4, dst: diagYTmpF32 });
         enc.copyBufferToBuffer(outYBuf, 0, outYStage, 0, numY * 4);
+        reads.push({ buf: outYStage, bytes: numY * 4, dst: yTmpF32 });
         if (numCamChunks > 0) {
           enc.copyBufferToBuffer(
             camBlockPartialsBuf,
@@ -473,8 +496,8 @@ export async function bundleAdjustGpu(
           });
         }
       }
+
       device.queue.submit([enc.finish()]);
-      const outYReadPromise = numY > 0 ? outYStage.mapAsync(GPUMapMode.READ, 0, numY * 4) : null;
       await readBuffersF32(reads);
 
       let cost = 0.0;
@@ -486,10 +509,6 @@ export async function bundleAdjustGpu(
         validCount += wgStatsTmpF32[w * 4 + 3];
       }
       if (!Number.isFinite(cost)) {
-        if (outYReadPromise) {
-          await outYReadPromise.catch(() => {});
-          try { outYStage.unmap(); } catch { /* ignore */ }
-        }
         return null;
       }
 
@@ -500,10 +519,7 @@ export async function bundleAdjustGpu(
       }
 
       if (numY > 0) {
-        if (totalPoseBlockCells > 0) {
-          for (let i = 0; i < totalPoseBlockCells; i++) basePoseBlock[i] = poseBlocksTmpF32[i];
-        }
-        for (let i = 0; i < numY; i++) diagY[i] = yTmpF32[i];
+        for (let i = 0; i < numY; i++) diagY[i] = diagYTmpF32[i];
 
         if (numCamChunks > 0) {
           baseCamBlock.fill(0);
@@ -531,12 +547,6 @@ export async function bundleAdjustGpu(
           }
         }
 
-        await outYReadPromise;
-        try {
-          yTmpF32.set(new Float32Array(outYStage.getMappedRange(0, numY * 4)));
-        } finally {
-          try { outYStage.unmap(); } catch { /* ignore */ }
-        }
         foldYFromReadback(gY);
         for (let i = 0; i < numY; i++) {
           const a = Math.abs(gY[i]);
@@ -552,18 +562,25 @@ export async function bundleAdjustGpu(
     };
 
     const buildPreconditioner = (): void => {
-      poseBlockL.set(basePoseBlock);
+      // True Schur-Jacobi pose blocks (U_ii - sum W_ip V_p^-1 W_ip^T) computed on GPU.
+      poseBlockL.set(schurPoseBlock);
       for (let img = 0; img < state.numImages; img++) {
         const k = imgPoseLen[img];
         if (k === 0) continue;
+        const start = imgPoseStart[img];
+        const off = poseBlockOff[img];
+        for (let i = 0; i < k; i++) {
+          const d = poseBlockL[off + i * k + i] + dampY[start + i];
+          schurDiag[start + i] = d > 1e-12 && Number.isFinite(d) ? 1.0 / d : schurDiag[start + i];
+        }
         poseBlockValid[img] = factorBlockInPlace(
           poseBlockL,
-          poseBlockOff[img],
+          off,
           poseBlockInvD,
           img * 6,
           k,
           dampY,
-          imgPoseStart[img],
+          start,
         )
           ? 1
           : 0;
@@ -573,14 +590,16 @@ export async function bundleAdjustGpu(
         for (let c = 0; c < state.numCameras; c++) {
           const cLen = camFreeCols[c].length;
           if (cLen === 0) continue;
+          const start = camBlockStart[c];
+          const cOff = camBlockOff[c];
           camBlockValid[c] = factorBlockInPlace(
             camBlockL,
-            camBlockOff[c],
+            cOff,
             camBlockInvD,
             c * CAMERA_PARAM_STRIDE,
             cLen,
             dampY,
-            camBlockStart[c],
+            start,
           )
             ? 1
             : 0;
@@ -588,22 +607,40 @@ export async function bundleAdjustGpu(
       }
     };
 
-    const solvePcgGpu = async (): Promise<boolean> => {
-      let r0NormSq = 0;
+    // Normalize rhsY by 1/||rhsY|| before uploading to GPU PCG to prevent f32 dot underflow/overflow.
+    // Returns the scale factor r0Norm (0 if rhsY == 0), or -1 on solver failure.
+    const solvePcgGpu = async (): Promise<number> => {
+      let maxAbsRhs = 0;
       for (let i = 0; i < numY; i++) {
         const d = diagY[i] + dampY[i];
         schurDiag[i] = d > 1e-12 ? 1.0 / d : 1.0;
-        const ri = rhsY[i];
-        yTmpF32[i] = ri;
+        const a = Math.abs(rhsY[i]);
+        if (!Number.isFinite(a)) return -1;
+        if (a > maxAbsRhs) maxAbsRhs = a;
+      }
+      if (maxAbsRhs === 0) {
+        deltaY.fill(0);
+        return 0;
+      }
+      let scaledSq = 0;
+      for (let i = 0; i < numY; i++) {
+        const s = rhsY[i] / maxAbsRhs;
+        scaledSq += s * s;
+      }
+      const r0Norm = maxAbsRhs * Math.sqrt(scaledSq);
+      if (!Number.isFinite(r0Norm) || r0Norm <= 1e-12) {
+        deltaY.fill(0);
+        return 0;
+      }
+      const invR0Norm = 1.0 / r0Norm;
+
+      for (let i = 0; i < numY; i++) {
+        const rNormed = rhsY[i] * invR0Norm;
+        yTmpF32[i] = rNormed;
         pcgXRZUpload[i * 4] = 0;
-        pcgXRZUpload[i * 4 + 1] = ri;
+        pcgXRZUpload[i * 4 + 1] = rNormed;
         pcgXRZUpload[i * 4 + 2] = 0;
         pcgXRZUpload[i * 4 + 3] = dampY[i];
-        r0NormSq += ri * ri;
-      }
-      if (r0NormSq <= 1e-24) {
-        deltaY.fill(0);
-        return true;
       }
 
       buildPreconditioner();
@@ -626,31 +663,48 @@ export async function bundleAdjustGpu(
         writeTyped(device, pcgBlockDataBuf, pcgBlockDataUpload.subarray(0, Math.max(4, dOff)));
       }
 
-      const rTolSq = Math.max(1e-20, PCG_REL_TOL * PCG_REL_TOL * r0NormSq);
+      // Normalized initial residual has ||r_0||^2 = 1.0.
+      const rTolSq = PCG_REL_TOL * PCG_REL_TOL;
       pcgScalarsInit.fill(0);
       pcgScalarsInit[3] = rTolSq;
       writeTyped(device, pcgScalarsBuf, pcgScalarsInit);
       writeTyped(device, pcgXRZBuf, pcgXRZUpload.subarray(0, numY * 4));
       writeTyped(device, rhsYBuf, yTmpF32.subarray(0, numY));
+
       pcgIndirectInit[0] = numPtsWg;
       pcgIndirectInit[1] = 1;
       pcgIndirectInit[2] = 1;
+      pcgIndirectInit[3] = 0;
       pcgIndirectInit[4] = state.numImages;
       pcgIndirectInit[5] = 1;
       pcgIndirectInit[6] = 1;
+      pcgIndirectInit[7] = 0;
       pcgIndirectInit[8] = numCamChunks;
       pcgIndirectInit[9] = 1;
       pcgIndirectInit[10] = 1;
+      pcgIndirectInit[11] = 0;
+      pcgIndirectInit[12] = numBlockWg;
+      pcgIndirectInit[13] = 1;
+      pcgIndirectInit[14] = 1;
+      pcgIndirectInit[15] = state.numImages; // read by pcgFoldApAndDot to locate camStatic in entityStatic
       writeTyped(device, pcgIndirectBuf, pcgIndirectInit);
 
-      // Encode pcgInit + PCG_BATCH full iterations in ONE compute pass & ONE submit.
+      // Between PCG batches, read back ONLY 32 B pcgScalarsStage (not 16*Y pcgXRZ).
       for (let batchStart = 0; batchStart < PCG_MAX_ITERS; batchStart += PCG_BATCH) {
         const batchCount = Math.min(PCG_BATCH, PCG_MAX_ITERS - batchStart);
         const enc = device.createCommandEncoder();
         const pass = enc.beginComputePass();
         if (batchStart === 0) {
-          pass.setPipeline(pipelines.pcgInit.pipeline);
-          pass.setBindGroup(0, bgPcgInit);
+          pass.setPipeline(pipelines.pcgInitSetup.pipeline);
+          pass.setBindGroup(0, bgPcgInitSetup);
+          pass.dispatchWorkgroups(1);
+          if (numBlockWg > 0) {
+            pass.setPipeline(pipelines.pcgApplyBlocks.pipeline);
+            pass.setBindGroup(0, bgPcgApplyBlocks);
+            pass.dispatchWorkgroupsIndirect(pcgIndirectBuf, 48);
+          }
+          pass.setPipeline(pipelines.pcgInitDot.pipeline);
+          pass.setBindGroup(0, bgPcgInitDot);
           pass.dispatchWorkgroups(1);
         }
         for (let b = 0; b < batchCount; b++) {
@@ -670,29 +724,39 @@ export async function bundleAdjustGpu(
           pass.setPipeline(pipelines.pcgFoldApAndDot.pipeline);
           pass.setBindGroup(0, bgPcgFold);
           pass.dispatchWorkgroups(1);
-          pass.setPipeline(pipelines.pcgStepUpdate.pipeline);
-          pass.setBindGroup(0, bgPcgStep);
+          pass.setPipeline(pipelines.pcgStepPrimal.pipeline);
+          pass.setBindGroup(0, bgPcgStepPrimal);
+          pass.dispatchWorkgroups(1);
+          if (numBlockWg > 0) {
+            pass.setPipeline(pipelines.pcgApplyBlocks.pipeline);
+            pass.setBindGroup(0, bgPcgApplyBlocks);
+            pass.dispatchWorkgroupsIndirect(pcgIndirectBuf, 48);
+          }
+          pass.setPipeline(pipelines.pcgStepBeta.pipeline);
+          pass.setBindGroup(0, bgPcgStepBeta);
           pass.dispatchWorkgroups(1);
         }
         pass.end();
         enc.copyBufferToBuffer(pcgScalarsBuf, 0, pcgScalarsStage, 0, 32);
-        enc.copyBufferToBuffer(pcgXRZBuf, 0, pcgXRZStage, 0, numY * 16);
         device.queue.submit([enc.finish()]);
-        await readBuffersF32([
-          { buf: pcgScalarsStage, bytes: 32, dst: pcgScalarsTmp },
-          { buf: pcgXRZStage, bytes: numY * 16, dst: pcgXRZUpload },
-        ]);
+        await readBuffersF32([{ buf: pcgScalarsStage, bytes: 32, dst: pcgScalarsTmp }]);
         if (pcgScalarsTmp[4] > 0.5) break;
       }
 
-      if (pcgScalarsTmp[7] > 0.5) return false;
+      if (!Number.isFinite(pcgScalarsTmp[7]) || pcgScalarsTmp[7] > 0.5) return -1;
+
+      // Read pcgXRZBuf ONCE after convergence (instead of every batch) and rescale by r0Norm.
+      const xrzEnc = device.createCommandEncoder();
+      xrzEnc.copyBufferToBuffer(pcgXRZBuf, 0, pcgXRZStage, 0, numY * 16);
+      device.queue.submit([xrzEnc.finish()]);
+      await readBuffersF32([{ buf: pcgXRZStage, bytes: numY * 16, dst: pcgXRZUpload }]);
 
       for (let i = 0; i < numY; i++) {
-        const v = pcgXRZUpload[i * 4];
-        if (!Number.isFinite(v)) return false;
+        const v = pcgXRZUpload[i * 4] * r0Norm;
+        if (!Number.isFinite(v)) return -1;
         deltaY[i] = v;
       }
-      return true;
+      return r0Norm;
     };
 
     const intrinsicsChanged =
@@ -740,7 +804,7 @@ export async function bundleAdjustGpu(
     while (iterations < options.maxIterations) {
       iterations += 1;
 
-      // 1+2. Fused invert damped V_p + reduce rhsY = -gY + W V^-1 gX in one compute pass & submit.
+      // 1+2. Invert damped V_p, build exact Schur-Jacobi pose blocks, reduce rhsY = -gY + W V^-1 gX.
       uniformsF32[6] = 1.0 / radius;
       device.queue.writeBuffer(uniformBuf, 0, uniformsData);
 
@@ -749,22 +813,32 @@ export async function bundleAdjustGpu(
       pass.setPipeline(pipelines.invertPointsAndRhsObs.pipeline);
       pass.setBindGroup(0, bgInvertPoints);
       pass.dispatchWorkgroups(numPtsWg);
-      if (numY > 0 && state.numImages > 0) {
-        pass.setPipeline(pipelines.reducePoses.pipeline);
-        pass.setBindGroup(0, bgReducePoses);
-        pass.dispatchWorkgroups(state.numImages);
-      }
-      if (numY > 0 && numCamChunks > 0) {
-        pass.setPipeline(pipelines.reduceCamsChunked.pipeline);
-        pass.setBindGroup(0, bgReduceCams);
-        pass.dispatchWorkgroups(numCamChunks);
-      }
       pass.end();
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage, 0, numPtsWg * 16);
+
       const invReads: Array<{ buf: GPUBuffer; bytes: number; dst: Float32Array }> = [
         { buf: wgStatsStage, bytes: numPtsWg * 16, dst: wgStatsTmpF32 },
       ];
       if (numY > 0) {
+        const passRhs = enc.beginComputePass();
+        if (state.numImages > 0) {
+          passRhs.setPipeline(pipelines.buildPoseSchurBlocks.pipeline);
+          passRhs.setBindGroup(0, bgBuildPoseSchurBlocks);
+          passRhs.dispatchWorkgroups(state.numImages);
+          passRhs.setPipeline(pipelines.reducePoses.pipeline);
+          passRhs.setBindGroup(0, bgReducePoses);
+          passRhs.dispatchWorkgroups(state.numImages);
+        }
+        if (numCamChunks > 0) {
+          passRhs.setPipeline(pipelines.reduceCamsChunked.pipeline);
+          passRhs.setBindGroup(0, bgReduceCams);
+          passRhs.dispatchWorkgroups(numCamChunks);
+        }
+        passRhs.end();
+        if (totalPoseBlockCells > 0) {
+          enc.copyBufferToBuffer(poseBlocksBuf, 0, poseBlocksStage, 0, totalPoseBlockCells * 4);
+          invReads.push({ buf: poseBlocksStage, bytes: totalPoseBlockCells * 4, dst: poseBlocksTmpF32 });
+        }
         enc.copyBufferToBuffer(outYBuf, 0, outYStage, 0, numY * 4);
         invReads.push({ buf: outYStage, bytes: numY * 4, dst: yTmpF32 });
         if (numCamChunks > 0) {
@@ -791,6 +865,9 @@ export async function bundleAdjustGpu(
       }
 
       if (numY > 0) {
+        if (totalPoseBlockCells > 0) {
+          for (let i = 0; i < totalPoseBlockCells; i++) schurPoseBlock[i] = poseBlocksTmpF32[i];
+        }
         foldYFromReadback(rhsTermY);
         for (let i = 0; i < numY; i++) {
           dampY[i] = lmDampDiagonal(diagY[i]) / radius;
@@ -799,8 +876,8 @@ export async function bundleAdjustGpu(
       }
 
       // 3. Solve Schur complement S * deltaY = rhsY with resident-GPU batched PCG.
-      const solveOk = numY === 0 ? true : await solvePcgGpu();
-      if (!solveOk) {
+      const pcgScale = numY === 0 ? 0 : await solvePcgGpu();
+      if (pcgScale < 0) {
         invalidSteps += 1;
         radius /= decreaseFactor;
         decreaseFactor *= 2.0;
@@ -808,11 +885,10 @@ export async function bundleAdjustGpu(
         continue;
       }
 
-      // 4+5. Fused back-substitute deltaX + predicted linear model decrease in one submit.
-      if (numY > 0) {
-        for (let i = 0; i < numY; i++) yTmpF32[i] = deltaY[i];
-        device.queue.writeBuffer(inYBuf, 0, yTmpF32.subarray(0, numY));
-      }
+      // 4+5. Fused back-substitute deltaX + predicted model decrease in one submit.
+      //      Reads pcgXRZ[i].x * pcgScale directly (eliminates inYBuf re-upload).
+      uniformsF32[8] = pcgScale;
+      device.queue.writeBuffer(uniformBuf, 0, uniformsData);
 
       enc = device.createCommandEncoder();
       pass = enc.beginComputePass();
@@ -820,7 +896,6 @@ export async function bundleAdjustGpu(
       pass.setBindGroup(0, bgBackSub);
       pass.dispatchWorkgroups(numPtsWg);
       pass.end();
-      enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage, 0, numPtsWg * 16);
 
       pass = enc.beginComputePass();
       pass.setPipeline(pipelines.evalModelChange.pipeline);
@@ -829,17 +904,18 @@ export async function bundleAdjustGpu(
       pass.end();
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage2, 0, numObsWg * 16);
       device.queue.submit([enc.finish()]);
-      await readBuffersF32([
-        { buf: wgStatsStage, bytes: numPtsWg * 16, dst: wgStatsTmpF32 },
-        { buf: wgStatsStage2, bytes: numObsWg * 16, dst: wgStatsTmp2F32 },
-      ]);
+      await readBuffersF32([{ buf: wgStatsStage2, bytes: numObsWg * 16, dst: wgStatsTmp2F32 }]);
 
       let dxBad = false;
-      for (let w = 0; w < numPtsWg; w++) {
-        if (wgStatsTmpF32[w * 4 + 3] > 0.5) {
+      let rJd = 0.0;
+      let jdSq = 0.0;
+      for (let w = 0; w < numObsWg; w++) {
+        if (wgStatsTmp2F32[w * 4 + 3] > 0.5) {
           dxBad = true;
           break;
         }
+        rJd += wgStatsTmp2F32[w * 4];
+        jdSq += wgStatsTmp2F32[w * 4 + 1];
       }
       if (dxBad) {
         invalidSteps += 1;
@@ -849,13 +925,6 @@ export async function bundleAdjustGpu(
         continue;
       }
       invalidSteps = 0;
-
-      let rJd = 0.0;
-      let jdSq = 0.0;
-      for (let w = 0; w < numObsWg; w++) {
-        rJd += wgStatsTmp2F32[w * 4];
-        jdSq += wgStatsTmp2F32[w * 4 + 1];
-      }
       const modelChange = -(rJd + 0.5 * jdSq);
 
       // 6. Apply candidate pose/camera update in Float64 on host.
@@ -917,7 +986,7 @@ export async function bundleAdjustGpu(
         continue;
       }
 
-      // 7. Evaluate candidate Soft-L1 cost & depth validity on GPU (+ speculative deltaX copy).
+      // 7. Evaluate candidate Soft-L1 cost & validity on GPU (NO speculative deltaX readback).
       packSceneParamsShifted(state, candR, candTShifted, candParams, cx0, cy0, sceneParamsF32);
       device.queue.writeBuffer(sceneParamsBuf, 0, sceneParamsF32);
 
@@ -928,12 +997,8 @@ export async function bundleAdjustGpu(
       pass.dispatchWorkgroups(numObsWg);
       pass.end();
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage, 0, numObsWg * 16);
-      enc.copyBufferToBuffer(deltaXBuf, 0, deltaXStage, 0, numPts * 16);
       device.queue.submit([enc.finish()]);
-      await readBuffersF32([
-        { buf: wgStatsStage, bytes: numObsWg * 16, dst: wgStatsTmpF32 },
-        { buf: deltaXStage, bytes: numPts * 16, dst: deltaXTmpF32 },
-      ]);
+      await readBuffersF32([{ buf: wgStatsStage, bytes: numObsWg * 16, dst: wgStatsTmpF32 }]);
 
       let candCost = 0.0;
       let trialInvalid = false;
@@ -955,7 +1020,12 @@ export async function bundleAdjustGpu(
       const quality = modelChange > 0 ? costDiff / modelChange : -1.0;
 
       if (quality > 1e-3) {
-        // deltaXTmpF32 was already copied speculatively alongside evalTrialCost.
+        // Read deltaXBuf ONLY when the LM step is accepted!
+        const dxEnc = device.createCommandEncoder();
+        dxEnc.copyBufferToBuffer(deltaXBuf, 0, deltaXStage, 0, numPts * 16);
+        device.queue.submit([dxEnc.finish()]);
+        await readBuffersF32([{ buf: deltaXStage, bytes: numPts * 16, dst: deltaXTmpF32 }]);
+
         let xFinite = true;
         for (let p = 0; p < numPts; p++) {
           const nx = curXyz[p * 3] + deltaXTmpF32[p * 4];

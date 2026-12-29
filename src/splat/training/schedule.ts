@@ -49,7 +49,9 @@ export function computeTrainingSchedule(steps: number, settings?: Partial<Traini
     : align100(clamp(Math.round(steps * 0.25), 200, Math.max(200, densifyTo)));
   const sh1Start = shDegree >= 1 ? Math.min(500, Math.max(1, Math.round(steps * 0.10))) : SH_DISABLED_STEP;
   const sh2Start = shDegree >= 2 ? Math.min(1200, Math.max(sh1Start + 1, Math.round(steps * 0.25))) : SH_DISABLED_STEP;
-  const autoLrScale = steps <= 7000 ? 1.0 : clamp(Math.sqrt(7000 / Math.max(1, steps)), 0.6, 1.0);
+  const autoLrScale = steps < 200
+    ? 1.0
+    : clamp(Math.sqrt(7000 / Math.max(1, steps)), 0.6, 1.65);
   const userLrScale = clamp(settings?.lrScale ?? DEFAULT_TRAINING_SETTINGS.lrScale, 0.1, 4.0);
   const effectiveLrScale = autoLrScale * userLrScale;
   const densifyGradThreshold = clamp(settings?.densifyGradThreshold ?? DEFAULT_TRAINING_SETTINGS.densifyGradThreshold, 1e-5, 0.01);

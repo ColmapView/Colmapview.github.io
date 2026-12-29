@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { decodeFeatureRecord, encodeFeatureRecord, type SfmCache } from './cache';
 import { SfmFeatureStore, estimateFeatureBytes, estimateKeypointsBytes } from './sfmFeatureStore';
-import type { SfmCache } from './cache';
 import type { SfmFeatureRecord } from './types';
 
 function makeFeature(count: number, seed = 1): SfmFeatureRecord {
@@ -78,5 +78,34 @@ describe('SfmFeatureStore', () => {
     expect(store.hasFeatures('img-1')).toBe(false);
     expect(store.getResidentFeatureBytes()).toBe(0);
     expect(store.getResidentKeypointBytes()).toBe(0);
+  });
+
+  it('detaches lightweight keypoints/RGB from zero-copy SFMF buffers so evicting descriptors frees descriptor RAM', async () => {
+    const raw = makeFeature(4, 9);
+    const encoded = encodeFeatureRecord(raw);
+    const decoded = decodeFeatureRecord(encoded);
+    expect(decoded.xyScaleRespAngle.buffer).toBe(encoded.buffer);
+    expect(decoded.rgb.buffer).toBe(encoded.buffer);
+    expect(decoded.descriptorsU8.buffer).toBe(encoded.buffer);
+
+    const store = new SfmFeatureStore({
+      cache: { readFeatures: vi.fn(async () => null) } as unknown as SfmCache,
+      opfsDirectoryName: 'dir-detach',
+      fingerprint: 'fp',
+      signal: new AbortController().signal,
+      featureLruMaxBytes: estimateFeatureBytes(decoded) * 2,
+    });
+
+    store.rememberFeatures('a', decoded);
+    store.rememberFeatures('b', makeFeature(4, 2));
+    store.rememberFeatures('c', makeFeature(4, 3));
+    expect(store.hasFeatures('a')).toBe(false);
+
+    const kp = await store.loadKeypoints('a');
+    expect(kp).not.toBeNull();
+    expect(kp!.xyScaleRespAngle.buffer).not.toBe(encoded.buffer);
+    expect(kp!.rgb.buffer).not.toBe(encoded.buffer);
+    expect(kp!.xyScaleRespAngle).toEqual(raw.xyScaleRespAngle);
+    expect(kp!.rgb).toEqual(raw.rgb);
   });
 });

@@ -188,7 +188,7 @@ it('disables periodic reset by default and skips explicit reset on the final ste
   expect(shouldResetOpacity(2400, 3000, withReset)).toBe(false);
 });
 
-it('retries requestDevice without optional features on recoverable descriptor error and manages screen wake lock', async ({ onTestFinished }) => {
+it('retries requestDevice with progressive optional feature subsets and manages screen wake lock', async ({ onTestFinished }) => {
   const prior = useReconstructionStore.getState();
   const scene = buildReconstruction({ images: [buildImage()], points3D: [buildPoint3D({ xyz: [0, 0, 3] })] });
   const loadedFiles = buildLoadedFiles({ imageFiles: [buildFile()] });
@@ -203,7 +203,7 @@ it('retries requestDevice without optional features on recoverable descriptor er
     features: new Set<GPUFeatureName>(['timestamp-query', 'subgroups', 'shader-f16']),
     requestDevice: vi.fn(async (descriptor?: GPUDeviceDescriptor) => {
       descriptors.push(descriptor);
-      if (descriptors.length === 1) throw new DOMException('Unsupported feature', 'OperationError');
+      if (descriptors.length === 1) throw new DOMException('Unsupported timestamp-query', 'OperationError');
       return device;
     }),
   };
@@ -237,7 +237,57 @@ it('retries requestDevice without optional features on recoverable descriptor er
   })).rejects.toMatchObject({ name: 'AbortError' });
   expect(descriptors).toHaveLength(2);
   expect(descriptors[0]?.requiredFeatures).toEqual(['timestamp-query', 'subgroups', 'shader-f16']);
-  expect(descriptors[1]?.requiredFeatures).toBeUndefined();
+  expect(descriptors[1]?.requiredFeatures).toEqual(['subgroups', 'shader-f16']);
   expect(requestWakeLock).toHaveBeenCalledWith('screen');
   expect(release).toHaveBeenCalledOnce();
+});
+
+it('falls back through every optional feature subset down to no requiredFeatures when all fail', async ({ onTestFinished }) => {
+  const prior = useReconstructionStore.getState();
+  const scene = buildReconstruction({ images: [buildImage()], points3D: [buildPoint3D({ xyz: [0, 0, 3] })] });
+  const loadedFiles = buildLoadedFiles({ imageFiles: [buildFile()] });
+  const controller = new AbortController();
+  const descriptors: (GPUDeviceDescriptor | undefined)[] = [];
+  const device = { lost: new Promise<GPUDeviceLostInfo>(() => {}), destroy: vi.fn(), onuncapturederror: null };
+  const adapter = {
+    limits: { maxBufferSize: 2 ** 29, maxStorageBufferBindingSize: 2 ** 27 },
+    features: new Set<GPUFeatureName>(['timestamp-query', 'subgroups', 'shader-f16']),
+    requestDevice: vi.fn(async (descriptor?: GPUDeviceDescriptor) => {
+      descriptors.push(descriptor);
+      if (descriptor?.requiredFeatures && [...descriptor.requiredFeatures].length > 0) throw new DOMException('Unsupported feature', 'OperationError');
+      return device;
+    }),
+  };
+  onTestFinished(() => {
+    controller.abort();
+    useReconstructionStore.setState(prior, true);
+    timing.clearMeasures('colmap-gaussian-device');
+    timing.clearMeasures('colmap-gaussian-photos');
+    vi.unstubAllGlobals();
+  });
+  vi.stubGlobal('performance', timing);
+  vi.stubGlobal('navigator', { gpu: { requestAdapter: vi.fn(async () => adapter) } });
+  vi.stubGlobal('Worker', class {
+    onmessage!: (event: { data: PhotoResponse }) => void;
+    postMessage() {
+      queueMicrotask(() => this.onmessage({
+        data: {
+          width: 2, height: 2, rgba: new Uint8Array(16),
+          camera: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 2, 1, 1]),
+        },
+      }));
+    }
+    terminate() {}
+  });
+  useReconstructionStore.setState({ reconstruction: scene, sourceType: 'local', loadedFiles, wasmReconstruction: null });
+  await expect(trainGaussians(scene, controller.signal, event => {
+    if (event.stage === 'Initializing Gaussians') controller.abort();
+  })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(descriptors.map(d => d?.requiredFeatures)).toEqual([
+    ['timestamp-query', 'subgroups', 'shader-f16'],
+    ['subgroups', 'shader-f16'],
+    ['subgroups'],
+    ['shader-f16'],
+    undefined,
+  ]);
 });

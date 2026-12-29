@@ -11,6 +11,7 @@ import growth from './projectionGrowth.wgsl?raw';
 const SCORE_BINS = 256;
 const HISTORY_BYTES = 40;
 const COAST_ENTRY_BYTES = 64; // Coast struct padded to align 16 / size 64 for uniform array binding.
+const MAX_COAST_GAP = 24;
 const PROJECTION_GROUP = 128;
 
 export function isFlushStep(step: number, steps: number): boolean {
@@ -33,6 +34,7 @@ export async function createProjection(ctx: KernelContext): Promise<{
   project: Encode;
   projectInPass: (pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice) => void;
   finalizeActiveInPass: (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => void;
+  clearActiveInPass: (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => void;
   prepareCoastInPass: (pass: GPUComputePassEncoder, step?: number, steps?: number, frameSlice?: BufferSlice) => void;
   update: Encode;
   updateInPass: (
@@ -89,7 +91,7 @@ export async function createProjection(ctx: KernelContext): Promise<{
   });
   const coastTable = ctx.createBuffer({
     label: 'Lazy-Adam coast lookup table',
-    size: 99 * COAST_ENTRY_BYTES,
+    size: MAX_COAST_GAP * COAST_ENTRY_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM,
   });
   const activeIdsCapacity = Math.ceil(capacity / PROJECTION_GROUP) * PROJECTION_GROUP;
@@ -175,6 +177,7 @@ export async function createProjection(ctx: KernelContext): Promise<{
     kernel('splitGaussians', 0, 1, 4, 5, 6, 7, 13, 14),
     kernel('publishGrowth', 0, 6, 9),
     useBatch ? Promise.all([
+      kernel('clearActiveDispatch', 17),
       kernel('clearBatchActive', 22),
       kernel('finalizeBatchActiveDispatch', 0, 21, 22),
       bindKernel('accumulateWorldGrads', 0, 1, 2, 3, 5, 13, 16, 19, 20, 21, 22),
@@ -183,8 +186,11 @@ export async function createProjection(ctx: KernelContext): Promise<{
     ]) : Promise.resolve(undefined),
   ]);
   const noop = () => {};
-  const clearBatchActiveInPass = batchKernels
+  const clearActiveInPass = batchKernels
     ? (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => batchKernels[0](pass, undefined, frameSlice)
+    : (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => prepareCoast(pass, undefined, frameSlice);
+  const clearBatchActiveInPass = batchKernels
+    ? (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => batchKernels[1](pass, undefined, frameSlice)
     : noop;
   const finalizeActiveInPass = (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => {
     finalizeActive(pass, undefined, frameSlice);
@@ -192,20 +198,20 @@ export async function createProjection(ctx: KernelContext): Promise<{
   const accumulateWorldGradsInPass = batchKernels
     ? (pass: GPUComputePassEncoder, frameSlice?: BufferSlice, activeFinalized = false) => {
       if (!activeFinalized) finalizeActive(pass, undefined, frameSlice);
-      batchKernels[2](pass, frameSlice);
+      batchKernels[3](pass, frameSlice);
       pass.dispatchWorkgroupsIndirect(activeDispatch, 0);
     }
     : noop;
   const applyBatchAdamInPass = batchKernels
     ? (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => {
-      batchKernels[1](pass, undefined, frameSlice);
-      batchKernels[3](pass, frameSlice);
+      batchKernels[2](pass, undefined, frameSlice);
+      batchKernels[4](pass, frameSlice);
       pass.dispatchWorkgroupsIndirect(batchActiveDispatch!, 0);
     }
     : noop;
   const applyBatchAdamFullInPass = batchKernels
     ? (pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice) => {
-      batchKernels[4](pass, count, frameSlice);
+      batchKernels[5](pass, count, frameSlice);
     }
     : noop;
   const prepareCoastInPass = (
@@ -249,6 +255,7 @@ export async function createProjection(ctx: KernelContext): Promise<{
     project: encode(project),
     projectInPass: (pass, count, frameSlice) => project(pass, count, frameSlice),
     finalizeActiveInPass,
+    clearActiveInPass,
     prepareCoastInPass,
     update: encode((pass, count) => {
       if (count !== undefined) updateDispatch(pass, count);

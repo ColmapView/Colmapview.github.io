@@ -1,7 +1,8 @@
 import { hasMobileSceneBudget, sceneBudget } from '../../paging/policy';
 import { WEBGPU_PORTABLE_DEFAULT_LIMITS } from '../core/webGpuSplatLimits';
 import type { TrainingData, TrainingView } from './types';
-import { trainingPhotoBytes } from './photoBudget';
+import { MAX_GAUSSIANS, MOBILE_MAX_GAUSSIANS, modelMaxGaussians, trainingPhotoBytes } from './photoBudget';
+export { modelMaxGaussians };
 import { computeTrainingSchedule, type TrainingSchedule } from './schedule';
 import { CORE_FLOATS, GAUSSIAN_FLOATS, SH_FLOATS } from './seed';
 import { trainingSceneCenter } from './trainingPoints';
@@ -76,8 +77,6 @@ const DISPATCH_BYTES = 3 * 4;
 export const FRAME_BYTES = 44 * 4;
 export const FRAME_COUNT_OFFSET = 23 * 4;
 const GRADIENT_BYTES = GRADIENT_WORDS * 4;
-const MAX_GAUSSIANS = 1_850_000;
-const MOBILE_MAX_GAUSSIANS = 250_000;
 const STREAMING_BATCH_STEPS = 8;
 const MOBILE_MAX_BATCH_STEPS = 8;
 const WEBGPU_PORTABLE_MAX_STORAGE_BUFFERS = 8;
@@ -208,10 +207,6 @@ export type Population = number | GPUBuffer;
 export function dispatchGaussians(pass: GPUComputePassEncoder, count: Population) {
   if (typeof count === 'number') pass.dispatchWorkgroups(Math.ceil(count / PROJECTION_GROUP));
   else pass.dispatchWorkgroupsIndirect(count, STATS_BYTES);
-}
-
-export function modelMaxGaussians(mobile = hasMobileSceneBudget()): number {
-  return mobile ? MOBILE_MAX_GAUSSIANS : MAX_GAUSSIANS;
 }
 
 // WebGPU defaults to 128 MiB per storage binding even on much larger adapters.
@@ -384,7 +379,7 @@ function photoCache({ device, target, photoBytes, createBuffer, batchViews }: Ke
   const budget = trainingPhotoBytes();
   const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
   const storageAlign = Math.max(256, device.limits.minStorageBufferOffsetAlignment);
-  let cached = steps > views.length ? views.length : 0;
+  let cached = steps * batchViews > views.length ? views.length : 0;
   let bytes = 0;
   for (let i = 0; i < cached; i++) bytes += alignUp(views[i].rgba.byteLength, storageAlign);
   const streaming = !cached || bytes > budget;
@@ -447,6 +442,7 @@ function wangHashU32(x: number): number {
 
 export type FrameBatchOptions = {
   readonly bgColorOverride?: readonly [number, number, number];
+  readonly initialCount?: number;
 };
 
 // writeBuffer snapshots the CPU input immediately. On the GPU timeline, the
@@ -461,7 +457,7 @@ export function createFrameBatch(
   options?: FrameBatchOptions,
 ) {
   const { device, target } = ctx;
-  const initialCount = Math.floor(seeds.length / 6);
+  const initialCount = options?.initialCount ?? Math.floor(seeds.length / 6);
   const hasMultiViewCenter = views.length > 1;
   const sceneCenter = hasMultiViewCenter ? trainingSceneCenter(views) : ([0, 0, 0] as const);
   const randomBg = hasMultiViewCenter && steps >= 200;
@@ -542,8 +538,6 @@ export function createFrameBatch(
     words[base + 18] = ctx.capacity;
     words[base + 19] = step;
     words[base + 20] = steps;
-    // Rotate each view through all four pixel subsets, even for 4n views.
-    words[base + 21] = (Math.floor((sampleTick - 1) / views.length) + index) & 3;
     floats[base + 22] = extent;
     words[base + 24] = schedule.densifyFrom;
     words[base + 25] = schedule.densifyTo;

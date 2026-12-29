@@ -14,6 +14,7 @@ export interface GpuBaPipelines {
   readonly reducePoints: PipelineEntry;
   readonly invertPointsAndRhsObs: PipelineEntry;
   readonly buildPoseBlocks: PipelineEntry;
+  readonly buildPoseSchurBlocks: PipelineEntry;
   readonly buildCamBlocksChunked: PipelineEntry;
   readonly reducePoses: PipelineEntry;
   readonly reduceCamsChunked: PipelineEntry;
@@ -21,9 +22,12 @@ export interface GpuBaPipelines {
   readonly backSubstituteX: PipelineEntry;
   readonly evalModelChange: PipelineEntry;
   readonly evalTrialCost: PipelineEntry;
-  readonly pcgInit: PipelineEntry;
+  readonly pcgInitSetup: PipelineEntry;
+  readonly pcgApplyBlocks: PipelineEntry;
+  readonly pcgInitDot: PipelineEntry;
   readonly pcgFoldApAndDot: PipelineEntry;
-  readonly pcgStepUpdate: PipelineEntry;
+  readonly pcgStepPrimal: PipelineEntry;
+  readonly pcgStepBeta: PipelineEntry;
 }
 
 const _pipelineCache = new WeakMap<GPUDevice, Promise<GpuBaPipelines | null>>();
@@ -71,11 +75,13 @@ export function getGpuBaPipelines(device: GPUDevice): Promise<GpuBaPipelines | n
       });
 
       const u0 = makeStorageEntry(0, 'uniform');
+      const u31 = makeStorageEntry(31, 'uniform');
       const [
         evalObs,
         reducePoints,
         invertPointsAndRhsObs,
         buildPoseBlocks,
+        buildPoseSchurBlocks,
         buildCamBlocksChunked,
         reducePoses,
         reduceCamsChunked,
@@ -83,145 +89,173 @@ export function getGpuBaPipelines(device: GPUDevice): Promise<GpuBaPipelines | n
         backSubstituteX,
         evalModelChange,
         evalTrialCost,
-        pcgInit,
+        pcgInitSetup,
+        pcgApplyBlocks,
+        pcgInitDot,
         pcgFoldApAndDot,
-        pcgStepUpdate,
+        pcgStepPrimal,
+        pcgStepBeta,
       ] = await Promise.all([
         createPipelineEntry(device, module, 'evalObs', [
           u0,
-          makeStorageEntry(1, 'read-only-storage'), // obsStatic
-          makeStorageEntry(2, 'read-only-storage'), // imgStatic
-          makeStorageEntry(3, 'read-only-storage'), // camStatic
-          makeStorageEntry(4, 'read-only-storage'), // sceneParams
-          makeStorageEntry(5, 'read-only-storage'), // ptXyz
-          makeStorageEntry(6, 'storage'),           // obsEvalRW
-          makeStorageEntry(7, 'storage'),           // obsJyRW
-          makeStorageEntry(8, 'storage'),           // wgStats
+          makeStorageEntry(1, 'read-only-storage'),  // obsStatic
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(3, 'read-only-storage'),  // sceneParams
+          makeStorageEntry(4, 'read-only-storage'),  // ptXyz
+          makeStorageEntry(5, 'storage'),            // obsEvalRW
+          makeStorageEntry(7, 'storage'),            // obsJyRW
+          makeStorageEntry(11, 'storage'),           // wgStats
         ]),
         createPipelineEntry(device, module, 'reducePoints', [
           u0,
-          makeStorageEntry(9, 'read-only-storage'),  // ptPtr
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(11, 'storage'),           // ptNormalRW
-          makeStorageEntry(8, 'storage'),            // wgStats
+          makeStorageEntry(12, 'read-only-storage'), // ptPtr
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(13, 'storage'),           // ptNormalRW
+          makeStorageEntry(9, 'storage'),            // obsSRW
+          makeStorageEntry(11, 'storage'),           // wgStats
         ]),
         createPipelineEntry(device, module, 'invertPointsAndRhsObs', [
           u0,
-          makeStorageEntry(9, 'read-only-storage'),  // ptPtr
-          makeStorageEntry(12, 'read-only-storage'), // ptNormalR
-          makeStorageEntry(13, 'storage'),           // ptVinvRW
-          makeStorageEntry(6, 'storage'),            // obsEvalRW
-          makeStorageEntry(8, 'storage'),            // wgStats
+          makeStorageEntry(12, 'read-only-storage'), // ptPtr
+          makeStorageEntry(14, 'read-only-storage'), // ptNormalR
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(15, 'storage'),           // ptVinvRW
+          makeStorageEntry(9, 'storage'),            // obsSRW
+          makeStorageEntry(11, 'storage'),           // wgStats
         ]),
         createPipelineEntry(device, module, 'buildPoseBlocks', [
           u0,
-          makeStorageEntry(2, 'read-only-storage'),  // imgStatic
-          makeStorageEntry(16, 'read-only-storage'), // imgObsList
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(17, 'read-only-storage'), // imgObsList
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(20, 'storage'),           // poseBlocks
-          makeStorageEntry(21, 'storage'),           // diagY
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(23, 'storage'),           // diagY
+        ]),
+        createPipelineEntry(device, module, 'buildPoseSchurBlocks', [
+          u0,
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(17, 'read-only-storage'), // imgObsList
+          makeStorageEntry(1, 'read-only-storage'),  // obsStatic
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(16, 'read-only-storage'), // ptVinvR
+          makeStorageEntry(22, 'storage'),           // poseBlocks
         ]),
         createPipelineEntry(device, module, 'buildCamBlocksChunked', [
           u0,
-          makeStorageEntry(18, 'read-only-storage'), // camChunks
-          makeStorageEntry(3, 'read-only-storage'),  // camStatic
-          makeStorageEntry(17, 'read-only-storage'), // camObsList
+          makeStorageEntry(19, 'read-only-storage'), // camChunks
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(18, 'read-only-storage'), // camObsList
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(2, 'read-only-storage'),  // imgStatic
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(23, 'storage'),           // camBlockPartials
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(26, 'storage'),           // camBlockPartials
         ]),
         createPipelineEntry(device, module, 'reducePoses', [
           u0,
-          makeStorageEntry(2, 'read-only-storage'),  // imgStatic
-          makeStorageEntry(16, 'read-only-storage'), // imgObsList
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(17, 'read-only-storage'), // imgObsList
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(19, 'storage'),           // outY
+          makeStorageEntry(10, 'read-only-storage'), // obsSR
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(20, 'storage'),           // outY
         ]),
         createPipelineEntry(device, module, 'reduceCamsChunked', [
           u0,
-          makeStorageEntry(18, 'read-only-storage'), // camChunks
-          makeStorageEntry(17, 'read-only-storage'), // camObsList
-          makeStorageEntry(3, 'read-only-storage'),  // camStatic
+          makeStorageEntry(19, 'read-only-storage'), // camChunks
+          makeStorageEntry(18, 'read-only-storage'), // camObsList
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(2, 'read-only-storage'),  // imgStatic
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(22, 'storage'),           // camPartials
+          makeStorageEntry(10, 'read-only-storage'), // obsSR
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(24, 'storage'),           // camPartials
         ]),
         createPipelineEntry(device, module, 'schurMatVecPoints', [
           u0,
-          makeStorageEntry(9, 'read-only-storage'),  // ptPtr
+          makeStorageEntry(12, 'read-only-storage'), // ptPtr
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(14, 'read-only-storage'), // ptVinvR
-          makeStorageEntry(24, 'read-only-storage'), // inY
-          makeStorageEntry(6, 'storage'),            // obsEvalRW
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(16, 'read-only-storage'), // ptVinvR
+          makeStorageEntry(27, 'read-only-storage'), // inY
+          makeStorageEntry(9, 'storage'),            // obsSRW
         ]),
         createPipelineEntry(device, module, 'backSubstituteX', [
           u0,
-          makeStorageEntry(9, 'read-only-storage'),  // ptPtr
+          makeStorageEntry(12, 'read-only-storage'), // ptPtr
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(14, 'read-only-storage'), // ptVinvR
-          makeStorageEntry(24, 'read-only-storage'), // inY
-          makeStorageEntry(25, 'storage'),           // deltaXRW
-          makeStorageEntry(8, 'storage'),            // wgStats
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(16, 'read-only-storage'), // ptVinvR
+          makeStorageEntry(35, 'read-only-storage'), // pcgXRZR
+          makeStorageEntry(29, 'storage'),           // deltaXRW
         ]),
         createPipelineEntry(device, module, 'evalModelChange', [
           u0,
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(15, 'read-only-storage'), // obsJyR
-          makeStorageEntry(26, 'read-only-storage'), // deltaXR
-          makeStorageEntry(24, 'read-only-storage'), // inY
-          makeStorageEntry(8, 'storage'),            // wgStats
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(8, 'read-only-storage'),  // obsJyR
+          makeStorageEntry(30, 'read-only-storage'), // deltaXR
+          makeStorageEntry(35, 'read-only-storage'), // pcgXRZR
+          makeStorageEntry(11, 'storage'),           // wgStats
         ]),
         createPipelineEntry(device, module, 'evalTrialCost', [
           u0,
           makeStorageEntry(1, 'read-only-storage'),  // obsStatic
-          makeStorageEntry(3, 'read-only-storage'),  // camStatic
-          makeStorageEntry(4, 'read-only-storage'),  // sceneParams
-          makeStorageEntry(5, 'read-only-storage'),  // ptXyz
-          makeStorageEntry(26, 'read-only-storage'), // deltaXR
-          makeStorageEntry(10, 'read-only-storage'), // obsEvalR
-          makeStorageEntry(8, 'storage'),            // wgStats
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(3, 'read-only-storage'),  // sceneParams
+          makeStorageEntry(4, 'read-only-storage'),  // ptXyz
+          makeStorageEntry(30, 'read-only-storage'), // deltaXR
+          makeStorageEntry(6, 'read-only-storage'),  // obsEvalR
+          makeStorageEntry(11, 'storage'),           // wgStats
         ]),
-        createPipelineEntry(device, module, 'pcgInit', [
-          makeStorageEntry(27, 'uniform'),           // pcgParams
-          makeStorageEntry(28, 'storage'),           // pcgScalars
-          makeStorageEntry(29, 'storage'),           // pcgXRZ
-          makeStorageEntry(31, 'storage'),           // inYRW
-          makeStorageEntry(32, 'read-only-storage'), // pcgBlocks
-          makeStorageEntry(33, 'read-only-storage'), // pcgBlockData
-          makeStorageEntry(36, 'storage'),           // pcgIndirect
+        createPipelineEntry(device, module, 'pcgInitSetup', [
+          u31,
+          makeStorageEntry(32, 'storage'),           // pcgScalars
+          makeStorageEntry(34, 'storage'),           // pcgXRZ
+          makeStorageEntry(39, 'storage'),           // pcgIndirect
+        ]),
+        createPipelineEntry(device, module, 'pcgApplyBlocks', [
+          u31,
+          makeStorageEntry(33, 'read-only-storage'), // pcgScalarsR
+          makeStorageEntry(34, 'storage'),           // pcgXRZ
+          makeStorageEntry(36, 'read-only-storage'), // pcgBlocks
+          makeStorageEntry(37, 'read-only-storage'), // pcgBlockData
+        ]),
+        createPipelineEntry(device, module, 'pcgInitDot', [
+          u31,
+          makeStorageEntry(32, 'storage'),           // pcgScalars
+          makeStorageEntry(34, 'storage'),           // pcgXRZ
+          makeStorageEntry(28, 'storage'),           // inYRW
+          makeStorageEntry(39, 'storage'),           // pcgIndirect
         ]),
         createPipelineEntry(device, module, 'pcgFoldApAndDot', [
-          makeStorageEntry(27, 'uniform'),           // pcgParams
-          makeStorageEntry(3, 'read-only-storage'),  // camStatic
-          makeStorageEntry(18, 'read-only-storage'), // camChunks
-          makeStorageEntry(24, 'read-only-storage'), // inY
-          makeStorageEntry(28, 'storage'),           // pcgScalars
-          makeStorageEntry(29, 'storage'),           // pcgXRZ
-          makeStorageEntry(30, 'read-only-storage'), // outYR
-          makeStorageEntry(34, 'read-only-storage'), // camPartialsR
-          makeStorageEntry(36, 'storage'),           // pcgIndirect
+          u31,
+          makeStorageEntry(2, 'read-only-storage'),  // entityStatic
+          makeStorageEntry(19, 'read-only-storage'), // camChunks
+          makeStorageEntry(27, 'read-only-storage'), // inY
+          makeStorageEntry(32, 'storage'),           // pcgScalars
+          makeStorageEntry(34, 'storage'),           // pcgXRZ
+          makeStorageEntry(21, 'read-only-storage'), // outYR
+          makeStorageEntry(25, 'read-only-storage'), // camPartialsR
+          makeStorageEntry(39, 'storage'),           // pcgIndirect
         ]),
-        createPipelineEntry(device, module, 'pcgStepUpdate', [
-          makeStorageEntry(27, 'uniform'),           // pcgParams
-          makeStorageEntry(28, 'storage'),           // pcgScalars
-          makeStorageEntry(29, 'storage'),           // pcgXRZ
-          makeStorageEntry(31, 'storage'),           // inYRW
-          makeStorageEntry(32, 'read-only-storage'), // pcgBlocks
-          makeStorageEntry(33, 'read-only-storage'), // pcgBlockData
-          makeStorageEntry(35, 'read-only-storage'), // rhsYR
-          makeStorageEntry(36, 'storage'),           // pcgIndirect
+        createPipelineEntry(device, module, 'pcgStepPrimal', [
+          u31,
+          makeStorageEntry(32, 'storage'),           // pcgScalars
+          makeStorageEntry(34, 'storage'),           // pcgXRZ
+          makeStorageEntry(27, 'read-only-storage'), // inY
+          makeStorageEntry(38, 'read-only-storage'), // rhsYR
+          makeStorageEntry(39, 'storage'),           // pcgIndirect
+        ]),
+        createPipelineEntry(device, module, 'pcgStepBeta', [
+          u31,
+          makeStorageEntry(32, 'storage'),           // pcgScalars
+          makeStorageEntry(35, 'read-only-storage'), // pcgXRZR
+          makeStorageEntry(28, 'storage'),           // inYRW
+          makeStorageEntry(39, 'storage'),           // pcgIndirect
         ]),
       ]);
 
@@ -236,6 +270,7 @@ export function getGpuBaPipelines(device: GPUDevice): Promise<GpuBaPipelines | n
         reducePoints,
         invertPointsAndRhsObs,
         buildPoseBlocks,
+        buildPoseSchurBlocks,
         buildCamBlocksChunked,
         reducePoses,
         reduceCamsChunked,
@@ -243,9 +278,12 @@ export function getGpuBaPipelines(device: GPUDevice): Promise<GpuBaPipelines | n
         backSubstituteX,
         evalModelChange,
         evalTrialCost,
-        pcgInit,
+        pcgInitSetup,
+        pcgApplyBlocks,
+        pcgInitDot,
         pcgFoldApAndDot,
-        pcgStepUpdate,
+        pcgStepPrimal,
+        pcgStepBeta,
       };
     } catch {
       try { await device.popErrorScope(); } catch { /* ignore */ }
@@ -295,17 +333,4 @@ export function createBindGroup(
     layout: entry.layout,
     entries: items.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
   });
-}
-
-export async function readBufferF32(
-  stage: GPUBuffer,
-  bytes: number,
-  dst: Float32Array,
-): Promise<void> {
-  await stage.mapAsync(GPUMapMode.READ, 0, bytes);
-  try {
-    dst.set(new Float32Array(stage.getMappedRange(0, bytes)));
-  } finally {
-    stage.unmap();
-  }
 }

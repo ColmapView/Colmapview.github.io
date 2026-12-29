@@ -16,6 +16,8 @@ export interface PackedSparsePointColumns {
 
 export interface SerializedSfmCamera {
   readonly uuid: string;
+  readonly width?: number;
+  readonly height?: number;
   readonly R: readonly (readonly number[])[];
   readonly t: readonly [number, number, number];
   readonly K: {
@@ -102,6 +104,7 @@ export interface GlobalSfmImageInput {
   readonly focalPriorPx: number;
   readonly cx: number;
   readonly cy: number;
+  readonly detectScale?: number;
   readonly sensorId?: string | number | null;
   readonly cameraGroupKey?: string;
   /** Interleaved keypoint pixel coordinates `[x0, y0, x1, y1, ...]`. */

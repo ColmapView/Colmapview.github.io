@@ -3,6 +3,10 @@ const MIN_ALPHA = 1.0 / 255.0;
 const MAX_ALPHA = 0.99;
 const STRIDE = 13u;
 
+override SG_WIDE: bool = false;
+// 0u = never track densification stats, 1u = always track, 2u = dynamic from frame.step.
+override TRACK_MODE: u32 = 2u;
+
 struct Ray {
   mask: vec2u,
   base: u32,
@@ -38,7 +42,6 @@ var<workgroup> cache: array<TileSplat, BATCH>;
 var<workgroup> partials: array<atomic<i32>, BATCH * STRIDE>;
 var<workgroup> replayRange: vec3u;
 var<workgroup> batchHits: array<array<atomic<u32>, 2>, 2>;
-var<workgroup> batchHitUnion: vec2u;
 
 fn stageSplat(lane: u32, pairIndex: u32) {
   let id = pairs[pairIndex].y;
@@ -46,15 +49,10 @@ fn stageSplat(lane: u32, pairIndex: u32) {
   cache[lane] = TileSplat(p.conic.xyz, id, p.color, p.center.xy);
 }
 
-fn whiten(g: TileSplat, pixel: vec2f) -> vec2f {
-  let d = pixel - g.center;
-  return vec2f(dot(g.lower.xy, d), g.lower.z * d.y);
-}
-
 fn unpackPixel(p: u32) -> vec2u { return vec2u(p & 65535u, p >> 16u); }
 
 fn toFixedCell(value: f32) -> i32 {
-  return i32(round(clamp(value * 65536.0, -8388606.0, 8388606.0)));
+  return select(0, i32(round(clamp(value * 65536.0, -8388606.0, 8388606.0))), value == value);
 }
 
 // 1-lane-per-splat publish: zero idle threads when !track, skips zero stores,
@@ -113,15 +111,19 @@ fn backward(@builtin(workgroup_id) tile: vec3u,
   let rg1 = ray.g1_t1.xyz;
   let rg2 = ray.g2_t2.xyz;
   let rg3 = ray.g3_t3.xyz;
-  let track = frame.step > frame.densifyFrom && frame.step <= frame.densifyTo;
+  let track = select(
+    frame.step > frame.densifyFrom && frame.step <= frame.densifyTo,
+    TRACK_MODE == 1u,
+    TRACK_MODE < 2u,
+  );
   let word = lane >> 5u;
   let local = lane & 31u;
   var curBuf = 0u;
   var curMask = ray.mask;
-  var subMask = vec2u(subgroupOr(curMask.x), subgroupOr(curMask.y));
+  var curSubMask = vec2u(subgroupOr(curMask.x), subgroupOr(curMask.y));
   if (subgroupElect()) {
-    if (subMask.x != 0u) { atomicOr(&batchHits[0][0], subMask.x); }
-    if (subMask.y != 0u) { atomicOr(&batchHits[0][1], subMask.y); }
+    if (curSubMask.x != 0u) { atomicOr(&batchHits[0][0], curSubMask.x); }
+    if (curSubMask.y != 0u) { atomicOr(&batchHits[0][1], curSubMask.y); }
   }
   var t = vec4f(ray.g0_t0.w, ray.g1_t1.w, ray.g2_t2.w, ray.g3_t3.w);
   let bg = frame.bgColor.rgb;
@@ -133,209 +135,199 @@ fn backward(@builtin(workgroup_id) tile: vec3u,
     let hit0 = atomicLoad(&batchHits[curBuf][0]);
     let hit1 = atomicLoad(&batchHits[curBuf][1]);
     let anyHit = (hit0 | hit1) != 0u;
-    if (lane == 0u) { batchHitUnion = vec2u(hit0, hit1); }
+    let hits = select(hit0, hit1, word != 0u);
+    let myHit = (hits & (1u << local)) != 0u;
+    if (myHit) { stageSplat(lane, base + lane); }
+    // Barrier 2: cache[] writes visible; all loads of batchHits[curBuf] complete before reset.
+    workgroupBarrier();
+    if (lane == 0u && anyHit) {
+      atomicStore(&batchHits[curBuf][0], 0u);
+      atomicStore(&batchHits[curBuf][1], 0u);
+    }
+    // Split 2-word subgroup-uniform walk (32..63 then 0..31) with zero per-splat upper selects.
+    // subWord comes from subgroupOr() and only clears bits uniformly per subgroup.
+    for (var wIdx = 1; wIdx >= 0; wIdx--) {
+      let wordOff = select(0u, 32u, wIdx != 0);
+      var subWord = select(curSubMask.x, curSubMask.y, wIdx != 0);
+      let laneWord = select(curMask.x, curMask.y, wIdx != 0);
+      @diagnostic(off, subgroup_uniformity) while (subWord != 0u) {
+        let j = firstLeadingBit(subWord);
+        let k = j + wordOff;
+        let bit = 1u << j;
+        subWord ^= bit;
+        let laneHit = (laneWord & bit) != 0u;
+        let sIdx = base + k;
+        let activePx = vec4u(sIdx) < lastHitPlus1;
+        var dCenter = vec2f(0.0);
+        var dShape = vec3f(0.0);
+        var dColor = vec3f(0.0);
+        var dPeak = 0.0;
+        var dAbs = vec2f(0.0);
+        var dBlend = 0.0;
+        if (laneHit && any(activePx)) {
+          let g = cache[k];
+          let d = pixel0 - g.center;
+          let u0 = dot(g.lower.xy, d);
+          let vz0 = g.lower.z * d.y;
+          let u1 = u0 + g.lower.x;
+          let u2 = u0 + g.lower.y;
+          let u3 = u1 + g.lower.y;
+          let vz1 = vz0 + g.lower.z;
+          let vz0_2 = vz0 * vz0;
+          let vz1_2 = vz1 * vz1;
+          let q = vec4f(u0 * u0 + vz0_2, u1 * u1 + vz0_2, u2 * u2 + vz1_2, u3 * u3 + vz1_2);
+          let density = select(vec4f(0.0), exp2(-0.7213475204444817 * q), activePx);
+          let raw = g.color.w * density;
+          let hitPx = activePx & (raw >= vec4f(MIN_ALPHA));
+          if (any(hitPx)) {
+            if (hitPx.x) {
+              let a = min(MAX_ALPHA, raw.x);
+              t.x = min(1.0, t.x / (1.0 - a));
+              let blend = t.x * a;
+              let difference = dot(rg0, g.color.rgb) - tail.x;
+              tail.x += a * difference;
+              dColor += blend * rg0;
+              let dAlpha = select(0.0, t.x * difference, raw.x <= MAX_ALPHA);
+              if (dAlpha != 0.0) {
+                let w = vec2f(u0, vz0);
+                let eW = (dAlpha * a) * w;
+                let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
+                dCenter += dc;
+                dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
+                dPeak += dAlpha * density.x;
+                if (track) { dAbs += abs(dc); }
+              }
+              if (track) { dBlend += blend; }
+            }
+            if (hitPx.y) {
+              let a = min(MAX_ALPHA, raw.y);
+              t.y = min(1.0, t.y / (1.0 - a));
+              let blend = t.y * a;
+              let difference = dot(rg1, g.color.rgb) - tail.y;
+              tail.y += a * difference;
+              dColor += blend * rg1;
+              let dAlpha = select(0.0, t.y * difference, raw.y <= MAX_ALPHA);
+              if (dAlpha != 0.0) {
+                let w = vec2f(u1, vz0);
+                let eW = (dAlpha * a) * w;
+                let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
+                dCenter += dc;
+                dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
+                dPeak += dAlpha * density.y;
+                if (track) { dAbs += abs(dc); }
+              }
+              if (track) { dBlend += blend; }
+            }
+            if (hitPx.z) {
+              let a = min(MAX_ALPHA, raw.z);
+              t.z = min(1.0, t.z / (1.0 - a));
+              let blend = t.z * a;
+              let difference = dot(rg2, g.color.rgb) - tail.z;
+              tail.z += a * difference;
+              dColor += blend * rg2;
+              let dAlpha = select(0.0, t.z * difference, raw.z <= MAX_ALPHA);
+              if (dAlpha != 0.0) {
+                let w = vec2f(u2, vz1);
+                let eW = (dAlpha * a) * w;
+                let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
+                dCenter += dc;
+                dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
+                dPeak += dAlpha * density.z;
+                if (track) { dAbs += abs(dc); }
+              }
+              if (track) { dBlend += blend; }
+            }
+            if (hitPx.w) {
+              let a = min(MAX_ALPHA, raw.w);
+              t.w = min(1.0, t.w / (1.0 - a));
+              let blend = t.w * a;
+              let difference = dot(rg3, g.color.rgb) - tail.w;
+              tail.w += a * difference;
+              dColor += blend * rg3;
+              let dAlpha = select(0.0, t.w * difference, raw.w <= MAX_ALPHA);
+              if (dAlpha != 0.0) {
+                let w = vec2f(u3, vz1);
+                let eW = (dAlpha * a) * w;
+                let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
+                dCenter += dc;
+                dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
+                dPeak += dAlpha * density.w;
+                if (track) { dAbs += abs(dc); }
+              }
+              if (track) { dBlend += blend; }
+            }
+          }
+        }
+        // Branch-free select keeps every subgroupAdd in uniform control flow and kills each sum immediately.
+        let baseIdx = k * STRIDE;
+        if (SG_WIDE || sgSize >= 12u) {
+          var laneVal = 0;
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dCenter.x)), sgLane == 0u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dCenter.y)), sgLane == 1u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dShape.x)), sgLane == 2u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dShape.y)), sgLane == 3u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dShape.z)), sgLane == 4u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dColor.r)), sgLane == 5u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dColor.g)), sgLane == 6u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dColor.b)), sgLane == 7u);
+          laneVal = select(laneVal, subgroupAdd(toFixedCell(dPeak)), sgLane == 8u);
+          if (track) {
+            laneVal = select(laneVal, subgroupAdd(toFixedCell(dAbs.x)), sgLane == 9u);
+            laneVal = select(laneVal, subgroupAdd(toFixedCell(dAbs.y)), sgLane == 10u);
+            laneVal = select(laneVal, subgroupAdd(toFixedCell(dBlend)), sgLane == 11u);
+          }
+          if (sgLane < activeWords && laneVal != 0) {
+            atomicAdd(&partials[baseIdx + sgLane], laneVal);
+          }
+        } else {
+          let s0 = subgroupAdd(toFixedCell(dCenter.x));
+          let s1 = subgroupAdd(toFixedCell(dCenter.y));
+          let s2 = subgroupAdd(toFixedCell(dShape.x));
+          let s3 = subgroupAdd(toFixedCell(dShape.y));
+          let s4 = subgroupAdd(toFixedCell(dShape.z));
+          let s5 = subgroupAdd(toFixedCell(dColor.r));
+          let s6 = subgroupAdd(toFixedCell(dColor.g));
+          let s7 = subgroupAdd(toFixedCell(dColor.b));
+          let s8 = subgroupAdd(toFixedCell(dPeak));
+          var s9 = 0; var s10 = 0; var s11 = 0;
+          if (track) {
+            s9 = subgroupAdd(toFixedCell(dAbs.x));
+            s10 = subgroupAdd(toFixedCell(dAbs.y));
+            s11 = subgroupAdd(toFixedCell(dBlend));
+          }
+          if (sgLane == 0u) {
+            if (s0 != 0) { atomicAdd(&partials[baseIdx + 0u], s0); }
+            if (s1 != 0) { atomicAdd(&partials[baseIdx + 1u], s1); }
+            if (s2 != 0) { atomicAdd(&partials[baseIdx + 2u], s2); }
+            if (s3 != 0) { atomicAdd(&partials[baseIdx + 3u], s3); }
+            if (s4 != 0) { atomicAdd(&partials[baseIdx + 4u], s4); }
+            if (s5 != 0) { atomicAdd(&partials[baseIdx + 5u], s5); }
+            if (s6 != 0) { atomicAdd(&partials[baseIdx + 6u], s6); }
+            if (s7 != 0) { atomicAdd(&partials[baseIdx + 7u], s7); }
+            if (s8 != 0) { atomicAdd(&partials[baseIdx + 8u], s8); }
+            if (track) {
+              if (s9 != 0) { atomicAdd(&partials[baseIdx + 9u], s9); }
+              if (s10 != 0) { atomicAdd(&partials[baseIdx + 10u], s10); }
+              if (s11 != 0) { atomicAdd(&partials[baseIdx + 11u], s11); }
+            }
+          }
+        }
+      }
+    }
+    // Prefetch next batch mask right before Barrier 3 so nextMask/nextSubMask stay dead across subWalk.
     let hasNext = base != span.x;
     let nextBuf = curBuf ^ 1u;
     var nextMask = vec2u(0u);
+    var nextSubMask = vec2u(0u);
     if (hasNext) {
       nextMask = masks[base - BATCH + lane];
-      let nextSubMask = vec2u(subgroupOr(nextMask.x), subgroupOr(nextMask.y));
+      nextSubMask = vec2u(subgroupOr(nextMask.x), subgroupOr(nextMask.y));
       if (subgroupElect()) {
         if (nextSubMask.x != 0u) { atomicOr(&batchHits[nextBuf][0], nextSubMask.x); }
         if (nextSubMask.y != 0u) { atomicOr(&batchHits[nextBuf][1], nextSubMask.y); }
       }
     }
-    let hits = select(hit0, hit1, word != 0u);
-    let myHit = (hits & (1u << local)) != 0u;
-    if (myHit) { stageSplat(lane, base + lane); }
-    // workgroupUniformLoad enforces both leading and trailing barriers, ensuring
-    // cache[]/batchHitUnion writes and batchHits[curBuf] reads finish before reuse.
-    var walkMask = workgroupUniformLoad(&batchHitUnion);
-    if (lane == 0u && anyHit) {
-      atomicStore(&batchHits[curBuf][0], 0u);
-      atomicStore(&batchHits[curBuf][1], 0u);
-    }
-    while (any(walkMask != vec2u(0u))) {
-      let upper = walkMask.y != 0u;
-      let j = firstLeadingBit(select(walkMask.x, walkMask.y, upper));
-      let k = j + select(0u, 32u, upper);
-      let bit = 1u << j;
-      walkMask ^= select(vec2u(bit, 0u), vec2u(0u, bit), upper);
-      let laneHit = (select(curMask.x, curMask.y, upper) & bit) != 0u;
-      var f0 = 0; var f1 = 0; var f2 = 0; var f3 = 0;
-      var f4 = 0; var f5 = 0; var f6 = 0; var f7 = 0;
-      var f8 = 0; var f9 = 0; var f10 = 0; var f11 = 0;
-      if (laneHit) {
-        let g = cache[k];
-        let d = pixel0 - g.center;
-        let u0 = dot(g.lower.xy, d);
-        let vz0 = g.lower.z * d.y;
-        let u1 = u0 + g.lower.x;
-        let u2 = u0 + g.lower.y;
-        let u3 = u1 + g.lower.y;
-        let vz1 = vz0 + g.lower.z;
-        let vz0_2 = vz0 * vz0;
-        let vz1_2 = vz1 * vz1;
-        let q = vec4f(u0 * u0 + vz0_2, u1 * u1 + vz0_2, u2 * u2 + vz1_2, u3 * u3 + vz1_2);
-        let density = exp2(-0.7213475204444817 * q);
-        let raw = g.color.w * density;
-        let sIdx = base + k;
-        let hitPx = (vec4u(sIdx) < lastHitPlus1) & (raw >= vec4f(MIN_ALPHA));
-        if (any(hitPx)) {
-          var dCenter = vec2f(0.0);
-          var dShape = vec3f(0.0);
-          var dColor = vec3f(0.0);
-          var dPeak = 0.0;
-          var dAbs = vec2f(0.0);
-          var dBlend = 0.0;
-          if (hitPx.x) {
-            let a = min(MAX_ALPHA, raw.x);
-            t.x = min(1.0, t.x / (1.0 - a));
-            let blend = t.x * a;
-            let difference = dot(rg0, g.color.rgb) - tail.x;
-            tail.x += a * difference;
-            dColor += blend * rg0;
-            let dAlpha = select(0.0, t.x * difference, raw.x <= MAX_ALPHA);
-            if (dAlpha != 0.0) {
-              let w = vec2f(u0, vz0);
-              let eW = (dAlpha * a) * w;
-              let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
-              dCenter += dc;
-              dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
-              dPeak += dAlpha * density.x;
-              if (track) { dAbs += abs(dc); }
-            }
-            if (track) { dBlend += blend; }
-          }
-          if (hitPx.y) {
-            let a = min(MAX_ALPHA, raw.y);
-            t.y = min(1.0, t.y / (1.0 - a));
-            let blend = t.y * a;
-            let difference = dot(rg1, g.color.rgb) - tail.y;
-            tail.y += a * difference;
-            dColor += blend * rg1;
-            let dAlpha = select(0.0, t.y * difference, raw.y <= MAX_ALPHA);
-            if (dAlpha != 0.0) {
-              let w = vec2f(u1, vz0);
-              let eW = (dAlpha * a) * w;
-              let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
-              dCenter += dc;
-              dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
-              dPeak += dAlpha * density.y;
-              if (track) { dAbs += abs(dc); }
-            }
-            if (track) { dBlend += blend; }
-          }
-          if (hitPx.z) {
-            let a = min(MAX_ALPHA, raw.z);
-            t.z = min(1.0, t.z / (1.0 - a));
-            let blend = t.z * a;
-            let difference = dot(rg2, g.color.rgb) - tail.z;
-            tail.z += a * difference;
-            dColor += blend * rg2;
-            let dAlpha = select(0.0, t.z * difference, raw.z <= MAX_ALPHA);
-            if (dAlpha != 0.0) {
-              let w = vec2f(u2, vz1);
-              let eW = (dAlpha * a) * w;
-              let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
-              dCenter += dc;
-              dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
-              dPeak += dAlpha * density.z;
-              if (track) { dAbs += abs(dc); }
-            }
-            if (track) { dBlend += blend; }
-          }
-          if (hitPx.w) {
-            let a = min(MAX_ALPHA, raw.w);
-            t.w = min(1.0, t.w / (1.0 - a));
-            let blend = t.w * a;
-            let difference = dot(rg3, g.color.rgb) - tail.w;
-            tail.w += a * difference;
-            dColor += blend * rg3;
-            let dAlpha = select(0.0, t.w * difference, raw.w <= MAX_ALPHA);
-            if (dAlpha != 0.0) {
-              let w = vec2f(u3, vz1);
-              let eW = (dAlpha * a) * w;
-              let dc = vec2f(g.lower.x * eW.x, dot(g.lower.yz, eW));
-              dCenter += dc;
-              dShape -= vec3f(0.5 * eW.x * w.x, eW.x * w.y, 0.5 * eW.y * w.y);
-              dPeak += dAlpha * density.w;
-              if (track) { dAbs += abs(dc); }
-            }
-            if (track) { dBlend += blend; }
-          }
-          f0 = toFixedCell(dCenter.x);
-          f1 = toFixedCell(dCenter.y);
-          f2 = toFixedCell(dShape.x);
-          f3 = toFixedCell(dShape.y);
-          f4 = toFixedCell(dShape.z);
-          f5 = toFixedCell(dColor.r);
-          f6 = toFixedCell(dColor.g);
-          f7 = toFixedCell(dColor.b);
-          f8 = toFixedCell(dPeak);
-          if (track) {
-            f9 = toFixedCell(dAbs.x);
-            f10 = toFixedCell(dAbs.y);
-            f11 = toFixedCell(dBlend);
-          }
-        }
-      }
-      // Branch-free select keeps every subgroupAdd in uniform control flow and kills each sum immediately.
-      let baseIdx = k * STRIDE;
-      if (sgSize >= 12u) {
-        var laneVal = 0;
-        laneVal = select(laneVal, subgroupAdd(f0), sgLane == 0u);
-        laneVal = select(laneVal, subgroupAdd(f1), sgLane == 1u);
-        laneVal = select(laneVal, subgroupAdd(f2), sgLane == 2u);
-        laneVal = select(laneVal, subgroupAdd(f3), sgLane == 3u);
-        laneVal = select(laneVal, subgroupAdd(f4), sgLane == 4u);
-        laneVal = select(laneVal, subgroupAdd(f5), sgLane == 5u);
-        laneVal = select(laneVal, subgroupAdd(f6), sgLane == 6u);
-        laneVal = select(laneVal, subgroupAdd(f7), sgLane == 7u);
-        laneVal = select(laneVal, subgroupAdd(f8), sgLane == 8u);
-        if (track) {
-          laneVal = select(laneVal, subgroupAdd(f9), sgLane == 9u);
-          laneVal = select(laneVal, subgroupAdd(f10), sgLane == 10u);
-          laneVal = select(laneVal, subgroupAdd(f11), sgLane == 11u);
-        }
-        if (sgLane < activeWords && laneVal != 0) {
-          atomicAdd(&partials[baseIdx + sgLane], laneVal);
-        }
-      } else {
-        let s0 = subgroupAdd(f0);
-        let s1 = subgroupAdd(f1);
-        let s2 = subgroupAdd(f2);
-        let s3 = subgroupAdd(f3);
-        let s4 = subgroupAdd(f4);
-        let s5 = subgroupAdd(f5);
-        let s6 = subgroupAdd(f6);
-        let s7 = subgroupAdd(f7);
-        let s8 = subgroupAdd(f8);
-        var s9 = 0; var s10 = 0; var s11 = 0;
-        if (track) {
-          s9 = subgroupAdd(f9);
-          s10 = subgroupAdd(f10);
-          s11 = subgroupAdd(f11);
-        }
-        if (sgLane == 0u) {
-          if (s0 != 0) { atomicAdd(&partials[baseIdx + 0u], s0); }
-          if (s1 != 0) { atomicAdd(&partials[baseIdx + 1u], s1); }
-          if (s2 != 0) { atomicAdd(&partials[baseIdx + 2u], s2); }
-          if (s3 != 0) { atomicAdd(&partials[baseIdx + 3u], s3); }
-          if (s4 != 0) { atomicAdd(&partials[baseIdx + 4u], s4); }
-          if (s5 != 0) { atomicAdd(&partials[baseIdx + 5u], s5); }
-          if (s6 != 0) { atomicAdd(&partials[baseIdx + 6u], s6); }
-          if (s7 != 0) { atomicAdd(&partials[baseIdx + 7u], s7); }
-          if (s8 != 0) { atomicAdd(&partials[baseIdx + 8u], s8); }
-          if (track) {
-            if (s9 != 0) { atomicAdd(&partials[baseIdx + 9u], s9); }
-            if (s10 != 0) { atomicAdd(&partials[baseIdx + 10u], s10); }
-            if (s11 != 0) { atomicAdd(&partials[baseIdx + 11u], s11); }
-          }
-        }
-      }
-    }
-    // Barrier 3: partials[] writes finished; batchHits[curBuf] reset visible before next reuse.
+    // Barrier 3: partials[] writes & batchHits[nextBuf] visible; batchHits[curBuf] reset complete.
     workgroupBarrier();
     if (myHit) {
       publishSplat(lane, cache[lane].id, track);
@@ -343,6 +335,7 @@ fn backward(@builtin(workgroup_id) tile: vec3u,
     if (!hasNext) { break; }
     base -= BATCH;
     curMask = nextMask;
+    curSubMask = nextSubMask;
     curBuf = nextBuf;
   }
 }
@@ -372,6 +365,8 @@ const LOSS_HBRP = LOSS_HBRP_W * LOSS_HBRP_H;
 var<workgroup> slPhoto: array<u32, LOSS_IN>;
 var<workgroup> slWorkA: array<vec4f, LOSS_HM>;
 var<workgroup> slWorkB: array<f32, 3u * LOSS_BRP>;
+var<workgroup> wgLossErr: atomic<u32>;
+var<workgroup> wgLossCnt: atomic<u32>;
 
 fn products(x: f32, y: f32) -> vec4f {
   return vec4f(x, y, x * x + y * y, x * y);
@@ -437,6 +432,8 @@ fn lossSubgroups(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_
       ly += 4u;
       if (lx >= LOSS_IN_W) { lx -= LOSS_IN_W; ly += 1u; }
     }
+    let initHmY = lane / LOSS_HM_W;
+    let initHmX = lane - initHmY * LOSS_HM_W;
     for (var channel = 0u; channel < 3u; channel++) {
       let planeBase = channel * pixels;
       let shift = channel * 8u;
@@ -454,9 +451,9 @@ fn lossSubgroups(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_
         if (lx >= LOSS_IN_W) { lx -= LOSS_IN_W; ly += 1u; }
       }
       workgroupBarrier();
+      var hx = initHmX;
+      var hy = initHmY;
       for (var row = lane; row < LOSS_HM; row += 128u) {
-        let hy = row / LOSS_HM_W;
-        let hx = row - hy * LOSS_HM_W;
         let center = hy * LOSS_IN_W + hx + 3u;
         slWorkA[row] = GW0 * products(slWorkB[center], unpackChannel(slPhoto[center], shift))
           + GW1 * (products(slWorkB[center - 1u], unpackChannel(slPhoto[center - 1u], shift))
@@ -465,11 +462,14 @@ fn lossSubgroups(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_
                  + products(slWorkB[center + 2u], unpackChannel(slPhoto[center + 2u], shift)))
           + GW3 * (products(slWorkB[center - 3u], unpackChannel(slPhoto[center - 3u], shift))
                  + products(slWorkB[center + 3u], unpackChannel(slPhoto[center + 3u], shift)));
+        hx += 18u;
+        hy += 5u;
+        if (hx >= LOSS_HM_W) { hx -= LOSS_HM_W; hy += 1u; }
       }
       workgroupBarrier();
+      var cx = initHmX;
+      var cy = initHmY;
       for (var idx = lane; idx < LOSS_BRP; idx += 128u) {
-        let cy = idx / LOSS_BRP_W;
-        let cx = idx - cy * LOSS_BRP_W;
         let px = originI + vec2i(i32(cx) - 3, i32(cy) - 3);
         var c = vec3f(0.0);
         if (all(px >= vec2i(0)) && all(px < dimsI)) {
@@ -483,6 +483,9 @@ fn lossSubgroups(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_
         slWorkB[idx] = c.x;
         slWorkB[LOSS_BRP + idx] = c.y;
         slWorkB[2u * LOSS_BRP + idx] = c.z;
+        cx += 18u;
+        cy += 5u;
+        if (cx >= LOSS_BRP_W) { cx -= LOSS_BRP_W; cy += 1u; }
       }
       workgroupBarrier();
       for (var idx = lane; idx < LOSS_HBRP; idx += 128u) {
@@ -527,28 +530,67 @@ fn lossSubgroups(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_
     let charb = diff * inverseSqrt(diff * diff + 1e-4);
     let grad = ((1.0 - frame.ssimWeight) * charb - frame.ssimWeight * clampedSsim + diff) / 3.0;
     switch sub {
-      case 0u: { raysOut[cellSlot].g0_t0 = vec4f(grad, raysOut[cellSlot].g0_t0.w); }
-      case 1u: { raysOut[cellSlot].g1_t1 = vec4f(grad, raysOut[cellSlot].g1_t1.w); }
-      case 2u: { raysOut[cellSlot].g2_t2 = vec4f(grad, raysOut[cellSlot].g2_t2.w); }
-      default: { raysOut[cellSlot].g3_t3 = vec4f(grad, raysOut[cellSlot].g3_t3.w); }
+      case 0u: {
+        raysOut[cellSlot].g0_t0.x = grad.x;
+        raysOut[cellSlot].g0_t0.y = grad.y;
+        raysOut[cellSlot].g0_t0.z = grad.z;
+      }
+      case 1u: {
+        raysOut[cellSlot].g1_t1.x = grad.x;
+        raysOut[cellSlot].g1_t1.y = grad.y;
+        raysOut[cellSlot].g1_t1.z = grad.z;
+      }
+      case 2u: {
+        raysOut[cellSlot].g2_t2.x = grad.x;
+        raysOut[cellSlot].g2_t2.y = grad.y;
+        raysOut[cellSlot].g2_t2.z = grad.z;
+      }
+      default: {
+        raysOut[cellSlot].g3_t3.x = grad.x;
+        raysOut[cellSlot].g3_t3.y = grad.y;
+        raysOut[cellSlot].g3_t3.z = grad.z;
+      }
     }
     err = u32(round(dot(abs(diff), vec3f(1024.0 / 3.0))));
     cnt = 1u;
   } else if (tileValid) {
     switch sub {
-      case 0u: { raysOut[cellSlot].g0_t0 = vec4f(0.0); }
-      case 1u: { raysOut[cellSlot].g1_t1 = vec4f(0.0); }
-      case 2u: { raysOut[cellSlot].g2_t2 = vec4f(0.0); }
-      default: { raysOut[cellSlot].g3_t3 = vec4f(0.0); }
+      case 0u: {
+        raysOut[cellSlot].g0_t0.x = 0.0;
+        raysOut[cellSlot].g0_t0.y = 0.0;
+        raysOut[cellSlot].g0_t0.z = 0.0;
+      }
+      case 1u: {
+        raysOut[cellSlot].g1_t1.x = 0.0;
+        raysOut[cellSlot].g1_t1.y = 0.0;
+        raysOut[cellSlot].g1_t1.z = 0.0;
+      }
+      case 2u: {
+        raysOut[cellSlot].g2_t2.x = 0.0;
+        raysOut[cellSlot].g2_t2.y = 0.0;
+        raysOut[cellSlot].g2_t2.z = 0.0;
+      }
+      default: {
+        raysOut[cellSlot].g3_t3.x = 0.0;
+        raysOut[cellSlot].g3_t3.y = 0.0;
+        raysOut[cellSlot].g3_t3.z = 0.0;
+      }
     }
   }
   let sErr = subgroupAdd(err);
   let sCnt = subgroupAdd(cnt);
   if (subgroupElect()) {
-    if (sErr != 0u) { atomicAdd(&stats[0], sErr); }
-    if (sCnt != 0u) { atomicAdd(&stats[1], sCnt); }
+    if (sErr != 0u) { atomicAdd(&wgLossErr, sErr); }
+    if (sCnt != 0u) { atomicAdd(&wgLossCnt, sCnt); }
   }
-  if (lane == 0u && all(block.xy == vec2u(0u))) {
-    atomicStore(&stats[3], frame.count);
+  workgroupBarrier();
+  if (lane == 0u) {
+    let totalErr = atomicLoad(&wgLossErr);
+    let totalCnt = atomicLoad(&wgLossCnt);
+    if (totalErr != 0u) { atomicAdd(&stats[0], totalErr); }
+    if (totalCnt != 0u) { atomicAdd(&stats[1], totalCnt); }
+    if (all(block.xy == vec2u(0u))) {
+      atomicStore(&stats[3], frame.count);
+    }
   }
 }

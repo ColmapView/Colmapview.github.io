@@ -1,3 +1,4 @@
+import { invertSym3x3 } from './linearAlgebra';
 import { DEPTH_EPSILON } from './types';
 
 export const MAX_EXHAUSTIVE = 15;
@@ -10,12 +11,18 @@ const JACOBI_SWEEPS = 15;
 // Preallocated scratch buffers (zero per-call object allocation in hot paths).
 const _jacobiA = new Float64Array(16);
 const _jacobiV = new Float64Array(16);
-const _dltAtA = new Float64Array(16);
-const _dltRow = new Float64Array(4);
 const _triOut = new Float64Array(3);
 const _localOut = new Float64Array(3);
 const _bestOut = new Float64Array(3);
+const _invOut = new Float64Array(9);
+const _center2 = new Float64Array(6);
 let _candMaskScratch = new Uint8Array(32);
+let _mvCenterScratch = new Float64Array(96);
+let _mvDirScratch = new Float64Array(96);
+let _supImgStamp = new Int32Array(32);
+let _supImgSlot = new Int32Array(32);
+let _supImgErr = new Float64Array(32);
+let _curSupStamp = 0;
 
 /**
  * Inline 4×4 symmetric Jacobi eigensolver finding the unit eigenvector
@@ -270,71 +277,8 @@ export function triangulateTwoViewMidpoint(
 }
 
 /**
- * Accumulate `term^T * term` for a single observation into symmetric 4×4 `AtA`,
- * using ray-orthogonal projection `term = P - r * (r^T * P)` (matches Keystone's
- * multi-view DLT formulation and avoids `rz === 0` division!).
- */
-function accumulateObservationAtA(
-  AtA: Float64Array,
-  rotation: Float64Array,
-  translation: Float64Array,
-  img: number,
-  rx: number,
-  ry: number,
-  rz: number,
-): void {
-  const ro = img * 9;
-  const to = img * 3;
-  const row = _dltRow;
-
-  // Compute r^T * P for columns 0..3
-  const dot0 = rx * rotation[ro] + ry * rotation[ro + 3] + rz * rotation[ro + 6];
-  const dot1 = rx * rotation[ro + 1] + ry * rotation[ro + 4] + rz * rotation[ro + 7];
-  const dot2 = rx * rotation[ro + 2] + ry * rotation[ro + 5] + rz * rotation[ro + 8];
-  const dot3 = rx * translation[to] + ry * translation[to + 1] + rz * translation[to + 2];
-
-  // For each of the 3 rows of term = P - r * (r^T P), add rank-1 outer product.
-  // Row 0
-  row[0] = rotation[ro] - rx * dot0;
-  row[1] = rotation[ro + 1] - rx * dot1;
-  row[2] = rotation[ro + 2] - rx * dot2;
-  row[3] = translation[to] - rx * dot3;
-  for (let i = 0; i < 4; i++) {
-    const ri = row[i];
-    for (let j = i; j < 4; j++) AtA[i * 4 + j] += ri * row[j];
-  }
-  // Row 1
-  row[0] = rotation[ro + 3] - ry * dot0;
-  row[1] = rotation[ro + 4] - ry * dot1;
-  row[2] = rotation[ro + 5] - ry * dot2;
-  row[3] = translation[to + 1] - ry * dot3;
-  for (let i = 0; i < 4; i++) {
-    const ri = row[i];
-    for (let j = i; j < 4; j++) AtA[i * 4 + j] += ri * row[j];
-  }
-  // Row 2
-  row[0] = rotation[ro + 6] - rz * dot0;
-  row[1] = rotation[ro + 7] - rz * dot1;
-  row[2] = rotation[ro + 8] - rz * dot2;
-  row[3] = translation[to + 2] - rz * dot3;
-  for (let i = 0; i < 4; i++) {
-    const ri = row[i];
-    for (let j = i; j < 4; j++) AtA[i * 4 + j] += ri * row[j];
-  }
-}
-
-function finalizeSym4x4(AtA: Float64Array): void {
-  AtA[4] = AtA[1];
-  AtA[8] = AtA[2];
-  AtA[9] = AtA[6];
-  AtA[12] = AtA[3];
-  AtA[13] = AtA[7];
-  AtA[14] = AtA[11];
-}
-
-/**
- * Two-view normalized DLT triangulation into `out[outOffset..outOffset+2]`.
- * Uses ray-orthogonal formulation `(I - r r^T) P X = 0` so it handles arbitrary FoV cleanly.
+ * Exact centered two-view 3×3 SPD triangulation into `out[outOffset..outOffset+2]`.
+ * Shifts coordinates to the mean camera center `C_bar` to eliminate origin bias.
  */
 export function triangulateTwoView(
   rotation: Float64Array,
@@ -350,16 +294,164 @@ export function triangulateTwoView(
   out: Float64Array,
   outOffset: number,
 ): boolean {
-  const AtA = _dltAtA;
-  AtA.fill(0);
-  accumulateObservationAtA(AtA, rotation, translation, img1, rx1, ry1, rz1);
-  accumulateObservationAtA(AtA, rotation, translation, img2, rx2, ry2, rz2);
-  finalizeSym4x4(AtA);
-  return smallestEigenvector4x4(AtA, out, outOffset);
+  cameraCenterInto(rotation, translation, img1, _center2, 0);
+  cameraCenterInto(rotation, translation, img2, _center2, 3);
+  const c1x = _center2[0], c1y = _center2[1], c1z = _center2[2];
+  const c2x = _center2[3], c2y = _center2[4], c2z = _center2[5];
+  const mx = 0.5 * (c1x + c2x);
+  const my = 0.5 * (c1y + c2y);
+  const mz = 0.5 * (c1z + c2z);
+
+  const r1o = img1 * 9;
+  let d1x = rotation[r1o] * rx1 + rotation[r1o + 3] * ry1 + rotation[r1o + 6] * rz1;
+  let d1y = rotation[r1o + 1] * rx1 + rotation[r1o + 4] * ry1 + rotation[r1o + 7] * rz1;
+  let d1z = rotation[r1o + 2] * rx1 + rotation[r1o + 5] * ry1 + rotation[r1o + 8] * rz1;
+  const n1 = Math.hypot(d1x, d1y, d1z);
+  if (!(n1 > 1e-12)) return false;
+  d1x /= n1; d1y /= n1; d1z /= n1;
+
+  const r2o = img2 * 9;
+  let d2x = rotation[r2o] * rx2 + rotation[r2o + 3] * ry2 + rotation[r2o + 6] * rz2;
+  let d2y = rotation[r2o + 1] * rx2 + rotation[r2o + 4] * ry2 + rotation[r2o + 7] * rz2;
+  let d2z = rotation[r2o + 2] * rx2 + rotation[r2o + 5] * ry2 + rotation[r2o + 8] * rz2;
+  const n2 = Math.hypot(d2x, d2y, d2z);
+  if (!(n2 > 1e-12)) return false;
+  d2x /= n2; d2y /= n2; d2z /= n2;
+
+  const m00 = (1.0 - d1x * d1x) + (1.0 - d2x * d2x);
+  const m01 = -(d1x * d1y + d2x * d2y);
+  const m02 = -(d1x * d1z + d2x * d2z);
+  const m11 = (1.0 - d1y * d1y) + (1.0 - d2y * d2y);
+  const m12 = -(d1y * d1z + d2y * d2z);
+  const m22 = (1.0 - d1z * d1z) + (1.0 - d2z * d2z);
+
+  const u1x = c1x - mx, u1y = c1y - my, u1z = c1z - mz;
+  const u2x = c2x - mx, u2y = c2y - my, u2z = c2z - mz;
+  const dot1 = d1x * u1x + d1y * u1y + d1z * u1z;
+  const dot2 = d2x * u2x + d2y * u2y + d2z * u2z;
+  const b0 = (u1x - d1x * dot1) + (u2x - d2x * dot2);
+  const b1 = (u1y - d1y * dot1) + (u2y - d2y * dot2);
+  const b2 = (u1z - d1z * dot1) + (u2z - d2z * dot2);
+
+  if (!invertSym3x3(m00, m01, m02, m11, m12, m22, _invOut, 0)) return false;
+  const x = mx + (_invOut[0] * b0 + _invOut[1] * b1 + _invOut[2] * b2);
+  const y = my + (_invOut[3] * b0 + _invOut[4] * b1 + _invOut[5] * b2);
+  const z = mz + (_invOut[6] * b0 + _invOut[7] * b1 + _invOut[8] * b2);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+  out[outOffset] = x;
+  out[outOffset + 1] = y;
+  out[outOffset + 2] = z;
+  return true;
 }
 
 /**
- * Multi-view normalized DLT triangulation for a subset of observations.
+ * Exact centered multi-view 3×3 SPD triangulation using precomputed camera centers:
+ * `(sum (I - d_i d_i^T)) (X - C_bar) = sum (I - d_i d_i^T) (C_i - C_bar)`.
+ * Origin-invariant and ~10× faster than 4×4 Jacobi DLT.
+ */
+function triangulateMultiViewCentered(
+  rotation: Float64Array,
+  rays: Float64Array,
+  imageOf: Int32Array,
+  centers: Float64Array,
+  keypoints: Int32Array,
+  mask: Uint8Array,
+  count: number,
+  out: Float64Array,
+  outOffset: number,
+): boolean {
+  const needed = count * 3;
+  if (_mvCenterScratch.length < needed) {
+    let cap = _mvCenterScratch.length;
+    while (cap < needed) cap *= 2;
+    _mvCenterScratch = new Float64Array(cap);
+    _mvDirScratch = new Float64Array(cap);
+  }
+  const cBuf = _mvCenterScratch;
+  const dBuf = _mvDirScratch;
+
+  let used = 0;
+  let mx = 0, my = 0, mz = 0;
+  for (let i = 0; i < count; i++) {
+    if (!mask[i]) continue;
+    const kp = keypoints[i];
+    const rayO = kp * 3;
+    const rx = rays[rayO];
+    const ry = rays[rayO + 1];
+    const rz = rays[rayO + 2];
+    if (rx * rx + ry * ry + rz * rz <= 1e-12) continue;
+
+    const img = imageOf[kp];
+    const ro = img * 9;
+    let dx = rotation[ro] * rx + rotation[ro + 3] * ry + rotation[ro + 6] * rz;
+    let dy = rotation[ro + 1] * rx + rotation[ro + 4] * ry + rotation[ro + 7] * rz;
+    let dz = rotation[ro + 2] * rx + rotation[ro + 5] * ry + rotation[ro + 8] * rz;
+    const norm = Math.hypot(dx, dy, dz);
+    if (!(norm > 1e-12) || !Number.isFinite(norm)) continue;
+    const invNorm = 1.0 / norm;
+    dx *= invNorm;
+    dy *= invNorm;
+    dz *= invNorm;
+
+    const co = img * 3;
+    const cx = centers[co];
+    const cy = centers[co + 1];
+    const cz = centers[co + 2];
+    const u = used * 3;
+    cBuf[u] = cx;
+    cBuf[u + 1] = cy;
+    cBuf[u + 2] = cz;
+    dBuf[u] = dx;
+    dBuf[u + 1] = dy;
+    dBuf[u + 2] = dz;
+    mx += cx;
+    my += cy;
+    mz += cz;
+    used += 1;
+  }
+  if (used < 2) return false;
+  const invUsed = 1.0 / used;
+  mx *= invUsed;
+  my *= invUsed;
+  mz *= invUsed;
+
+  let m00 = 0, m01 = 0, m02 = 0, m11 = 0, m12 = 0, m22 = 0;
+  let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < used; i++) {
+    const u = i * 3;
+    const dx = dBuf[u];
+    const dy = dBuf[u + 1];
+    const dz = dBuf[u + 2];
+    m00 += 1.0 - dx * dx;
+    m01 -= dx * dy;
+    m02 -= dx * dz;
+    m11 += 1.0 - dy * dy;
+    m12 -= dy * dz;
+    m22 += 1.0 - dz * dz;
+
+    const ux = cBuf[u] - mx;
+    const uy = cBuf[u + 1] - my;
+    const uz = cBuf[u + 2] - mz;
+    const dot = dx * ux + dy * uy + dz * uz;
+    b0 += ux - dx * dot;
+    b1 += uy - dy * dot;
+    b2 += uz - dz * dot;
+  }
+
+  if (!invertSym3x3(m00, m01, m02, m11, m12, m22, _invOut, 0)) return false;
+  const x = mx + (_invOut[0] * b0 + _invOut[1] * b1 + _invOut[2] * b2);
+  const y = my + (_invOut[3] * b0 + _invOut[4] * b1 + _invOut[5] * b2);
+  const z = mz + (_invOut[6] * b0 + _invOut[7] * b1 + _invOut[8] * b2);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+  out[outOffset] = x;
+  out[outOffset + 1] = y;
+  out[outOffset + 2] = z;
+  return true;
+}
+
+/**
+ * Multi-view centered 3×3 SPD triangulation for a subset of observations.
+ * Shifts to the mean camera center `C_bar` to eliminate origin bias.
  */
 export function triangulateMultiView(
   rotation: Float64Array,
@@ -372,9 +464,18 @@ export function triangulateMultiView(
   out: Float64Array,
   outOffset: number,
 ): boolean {
-  const AtA = _dltAtA;
-  AtA.fill(0);
+  const needed = count * 3;
+  if (_mvCenterScratch.length < needed) {
+    let cap = _mvCenterScratch.length;
+    while (cap < needed) cap *= 2;
+    _mvCenterScratch = new Float64Array(cap);
+    _mvDirScratch = new Float64Array(cap);
+  }
+  const cBuf = _mvCenterScratch;
+  const dBuf = _mvDirScratch;
+
   let used = 0;
+  let mx = 0, my = 0, mz = 0;
   for (let i = 0; i < count; i++) {
     if (!mask[i]) continue;
     const kp = keypoints[i];
@@ -383,20 +484,67 @@ export function triangulateMultiView(
     const ry = rays[rayO + 1];
     const rz = rays[rayO + 2];
     if (rx * rx + ry * ry + rz * rz <= 1e-12) continue;
-    accumulateObservationAtA(
-      AtA,
-      rotation,
-      translation,
-      imageOf[kp],
-      rx,
-      ry,
-      rz,
-    );
+
+    const img = imageOf[kp];
+    const ro = img * 9;
+    let dx = rotation[ro] * rx + rotation[ro + 3] * ry + rotation[ro + 6] * rz;
+    let dy = rotation[ro + 1] * rx + rotation[ro + 4] * ry + rotation[ro + 7] * rz;
+    let dz = rotation[ro + 2] * rx + rotation[ro + 5] * ry + rotation[ro + 8] * rz;
+    const norm = Math.hypot(dx, dy, dz);
+    if (!(norm > 1e-12) || !Number.isFinite(norm)) continue;
+    const invNorm = 1.0 / norm;
+    dx *= invNorm;
+    dy *= invNorm;
+    dz *= invNorm;
+
+    const u = used * 3;
+    cameraCenterInto(rotation, translation, img, cBuf, u);
+    dBuf[u] = dx;
+    dBuf[u + 1] = dy;
+    dBuf[u + 2] = dz;
+    mx += cBuf[u];
+    my += cBuf[u + 1];
+    mz += cBuf[u + 2];
     used += 1;
   }
   if (used < 2) return false;
-  finalizeSym4x4(AtA);
-  return smallestEigenvector4x4(AtA, out, outOffset);
+  const invUsed = 1.0 / used;
+  mx *= invUsed;
+  my *= invUsed;
+  mz *= invUsed;
+
+  let m00 = 0, m01 = 0, m02 = 0, m11 = 0, m12 = 0, m22 = 0;
+  let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < used; i++) {
+    const u = i * 3;
+    const dx = dBuf[u];
+    const dy = dBuf[u + 1];
+    const dz = dBuf[u + 2];
+    m00 += 1.0 - dx * dx;
+    m01 -= dx * dy;
+    m02 -= dx * dz;
+    m11 += 1.0 - dy * dy;
+    m12 -= dy * dz;
+    m22 += 1.0 - dz * dz;
+
+    const ux = cBuf[u] - mx;
+    const uy = cBuf[u + 1] - my;
+    const uz = cBuf[u + 2] - mz;
+    const dot = dx * ux + dy * uy + dz * uz;
+    b0 += ux - dx * dot;
+    b1 += uy - dy * dot;
+    b2 += uz - dz * dot;
+  }
+
+  if (!invertSym3x3(m00, m01, m02, m11, m12, m22, _invOut, 0)) return false;
+  const x = mx + (_invOut[0] * b0 + _invOut[1] * b1 + _invOut[2] * b2);
+  const y = my + (_invOut[3] * b0 + _invOut[4] * b1 + _invOut[5] * b2);
+  const z = mz + (_invOut[6] * b0 + _invOut[7] * b1 + _invOut[8] * b2);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+  out[outOffset] = x;
+  out[outOffset + 1] = y;
+  out[outOffset + 2] = z;
+  return true;
 }
 
 function hasPositiveDepth(
@@ -487,6 +635,23 @@ export function estimatePointLoRansac(
   const evalSupport = (px: number, py: number, pz: number, maskOut: Uint8Array | null): number => {
     let inliers = 0;
     let errSqSum = 0.0;
+    if (maskOut) maskOut.fill(0, 0, count);
+    const numImgCap = centers.length / 3;
+    if (_supImgStamp.length < numImgCap) {
+      let nextCap = _supImgStamp.length;
+      while (nextCap < numImgCap) nextCap *= 2;
+      _supImgStamp = new Int32Array(nextCap);
+      _supImgSlot = new Int32Array(nextCap);
+      _supImgErr = new Float64Array(nextCap);
+      _curSupStamp = 0;
+    }
+    let curStamp = _curSupStamp + 1;
+    if (curStamp === 0x7fffffff) {
+      _supImgStamp.fill(0);
+      curStamp = 1;
+    }
+    _curSupStamp = curStamp;
+
     for (let i = 0; i < count; i++) {
       const kp = keypoints[i];
       const img = imageOf[kp];
@@ -494,11 +659,9 @@ export function estimatePointLoRansac(
       const rx = rays[rO];
       const ry = rays[rO + 1];
       const rz = rays[rO + 2];
-      if (rx * rx + ry * ry + rz * rz <= 1e-12) {
-        if (maskOut) maskOut[i] = 0;
-        continue;
-      }
+      if (rx * rx + ry * ry + rz * rz <= 1e-12) continue;
 
+      let errSq = -1.0;
       if (useFastAngle) {
         const ro = img * 9;
         const to = img * 3;
@@ -510,23 +673,33 @@ export function estimatePointLoRansac(
           const dot = rx * xc + ry * yc + rz * zc;
           const dotSq = dot * dot;
           if (normSq > 1e-36 && dot > 0 && dotSq >= cosMaxSq * normSq) {
-            inliers += 1;
             const sinSq = 1.0 - dotSq / normSq;
-            if (sinSq > 0) errSqSum += sinSq;
-            if (maskOut) maskOut[i] = 1;
-            continue;
+            errSq = sinSq > 0 ? sinSq : 0.0;
           }
         }
-        if (maskOut) maskOut[i] = 0;
       } else {
         const err = angularErrorOf(rotation, translation, img, rx, ry, rz, px, py, pz);
         const sq = err * err;
-        if (sq <= maxSq) {
-          inliers += 1;
-          errSqSum += sq;
-          if (maskOut) maskOut[i] = 1;
-        } else if (maskOut) {
-          maskOut[i] = 0;
+        if (sq <= maxSq) errSq = sq;
+      }
+
+      if (errSq < 0.0) continue;
+      // Enforce 1-inlier-per-image (lowest angular error wins).
+      if (_supImgStamp[img] !== curStamp) {
+        _supImgStamp[img] = curStamp;
+        _supImgSlot[img] = i;
+        _supImgErr[img] = errSq;
+        inliers += 1;
+        errSqSum += errSq;
+        if (maskOut) maskOut[i] = 1;
+      } else if (errSq < _supImgErr[img]) {
+        const prevSlot = _supImgSlot[img];
+        errSqSum += errSq - _supImgErr[img];
+        _supImgSlot[img] = i;
+        _supImgErr[img] = errSq;
+        if (maskOut) {
+          maskOut[prevSlot] = 0;
+          maskOut[i] = 1;
         }
       }
     }
@@ -673,11 +846,11 @@ export function estimatePointLoRansac(
   const candMask = _candMaskScratch;
   for (let iter = 0; iter < LOCAL_ITERATIONS && bestInlierCount > 2; iter++) {
     if (
-      !triangulateMultiView(
+      !triangulateMultiViewCentered(
         rotation,
-        translation,
         rays,
         imageOf,
+        centers,
         keypoints,
         inlierMask,
         count,

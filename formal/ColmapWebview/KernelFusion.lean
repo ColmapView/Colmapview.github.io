@@ -518,27 +518,35 @@ theorem history_offsets :
        ("etaX", 28), ("etaY", 32), ("etaZ", 36)] := by
   decide
 
--- `AdamRates` & `Coast` (`src/splat/training/projection.wgsl`, `COAST_ENTRY_BYTES = 56`, align 8)
+-- `AdamRates` & `Coast` (`src/splat/training/projection.wgsl`, `COAST_ENTRY_BYTES = 64`, align 16)
+-- Note: `@size(16) bounds: vec2f` keeps WGSL `vec2f` alignment 8 (offset 32, size 48, 48 % 16 = 0);
+-- `Coast` applies `@align(16)` on `rates` so `Coast` is 64 B, align 16 for uniform array binding.
 def adamRatesLayout : StructLayout := computeLayout [
   f32F "position", f32F "scale", f32F "rotation", f32F "opacity",
-  f32F "color", f32F "rest", f32F "epsilon", vec2fF "bounds"
+  f32F "color", f32F "rest", f32F "epsilon", ⟨"bounds", 16, 8⟩
 ]
 
-theorem adamRates_size_40 : adamRatesLayout.structSize = 40 := by decide
+theorem adamRates_size_48 : adamRatesLayout.structSize = 48 := by decide
 theorem adamRates_align_8 : adamRatesLayout.structAlign = 8 := by decide
+theorem adamRates_size_mod_16 : adamRatesLayout.structSize % 16 = 0 := by decide
+theorem adamRates_offsets :
+    adamRatesLayout.offsets =
+      [("position", 0), ("scale", 4), ("rotation", 8), ("opacity", 12),
+       ("color", 16), ("rest", 20), ("epsilon", 24), ("bounds", 32)] := by
+  decide
 
 def coastLayout : StructLayout := computeLayout [
   f32F "decayM", f32F "decayV", f32F "floorFactor", f32F "meanStep",
-  subF "rates" adamRatesLayout
+  ⟨"rates", adamRatesLayout.structSize, 16⟩
 ]
 
-theorem coast_size_56 : coastLayout.structSize = 56 := by decide
-theorem coast_align_8 : coastLayout.structAlign = 8 := by decide
+theorem coast_size_64 : coastLayout.structSize = 64 := by decide
+theorem coast_align_16 : coastLayout.structAlign = 16 := by decide
 theorem coast_offsets :
     coastLayout.offsets =
       [("decayM", 0), ("decayV", 4), ("floorFactor", 8), ("meanStep", 12), ("rates", 16)] := by
   decide
-theorem coast_exact_host_stride : coastLayout.structSize = 56 := by decide
+theorem coast_exact_host_stride : coastLayout.structSize = 64 := by decide
 
 -- `PackedGradient` (`src/splat/training/projection.wgsl`)
 def packedGradientLayout : StructLayout := computeLayout [
@@ -650,16 +658,18 @@ theorem viewerGaussian_offsets :
       [("position", 0), ("scale", 16), ("rotation", 32), ("sh0", 48)] := by
   decide
 
--- `Ray` (`src/splat/training/raster.ts`: `xy` packed into free 4-byte slot after `gradient`)
+-- `Ray` (`src/splat/training/raster.wgsl`: 2x2 cell ray summary with lastHitPlus1 + 4 packed grad/T vec4s)
 def rayLayout : StructLayout := computeLayout [
-  vec2uF "mask", u32F "base", f32F "t", vec3fF "gradient", u32F "xy"
+  vec2uF "mask", u32F "base", u32F "xy",
+  vec4uF "lastHitPlus1", vec4fF "g0_t0", vec4fF "g1_t1", vec4fF "g2_t2", vec4fF "g3_t3"
 ]
 
-theorem ray_size_32 : rayLayout.structSize = 32 := by decide
+theorem ray_size_96 : rayLayout.structSize = 96 := by decide
 theorem ray_align_16 : rayLayout.structAlign = 16 := by decide
 theorem ray_offsets :
     rayLayout.offsets =
-      [("mask", 0), ("base", 8), ("t", 12), ("gradient", 16), ("xy", 28)] := by
+      [("mask", 0), ("base", 8), ("xy", 12), ("lastHitPlus1", 16),
+       ("g0_t0", 32), ("g1_t1", 48), ("g2_t2", 64), ("g3_t3", 80)] := by
   decide
 
 -- `SortJob` (`src/splat/training/bins.wgsl`, host allocates 16 B/entry)
@@ -741,20 +751,47 @@ theorem budgetLoop_preserves_conservation (budget : Nat)
     have hstep := budgetStep_preserves_conservation budget st e hslot hcnt
     exact ih (budgetStep st e) hstep.1 hstep.2
 
-/-- Slot conservation for `budgetGrowth`: starting with `slots = capacity - count`,
-    total admitted extra slots (and ticket count) never exceed `capacity - retained`. -/
+def growthCeiling (capacity growthBudget : Nat) : Nat :=
+  if growthBudget > 0 then min capacity growthBudget else capacity
+
+/-- Slot conservation for `budgetGrowth` (`src/splat/training/projectionGrowth.wgsl`):
+    starting with `totalSlots = ceiling - retained` where
+    `ceiling = select(capacity, min(capacity, growthBudget), growthBudget > 0)`,
+    total admitted extra slots (and ticket count) never exceed `ceiling` (nor `capacity`). -/
 theorem budgetGrowth_slot_conservation
-    (retained count capacity : Nat) (entries : List BudgetEntry)
-    (hret : retained ≤ count) (hcap : count ≤ capacity) :
-    let init : BudgetState := { slots := capacity - count, admittedCost := 0, admittedCount := 0 }
+    (retained capacity growthBudget : Nat) (entries : List BudgetEntry) :
+    let ceiling := growthCeiling capacity growthBudget
+    let totalSlots := ceiling - retained
+    let init : BudgetState := { slots := totalSlots, admittedCost := 0, admittedCount := 0 }
     let final := budgetLoop entries init
-    retained + final.admittedCost ≤ capacity ∧
-    retained + final.admittedCount ≤ capacity := by
-  intro init final
-  have h := budgetLoop_preserves_conservation (capacity - count) entries init
+    final.admittedCost ≤ totalSlots ∧
+    final.admittedCount ≤ totalSlots ∧
+    (retained ≤ ceiling → retained + final.admittedCost ≤ ceiling ∧
+      retained + final.admittedCount ≤ ceiling ∧
+      retained + final.admittedCost ≤ capacity) := by
+  intro ceiling totalSlots init final
+  have h := budgetLoop_preserves_conservation totalSlots entries init
     (by simp [init]) (by simp [init])
+  have hceil : ceiling ≤ capacity := by
+    simp only [ceiling, growthCeiling]; split <;> omega
   dsimp only [final] at h ⊢
-  constructor <;> omega
+  refine ⟨by omega, by omega, fun hret => ?_⟩
+  omega
+
+/-- Direct corollary when `growthBudget > 0`: total slots equal `min(capacity, growthBudget) - retained`. -/
+theorem budgetGrowth_slot_conservation_with_budget
+    (retained capacity growthBudget : Nat) (entries : List BudgetEntry)
+    (hpos : 0 < growthBudget) :
+    let totalSlots := min capacity growthBudget - retained
+    let init : BudgetState := { slots := totalSlots, admittedCost := 0, admittedCount := 0 }
+    let final := budgetLoop entries init
+    final.admittedCost ≤ min capacity growthBudget - retained ∧
+    final.admittedCount ≤ min capacity growthBudget - retained := by
+  have h := budgetGrowth_slot_conservation retained capacity growthBudget entries
+  have hceil : growthCeiling capacity growthBudget = min capacity growthBudget := by
+    simp [growthCeiling, hpos]
+  simp only [hceil] at h
+  exact ⟨h.1, h.2.1⟩
 
 /-- Binary-split variance preservation factor:
     placing halved-sigma children at `±a·σ` with `a² = 3/4` preserves total variance. -/
@@ -784,23 +821,47 @@ theorem binary_split_mixture_preserves_variance (μ σ a : Rat) (ha : a * a = 3 
     rw [hrew, hfac]
     grind
 
-/-! ## 7. Lazy-Adam Coast Flush Gap Bound (`src/splat/training/projection.ts`) -/
+/-! ## 7. Lazy-Adam Coast Flush Gap Bound (`src/splat/training/projection.ts` & `projection.wgsl`) -/
 
 def DENSIFY_EVERY : Nat := 100
+def MAX_FLUSH_EVERY : Nat := 25
+def COAST_ACTIVE_ENTRIES : Nat := 24
+def COAST_TABLE_ENTRIES : Nat := 24
 
 def flushEvery (steps : Nat) : Nat :=
-  min DENSIFY_EVERY (max 1 (steps / 30))
+  min MAX_FLUSH_EVERY (min DENSIFY_EVERY (max 1 (steps / 30)))
 
 theorem flushEvery_pos (steps : Nat) : 0 < flushEvery steps := by
-  simp only [flushEvery, DENSIFY_EVERY]
+  simp only [flushEvery, MAX_FLUSH_EVERY, DENSIFY_EVERY]
+  omega
+
+theorem flushEvery_le_25 (steps : Nat) : flushEvery steps ≤ 25 := by
+  simp only [flushEvery, MAX_FLUSH_EVERY, DENSIFY_EVERY]
   omega
 
 theorem flushEvery_le_densifyEvery (steps : Nat) : flushEvery steps ≤ DENSIFY_EVERY := by
-  simp only [flushEvery, DENSIFY_EVERY]
+  simp only [flushEvery, MAX_FLUSH_EVERY, DENSIFY_EVERY]
   omega
 
-/-- Every lazy-Adam coast gap `(step - 1) % flushEvery` is strictly less than `DENSIFY_EVERY` (100),
-    guaranteeing the 99-entry `coastTable` (`size = 99 * COAST_ENTRY_BYTES`) never overflows. -/
+/-- Because `flushEvery ≤ 25`, the active lazy-Adam coast gap `(step - 1) % flushEvery`
+    is strictly `< 25` (at most 24 active entries: gaps `1..24`). -/
+theorem lazyAdam_gap_lt_25 (steps step : Nat) :
+    (step - 1) % flushEvery steps < 25 := by
+  have hlt : (step - 1) % flushEvery steps < flushEvery steps :=
+    Nat.mod_lt (step - 1) (flushEvery_pos steps)
+  exact Nat.lt_of_lt_of_le hlt (flushEvery_le_25 steps)
+
+theorem lazyAdam_maxGap_le_24 (steps step : Nat) :
+    (step - 1) % flushEvery steps ≤ COAST_ACTIVE_ENTRIES := by
+  have hlt := lazyAdam_gap_lt_25 steps step
+  simp only [COAST_ACTIVE_ENTRIES]
+  omega
+
+theorem coastTable_active_fits_99 : COAST_ACTIVE_ENTRIES ≤ COAST_TABLE_ENTRIES := by
+  decide
+
+/-- Every lazy-Adam coast gap `(step - 1) % flushEvery` fits within the 99-entry
+    `coastTable` buffer (`size = 99 * COAST_ENTRY_BYTES`) and its 24 active slots. -/
 theorem lazyAdam_gap_lt_densifyEvery (steps step : Nat) :
     (step - 1) % flushEvery steps < DENSIFY_EVERY := by
   have hlt : (step - 1) % flushEvery steps < flushEvery steps :=

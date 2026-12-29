@@ -204,29 +204,62 @@ export function buildVerifiedPairsFromTracks(
   }
 
   const pairMap = new Map<number, number[]>();
+  const addPairEdge = (kpA: number, kpB: number): void => {
+    const imgA = imageOf[kpA];
+    const imgB = imageOf[kpB];
+    if (imgA === imgB) return;
+    const loImg = imgA < imgB ? imgA : imgB;
+    const hiImg = imgA < imgB ? imgB : imgA;
+    const loKp = imgA < imgB ? kpA - imageOffset[imgA] : kpB - imageOffset[imgB];
+    const hiKp = imgA < imgB ? kpB - imageOffset[imgB] : kpA - imageOffset[imgA];
+    const key = loImg * numImages + hiImg;
+    let arr = pairMap.get(key);
+    if (!arr) {
+      arr = [];
+      pairMap.set(key, arr);
+    }
+    arr.push(loKp, hiKp);
+  };
+
   for (let p = 0; p < pointCount; p++) {
     if (!alive[p]) continue;
     const start = ptr[p];
     const end = ptr[p + 1];
-    if (end - start < 2) continue;
-    for (let a = start; a < end; a++) {
-      const kpA = obs[a];
-      const imgA = imageOf[kpA];
-      for (let b = a + 1; b < end; b++) {
-        const kpB = obs[b];
-        const imgB = imageOf[kpB];
-        if (imgA === imgB) continue;
-        const loImg = imgA < imgB ? imgA : imgB;
-        const hiImg = imgA < imgB ? imgB : imgA;
-        const loKp = imgA < imgB ? kpA - imageOffset[imgA] : kpB - imageOffset[imgB];
-        const hiKp = imgA < imgB ? kpB - imageOffset[imgB] : kpA - imageOffset[imgA];
-        const key = loImg * numImages + hiImg;
-        let arr = pairMap.get(key);
-        if (!arr) {
-          arr = [];
-          pairMap.set(key, arr);
+    const len = end - start;
+    if (len < 2) continue;
+    if (len <= 32) {
+      for (let a = start; a < end; a++) {
+        const kpA = obs[a];
+        for (let b = a + 1; b < end; b++) {
+          addPairEdge(kpA, obs[b]);
         }
-        arr.push(loKp, hiKp);
+      }
+    } else {
+      // Bounded strided ring + chord graph for long tracks (O(L) vs O(L^2)).
+      const q = Math.max(1, len >>> 2);
+      const h = len >>> 1;
+      const strides = [1, 2, 4, 8, q, h];
+      for (let i = 0; i < len; i++) {
+        const kpA = obs[start + i];
+        let prevStride = 0;
+        for (let sIdx = 0; sIdx < strides.length; sIdx++) {
+          const s = strides[sIdx];
+          if (s <= 0 || s >= len || s === prevStride) continue;
+          // Deduplicate duplicate stride values already seen earlier.
+          let dup = false;
+          for (let prev = 0; prev < sIdx; prev++) {
+            if (strides[prev] === s) {
+              dup = true;
+              break;
+            }
+          }
+          if (dup) continue;
+          prevStride = s;
+          const j = (i + s) % len;
+          // When s === len / 2 on even len, only emit once (i < j).
+          if (s * 2 === len && i >= j) continue;
+          addPairEdge(kpA, obs[start + j]);
+        }
       }
     }
   }

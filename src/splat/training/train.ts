@@ -43,7 +43,7 @@ type TrainingBatch = {
   ready: Promise<void | { error: unknown }>;
 };
 
-const OBSERVE_EVERY = 10;
+const OBSERVE_EVERY = 20;
 const REPORT_INTERVAL_MS = 50;
 const PREVIEW_INTERVAL_MS = 100;
 const SEED_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
@@ -269,31 +269,42 @@ async function withTrainingDevice<Result>(
       session.signal.throwIfAborted();
       const baseDescriptor = trainingDeviceDescriptor(adapter.limits);
       const { features }: Partial<GPUAdapter> = adapter;
-      const requiredFeatures: GPUFeatureName[] = [];
-      if (features?.has('timestamp-query')) requiredFeatures.push('timestamp-query');
-      if (features?.has('subgroups')) requiredFeatures.push('subgroups');
-      if (features?.has('shader-f16')) requiredFeatures.push('shader-f16');
-      const fullDescriptor: GPUDeviceDescriptor = requiredFeatures.length
-        ? { ...baseDescriptor, requiredFeatures }
-        : baseDescriptor;
-      let acquired: GPUDevice;
-      try {
-        acquired = await requestWebGpuSplatDevice(adapter, fullDescriptor);
-      } catch (error) {
-        if (session.signal.aborted || !isRecoverableDescriptorError(error)) throw error;
-        if (requiredFeatures.length) {
-          try {
-            acquired = await requestWebGpuSplatDevice(adapter, baseDescriptor);
-          } catch (limitError) {
-            if (session.signal.aborted || !baseDescriptor.requiredLimits || !isRecoverableDescriptorError(limitError)) {
-              throw limitError;
-            }
-            acquired = await requestWebGpuSplatDevice(adapter, undefined);
-          }
-        } else if (baseDescriptor.requiredLimits) {
+      const allAvailable = (['timestamp-query', 'subgroups', 'shader-f16'] as const).filter(f => features?.has(f));
+      const candidates: GPUFeatureName[][] = [
+        allAvailable,
+        ['subgroups', 'shader-f16'],
+        ['subgroups'],
+        ['shader-f16'],
+        [],
+      ];
+      const seen = new Set<string>();
+      const featureSubsets: GPUFeatureName[][] = [];
+      for (const subset of candidates) {
+        if (!subset.every(f => features?.has(f))) continue;
+        const key = subset.join(',');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        featureSubsets.push([...subset]);
+      }
+      let acquired: GPUDevice | undefined;
+      let lastError: unknown;
+      for (const requiredFeatures of featureSubsets) {
+        const descriptor: GPUDeviceDescriptor = requiredFeatures.length
+          ? { ...baseDescriptor, requiredFeatures }
+          : baseDescriptor;
+        try {
+          acquired = await requestWebGpuSplatDevice(adapter, descriptor);
+          break;
+        } catch (error) {
+          if (session.signal.aborted || !isRecoverableDescriptorError(error)) throw error;
+          lastError = error;
+        }
+      }
+      if (!acquired) {
+        if (baseDescriptor.requiredLimits) {
           acquired = await requestWebGpuSplatDevice(adapter, undefined);
         } else {
-          throw error;
+          throw lastError;
         }
       }
       // requestDevice cannot be cancelled. A failed photo may already have
@@ -367,7 +378,7 @@ async function optimize(
   let population: Population = data.seeds.length / 6;
   const lastStructureStep = computeLastStructureStep(steps, schedule);
   const projectionReady = createProjection(ctx);
-  const [projection, raster, filter, observe] = await Promise.all([
+  const [projection, raster, filter, initialObserve] = await Promise.all([
     projectionReady,
     createRaster(ctx),
     createMipFilter(ctx, data.views),
@@ -376,8 +387,9 @@ async function optimize(
       : undefined,
     uploadSeeds(ctx, data, signal, releasePhotos),
   ]);
+  let observe = initialObserve;
   signal.throwIfAborted();
-  const frames = createFrameBatch(ctx, data, steps, releasePhotos, schedule);
+  const frames = createFrameBatch(ctx, data, steps, releasePhotos, schedule, { initialCount: population });
   const freeStats: GPUBuffer[] = [];
   const sizeBatch = createBatchSizer(frames.maxBatchSteps, !!publish, hasMobileSceneBudget());
   const timer = createBatchTimer(device);
@@ -426,6 +438,7 @@ async function optimize(
         pass.end();
         pass = undefined;
       }
+      const trackDensify = step > schedule.densifyFrom && step <= schedule.densifyTo;
       const batchViews = ctx.batchViews;
       let stepFrame: ReturnType<typeof frames.beginMicroStep>;
       if (batchViews > 1 && typeof population === 'number') {
@@ -451,15 +464,17 @@ async function optimize(
         projection.clearBatchActiveInPass(pass, stepFrame.frame);
         for (let m = 0; m < batchViews; m++) {
           const mf = microFrames[m];
-          raster.clearBinsInPass(pass, mf.frame);
-          projection.prepareCoastInPass(pass, step, steps, mf.frame);
+          raster.clearBinsInPass(pass, mf.frame, m === 0);
+          if (m === 0) projection.prepareCoastInPass(pass, step, steps, mf.frame);
+          else projection.clearActiveInPass(pass, mf.frame);
           if (step === 1 && m === 0) filter.dispatchInPass(pass, population, mf.frame);
           projection.projectInPass(pass, population, mf.frame);
-          raster.dispatchInPass(pass, population, mf.width, mf.height, mf.frame, mf.photo);
+          projection.finalizeActiveInPass(pass, mf.frame);
+          raster.dispatchInPass(pass, population, mf.width, mf.height, mf.frame, mf.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch }, trackDensify);
           if (observing && m === batchViews - 1) {
-            observe!.dispatchInPass(pass, population, mf.width, mf.height, mf.frame, mf.photo);
+            observe!.dispatchInPass(pass, population, mf.width, mf.height, mf.frame, mf.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch });
           }
-          projection.accumulateWorldGradsInPass(pass, mf.frame);
+          projection.accumulateWorldGradsInPass(pass, mf.frame, true);
         }
         if (isFlushStep(step, steps)) {
           projection.applyBatchAdamFullInPass(pass, population, stepFrame.frame);
@@ -475,15 +490,17 @@ async function optimize(
           lastFrame = mf;
           const mPass = openPass(false);
           if (m === 0) projection.clearBatchActiveInPass(mPass, mf.frame);
-          raster.clearBinsInPass(mPass, mf.frame);
-          projection.prepareCoastInPass(mPass, step, steps, mf.frame);
+          raster.clearBinsInPass(mPass, mf.frame, m === 0);
+          if (m === 0) projection.prepareCoastInPass(mPass, step, steps, mf.frame);
+          else projection.clearActiveInPass(mPass, mf.frame);
           if (step === 1 && m === 0) filter.dispatchInPass(mPass, population, mf.frame);
           projection.projectInPass(mPass, population, mf.frame);
-          raster.dispatchInPass(mPass, population, mf.width, mf.height, mf.frame, mf.photo);
+          projection.finalizeActiveInPass(mPass, mf.frame);
+          raster.dispatchInPass(mPass, population, mf.width, mf.height, mf.frame, mf.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch }, trackDensify);
           if (observing && m === batchViews - 1) {
-            observe!.dispatchInPass(mPass, population, mf.width, mf.height, mf.frame, mf.photo);
+            observe!.dispatchInPass(mPass, population, mf.width, mf.height, mf.frame, mf.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch });
           }
-          projection.accumulateWorldGradsInPass(mPass, mf.frame);
+          projection.accumulateWorldGradsInPass(mPass, mf.frame, true);
           mPass.end();
         }
         stepFrame = lastFrame;
@@ -513,12 +530,13 @@ async function optimize(
         projection.prepareCoastInPass(pass, step, steps, stepFrame.frame);
         if (step === 1) filter.dispatchInPass(pass, population, stepFrame.frame);
         projection.projectInPass(pass, population, stepFrame.frame);
-        raster.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo);
-        if (observing) observe!.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo);
+        projection.finalizeActiveInPass(pass, stepFrame.frame);
+        raster.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch }, trackDensify);
+        if (observing) observe!.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch });
         if (isFlushStep(step, steps)) {
           projection.updateInPass(pass, population, step, steps, true, stepFrame.frame);
         } else {
-          projection.updateActiveInPass(pass, stepFrame.frame);
+          projection.updateActiveInPass(pass, stepFrame.frame, true);
         }
       }
       if (resetting) projection.resetInPass(pass, population, stepFrame.frame);
@@ -582,6 +600,10 @@ async function optimize(
         // The retired count describes the queue tail only if no later split
         // is pending. Only then can direct dispatch and preview packing resume.
         if (!pending?.grew) population = count;
+        if (end > lastStructureStep && observe) {
+          observe.dispose();
+          observe = undefined;
+        }
         if (end === 1 || final || batch.grew || now - lastReport >= REPORT_INTERVAL_MS) {
           const loss = stats[0] / (1024 * stats[1]);
           report({ stage: 'Training', completed: end, total: steps, loss, splats: count });

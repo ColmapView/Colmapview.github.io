@@ -359,7 +359,8 @@ test('structure votes follow clamped Sobel tensors and four weighted frequency b
       s + v * values[Math.max(0, Math.min(values.length - 1, i + k - radius))], 0) / sum);
   }
   let signal = line.map(v => v / 255);
-  const pre = blur(signal, 1.5);
+  // BASE reuses the cascaded sigma=1.5 pyramid image produced by CASCADE 0 (1.0) + CASCADE 1 (sqrt(1.5^2-1)).
+  const pre = blur(blur(signal, 1), Math.sqrt(1.5 ** 2 - 1));
   const base = blur(pre.map((_, i) => (4 * (pre[Math.min(i + 1, line.length - 1)] - pre[Math.max(i - 1, 0)])) ** 2), 1);
   const epsilon = 1e-8 * (Math.max(...base) + 1e-6);
   const numerator = line.map(() => 0), denominator = line.map(() => 1e-6);
@@ -799,8 +800,9 @@ test('lazy Adam coasting (step > 100) matches dense Adam for DC, SH1, and SH2 wi
   const adamRates = (step: number) => {
     const progress = (step - 1) / steps;
     const ramp = shortRamp(Math.round(step));
+    const lrScale = steps < 200 ? 1 : Math.min(1.65, Math.max(0.6, Math.sqrt(7000 / steps)));
     const root = Math.sqrt(1 - Math.pow(0.999, step));
-    const color = (root / (1 - Math.pow(0.9, step))) * Math.pow(0.45, progress) * Math.pow(0.6, ramp);
+    const color = (lrScale * root / (1 - Math.pow(0.9, step))) * Math.pow(0.45, progress) * Math.pow(0.6, ramp);
     return {
       color: SH_C0 * 0.0075 * color,
       rest: 0.00030 * color,
@@ -1212,15 +1214,16 @@ test('mid-run resetOpacity and SH2 activation do not surge Adam LR', async ({ gp
   // First moment cleared (high 16 bits == 0), second moment preserved (low 16 bits intact).
   expect(actual.opacityWordAfterReset >>> 16).toBe(0);
   expect(actual.opacityWordAfterReset & 0xffff).toBe(actual.keptV);
-  // Nominal opacity LR at step 1201 is 0.035 * 0.3^(1200/3000) ≈ 0.0216; with preserved v, update stays well under 1.2x nominal.
-  const nomOpacityLr = 0.035 * Math.pow(0.3, 1200 / 3000);
+  // Nominal opacity LR at step 1201 is 0.035 * lrScale * 0.3^(1200/3000); with preserved v, update stays well under 1.2x nominal.
+  const lrScale = Math.min(1.65, Math.sqrt(7000 / 3000));
+  const nomOpacityLr = 0.035 * lrScale * Math.pow(0.3, 1200 / 3000);
   expect(actual.dLogit1201).toBeLessThan(nomOpacityLr * 1.2);
-  // Nominal SH rest LR at step 1000 is 0.00075 * 0.3^(999/3000) ≈ 0.000502; warmup prevents the ~2.5x surge!
-  const nomRestLr = 0.00075 * Math.pow(0.3, 999 / 3000);
+  // Nominal SH rest LR at step 1000 is 0.00075 * lrScale * 0.3^(999/3000); warmup prevents the ~2.5x surge!
+  const nomRestLr = 0.00075 * lrScale * Math.pow(0.3, 999 / 3000);
   expect(actual.sh2Delta).toBeGreaterThan(0);
   expect(actual.sh2Delta).toBeLessThan(nomRestLr * 1.1);
   // Position step at 1201 is smoothly damped (~0.25x nominal step).
-  const nomPosLr = 0.00032 * Math.pow(0.01, 1200 / 3000);
+  const nomPosLr = 0.00032 * lrScale * Math.pow(0.02, 1200 / 3000);
   expect(actual.dx1201).toBeLessThan(nomPosLr * 1.2);
 });
 

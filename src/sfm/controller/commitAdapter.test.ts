@@ -90,6 +90,21 @@ describe('mapKeystoneCamera', () => {
     });
   });
 
+  it('prefers camera-carried width and height over stale dimsByUuid', () => {
+    const cam = makeBaseCamera({
+      uuid: 'cam-refined',
+      width: 618,
+      height: 411,
+      K: { fx: 580.65, fy: 580.65, cx: 309, cy: 205.5 },
+    });
+    const staleDims = new Map<string, SfmCameraDims>([
+      ['cam-refined', { width: 4946, height: 3286 }],
+    ]);
+    const mapped = mapKeystoneCamera(cam, staleDims);
+    expect(mapped.width).toBe(618);
+    expect(mapped.height).toBe(411);
+  });
+
   it('maps remaining camera model kinds to matching COLMAP model IDs', () => {
     const dims = new Map<string, SfmCameraDims>();
     expect(

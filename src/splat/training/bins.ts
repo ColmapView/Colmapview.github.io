@@ -11,18 +11,23 @@ const ALLOC_GROUP = 256;
 const SORT_GROUP = 256;
 const DISPATCH_BYTES = 16;
 
+export type ActiveBatch = {
+  ids: GPUBuffer;
+  dispatch: GPUBuffer;
+};
+
 export async function createBins(ctx: KernelContext): Promise<{
   bin: (encoder: GPUCommandEncoder, count: Population, width: number, height: number) => void;
   clear: (encoder: GPUCommandEncoder, count: Population, width: number, height: number) => void;
-  clearInPass: (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => void;
-  dispatch: (pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice) => void;
+  clearInPass: (pass: GPUComputePassEncoder, frameSlice?: BufferSlice, clearStats?: boolean) => void;
+  dispatch: (pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice, active?: ActiveBatch) => void;
   ranges: GPUBuffer;
   pairs: GPUBuffer;
   scratch: GPUBuffer;
   tileOrder: GPUBuffer;
   rasterDispatch: GPUBuffer;
 }> {
-  const { device, capacity, maxTiles, frame, projected, stats } = ctx;
+  const { device, capacity, maxTiles, frame, projected, stats, activeIds } = ctx;
   // The two 8-byte pair banks can each use up to one 128 MiB binding.
   // Even at that size, 512-pair runs plus one tail per tile fit a 1D dispatch.
   const bindingLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
@@ -57,15 +62,15 @@ export async function createBins(ctx: KernelContext): Promise<{
   const tileOrder = storage('Tile schedule order', maxTiles * 4);
   const rasterDispatch = storage('Raster indirect dispatch', DISPATCH_BYTES, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
 
-  const buffers = [frame, projected, offsets, pairs, ranges, stats, dispatch, jobs, scratch, tileOrder, rasterDispatch];
+  const buffers = [frame, projected, offsets, pairs, ranges, stats, dispatch, jobs, scratch, tileOrder, rasterDispatch, activeIds];
   const types: GPUBufferBindingType[] = [
     'uniform', 'read-only-storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage', 'storage',
-    'storage', 'storage',
+    'storage', 'storage', 'read-only-storage',
   ];
-  const kernel = (entryPoint: string, ...bindings: number[]) =>
+  const kernel = (entryPoint: string, bindings: number[], mod = module) =>
     createComputeKernel(
       device,
-      module,
+      mod,
       entryPoint,
       bindings.map(binding => ({
         binding,
@@ -76,12 +81,14 @@ export async function createBins(ctx: KernelContext): Promise<{
       })),
       frame,
     );
-  const [clearFrame, visit, allocate, sort, merge] = await Promise.all([
-    kernel('clearFrame', 0, 2, 5),
-    kernel('visitTiles', 0, 1, 2, 3, 8),
-    kernel('allocateTiles', 0, 2, 4, 5, 6, 7, 9, 10),
-    kernel('sortRuns', 3, 7, 8),
-    kernel('mergeRuns', 3, 7, 8),
+  const [clearFrame, clearCursors, visit, visitActive, allocate, sort, merge] = await Promise.all([
+    kernel('clearFrame', [0, 2, 5]),
+    ctx.batchViews > 1 ? kernel('clearCursors', [0, 2]) : Promise.resolve(undefined),
+    kernel('visitTiles', [0, 1, 2, 3, 8]),
+    kernel('visitTilesActive', [0, 1, 2, 3, 8, 11]),
+    kernel('allocateTiles', [0, 2, 4, 5, 6, 7, 9, 10]),
+    kernel('sortRuns', [3, 7, 8]),
+    kernel('mergeRuns', [3, 7, 8]),
   ]);
 
   function clear(encoder: GPUCommandEncoder, count: Population, width: number, height: number) {
@@ -94,19 +101,32 @@ export async function createBins(ctx: KernelContext): Promise<{
     encoder.clearBuffer(offsets, 0, (1 + tiles) * 4);
   }
 
-  function clearInPass(pass: GPUComputePassEncoder, frameSlice?: BufferSlice) {
-    clearFrame(pass, frameSlice);
+  function clearInPass(pass: GPUComputePassEncoder, frameSlice?: BufferSlice, clearStats = true) {
+    if (!clearStats && clearCursors) {
+      clearCursors(pass, frameSlice);
+    } else {
+      clearFrame(pass, frameSlice);
+    }
     pass.dispatchWorkgroups(1);
   }
 
-  function dispatchBins(pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice) {
+  function dispatchBins(pass: GPUComputePassEncoder, count: Population, frameSlice?: BufferSlice, active?: ActiveBatch) {
     if (!count) return;
-    visit(pass, frameSlice);
-    dispatchGaussians(pass, count);
-    allocate(pass, frameSlice);
-    pass.dispatchWorkgroups(1);
-    visit(pass, frameSlice);
-    dispatchGaussians(pass, count);
+    if (active && active.ids === activeIds) {
+      visitActive(pass, frameSlice);
+      pass.dispatchWorkgroupsIndirect(active.dispatch, 0);
+      allocate(pass, frameSlice);
+      pass.dispatchWorkgroups(1);
+      visitActive(pass, frameSlice);
+      pass.dispatchWorkgroupsIndirect(active.dispatch, 0);
+    } else {
+      visit(pass, frameSlice);
+      dispatchGaussians(pass, count);
+      allocate(pass, frameSlice);
+      pass.dispatchWorkgroups(1);
+      visit(pass, frameSlice);
+      dispatchGaussians(pass, count);
+    }
     // Only bound the number of merge levels here. The GPU issues zero jobs
     // for levels beyond the longest tile in this frame.
     const bound = typeof count === 'number' ? count : capacity;

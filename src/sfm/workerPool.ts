@@ -846,7 +846,8 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
         );
         const reduced = reduceKmeansLloydPartials(partials, words, dim, codebook);
         if (reduced.changed === 0) break;
-        for (const emptyWord of reduced.emptyWords) {
+        if (reduced.emptyWords.length === 1) {
+          const emptyWord = reduced.emptyWords[0];
           const farthests = await Promise.all(
             workers.map((worker) =>
               sendTask<{ row: Float32Array; dist: number }>(worker, { op: 'kmeansFarthest', sliceId, codebook }),
@@ -861,6 +862,39 @@ export function createSfmWorkerPool(options: SfmWorkerPoolOptions = {}): SfmWork
             }
           }
           if (bestRow) codebook.set(bestRow, emptyWord * dim);
+        } else if (reduced.emptyWords.length > 1) {
+          // Pick distinct farthest samples relative to all currently occupied centroids
+          // so multiple empty words never collapse onto duplicate centroids.
+          const skipWords = new Set<number>(reduced.emptyWords);
+          const usedRows = new Set<number>();
+          for (const emptyWord of reduced.emptyWords) {
+            let bestRowIdx = 0;
+            let bestMinDist = -1;
+            for (let i = 0; i < totalRows; i++) {
+              if (usedRows.has(i)) continue;
+              const ox = i * dim;
+              let minDist = Infinity;
+              for (let w = 0; w < words; w++) {
+                if (skipWords.has(w)) continue;
+                const oc = w * dim;
+                let dist = 0;
+                for (let d = 0; d < dim; d++) {
+                  const diff = samples[ox + d] - codebook[oc + d];
+                  dist += diff * diff;
+                }
+                if (dist < minDist) minDist = dist;
+              }
+              if (minDist > bestMinDist) {
+                bestMinDist = minDist;
+                bestRowIdx = i;
+              }
+            }
+            usedRows.add(bestRowIdx);
+            skipWords.delete(emptyWord);
+            const srcBase = bestRowIdx * dim;
+            const dstBase = emptyWord * dim;
+            for (let d = 0; d < dim; d++) codebook[dstBase + d] = samples[srcBase + d];
+          }
         }
       }
     } finally {

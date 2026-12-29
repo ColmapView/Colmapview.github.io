@@ -1,4 +1,4 @@
-import { createBins } from './bins';
+import { type ActiveBatch, createBins } from './bins';
 import {
   type BufferSlice, COMMON, createDynamicPipeline, createFrameBindGroupCache,
   FRAME_BYTES, type KernelContext, type Population,
@@ -82,8 +82,6 @@ function buildRenderF16(): string {
     halfLimit, qLimit,
   );
 }`);
-  s = replaceExact(s, 'return vec2f(dot(g.lower.xy, d), g.lower.z * d.y);',
-    'return vec2f(g.lowerX * d.x + g.lowerY * d.y, g.lowerZ * d.y);');
   s = replaceAllExact(s, 'if (abs(g.center.y - halfY) > g.halfLimit) { continue; }',
     'if (abs(g.center.y - halfY) > f32(g.halfLimit)) { continue; }');
   s = replaceAllExact(s, 'let u0 = dot(g.lower.xy, d);',
@@ -115,10 +113,8 @@ function buildBackwardSubgroupsF16(): string {
 }`);
   s = replaceExact(s, 'cache[lane] = TileSplat(p.conic.xyz, id, p.color, p.center.xy);',
     'cache[lane] = TileSplat(p.center.xy, vec4<f16>(clamp(p.color, vec4f(-65500.0), vec4f(65500.0))), p.conic.x, p.conic.y, p.conic.z, id);');
-  s = replaceExact(s, 'return vec2f(dot(g.lower.xy, d), g.lower.z * d.y);',
-    'return vec2f(g.lowerX * d.x + g.lowerY * d.y, g.lowerZ * d.y);');
-  s = replaceExact(s, 'let g = cache[k];\n        let d = pixel0 - g.center;',
-    'let g = cache[k];\n        let gColor = vec4f(g.color);\n        let gLower = vec3f(g.lowerX, g.lowerY, g.lowerZ);\n        let d = pixel0 - g.center;');
+  s = replaceExact(s, 'let g = cache[k];\n          let d = pixel0 - g.center;',
+    'let g = cache[k];\n          let gColor = vec4f(g.color);\n          let gLower = vec3f(g.lowerX, g.lowerY, g.lowerZ);\n          let d = pixel0 - g.center;');
   s = replaceAllExact(s, 'g.color.w', 'gColor.w');
   s = replaceAllExact(s, 'g.color.rgb', 'gColor.rgb');
   s = replaceAllExact(s, 'g.lower.xy', 'gLower.xy');
@@ -132,7 +128,7 @@ function buildBackwardSubgroupsF16(): string {
 export type RasterController = {
   (encoder: GPUCommandEncoder, count: Population, width: number, height: number): void;
   clearBins: (encoder: GPUCommandEncoder, count: Population, width: number, height: number) => void;
-  clearBinsInPass: (pass: GPUComputePassEncoder, frameSlice?: BufferSlice) => void;
+  clearBinsInPass: (pass: GPUComputePassEncoder, frameSlice?: BufferSlice, clearStats?: boolean) => void;
   dispatchInPass: (
     pass: GPUComputePassEncoder,
     count: Population,
@@ -140,6 +136,8 @@ export type RasterController = {
     height: number,
     frameSlice?: BufferSlice,
     photoSlice?: BufferSlice,
+    active?: ActiveBatch,
+    track?: boolean,
   ) => void;
 };
 
@@ -174,8 +172,22 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     ctx.frame, ctx.projected, bins.ranges, bins.pairs, ctx.target, ctx.gradients, ctx.stats, bins.scratch,
     renderedBuf, raysBuf, bins.tileOrder, raysBuf,
   ];
-  const compile = (entryPoint: string, bindings: number[], mod = module, readonlyMasksAndRays = false, readonlyImage = false) =>
-    createDynamicPipeline(device, entryPoint, mod, entryPoint, makeSpecs(buffers, bindings, readonlyMasksAndRays, readonlyImage));
+  const compile = (
+    entryPoint: string,
+    bindings: number[],
+    mod = module,
+    readonlyMasksAndRays = false,
+    readonlyImage = false,
+    constants?: Record<string, number>,
+  ) =>
+    createDynamicPipeline(
+      device,
+      entryPoint,
+      mod,
+      entryPoint,
+      makeSpecs(buffers, bindings, readonlyMasksAndRays, readonlyImage),
+      constants,
+    );
 
   function compileWithFallback(
     modLabel: string,
@@ -215,14 +227,28 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const useSubgroups = Boolean(device.features?.has('subgroups'));
   const useBackwardSubgroups = useSubgroups;
   const useLossSubgroups = useSubgroups;
-  const useF16 = ENABLE_F16_RASTER && Boolean(device.features?.has('shader-f16'));
+  // Pair forward and backward precision: only enable f16 in render when backward also runs in f16.
+  const useF16 = ENABLE_F16_RASTER && useBackwardSubgroups && Boolean(device.features?.has('shader-f16'));
   const renderBindings = [0, 1, 2, 3, 7, 8, 9, 10];
   const lossBindings = [0, 4, 6, 8, 9];
   const lossSubgroupsBindings = [0, 4, 6, 8, 11];
   const backwardBindings = [0, 1, 2, 3, 5, 7, 9, 10];
 
+  let renderIsF16 = false;
   const renderPromise = useF16
-    ? compileWithFallback(`${label} render (f16)`, buildRenderF16, 'render', renderBindings, () => compile('render', renderBindings, module))
+    ? (() => {
+      renderIsF16 = true;
+      return compileWithFallback(
+        `${label} render (f16)`,
+        buildRenderF16,
+        'render',
+        renderBindings,
+        () => {
+          renderIsF16 = false;
+          return compile('render', renderBindings, module);
+        },
+      );
+    })()
     : compile('render', renderBindings, module);
 
   // Share a single subgroups module between backward and lossSubgroups so capture/audit
@@ -244,13 +270,14 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     fallback: () => Promise<GPUComputePipeline>,
     readonlyMasksAndRays = false,
     readonlyImage = false,
+    constants?: Record<string, number>,
   ): Promise<GPUComputePipeline> {
     let fellBack = false;
     device.pushErrorScope('validation');
     let p: Promise<GPUComputePipeline>;
     try {
       const mod = modBuilder();
-      p = compile(entryPoint, bindings, mod, readonlyMasksAndRays, readonlyImage).catch(error => {
+      p = compile(entryPoint, bindings, mod, readonlyMasksAndRays, readonlyImage, constants).catch(error => {
         if (!(error instanceof GPUPipelineError)) throw error;
         fellBack = true;
         return fallback();
@@ -272,23 +299,53 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     });
   }
 
+  const sgWide = ctx.subgroupMinSize >= 12 ? 1 : 0;
   let backwardReadonly = false;
+  let backwardIsF16 = false;
+  const compileBackwardSubgroupsF32 = (trackMode = 2) => compileFromModuleWithFallback(
+    () => createSharedSubgroupsMod(false),
+    'backward',
+    backwardBindings,
+    () => {
+      backwardReadonly = false;
+      return compile('backward', backwardBindings, module);
+    },
+    true,
+    false,
+    { SG_WIDE: sgWide, TRACK_MODE: trackMode },
+  );
   let backwardPromise: Promise<GPUComputePipeline>;
+  let backwardNoTrackPromise: Promise<GPUComputePipeline> | null = null;
   if (useBackwardSubgroups) {
     backwardReadonly = true;
-    const compileSubgroupsF32 = () => compileFromModuleWithFallback(
-      () => createSharedSubgroupsMod(false),
-      'backward',
-      backwardBindings,
-      () => {
-        backwardReadonly = false;
-        return compile('backward', backwardBindings, module);
-      },
-      true,
-    );
     backwardPromise = useF16
-      ? compileFromModuleWithFallback(() => createSharedSubgroupsMod(true), 'backward', backwardBindings, compileSubgroupsF32, true)
-      : compileSubgroupsF32();
+      ? (() => {
+        backwardIsF16 = true;
+        return compileFromModuleWithFallback(
+          () => createSharedSubgroupsMod(true),
+          'backward',
+          backwardBindings,
+          () => {
+            backwardIsF16 = false;
+            return compileBackwardSubgroupsF32(1);
+          },
+          true,
+          false,
+          { SG_WIDE: sgWide, TRACK_MODE: 1 },
+        );
+      })()
+      : compileBackwardSubgroupsF32(1);
+    backwardNoTrackPromise = useF16
+      ? compileFromModuleWithFallback(
+        () => createSharedSubgroupsMod(true),
+        'backward',
+        backwardBindings,
+        () => compileBackwardSubgroupsF32(0),
+        true,
+        false,
+        { SG_WIDE: sgWide, TRACK_MODE: 0 },
+      )
+      : compileBackwardSubgroupsF32(0);
   } else {
     backwardPromise = compile('backward', backwardBindings, module);
   }
@@ -323,11 +380,27 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   } else {
     lossPromise = compile('loss', lossBindings, module);
   }
-  const [render, loss, backward] = await Promise.all([
+  const resolved = await Promise.all([
     renderPromise,
     lossPromise,
     backwardPromise,
+    backwardNoTrackPromise ?? Promise.resolve(null),
   ]);
+  let render = resolved[0];
+  const loss = resolved[1];
+  let backward = resolved[2];
+  let backwardNoTrack = resolved[3];
+  // Guarantee forward & backward agree identically on MIN_ALPHA acceptance precision.
+  if (renderIsF16 !== backwardIsF16) {
+    if (renderIsF16) {
+      render = await compile('render', renderBindings, module);
+      renderIsF16 = false;
+    } else if (backwardIsF16) {
+      backward = await compileBackwardSubgroupsF32(1);
+      backwardNoTrack = await compileBackwardSubgroupsF32(0);
+      backwardIsF16 = false;
+    }
+  }
 
   function makeKernel(pipeline: GPUComputePipeline, bindings: number[], readonlyMasksAndRays = false, readonlyImage = false) {
     const specs = makeSpecs(buffers, bindings, readonlyMasksAndRays, readonlyImage);
@@ -361,18 +434,22 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const forward = makeKernel(render, renderBindings);
   const supervise = makeKernel(loss, activeLossBindings, false, lossReadonlyImage);
   const reverseIndirect = makeIndirectKernel(backward, backwardBindings, backwardReadonly);
+  const reverseNoTrackIndirect = backwardNoTrack && backwardReadonly
+    ? makeIndirectKernel(backwardNoTrack, backwardBindings, backwardReadonly)
+    : reverseIndirect;
   function dispatchRaster(
     pass: GPUComputePassEncoder,
     width: number,
     height: number,
     frameSlice?: BufferSlice,
     photoSlice?: BufferSlice,
+    track?: boolean,
   ) {
     const columns = Math.ceil(width / 16);
     const tiles = Math.ceil(height / 16);
     forward(pass, columns * tiles, 1, frameSlice);
     supervise(pass, columns, tiles * 2, frameSlice, photoSlice);
-    reverseIndirect(pass, bins.rasterDispatch, frameSlice);
+    (track === false ? reverseNoTrackIndirect : reverseIndirect)(pass, bins.rasterDispatch, frameSlice);
   }
   const run = ((encoder, count, width, height) => {
     bins.bin(encoder, count, width, height);
@@ -382,9 +459,9 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   }) as RasterController;
   run.clearBins = bins.clear;
   run.clearBinsInPass = bins.clearInPass;
-  run.dispatchInPass = (pass, count, width, height, frameSlice, photoSlice) => {
-    bins.dispatch(pass, count, frameSlice);
-    dispatchRaster(pass, width, height, frameSlice, photoSlice);
+  run.dispatchInPass = (pass, count, width, height, frameSlice, photoSlice, active, track) => {
+    bins.dispatch(pass, count, frameSlice, active);
+    dispatchRaster(pass, width, height, frameSlice, photoSlice, track);
   };
   return run;
 }

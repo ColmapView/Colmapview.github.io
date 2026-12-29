@@ -1,14 +1,14 @@
 // Zero-Copy WebGPU SIFT / DoG Front-End
 //
 // Pipeline:
-//   1. rgbaTexToLuma      : texture_2d<f32> -> [0, 1] luma (bilinear resize / 2x upsample)
-//   2. gaussBlurH / V     : shared-memory tiled separable Gaussian blur (max radius 16)
+//   1. rgbaTexToLuma      : texture_2d<f32> -> [0, 1] luma (area-averaged resize / 2x upsample)
+//   2. gaussBlurH / V     : shared-memory tiled separable Gaussian blur (max radius 16) + fused DoG write
 //   3. downsample2x       : 2x decimation between octaves
-//   4. buildDog           : DoG = nextScale - prevScale
-//   5. detectExtremaNms   : 3x3x3 NMS + 5-iter 3D Taylor refinement + Harris edge filter
-//   6. assignOrientations : 36-bin Gaussian histogram, 2x smooth, up to 2 peaks
-//   7. extractRootSiftU8  : 1 workgroup (64 threads) per kp -> 4x4x8 RootSIFT packed u32 (matchDp4a layout)
-//   8. sampleKeypointRgb  : GPU bilinear RGB sampling at native-px coords -> packed RGB u32
+//   4. detectExtremaNms   : 3x3x3 NMS + 5-iter 3D Taylor refinement + Harris edge filter
+//   5. assignOrientations : 36-bin Gaussian histogram, 1x 5-tap smooth, up to 2 peaks
+//   6. extractRootSiftU8  : 1 workgroup (64 threads) per kp -> 4x4x8 RootSIFT packed u32 (matchDp4a layout)
+//   7. sampleKeypointRgb  : GPU bilinear RGB sampling at native-px coords -> packed RGB u32
+//   8. rgbaTexToPrewarmRgba: area-averaged premultiplied-alpha resize onto opaque black
 //
 // All entry points bind <= 8 storage buffers via explicit GPUBindGroupLayout in gpuSift.ts,
 // avoid dynamic-indexed `var<function>` arrays (Naga-safe), avoid reserved WGSL keywords,
@@ -28,7 +28,8 @@ struct BlurParams {
   w: u32,
   h: u32,
   radius: u32,
-  _pad: u32,
+  // 0 = write blurOut only, 1 = write blurOut + dogOut, 2 = write dogOut only.
+  mode: u32,
 };
 
 struct DownParams {
@@ -36,13 +37,6 @@ struct DownParams {
   dstH: u32,
   srcW: u32,
   srcH: u32,
-};
-
-struct DogParams {
-  w: u32,
-  h: u32,
-  _p0: u32,
-  _p1: u32,
 };
 
 struct ExtremaParams {
@@ -105,7 +99,7 @@ struct DescParams {
   numKps: u32,
   octave: u32,
   scaleIdx: u32,
-  _p0: u32,
+  dstOffset: u32,
   _p1: u32,
   _p2: u32,
 };
@@ -126,14 +120,55 @@ struct RgbParams {
 @group(0) @binding(2) var inputSampler: sampler;
 @group(0) @binding(3) var<storage, read_write> lumaOut: array<f32>;
 
+fn sampleAreaRgba(x: u32, y: u32, premulAlpha: bool) -> vec4f {
+  let dstWf = f32(rszP.dstW);
+  let dstHf = f32(rszP.dstH);
+  if (rszP.srcW <= rszP.dstW && rszP.srcH <= rszP.dstH) {
+    let u = (f32(x) + 0.5) / dstWf;
+    let v = (f32(y) + 0.5) / dstHf;
+    let c = textureSampleLevel(inputTex, inputSampler, vec2f(u, v), 0.0);
+    if (premulAlpha) {
+      let a = clamp(c.a, 0.0, 1.0);
+      return vec4f(c.rgb * a, 1.0);
+    }
+    return c;
+  }
+  let x0 = f32(x) / dstWf;
+  let x1 = f32(x + 1u) / dstWf;
+  let y0 = f32(y) / dstHf;
+  let y1 = f32(y + 1u) / dstHf;
+  let scaleX = f32(rszP.srcW) / dstWf;
+  let scaleY = f32(rszP.srcH) / dstHf;
+  let tapsX = select(1u, min(6u, u32(ceil(scaleX))), rszP.srcW > rszP.dstW);
+  let tapsY = select(1u, min(6u, u32(ceil(scaleY))), rszP.srcH > rszP.dstH);
+  let invX = 1.0 / f32(tapsX);
+  let invY = 1.0 / f32(tapsY);
+  var acc = vec3f(0.0, 0.0, 0.0);
+  var accA = 0.0;
+  for (var ty = 0u; ty < tapsY; ty++) {
+    let v = mix(y0, y1, (f32(ty) + 0.5) * invY);
+    for (var tx = 0u; tx < tapsX; tx++) {
+      let u = mix(x0, x1, (f32(tx) + 0.5) * invX);
+      let c = textureSampleLevel(inputTex, inputSampler, vec2f(u, v), 0.0);
+      if (premulAlpha) {
+        let a = clamp(c.a, 0.0, 1.0);
+        acc += c.rgb * a;
+      } else {
+        acc += c.rgb;
+      }
+      accA += c.a;
+    }
+  }
+  let invN = invX * invY;
+  return vec4f(acc * invN, accA * invN);
+}
+
 @compute @workgroup_size(16, 16)
 fn rgbaTexToLuma(@builtin(global_invocation_id) gid: vec3u) {
   let x = gid.x;
   let y = gid.y;
   if (x >= rszP.dstW || y >= rszP.dstH) { return; }
-  let u = (f32(x) + 0.5) / f32(rszP.dstW);
-  let v = (f32(y) + 0.5) / f32(rszP.dstH);
-  let c = textureSampleLevel(inputTex, inputSampler, vec2f(u, v), 0.0);
+  let c = sampleAreaRgba(x, y, false);
   // Rec. 601 luma matching websfm-core grayscale conversion.
   let g = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
   lumaOut[y * rszP.dstW + x] = g;
@@ -142,11 +177,14 @@ fn rgbaTexToLuma(@builtin(global_invocation_id) gid: vec3u) {
 // ---------------------------------------------------------------------------
 // 2. Separable Gaussian blur (horizontal & vertical, clamped border)
 // ---------------------------------------------------------------------------
-// 2. gaussBlurH / gaussBlurV: U4, R5, R6, RW7  [3 storage]
+// 2. gaussBlurH: U4, R5, R6, RW7  [3 storage]
+//    gaussBlurV: U4, R5, R6, RW7, R12, RW14  [5 storage]
 @group(0) @binding(4) var<uniform> blurP: BlurParams;
 @group(0) @binding(5) var<storage, read> blurIn: array<f32>;
 @group(0) @binding(6) var<storage, read> blurKernel: array<f32>;
 @group(0) @binding(7) var<storage, read_write> blurOut: array<f32>;
+@group(0) @binding(12) var<storage, read> blurPrev: array<f32>;
+@group(0) @binding(14) var<storage, read_write> dogOut: array<f32>;
 
 var<workgroup> tileH: array<f32, 768>; // 16 rows x (16 + 2 * 16) cols
 var<workgroup> tileV: array<f32, 768>; // (16 + 2 * 16) rows x 16 cols
@@ -190,7 +228,8 @@ fn gaussBlurH(
     for (var k = 1; k <= rad; k++) {
       sum += (tileH[tMid - k] + tileH[tMid + k]) * blurKernel[u32(k)];
     }
-    blurOut[u32(y) * blurP.w + u32(x)] = sum;
+    let idx = u32(y) * blurP.w + u32(x);
+    blurOut[idx] = sum;
   }
 }
 
@@ -232,7 +271,13 @@ fn gaussBlurV(
     for (var k = 1; k <= rad; k++) {
       sum += (tileV[tMid - k * 16] + tileV[tMid + k * 16]) * blurKernel[u32(k)];
     }
-    blurOut[u32(y) * blurP.w + u32(x)] = sum;
+    let idx = u32(y) * blurP.w + u32(x);
+    if (blurP.mode != 2u) {
+      blurOut[idx] = sum;
+    }
+    if (blurP.mode != 0u) {
+      dogOut[idx] = sum - blurPrev[idx];
+    }
   }
 }
 
@@ -255,40 +300,15 @@ fn downsample2x(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. buildDog: D = upper - lower
+// 4. detectExtremaNms: 3x3x3 extrema + 5-iter 3D quadratic refinement + Harris edge filter
 // ---------------------------------------------------------------------------
-// 4. buildDog: U11, R12, R13, RW14  [3 storage]
-@group(0) @binding(11) var<uniform> dogP: DogParams;
-@group(0) @binding(12) var<storage, read> dogLo: array<f32>;
-@group(0) @binding(13) var<storage, read> dogHi: array<f32>;
-@group(0) @binding(14) var<storage, read_write> dogOut: array<f32>;
-
-@compute @workgroup_size(16, 16)
-fn buildDog(@builtin(global_invocation_id) gid: vec3u) {
-  let x = gid.x;
-  let y = gid.y;
-  if (x >= dogP.w || y >= dogP.h) { return; }
-  let idx = y * dogP.w + x;
-  dogOut[idx] = dogHi[idx] - dogLo[idx];
-}
-
-// ---------------------------------------------------------------------------
-// 5. detectExtremaNms: 3x3x3 extrema + 5-iter 3D quadratic refinement + Harris edge filter
-// ---------------------------------------------------------------------------
-// 5. detectExtremaNms: U15, R16, R17, R18, RW19, RW20  [5 storage]
+// 4. detectExtremaNms: U15, R16, R17, R18, RW19, RW20  [5 storage]
 @group(0) @binding(15) var<uniform> extP: ExtremaParams;
 @group(0) @binding(16) var<storage, read> dogPrev: array<f32>;
 @group(0) @binding(17) var<storage, read> dogCurr: array<f32>;
 @group(0) @binding(18) var<storage, read> dogNext: array<f32>;
 @group(0) @binding(19) var<storage, read_write> candCount: array<atomic<u32>>;
 @group(0) @binding(20) var<storage, read_write> candOut: array<CandKp>;
-
-fn readDog(layer: i32, x: u32, y: u32) -> f32 {
-  let idx = y * extP.w + x;
-  if (layer == 0) { return dogPrev[idx]; }
-  if (layer == 1) { return dogCurr[idx]; }
-  return dogNext[idx];
-}
 
 fn solve3x3Sym(
   h00: f32, h01: f32, h02: f32,
@@ -354,9 +374,13 @@ fn detectExtremaNms(@builtin(global_invocation_id) gid: vec3u) {
   var oy = 0.0;
   var os = 0.0;
   var refVal = val;
+  var finalDxx = 0.0;
+  var finalDyy = 0.0;
+  var finalDxy = 0.0;
   var converged = false;
   let maxX = i32(w) - 2;
   let maxY = i32(h) - 2;
+  let maxStep = f32(max(w, h));
 
   for (var it = 0; it < 5; it++) {
     let ux = u32(ix);
@@ -387,30 +411,26 @@ fn detectExtremaNms(@builtin(global_invocation_id) gid: vec3u) {
     ox = sol.x;
     oy = sol.y;
     os = sol.z;
-    if (abs(ox) < 0.5 && abs(oy) < 0.5 && abs(os) < 0.5) {
+    if (!(abs(ox) < 1e6 && abs(oy) < 1e6 && abs(os) < 1e6)) { return; }
+    if (abs(ox) < 0.5 && abs(oy) < 0.5) {
+      if (abs(os) >= 0.5) { return; }
       refVal = cc + 0.5 * (dx * ox + dy * oy + ds * os);
+      finalDxx = dxx;
+      finalDyy = dyy;
+      finalDxy = dxy;
       converged = true;
       break;
     }
-    ix = ix + i32(round(ox));
-    iy = iy + i32(round(oy));
+    ix = ix + i32(round(clamp(ox, -maxStep, maxStep)));
+    iy = iy + i32(round(clamp(oy, -maxStep, maxStep)));
     if (ix < 2 || iy < 2 || ix > maxX || iy > maxY) { return; }
   }
 
   if (!converged || abs(refVal) < extP.contrastThresh) { return; }
 
-  // Edge response rejection (trace^2 / det < (r+1)^2 / r).
-  let ux = u32(ix);
-  let uy = u32(iy);
-  let cc = dogCurr[uy * w + ux];
-  let dxx = dogCurr[uy * w + ux + 1u] + dogCurr[uy * w + ux - 1u] - 2.0 * cc;
-  let dyy = dogCurr[(uy + 1u) * w + ux] + dogCurr[(uy - 1u) * w + ux] - 2.0 * cc;
-  let dxy = 0.25 * (
-    dogCurr[(uy + 1u) * w + ux + 1u] - dogCurr[(uy + 1u) * w + ux - 1u] -
-    dogCurr[(uy - 1u) * w + ux + 1u] + dogCurr[(uy - 1u) * w + ux - 1u]
-  );
-  let tr = dxx + dyy;
-  let det = dxx * dyy - dxy * dxy;
+  // Edge response rejection (trace^2 / det < (r+1)^2 / r), reusing final Taylor Hessian terms.
+  let tr = finalDxx + finalDyy;
+  let det = finalDxx * finalDyy - finalDxy * finalDxy;
   let r = extP.edgeThresh;
   let ratioLim = ((r + 1.0) * (r + 1.0)) / r;
   if (det <= 0.0 || tr * tr >= ratioLim * det) { return; }
@@ -516,32 +536,21 @@ fn assignOrientations(
   }
   workgroupBarrier();
 
-  // 2x circular [0.25, 0.5, 0.25] smoothing (unrolled for strictly uniform barriers).
+  // Single exact 5-tap pass equivalent to 2x circular [0.25, 0.5, 0.25] smoothing (1 barrier vs 4).
   if (tid < 36u) {
-    let prev = (tid + 35u) % 36u;
-    let next = (tid + 1u) % 36u;
-    oriSmooth[tid] = 0.25 * oriHist[prev] + 0.5 * oriHist[tid] + 0.25 * oriHist[next];
-  }
-  workgroupBarrier();
-  if (tid < 36u) {
-    oriHist[tid] = oriSmooth[tid];
-  }
-  workgroupBarrier();
-  if (tid < 36u) {
-    let prev = (tid + 35u) % 36u;
-    let next = (tid + 1u) % 36u;
-    oriSmooth[tid] = 0.25 * oriHist[prev] + 0.5 * oriHist[tid] + 0.25 * oriHist[next];
-  }
-  workgroupBarrier();
-  if (tid < 36u) {
-    oriHist[tid] = oriSmooth[tid];
+    let hL2 = oriHist[(tid + 34u) % 36u];
+    let hL1 = oriHist[(tid + 35u) % 36u];
+    let hC = oriHist[tid];
+    let hR1 = oriHist[(tid + 1u) % 36u];
+    let hR2 = oriHist[(tid + 2u) % 36u];
+    oriSmooth[tid] = 0.0625 * (hL2 + hR2) + 0.25 * (hL1 + hR1) + 0.375 * hC;
   }
   workgroupBarrier();
 
   if (activeCand && tid == 0u) {
     var maxPeak = 0.0;
     for (var b = 0u; b < 36u; b++) {
-      maxPeak = max(maxPeak, oriHist[b]);
+      maxPeak = max(maxPeak, oriSmooth[b]);
     }
     if (maxPeak <= 1e-7) { return; }
     let thresh = 0.8 * maxPeak;
@@ -551,10 +560,10 @@ fn assignOrientations(
     var secV = -1.0;
 
     for (var b = 0u; b < 36u; b++) {
-      let v = oriHist[b];
-      let vl = oriHist[(b + 35u) % 36u];
-      let vr = oriHist[(b + 1u) % 36u];
-      if (v > vl && v > vr && v >= thresh) {
+      let v = oriSmooth[b];
+      let vl = oriSmooth[(b + 35u) % 36u];
+      let vr = oriSmooth[(b + 1u) % 36u];
+      if (v >= vl && v > vr && v >= thresh) {
         if (v > bestV) {
           secB = bestB;
           secV = bestV;
@@ -570,9 +579,9 @@ fn assignOrientations(
     let nEmit = select(0u, select(1u, min(oriP.maxOrientations, 2u), secV >= thresh), bestV >= thresh);
     for (var e = 0u; e < nEmit; e++) {
       let b = select(bestB, secB, e == 1u);
-      let vl = oriHist[(b + 35u) % 36u];
-      let vc = oriHist[b];
-      let vr = oriHist[(b + 1u) % 36u];
+      let vl = oriSmooth[(b + 35u) % 36u];
+      let vc = oriSmooth[b];
+      let vr = oriSmooth[(b + 1u) % 36u];
       let denom = vl - 2.0 * vc + vr;
       var interp = 0.0;
       if (abs(denom) > 1e-9) {
@@ -637,65 +646,95 @@ fn extractRootSiftU8(
     let cosT = cos(kp.angle);
     let sinT = sin(kp.angle);
     let invExp = -1.0 / 8.0; // -1 / (2 * (d/2)^2), d=4
-    let span = 2 * rad + 1;
-    let totalPix = u32(span * span);
+    let halfSpan = 2.5 * histWidth;
     let baseX = i32(round(kp.xOct));
     let baseY = i32(round(kp.yOct));
+    let yMin = max(1 - baseY, -rad);
+    let yMax = min(h - 2 - baseY, rad);
+    let minDxBound = max(1 - baseX, -rad);
+    let maxDxBound = min(w - 2 - baseX, rad);
+    let xBias = kp.xOct - f32(baseX);
+    var pixelIdx = 0u;
 
-    for (var p = tid; p < totalPix; p += 64u) {
-      let dy = i32(p / u32(span)) - rad;
-      let dx = i32(p % u32(span)) - rad;
-      let px = baseX + dx;
+    // Walk tight per-row intervals of the rotated square/diamond, skipping ~50% empty corners.
+    for (var dy = yMin; dy <= yMax; dy++) {
       let py = baseY + dy;
-      if (px < 1 || py < 1 || px >= w - 1 || py >= h - 1) { continue; }
-
-      let dxf = f32(px) - kp.xOct;
       let dyf = f32(py) - kp.yOct;
-      let rRot = (-(dxf * sinT) + dyf * cosT) / histWidth;
-      let cRot = (dxf * cosT + dyf * sinT) / histWidth;
-      let rBin = rRot + 1.5;
-      let cBin = cRot + 1.5;
-      if (rBin <= -1.0 || rBin >= 4.0 || cBin <= -1.0 || cBin >= 4.0) { continue; }
-
+      var lo = -1e9;
+      var hi = 1e9;
+      if (abs(sinT) > 1e-6) {
+        let a = (dyf * cosT - halfSpan) / sinT;
+        let b = (dyf * cosT + halfSpan) / sinT;
+        lo = max(lo, min(a, b));
+        hi = min(hi, max(a, b));
+      } else if (abs(dyf * cosT) >= halfSpan) {
+        continue;
+      }
+      if (abs(cosT) > 1e-6) {
+        let a = (-dyf * sinT - halfSpan) / cosT;
+        let b = (-dyf * sinT + halfSpan) / cosT;
+        lo = max(lo, min(a, b));
+        hi = min(hi, max(a, b));
+      } else if (abs(dyf * sinT) >= halfSpan) {
+        continue;
+      }
+      let dxMin = max(minDxBound, i32(floor(xBias + lo)));
+      let dxMax = min(maxDxBound, i32(ceil(xBias + hi)));
+      if (dxMin > dxMax) { continue; }
+      let rowLen = u32(dxMax - dxMin + 1);
+      let startIdx = (tid + 64u - (pixelIdx & 63u)) & 63u;
       let row = u32(py) * descP.w;
-      let u = u32(px);
-      let gx = dGauss[row + u + 1u] - dGauss[row + u - 1u];
-      let gy = dGauss[row + descP.w + u] - dGauss[row - descP.w + u];
-      let mag = sqrt(gx * gx + gy * gy);
-      if (mag <= 1e-7) { continue; }
 
-      var ang = atan2(gy, gx) - kp.angle;
-      while (ang < 0.0) { ang += TWO_PI; }
-      while (ang >= TWO_PI) { ang -= TWO_PI; }
-      let oBin = (ang / TWO_PI) * 8.0;
-      let wgt = mag * exp((rRot * rRot + cRot * cRot) * invExp);
+      for (var local = startIdx; local < rowLen; local += 64u) {
+        let dx = dxMin + i32(local);
+        let px = baseX + dx;
+        let dxf = f32(px) - kp.xOct;
+        let rRot = (-(dxf * sinT) + dyf * cosT) / histWidth;
+        let cRot = (dxf * cosT + dyf * sinT) / histWidth;
+        let rBin = rRot + 1.5;
+        let cBin = cRot + 1.5;
+        if (rBin <= -1.0 || rBin >= 4.0 || cBin <= -1.0 || cBin >= 4.0) { continue; }
 
-      let r0 = i32(floor(rBin));
-      let c0 = i32(floor(cBin));
-      let o0 = i32(floor(oBin));
-      let dr = rBin - f32(r0);
-      let dc = cBin - f32(c0);
-      let do_ = oBin - f32(o0);
+        let u = u32(px);
+        let gx = dGauss[row + u + 1u] - dGauss[row + u - 1u];
+        let gy = dGauss[row + descP.w + u] - dGauss[row - descP.w + u];
+        let mag = sqrt(gx * gx + gy * gy);
+        if (mag <= 1e-7) { continue; }
 
-      for (var ri = 0; ri < 2; ri++) {
-        let rb = r0 + ri;
-        if (rb < 0 || rb >= 4) { continue; }
-        let wr = select(1.0 - dr, dr, ri == 1);
-        for (var ci = 0; ci < 2; ci++) {
-          let cb = c0 + ci;
-          if (cb < 0 || cb >= 4) { continue; }
-          let wc = wr * select(1.0 - dc, dc, ci == 1);
-          for (var oi = 0; oi < 2; oi++) {
-            let ob = (o0 + oi) & 7;
-            let wo = wc * select(1.0 - do_, do_, oi == 1);
-            let hIdx = u32((rb * 4 + cb) * 8 + ob);
-            let qv = i32(round(wgt * wo * HIST_FIXED_SCALE));
-            if (qv > 0) {
-              atomicAdd(&histAtom[hIdx], qv);
+        var ang = atan2(gy, gx) - kp.angle;
+        while (ang < 0.0) { ang += TWO_PI; }
+        while (ang >= TWO_PI) { ang -= TWO_PI; }
+        let oBin = (ang / TWO_PI) * 8.0;
+        let wgt = mag * exp((rRot * rRot + cRot * cRot) * invExp);
+
+        let r0 = i32(floor(rBin));
+        let c0 = i32(floor(cBin));
+        let o0 = i32(floor(oBin));
+        let dr = rBin - f32(r0);
+        let dc = cBin - f32(c0);
+        let do_ = oBin - f32(o0);
+
+        for (var ri = 0; ri < 2; ri++) {
+          let rb = r0 + ri;
+          if (rb < 0 || rb >= 4) { continue; }
+          let wr = select(1.0 - dr, dr, ri == 1);
+          for (var ci = 0; ci < 2; ci++) {
+            let cb = c0 + ci;
+            if (cb < 0 || cb >= 4) { continue; }
+            let wc = wr * select(1.0 - dc, dc, ci == 1);
+            for (var oi = 0; oi < 2; oi++) {
+              let ob = (o0 + oi) & 7;
+              let wo = wc * select(1.0 - do_, do_, oi == 1);
+              let hIdx = u32((rb * 4 + cb) * 8 + ob);
+              let qv = i32(round(wgt * wo * HIST_FIXED_SCALE));
+              if (qv > 0) {
+                atomicAdd(&histAtom[hIdx], qv);
+              }
             }
           }
         }
       }
+      pixelIdx += rowLen;
     }
   }
   workgroupBarrier();
@@ -778,7 +817,7 @@ fn extractRootSiftU8(
       (u32(histF32[b + 1u]) << 8u) |
       (u32(histF32[b + 2u]) << 16u) |
       (u32(histF32[b + 3u]) << 24u);
-    descOutU32[kpIdx * 32u + tid] = packed;
+    descOutU32[(descP.dstOffset + kpIdx) * 32u + tid] = packed;
   }
 }
 
@@ -819,12 +858,10 @@ fn rgbaTexToPrewarmRgba(@builtin(global_invocation_id) gid: vec3u) {
   let x = gid.x;
   let y = gid.y;
   if (x >= rszP.dstW || y >= rszP.dstH) { return; }
-  let u = (f32(x) + 0.5) / f32(rszP.dstW);
-  let v = (f32(y) + 0.5) / f32(rszP.dstH);
-  let c = textureSampleLevel(inputTex, inputSampler, vec2f(u, v), 0.0);
-  let a = clamp(c.a, 0.0, 1.0);
-  let r = u32(round(clamp(c.r * a, 0.0, 1.0) * 255.0));
-  let g = u32(round(clamp(c.g * a, 0.0, 1.0) * 255.0));
-  let b = u32(round(clamp(c.b * a, 0.0, 1.0) * 255.0));
+  // Premultiplied alpha averaged per tap before rounding eliminates straight-alpha bleed.
+  let c = sampleAreaRgba(x, y, true);
+  let r = u32(round(clamp(c.r, 0.0, 1.0) * 255.0));
+  let g = u32(round(clamp(c.g, 0.0, 1.0) * 255.0));
+  let b = u32(round(clamp(c.b, 0.0, 1.0) * 255.0));
   prewarmOutU32[y * rszP.dstW + x] = r | (g << 8u) | (b << 16u) | (255u << 24u);
 }

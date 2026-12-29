@@ -222,4 +222,72 @@ describe('MatchSession Wave 10 regressions', () => {
     expect(loadCalls).toEqual(['a', 'b', 'b']); // 'a' NOT refetched!
     await session.close();
   });
+
+  it('runGlobalSfmGpu transfers only im.xy and keeps shared im.rgb and p.inliers buffers intact', async () => {
+    let capturedTransfer: Transferable[] | undefined;
+    let nextId = 1;
+    const gpuWorker: SessionManagedWorker = {
+      dead: false,
+      request: async <T,>(_id: number, message: unknown, transfer?: Transferable[]): Promise<T> => {
+        const req = message as GpuMatchWorkerRequest;
+        if (req.type === 'begin') {
+          return {
+            id: req.id,
+            ok: true,
+            type: 'begin',
+            result: { ok: true, adapter: 'mock', budgetBytes: GPU_MIN_CACHE_BUDGET_BYTES },
+          } as unknown as T;
+        }
+        if (req.type === 'runGlobalSfm') {
+          capturedTransfer = transfer;
+          return { id: req.id, ok: true, type: 'runGlobalSfm', result: null } as unknown as T;
+        }
+        return { id: req.id, ok: true, type: 'end' } as unknown as T;
+      },
+      terminate: () => {},
+    };
+
+    const session = createMatchSession(
+      {
+        concurrency: 1,
+        hasWebGpu: true,
+        isTerminated: () => false,
+        ensureAlive: () => {},
+        allocId: () => nextId++,
+        allocGpuRunId: () => 'run-global-sfm',
+        createAbortError: (m) => new DOMException(m ?? 'aborted', 'AbortError'),
+        createGpuWorker: () => gpuWorker,
+        onActiveGpuWorkerChange: () => {},
+        withCpuWorker: async () => {
+          throw new Error('Unexpected CPU fallback');
+        },
+      },
+      async () => new Uint8Array(128),
+    );
+
+    const xyA = new Float32Array([10, 20, 30, 40]);
+    const rgbA = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const xyB = new Float32Array([11, 21, 31, 41]);
+    const rgbB = new Uint8Array([7, 8, 9, 10, 11, 12]);
+    const inliers = new Uint32Array([0, 0, 1, 1]);
+
+    expect(session.runGlobalSfmGpu).toBeDefined();
+    await session.runGlobalSfmGpu!(
+      [
+        { uuid: 'a', width: 64, height: 64, focalPriorPx: 64, cx: 31.5, cy: 31.5, xy: xyA, rgb: rgbA },
+        { uuid: 'b', width: 64, height: 64, focalPriorPx: 64, cx: 31.5, cy: 31.5, xy: xyB, rgb: rgbB },
+      ],
+      [
+        { idxA: 0, idxB: 1, F: [1, 0, 0, 0, 1, 0, 0, 0, 1], inliers, inlierCount: 2 },
+      ],
+    );
+
+    expect(capturedTransfer).toBeDefined();
+    expect(capturedTransfer).toContain(xyA.buffer);
+    expect(capturedTransfer).toContain(xyB.buffer);
+    expect(capturedTransfer).not.toContain(rgbA.buffer);
+    expect(capturedTransfer).not.toContain(rgbB.buffer);
+    expect(capturedTransfer).not.toContain(inliers.buffer);
+    await session.close();
+  });
 });

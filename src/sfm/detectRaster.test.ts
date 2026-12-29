@@ -4,6 +4,7 @@ import {
   rasterizeDetectBlobOnMainThread,
   resolveDetectTargetDimensions,
 } from './detectRaster';
+import * as maskTranslate from './maskTranslate';
 import { createSfmWorkerPool, defaultConcurrency, isWebKitBrowser, type WorkerLike } from './workerPool';
 
 afterEach(() => {
@@ -52,6 +53,8 @@ function installMainThreadRasterMocks(width: number, height: number, pixels: Uin
       height: 0,
       getContext: () => ({
         globalCompositeOperation: 'source-over',
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: 'low',
         fillStyle: '#000',
         drawImage: vi.fn(),
         fillRect: vi.fn(),
@@ -100,6 +103,69 @@ describe('rasterizeDetectBlobOnMainThread', () => {
     expect(createdCanvases).toHaveLength(1);
     expect(createdCanvases[0].width).toBe(0);
     expect(createdCanvases[0].height).toBe(0);
+  });
+
+  it('honors explicit input.mask.blob even when channel is alpha', async () => {
+    const pixels = new Uint8ClampedArray([255, 255, 255, 255, 255, 255, 255, 255]);
+    installMainThreadRasterMocks(2, 1, pixels);
+    const photoBlob = new Blob(['photo'], { type: 'image/png' });
+    const explicitMaskBlob = new Blob(['mask'], { type: 'image/png' });
+    const spy = vi
+      .spyOn(maskTranslate, 'translateMaskToWebSfmLut')
+      .mockResolvedValue({ lut: new Uint8Array([1, 0]) });
+
+    const out = await rasterizeDetectBlobOnMainThread({
+      blob: photoBlob,
+      maxImageSize: 800,
+      mask: { blob: explicitMaskBlob, role: 'validity', invert: false, channel: 'alpha' },
+    });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toBe(explicitMaskBlob);
+    expect(out.maskLut).toEqual(new Uint8Array([1, 0]));
+  });
+
+  it('sets imageSmoothingQuality to high when downscaling onto the prewarm canvas', async () => {
+    const seenQualities: string[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      if (tagName.toLowerCase() !== 'canvas') return origCreateElement(tagName);
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          globalCompositeOperation: 'source-over',
+          imageSmoothingEnabled: true,
+          _q: 'low',
+          get imageSmoothingQuality() {
+            return this._q;
+          },
+          set imageSmoothingQuality(v: string) {
+            this._q = v;
+            seenQualities.push(v);
+          },
+          fillStyle: '#000',
+          drawImage: vi.fn(),
+          fillRect: vi.fn(),
+          getImageData: (_sx: number, _sy: number, sw: number, sh: number) => ({
+            data: new Uint8ClampedArray(sw * sh * 4),
+            width: sw,
+            height: sh,
+          }),
+        }),
+      };
+      return canvas as unknown as HTMLCanvasElement;
+    }) as typeof document.createElement);
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 8, height: 4, close: vi.fn() })));
+
+    await rasterizeDetectBlobOnMainThread({
+      blob: new Blob(['fake'], { type: 'image/png' }),
+      maxImageSize: 800,
+      prewarmTraining: { targetWidth: 4, targetHeight: 2 },
+    });
+
+    expect(seenQualities).toContain('high');
   });
 });
 

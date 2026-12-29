@@ -2,9 +2,8 @@ enable f16;
 
 // F16-staged brute-force descriptor matcher for GPUs without DP4A (e.g., Apple/Metal)
 // that advertise `shader-f16`. Stores unpacked uint8 RootSIFT values (x 1/512, exact
-// in f16 since 2^-9 and 0..255 are exact) packed two vec4<f16> per vec4<u32> in the
-// shared 16 KiB tile buffer — doubling K-tile width to 32 dims per barrier while
-// accumulating dot products in f32 registers for zero overflow and exact parity.
+// in f16 since 2^-9 and 0..255 are exact) natively as vec4<f16> in shared memory
+// (zero pack2x16float/unpack2x16float overhead) while accumulating dot products in f32.
 
 struct Params {
   nA: u32,
@@ -27,14 +26,15 @@ struct Params {
 
 const TA: u32 = 64u;
 const TB: u32 = 64u;
-const KV: u32 = 4u;            // 4 vec4<u32> per row = 8 vec4<f16> = 32 u8 dims per K-tile
+const KV: u32 = 4u;            // 4 vec4<u32> = 8 vec4<f16> = 32 u8 dims per K-tile
+const KV_F16: u32 = 8u;        // 8 vec4<f16> per row per K-tile
 const KV_U32: u32 = 8u;        // 8 u32 words per row per K-tile
 const NONE: u32 = 0xffffffffu;
 const SENT: f32 = 0x1.fffffep+127f;
 
-// Exact 16 KiB shared memory: dot phase uses [0,256) A + [256,512) B (8 KiB total);
-// reduce phase reuses [0,1024).
-var<workgroup> sh: array<vec4<u32>, 1024>;
+// 8 KiB native f16 tile storage + 4 KiB reduction scratch = 12 KiB total (fits 16 KiB limit).
+var<workgroup> shF16: array<vec4<f16>, 1024>;
+var<workgroup> shRed: array<vec4<u32>, 256>;
 
 struct T2 { b: u32, s1: f32, s2: f32 };
 
@@ -56,23 +56,6 @@ fn unpack4xU8ToF16(w: u32) -> vec4<f16> {
   ) * f16(1.0 / 512.0);
 }
 
-fn pack2x4F16(lo: vec4<f16>, hi: vec4<f16>) -> vec4<u32> {
-  return vec4<u32>(
-    pack2x16float(vec2<f32>(lo.xy)),
-    pack2x16float(vec2<f32>(lo.zw)),
-    pack2x16float(vec2<f32>(hi.xy)),
-    pack2x16float(vec2<f32>(hi.zw)),
-  );
-}
-
-fn unpackF16Lo(p: vec4<u32>) -> vec4<f32> {
-  return vec4<f32>(unpack2x16float(p.x), unpack2x16float(p.y));
-}
-
-fn unpackF16Hi(p: vec4<u32>) -> vec4<f32> {
-  return vec4<f32>(unpack2x16float(p.z), unpack2x16float(p.w));
-}
-
 fn rowTop2(acc: vec4<f32>, col0: u32) -> T2 {
   var c2 = T2(NONE, SENT, SENT);
   if (col0 < P.nB) { c2 = merge(c2, T2(col0, normB[col0] - 2.0 * acc.x, SENT)); }
@@ -85,15 +68,15 @@ fn rowTop2(acc: vec4<f32>, col0: u32) -> T2 {
   return c2;
 }
 
-fn colTop2(d0: f32, d1: f32, d2: f32, d3: f32, row0: u32) -> T2 {
+fn colTop2Cached(d0: f32, d1: f32, d2: f32, d3: f32, row0: u32, nA0: f32, nA1: f32, nA2: f32, nA3: f32) -> T2 {
   var c2 = T2(NONE, SENT, SENT);
-  if (row0 < P.nA) { c2 = merge(c2, T2(row0, normA[row0] - 2.0 * d0, SENT)); }
+  if (row0 < P.nA) { c2 = merge(c2, T2(row0, nA0 - 2.0 * d0, SENT)); }
   let r1 = row0 + 16u;
-  if (r1 < P.nA) { c2 = merge(c2, T2(r1, normA[r1] - 2.0 * d1, SENT)); }
+  if (r1 < P.nA) { c2 = merge(c2, T2(r1, nA1 - 2.0 * d1, SENT)); }
   let r2 = row0 + 32u;
-  if (r2 < P.nA) { c2 = merge(c2, T2(r2, normA[r2] - 2.0 * d2, SENT)); }
+  if (r2 < P.nA) { c2 = merge(c2, T2(r2, nA2 - 2.0 * d2, SENT)); }
   let r3 = row0 + 48u;
-  if (r3 < P.nA) { c2 = merge(c2, T2(r3, normA[r3] - 2.0 * d3, SENT)); }
+  if (r3 < P.nA) { c2 = merge(c2, T2(r3, nA3 - 2.0 * d3, SENT)); }
   return c2;
 }
 
@@ -107,7 +90,22 @@ fn nn2TileF16(@builtin(local_invocation_id) lid: vec3<u32>,
   let rowBase = (P.rowBlock0 + localBlock) * TA;
   let dim4 = P.dim4;
 
-  var run = T2(NONE, SENT, SENT);
+  var run0 = T2(NONE, SENT, SENT);
+  var run1 = T2(NONE, SENT, SENT);
+  var run2 = T2(NONE, SENT, SENT);
+  var run3 = T2(NONE, SENT, SENT);
+
+  let row0 = rowBase + ty;
+  var nA0: f32 = 0.0;
+  var nA1: f32 = 0.0;
+  var nA2: f32 = 0.0;
+  var nA3: f32 = 0.0;
+  if (P.doCols == 1u) {
+    if (row0 < P.nA) { nA0 = normA[row0]; }
+    if (row0 + 16u < P.nA) { nA1 = normA[row0 + 16u]; }
+    if (row0 + 32u < P.nA) { nA2 = normA[row0 + 32u]; }
+    if (row0 + 48u < P.nA) { nA3 = normA[row0 + 48u]; }
+  }
 
   let lr = t / KV;
   let lk = t % KV;
@@ -130,7 +128,8 @@ fn nn2TileF16(@builtin(local_invocation_id) lid: vec3<u32>,
         if (kIdx < dim4) { aLo = unpack4xU8ToF16(Au8[rowOff + kIdx]); }
         if (kIdx + 1u < dim4) { aHi = unpack4xU8ToF16(Au8[rowOff + kIdx + 1u]); }
       }
-      sh[t] = pack2x4F16(aLo, aHi);
+      shF16[t * 2u] = aLo;
+      shF16[t * 2u + 1u] = aHi;
 
       let bc = colBase + lr;
       var bLo = vec4<f16>(0.0h);
@@ -140,83 +139,127 @@ fn nn2TileF16(@builtin(local_invocation_id) lid: vec3<u32>,
         if (kIdx < dim4) { bLo = unpack4xU8ToF16(Bu8[colOff + kIdx]); }
         if (kIdx + 1u < dim4) { bHi = unpack4xU8ToF16(Bu8[colOff + kIdx + 1u]); }
       }
-      sh[256u + t] = pack2x4F16(bLo, bHi);
+      shF16[512u + t * 2u] = bLo;
+      shF16[512u + t * 2u + 1u] = bHi;
       workgroupBarrier();
 
-      for (var kk = 0u; kk < KV; kk++) {
-        let pa0 = sh[ty * KV + kk];
-        let pa1 = sh[(ty + 16u) * KV + kk];
-        let pa2 = sh[(ty + 32u) * KV + kk];
-        let pa3 = sh[(ty + 48u) * KV + kk];
-        let pb0 = sh[256u + tx * KV + kk];
-        let pb1 = sh[256u + (tx + 16u) * KV + kk];
-        let pb2 = sh[256u + (tx + 32u) * KV + kk];
-        let pb3 = sh[256u + (tx + 48u) * KV + kk];
-
-        let a0l = unpackF16Lo(pa0);
-        let a1l = unpackF16Lo(pa1);
-        let a2l = unpackF16Lo(pa2);
-        let a3l = unpackF16Lo(pa3);
-        let b0l = unpackF16Lo(pb0);
-        let b1l = unpackF16Lo(pb1);
-        let b2l = unpackF16Lo(pb2);
-        let b3l = unpackF16Lo(pb3);
-        acc0 += vec4<f32>(dot(a0l, b0l), dot(a0l, b1l), dot(a0l, b2l), dot(a0l, b3l));
-        acc1 += vec4<f32>(dot(a1l, b0l), dot(a1l, b1l), dot(a1l, b2l), dot(a1l, b3l));
-        acc2 += vec4<f32>(dot(a2l, b0l), dot(a2l, b1l), dot(a2l, b2l), dot(a2l, b3l));
-        acc3 += vec4<f32>(dot(a3l, b0l), dot(a3l, b1l), dot(a3l, b2l), dot(a3l, b3l));
-
-        let a0h = unpackF16Hi(pa0);
-        let a1h = unpackF16Hi(pa1);
-        let a2h = unpackF16Hi(pa2);
-        let a3h = unpackF16Hi(pa3);
-        let b0h = unpackF16Hi(pb0);
-        let b1h = unpackF16Hi(pb1);
-        let b2h = unpackF16Hi(pb2);
-        let b3h = unpackF16Hi(pb3);
-        acc0 += vec4<f32>(dot(a0h, b0h), dot(a0h, b1h), dot(a0h, b2h), dot(a0h, b3h));
-        acc1 += vec4<f32>(dot(a1h, b0h), dot(a1h, b1h), dot(a1h, b2h), dot(a1h, b3h));
-        acc2 += vec4<f32>(dot(a2h, b0h), dot(a2h, b1h), dot(a2h, b2h), dot(a2h, b3h));
-        acc3 += vec4<f32>(dot(a3h, b0h), dot(a3h, b1h), dot(a3h, b2h), dot(a3h, b3h));
+      for (var kk = 0u; kk < KV_F16; kk++) {
+        let a0 = vec4<f32>(shF16[ty * KV_F16 + kk]);
+        let a1 = vec4<f32>(shF16[(ty + 16u) * KV_F16 + kk]);
+        let a2 = vec4<f32>(shF16[(ty + 32u) * KV_F16 + kk]);
+        let a3 = vec4<f32>(shF16[(ty + 48u) * KV_F16 + kk]);
+        let b0 = vec4<f32>(shF16[512u + tx * KV_F16 + kk]);
+        let b1 = vec4<f32>(shF16[512u + (tx + 16u) * KV_F16 + kk]);
+        let b2 = vec4<f32>(shF16[512u + (tx + 32u) * KV_F16 + kk]);
+        let b3 = vec4<f32>(shF16[512u + (tx + 48u) * KV_F16 + kk]);
+        acc0 += vec4<f32>(dot(a0, b0), dot(a0, b1), dot(a0, b2), dot(a0, b3));
+        acc1 += vec4<f32>(dot(a1, b0), dot(a1, b1), dot(a1, b2), dot(a1, b3));
+        acc2 += vec4<f32>(dot(a2, b0), dot(a2, b1), dot(a2, b2), dot(a2, b3));
+        acc3 += vec4<f32>(dot(a3, b0), dot(a3, b1), dot(a3, b2), dot(a3, b3));
       }
       workgroupBarrier();
     }
 
-    sh[ty * 16u + tx] = pack(rowTop2(acc0, colBase + tx));
-    sh[(ty + 16u) * 16u + tx] = pack(rowTop2(acc1, colBase + tx));
-    sh[(ty + 32u) * 16u + tx] = pack(rowTop2(acc2, colBase + tx));
-    sh[(ty + 48u) * 16u + tx] = pack(rowTop2(acc3, colBase + tx));
+    // 4 micro-rounds of 16-row reduction inside 4 KiB shRed.
+    shRed[t] = pack(rowTop2(acc0, colBase + tx));
     workgroupBarrier();
-    if (t < TA) {
+    if (tx == 0u) {
       for (var k = 0u; k < 16u; k++) {
-        let v = sh[t * 16u + k];
-        run = merge(run, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+        let v = shRed[ty * 16u + k];
+        run0 = merge(run0, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+      }
+    }
+    workgroupBarrier();
+
+    shRed[t] = pack(rowTop2(acc1, colBase + tx));
+    workgroupBarrier();
+    if (tx == 0u) {
+      for (var k = 0u; k < 16u; k++) {
+        let v = shRed[ty * 16u + k];
+        run1 = merge(run1, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+      }
+    }
+    workgroupBarrier();
+
+    shRed[t] = pack(rowTop2(acc2, colBase + tx));
+    workgroupBarrier();
+    if (tx == 0u) {
+      for (var k = 0u; k < 16u; k++) {
+        let v = shRed[ty * 16u + k];
+        run2 = merge(run2, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+      }
+    }
+    workgroupBarrier();
+
+    shRed[t] = pack(rowTop2(acc3, colBase + tx));
+    workgroupBarrier();
+    if (tx == 0u) {
+      for (var k = 0u; k < 16u; k++) {
+        let v = shRed[ty * 16u + k];
+        run3 = merge(run3, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
       }
     }
     workgroupBarrier();
 
     if (P.doCols == 1u) {
-      let row0 = rowBase + ty;
-      sh[tx * 16u + ty] = pack(colTop2(acc0.x, acc1.x, acc2.x, acc3.x, row0));
-      sh[(tx + 16u) * 16u + ty] = pack(colTop2(acc0.y, acc1.y, acc2.y, acc3.y, row0));
-      sh[(tx + 32u) * 16u + ty] = pack(colTop2(acc0.z, acc1.z, acc2.z, acc3.z, row0));
-      sh[(tx + 48u) * 16u + ty] = pack(colTop2(acc0.w, acc1.w, acc2.w, acc3.w, row0));
+      shRed[tx * 16u + ty] = pack(colTop2Cached(acc0.x, acc1.x, acc2.x, acc3.x, row0, nA0, nA1, nA2, nA3));
       workgroupBarrier();
-      if (t < TB) {
+      if (t < 16u) {
         var cr = T2(NONE, SENT, SENT);
         for (var k = 0u; k < 16u; k++) {
-          let v = sh[t * 16u + k];
+          let v = shRed[t * 16u + k];
           cr = merge(cr, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
         }
         let col = colBase + t;
         if (col < P.nB) { colPart[localBlock * P.nB + col] = pack(cr); }
       }
       workgroupBarrier();
+
+      shRed[tx * 16u + ty] = pack(colTop2Cached(acc0.y, acc1.y, acc2.y, acc3.y, row0, nA0, nA1, nA2, nA3));
+      workgroupBarrier();
+      if (t < 16u) {
+        var cr = T2(NONE, SENT, SENT);
+        for (var k = 0u; k < 16u; k++) {
+          let v = shRed[t * 16u + k];
+          cr = merge(cr, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+        }
+        let col = colBase + 16u + t;
+        if (col < P.nB) { colPart[localBlock * P.nB + col] = pack(cr); }
+      }
+      workgroupBarrier();
+
+      shRed[tx * 16u + ty] = pack(colTop2Cached(acc0.z, acc1.z, acc2.z, acc3.z, row0, nA0, nA1, nA2, nA3));
+      workgroupBarrier();
+      if (t < 16u) {
+        var cr = T2(NONE, SENT, SENT);
+        for (var k = 0u; k < 16u; k++) {
+          let v = shRed[t * 16u + k];
+          cr = merge(cr, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+        }
+        let col = colBase + 32u + t;
+        if (col < P.nB) { colPart[localBlock * P.nB + col] = pack(cr); }
+      }
+      workgroupBarrier();
+
+      shRed[tx * 16u + ty] = pack(colTop2Cached(acc0.w, acc1.w, acc2.w, acc3.w, row0, nA0, nA1, nA2, nA3));
+      workgroupBarrier();
+      if (t < 16u) {
+        var cr = T2(NONE, SENT, SENT);
+        for (var k = 0u; k < 16u; k++) {
+          let v = shRed[t * 16u + k];
+          cr = merge(cr, T2(v.x, bitcast<f32>(v.y), bitcast<f32>(v.z)));
+        }
+        let col = colBase + 48u + t;
+        if (col < P.nB) { colPart[localBlock * P.nB + col] = pack(cr); }
+      }
+      workgroupBarrier();
     }
   }
 
-  if (t < TA) {
-    let row = rowBase + t;
-    if (row < P.nA) { rowOut[row] = pack(run); }
+  if (tx == 0u) {
+    if (row0 < P.nA) { rowOut[row0] = pack(run0); }
+    if (row0 + 16u < P.nA) { rowOut[row0 + 16u] = pack(run1); }
+    if (row0 + 32u < P.nA) { rowOut[row0 + 32u] = pack(run2); }
+    if (row0 + 48u < P.nA) { rowOut[row0 + 48u] = pack(run3); }
   }
 }

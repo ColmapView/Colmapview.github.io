@@ -339,9 +339,9 @@ describe('match record codec', () => {
     new DataView(badVersion.buffer).setUint32(4, 2, true);
     expect(() => decodeMatchRecord(badVersion)).toThrow(/unsupported.*version/i);
 
-    const badHasF = encoded.slice();
-    new DataView(badHasF.buffer).setUint32(12, 2, true);
-    expect(() => decodeMatchRecord(badHasF)).toThrow(/invalid hasF/i);
+    const badFlags = encoded.slice();
+    new DataView(badFlags.buffer).setUint32(12, 4, true);
+    expect(() => decodeMatchRecord(badFlags)).toThrow(/invalid flags/i);
 
     const missingFWithInliers = encodeMatchRecord({
       idA: 'idA',
@@ -367,6 +367,45 @@ describe('match record codec', () => {
     const badUtf8 = encoded.slice();
     badUtf8[24] = 0xff;
     expect(() => decodeMatchRecord(badUtf8)).toThrow(/invalid UTF-8/i);
+  });
+
+  it('round-trips SFMM weak flag while staying backward-compatible with v1 flags 0 and 1', () => {
+    const weakWithF: SfmPairMatchRecord = {
+      idA: 'img-1',
+      idB: 'img-2',
+      F: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      inliers: new Uint32Array([0, 1, 2, 3]),
+      inlierCount: 2,
+      weak: true,
+    };
+    const encodedWeak = encodeMatchRecord(weakWithF);
+    expect(new DataView(encodedWeak.buffer).getUint32(12, true)).toBe(3);
+    expect(decodeMatchRecord(encodedWeak)).toEqual(weakWithF);
+
+    const weakEmpty: SfmPairMatchRecord = {
+      idA: 'img-3',
+      idB: 'img-4',
+      F: null,
+      inliers: new Uint32Array(0),
+      inlierCount: 0,
+      weak: true,
+    };
+    const encodedWeakEmpty = encodeMatchRecord(weakEmpty);
+    expect(new DataView(encodedWeakEmpty.buffer).getUint32(12, true)).toBe(2);
+    expect(decodeMatchRecord(encodedWeakEmpty)).toEqual(weakEmpty);
+
+    // Legacy v1 record with flags=1 (hasF only) decodes without weak property.
+    const legacy = encodeMatchRecord({
+      idA: 'img-1',
+      idB: 'img-2',
+      F: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      inliers: new Uint32Array([0, 1]),
+      inlierCount: 1,
+    });
+    expect(new DataView(legacy.buffer).getUint32(12, true)).toBe(1);
+    const decodedLegacy = decodeMatchRecord(legacy);
+    expect(decodedLegacy.weak).toBeUndefined();
+    expect('weak' in decodedLegacy).toBe(false);
   });
 
   it('round-trips match batches via single-pass encodeMatchBatch and rejects non-finite F', async () => {
@@ -532,5 +571,38 @@ describe('worker-direct OPFS helpers', () => {
     await expect(
       readDescriptorsDirectFromOpfs('sfm-dir', 'k-desc', undefined, feat.count + 1),
     ).rejects.toThrow(/unexpected byte length/i);
+  });
+
+  it('does not poison opfsFeaturesDirCache when one caller aborts mid-resolution', async () => {
+    const mock = makeMockOpfsStorage();
+    let releaseGetDir!: () => void;
+    const getDirGate = new Promise<void>((resolve) => {
+      releaseGetDir = resolve;
+    });
+    const baseGetDir = mock.storage.getDirectory;
+    let firstCall = true;
+    mock.storage.getDirectory = vi.fn(async () => {
+      if (firstCall) {
+        firstCall = false;
+        await getDirGate;
+      }
+      return baseGetDir();
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { storage: mock.storage },
+      configurable: true,
+    });
+
+    const cA = new AbortController();
+    const cB = new AbortController();
+    const feat = makeFeatureRecord(1);
+    const pA = writeFeaturesDirectToOpfs('shared-dir', 'a', feat, cA.signal);
+    const pB = writeFeaturesDirectToOpfs('shared-dir', 'b', feat, cB.signal);
+    cA.abort();
+    await expect(pA).rejects.toMatchObject({ name: 'AbortError' });
+    releaseGetDir();
+    await expect(pB).resolves.toBeUndefined();
+    expect(await readFeaturesDirectFromOpfs('shared-dir', 'b')).toEqual(feat);
+    expect(mock.storage.getDirectory).toHaveBeenCalledTimes(1);
   });
 });

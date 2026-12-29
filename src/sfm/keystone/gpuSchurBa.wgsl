@@ -9,21 +9,24 @@
 //   3: RADIAL          [f, cx, cy, k1, k2]
 //   4: OPENCV          [fx, fy, cx, cy, k1, k2, p1, p2]
 //
-// Coordinate centering:
-//   - 3D points `ptXyz` and image translations `imgPose[9..11]` are shifted
-//     on the host in Float64 around the scene median point.
-//   - Observed keypoints `obsStatic.u/v` are centered by each camera's
-//     initial principal point `(cx0, cy0)` in Float64; `camParams[2..3]`
-//     (or `[1..2]` for 1-focal models) store `(cx - cx0, cy - cy0)`.
+// Memory layout optimizations:
+//   - `obsJy`: compacted `vec2f` (8 B/entry); global indices derived from `entityStatic`.
+//   - `obsEval`: compacted 32 B (`jx0, wrx, jx1, wry`).
+//   - `obsS`: split `vec2f` (8 B/obs) for low-bandwidth gathers in reducePoses/reduceCamsChunked.
+//   - `entityStatic`: unified `[imgStatic (12*numImages), camStatic (28*numCameras)]`.
+//   - Shared-memory tree reductions (~7 barriers) in strictly uniform control flow.
+//   - Parallel `pcgApplyBlocks` across `ceil(numBlocks/64)` workgroups with exact k-bounded loops.
 //
 // NOTE: Each entry point uses its own explicit GPUBindGroupLayout in
-// `gpuSchurBa.ts`, binds at most 8 storage buffers (within WebGPU's baseline
-// guarantee), and writes every bound `read_write` buffer.
+// `gpuSchurBaPipelines.ts`, binds at most 8 storage buffers, and avoids atomics.
 // ---------------------------------------------------------------------------
 
 const WG_SIZE: u32 = 64u;
 const CAM_PARAM_STRIDE: u32 = 12u;
 const IMG_POSE_STRIDE: u32 = 12u;
+const IMG_STATIC_STRIDE: u32 = 12u;
+const CAM_STATIC_STRIDE: u32 = 28u;
+
 const MODEL_SIMPLE_PINHOLE: u32 = 0u;
 const MODEL_PINHOLE: u32 = 1u;
 const MODEL_SIMPLE_RADIAL: u32 = 2u;
@@ -44,6 +47,10 @@ struct BaUniforms {
   numCamChunks: u32,
   invRadius: f32,
   depthEps: f32,
+  pcgScale: f32,
+  _p0: u32,
+  _p1: u32,
+  _p2: u32,
 };
 
 struct ObsStatic {
@@ -57,43 +64,11 @@ struct ObsStatic {
   _pad: u32,
 };
 
-struct ImgStatic {
-  poseIdx0: i32,
-  poseIdx1: i32,
-  poseIdx2: i32,
-  poseIdx3: i32,
-  poseIdx4: i32,
-  poseIdx5: i32,
-  obsStart: u32,
-  obsEnd: u32,
-  poseStart: i32,
-  poseLen: u32,
-  blockOff: u32,
-  _pad: u32,
-};
-
-struct CamStatic {
-  kind: u32,
-  obsStart: u32,
-  obsEnd: u32,
-  blockOff: u32,
-  numFree: u32,
-  blockStart: i32,
-  _pad0: u32,
-  _pad1: u32,
-  paramIdx: array<i32, 12>,
-  freeCols: array<u32, 8>,
-};
-
 struct ObsEval {
   jx0: vec3f,
   wrx: f32,
   jx1: vec3f,
   wry: f32,
-  s0: f32,
-  s1: f32,
-  valid: u32,
-  _pad: u32,
 };
 
 struct PtNormal {
@@ -130,50 +105,58 @@ struct PtVinv {
 // references the bindings listed in its dedicated GPUBindGroupLayout.
 @group(0) @binding(0)  var<uniform> uniforms: BaUniforms;
 @group(0) @binding(1)  var<storage, read> obsStatic: array<ObsStatic>;
-@group(0) @binding(2)  var<storage, read> imgStatic: array<ImgStatic>;
-@group(0) @binding(3)  var<storage, read> camStatic: array<CamStatic>;
-@group(0) @binding(4)  var<storage, read> sceneParams: array<f32>; // [imgPose (12*numImages), camParams (12*numCameras)]
-@group(0) @binding(5)  var<storage, read> ptXyz: array<vec4f>;
-@group(0) @binding(6)  var<storage, read_write> obsEvalRW: array<ObsEval>;
-@group(0) @binding(7)  var<storage, read_write> obsJyRW: array<vec4f>;
-@group(0) @binding(8)  var<storage, read_write> wgStats: array<vec4f>;
-@group(0) @binding(9)  var<storage, read> ptPtr: array<u32>;
-@group(0) @binding(10) var<storage, read> obsEvalR: array<ObsEval>;
-@group(0) @binding(11) var<storage, read_write> ptNormalRW: array<PtNormal>;
-@group(0) @binding(12) var<storage, read> ptNormalR: array<PtNormal>;
-@group(0) @binding(13) var<storage, read_write> ptVinvRW: array<PtVinv>;
-@group(0) @binding(14) var<storage, read> ptVinvR: array<PtVinv>;
-@group(0) @binding(15) var<storage, read> obsJyR: array<vec4f>;
-@group(0) @binding(16) var<storage, read> imgObsList: array<u32>;
-@group(0) @binding(17) var<storage, read> camObsList: array<u32>;
-@group(0) @binding(18) var<storage, read> camChunks: array<vec4u>; // (cam, start, end, outOff)
-@group(0) @binding(19) var<storage, read_write> outY: array<f32>;
-@group(0) @binding(20) var<storage, read_write> poseBlocks: array<f32>;
-@group(0) @binding(21) var<storage, read_write> diagY: array<f32>;
-@group(0) @binding(22) var<storage, read_write> camPartials: array<f32>;
-@group(0) @binding(23) var<storage, read_write> camBlockPartials: array<f32>;
-@group(0) @binding(24) var<storage, read> inY: array<f32>;
-@group(0) @binding(25) var<storage, read_write> deltaXRW: array<vec4f>;
-@group(0) @binding(26) var<storage, read> deltaXR: array<vec4f>;
-// Resident-GPU batched PCG bindings (explicit per-entry layouts in gpuSchurBa.ts).
-@group(0) @binding(27) var<uniform> pcgParams: vec4u; // (numY, numBlocks, numCamChunks, maxIters)
-@group(0) @binding(28) var<storage, read_write> pcgScalars: array<f32>; // [rz, pAp, rNormSq, tolSq, done, qPrev, iter, pad]
-@group(0) @binding(29) var<storage, read_write> pcgXRZ: array<vec4f>; // (xY, rY, zOrApY, dampY)
-@group(0) @binding(30) var<storage, read> outYR: array<f32>;
-@group(0) @binding(31) var<storage, read_write> inYRW: array<f32>;
-@group(0) @binding(32) var<storage, read> pcgBlocks: array<vec4u>; // (start, len, lOff, invDOff)
-@group(0) @binding(33) var<storage, read> pcgBlockData: array<f32>;
-@group(0) @binding(34) var<storage, read> camPartialsR: array<f32>;
-@group(0) @binding(35) var<storage, read> rhsYR: array<f32>;
-@group(0) @binding(36) var<storage, read_write> pcgIndirect: array<u32>;
+@group(0) @binding(2)  var<storage, read> entityStatic: array<i32>; // [imgStatic (12*numImages), camStatic (28*numCameras)]
+@group(0) @binding(3)  var<storage, read> sceneParams: array<f32>;  // [imgPose (12*numImages), camParams (12*numCameras)]
+@group(0) @binding(4)  var<storage, read> ptXyz: array<vec4f>;
+@group(0) @binding(5)  var<storage, read_write> obsEvalRW: array<ObsEval>;
+@group(0) @binding(6)  var<storage, read> obsEvalR: array<ObsEval>;
+@group(0) @binding(7)  var<storage, read_write> obsJyRW: array<vec2f>;
+@group(0) @binding(8)  var<storage, read> obsJyR: array<vec2f>;
+@group(0) @binding(9)  var<storage, read_write> obsSRW: array<vec2f>;
+@group(0) @binding(10) var<storage, read> obsSR: array<vec2f>;
+@group(0) @binding(11) var<storage, read_write> wgStats: array<vec4f>;
+@group(0) @binding(12) var<storage, read> ptPtr: array<u32>;
+@group(0) @binding(13) var<storage, read_write> ptNormalRW: array<PtNormal>;
+@group(0) @binding(14) var<storage, read> ptNormalR: array<PtNormal>;
+@group(0) @binding(15) var<storage, read_write> ptVinvRW: array<PtVinv>;
+@group(0) @binding(16) var<storage, read> ptVinvR: array<PtVinv>;
+@group(0) @binding(17) var<storage, read> imgObsList: array<u32>;
+@group(0) @binding(18) var<storage, read> camObsList: array<u32>;
+@group(0) @binding(19) var<storage, read> camChunks: array<vec4u>; // (cam, start, end, outOff)
+@group(0) @binding(20) var<storage, read_write> outY: array<f32>;
+@group(0) @binding(21) var<storage, read> outYR: array<f32>;
+@group(0) @binding(22) var<storage, read_write> poseBlocks: array<f32>;
+@group(0) @binding(23) var<storage, read_write> diagY: array<f32>;
+@group(0) @binding(24) var<storage, read_write> camPartials: array<f32>;
+@group(0) @binding(25) var<storage, read> camPartialsR: array<f32>;
+@group(0) @binding(26) var<storage, read_write> camBlockPartials: array<f32>;
+@group(0) @binding(27) var<storage, read> inY: array<f32>;
+@group(0) @binding(28) var<storage, read_write> inYRW: array<f32>;
+@group(0) @binding(29) var<storage, read_write> deltaXRW: array<vec4f>;
+@group(0) @binding(30) var<storage, read> deltaXR: array<vec4f>;
+// Resident-GPU batched PCG bindings (explicit per-entry layouts in gpuSchurBaPipelines.ts).
+@group(0) @binding(31) var<uniform> pcgParams: vec4u; // (numY, numBlocks, numCamChunks, maxIters)
+@group(0) @binding(32) var<storage, read_write> pcgScalars: array<f32>; // [rz, pAp, rNormSq, tolSq, done, qPrev, iter, failFlag]
+@group(0) @binding(33) var<storage, read> pcgScalarsR: array<f32>;
+@group(0) @binding(34) var<storage, read_write> pcgXRZ: array<vec4f>; // (xY, rY, zOrApY, dampY)
+@group(0) @binding(35) var<storage, read> pcgXRZR: array<vec4f>;
+@group(0) @binding(36) var<storage, read> pcgBlocks: array<vec4u>; // (start, len, lOff, invDOff)
+@group(0) @binding(37) var<storage, read> pcgBlockData: array<f32>;
+@group(0) @binding(38) var<storage, read> rhsYR: array<f32>;
+@group(0) @binding(39) var<storage, read_write> pcgIndirect: array<u32>; // 4 x vec4u (pts, imgs, camChunks, blockWg)
 
 var<workgroup> wgBuf0: array<f32, 64>;
 var<workgroup> wgBuf1: array<f32, 64>;
 var<workgroup> wgU32: array<u32, 64>;
 var<workgroup> wgVec: array<f32, 64u * 8u>;
+var<workgroup> wgTri: array<f32, 64u * 36u>; // 9 KiB, fits well under 16 KiB limit
 
 fn isFiniteF32(v: f32) -> bool {
   return (v == v) && (abs(v) < 3.4e38);
+}
+
+fn obsIsValid(ev: ObsEval) -> bool {
+  return dot(ev.jx0, ev.jx0) + dot(ev.jx1, ev.jx1) > 0.0;
 }
 
 fn lmDampDiagonal(diag: f32) -> f32 {
@@ -184,20 +167,36 @@ fn lmDampDiagonal(diag: f32) -> f32 {
   return clamp(safeDiag, 1e-6, 1e32);
 }
 
-fn softL1Cost(sq: f32) -> f32 {
+fn safeNorm2(rx: f32, ry: f32) -> f32 {
+  let ax = abs(rx);
+  let ay = abs(ry);
+  let m = max(ax, ay);
+  if (m == 0.0) { return 0.0; }
+  if (!isFiniteF32(m)) { return m; }
+  let sx = ax / m;
+  let sy = ay / m;
+  return m * sqrt(sx * sx + sy * sy);
+}
+
+fn softL1CostNorm(r: f32) -> f32 {
+  if (!isFiniteF32(r)) {
+    return 3.4e38;
+  }
+  // Avoid r^2 overflow in f32 for large residuals.
+  if (r > 1e4) {
+    return r - 1.0;
+  }
+  let sq = r * r;
   // Numerically stable form of sqrt(1 + sq) - 1 (avoids cancellation for small sq).
   return sq / (sqrt(1.0 + sq) + 1.0);
 }
 
-fn getImgPoseIdx(img: ImgStatic, d: u32) -> i32 {
-  switch (d) {
-    case 0u: { return img.poseIdx0; }
-    case 1u: { return img.poseIdx1; }
-    case 2u: { return img.poseIdx2; }
-    case 3u: { return img.poseIdx3; }
-    case 4u: { return img.poseIdx4; }
-    default: { return img.poseIdx5; }
-  }
+fn imgBaseOf(imgIdx: u32) -> u32 {
+  return imgIdx * IMG_STATIC_STRIDE;
+}
+
+fn camBaseOf(camIdx: u32, numImages: u32) -> u32 {
+  return numImages * IMG_STATIC_STRIDE + camIdx * CAM_STATIC_STRIDE;
 }
 
 fn neumaierAdd(sum: ptr<function, f32>, comp: ptr<function, f32>, x: f32) {
@@ -209,6 +208,13 @@ fn neumaierAdd(sum: ptr<function, f32>, comp: ptr<function, f32>, x: f32) {
     *comp += (x - t) + s;
   }
   *sum = t;
+}
+
+fn zeroPcgIndirect() {
+  pcgIndirect[0] = 0u;
+  pcgIndirect[4] = 0u;
+  pcgIndirect[8] = 0u;
+  pcgIndirect[12] = 0u;
 }
 
 fn wgReduceSum(tid: u32, val: f32) -> f32 {
@@ -322,6 +328,7 @@ struct ProjResult {
 
 fn projectOnly(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> vec3f {
   // Returns vec3f(u_centered, v_centered, ok ? 1.0 : 0.0).
+  // Enforces strict orientation-preserving Jacobian guard matching projectWithJacobian.
   if (!(zc > uniforms.depthEps)) {
     return vec3f(0.0, 0.0, 0.0);
   }
@@ -358,6 +365,13 @@ fn projectOnly(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> vec3f {
     let radial = 1.0 + k1 * r2;
     mx = a * radial;
     my = b * radial;
+    let j00 = radial + 2.0 * a * a * k1;
+    let j01 = 2.0 * a * b * k1;
+    let j11 = radial + 2.0 * b * b * k1;
+    let det = j00 * j11 - j01 * j01;
+    if (!isFiniteF32(mx) || !isFiniteF32(my) || !(det > 0.0) || !(j00 > 0.0) || !(j11 > 0.0)) {
+      return vec3f(0.0, 0.0, 0.0);
+    }
   } else if (kind == MODEL_RADIAL) {
     fx = sceneParams[camOff];
     if (!(fx > 0.0)) { return vec3f(0.0, 0.0, 0.0); }
@@ -367,9 +381,18 @@ fn projectOnly(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> vec3f {
     let k1 = sceneParams[camOff + 3u];
     let k2 = sceneParams[camOff + 4u];
     let r2 = a * a + b * b;
-    let radial = 1.0 + k1 * r2 + k2 * r2 * r2;
+    let r4 = r2 * r2;
+    let radial = 1.0 + k1 * r2 + k2 * r4;
+    let rp = k1 + 2.0 * k2 * r2;
     mx = a * radial;
     my = b * radial;
+    let j00 = radial + 2.0 * a * a * rp;
+    let j01 = 2.0 * a * b * rp;
+    let j11 = radial + 2.0 * b * b * rp;
+    let det = j00 * j11 - j01 * j01;
+    if (!isFiniteF32(mx) || !isFiniteF32(my) || !(det > 0.0) || !(j00 > 0.0) || !(j11 > 0.0)) {
+      return vec3f(0.0, 0.0, 0.0);
+    }
   } else if (kind == MODEL_OPENCV) {
     fx = sceneParams[camOff];
     fy = sceneParams[camOff + 1u];
@@ -383,9 +406,17 @@ fn projectOnly(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> vec3f {
     let r2 = a * a + b * b;
     let r4 = r2 * r2;
     let radial = 1.0 + k1 * r2 + k2 * r4;
+    let rp = k1 + 2.0 * k2 * r2;
     let ab2 = 2.0 * a * b;
     mx = a * radial + p1 * ab2 + p2 * (r2 + 2.0 * a * a);
     my = b * radial + p1 * (r2 + 2.0 * b * b) + p2 * ab2;
+    let j00 = radial + 2.0 * a * a * rp + 2.0 * p1 * b + 6.0 * p2 * a;
+    let j01 = ab2 * rp + 2.0 * p1 * a + 2.0 * p2 * b;
+    let j11 = radial + 2.0 * b * b * rp + 6.0 * p1 * b + 2.0 * p2 * a;
+    let det = j00 * j11 - j01 * j01;
+    if (!isFiniteF32(mx) || !isFiniteF32(my) || !(det > 0.0) || !(j00 > 0.0) || !(j11 > 0.0)) {
+      return vec3f(0.0, 0.0, 0.0);
+    }
   } else {
     return vec3f(0.0, 0.0, 0.0);
   }
@@ -425,6 +456,7 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
   var fy = 0.0;
   var dcx = 0.0;
   var dcy = 0.0;
+  var numParams = 0u;
 
   if (kind == MODEL_SIMPLE_PINHOLE) {
     fx = sceneParams[camOff];
@@ -432,6 +464,7 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
     fy = fx;
     dcx = sceneParams[camOff + 1u];
     dcy = sceneParams[camOff + 2u];
+    numParams = 3u;
     res.dParam0[0] = mx;  res.dParam1[0] = my;
     res.dParam0[1] = 1.0; res.dParam1[1] = 0.0;
     res.dParam0[2] = 0.0; res.dParam1[2] = 1.0;
@@ -441,6 +474,7 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
     if (!(fx > 0.0) || !(fy > 0.0)) { return res; }
     dcx = sceneParams[camOff + 2u];
     dcy = sceneParams[camOff + 3u];
+    numParams = 4u;
     res.dParam0[0] = mx;  res.dParam1[0] = 0.0;
     res.dParam0[1] = 0.0; res.dParam1[1] = my;
     res.dParam0[2] = 1.0; res.dParam1[2] = 0.0;
@@ -464,6 +498,7 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
     if (!isFiniteF32(mx) || !isFiniteF32(my) || !(det > 0.0) || !(j00 > 0.0) || !(j11 > 0.0)) {
       return res;
     }
+    numParams = 4u;
     res.dParam0[0] = mx;          res.dParam1[0] = my;
     res.dParam0[1] = 1.0;         res.dParam1[1] = 0.0;
     res.dParam0[2] = 0.0;         res.dParam1[2] = 1.0;
@@ -490,6 +525,7 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
     if (!isFiniteF32(mx) || !isFiniteF32(my) || !(det > 0.0) || !(j00 > 0.0) || !(j11 > 0.0)) {
       return res;
     }
+    numParams = 5u;
     res.dParam0[0] = mx;          res.dParam1[0] = my;
     res.dParam0[1] = 1.0;         res.dParam1[1] = 0.0;
     res.dParam0[2] = 0.0;         res.dParam1[2] = 1.0;
@@ -520,6 +556,7 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
     if (!isFiniteF32(mx) || !isFiniteF32(my) || !(det > 0.0) || !(j00 > 0.0) || !(j11 > 0.0)) {
       return res;
     }
+    numParams = 8u;
     res.dParam0[0] = mx;                        res.dParam1[0] = 0.0;
     res.dParam0[1] = 0.0;                       res.dParam1[1] = my;
     res.dParam0[2] = 1.0;                       res.dParam1[2] = 0.0;
@@ -542,15 +579,26 @@ fn projectWithJacobian(camOff: u32, kind: u32, xc: f32, yc: f32, zc: f32) -> Pro
   let fxJ01 = fx * j01;
   let fyJ10 = fy * j10;
   let fyJ11 = fy * j11;
-  res.dPoint0 = vec3f(fxJ00 * invZ, fxJ01 * invZ, -(fxJ00 * a + fxJ01 * b) * invZ);
-  res.dPoint1 = vec3f(fyJ10 * invZ, fyJ11 * invZ, -(fyJ10 * a + fyJ11 * b) * invZ);
+  let dp0 = vec3f(fxJ00 * invZ, fxJ01 * invZ, -(fxJ00 * a + fxJ01 * b) * invZ);
+  let dp1 = vec3f(fyJ10 * invZ, fyJ11 * invZ, -(fyJ10 * a + fyJ11 * b) * invZ);
+  if (!isFiniteF32(dp0.x) || !isFiniteF32(dp0.y) || !isFiniteF32(dp0.z) ||
+      !isFiniteF32(dp1.x) || !isFiniteF32(dp1.y) || !isFiniteF32(dp1.z)) {
+    return res;
+  }
+  for (var i = 0u; i < numParams; i++) {
+    if (!isFiniteF32(res.dParam0[i]) || !isFiniteF32(res.dParam1[i])) {
+      return res;
+    }
+  }
+  res.dPoint0 = dp0;
+  res.dPoint1 = dp1;
   res.ok = true;
   return res;
 }
 
 // ---------------------------------------------------------------------------
-// 1. evalObs: per-observation Soft-L1 residual, cost, J_p, J_y (ZERO atomics)
-// Bindings: U0, S1..S5 (read), S6..S8 (read_write)  [8 storage buffers]
+// 1. evalObs: per-observation Soft-L1 residual, cost, J_p (32 B), J_y (vec2f)
+// Bindings: U0, S1..S4 (r), S5, S7, S11 (rw)  [7 storage buffers]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn evalObs(
@@ -565,8 +613,10 @@ fn evalObs(
 
   if (o < uniforms.numObs) {
     let obs = obsStatic[o];
-    let img = imgStatic[obs.img];
-    let cam = camStatic[obs.cam];
+    let imgBase = imgBaseOf(obs.img);
+    let camBase = camBaseOf(obs.cam, uniforms.numImages);
+    let camKind = bitcast<u32>(entityStatic[camBase]);
+    let camNumFree = bitcast<u32>(entityStatic[camBase + 4u]);
     let po = obs.img * IMG_POSE_STRIDE;
     let camOff = uniforms.numImages * IMG_POSE_STRIDE + obs.cam * CAM_PARAM_STRIDE;
 
@@ -583,83 +633,103 @@ fn evalObs(
     let yc = rotY + t.y;
     let zc = rotZ + t.z;
 
-    let pr = projectWithJacobian(camOff, cam.kind, xc, yc, zc);
+    let pr = projectWithJacobian(camOff, camKind, xc, yc, zc);
     var ev: ObsEval;
     ev.jx0 = vec3f(0.0);
     ev.wrx = 0.0;
     ev.jx1 = vec3f(0.0);
     ev.wry = 0.0;
-    ev.s0 = 0.0;
-    ev.s1 = 0.0;
-    ev.valid = 0u;
-    ev._pad = 0u;
 
+    var obsOk = false;
     if (pr.ok) {
       let rx = pr.u - obs.u;
       let ry = pr.v - obs.v;
-      let sq = rx * rx + ry * ry;
-      let s1 = sqrt(1.0 + sq);
-      let w = 1.0 / sqrt(s1);
-      let wrx = rx * w;
-      let wry = ry * w;
+      let r = safeNorm2(rx, ry);
+      if (isFiniteF32(r)) {
+        let s1 = select(sqrt(1.0 + r * r), r, r > 1e4);
+        let w = select(1.0 / sqrt(s1), 0.0, !(s1 > 0.0) || !isFiniteF32(s1));
+        let wrx = rx * w;
+        let wry = ry * w;
+        let p0 = pr.dPoint0;
+        let p1 = pr.dPoint1;
 
-      localCost = softL1Cost(sq);
-      localErr = sqrt(sq);
-      localValid = 1.0;
+        let jx0 = vec3f(
+          (p0.x * r0.x + p0.y * r1.x + p0.z * r2.x) * w,
+          (p0.x * r0.y + p0.y * r1.y + p0.z * r2.y) * w,
+          (p0.x * r0.z + p0.y * r1.z + p0.z * r2.z) * w,
+        );
+        let jx1 = vec3f(
+          (p1.x * r0.x + p1.y * r1.x + p1.z * r2.x) * w,
+          (p1.x * r0.y + p1.y * r1.y + p1.z * r2.y) * w,
+          (p1.x * r0.z + p1.y * r1.z + p1.z * r2.z) * w,
+        );
 
-      let p0 = pr.dPoint0;
-      let p1 = pr.dPoint1;
+        let finiteOk =
+          isFiniteF32(w) && isFiniteF32(wrx) && isFiniteF32(wry) &&
+          isFiniteF32(jx0.x) && isFiniteF32(jx0.y) && isFiniteF32(jx0.z) &&
+          isFiniteF32(jx1.x) && isFiniteF32(jx1.y) && isFiniteF32(jx1.z) &&
+          (dot(jx0, jx0) + dot(jx1, jx1) > 0.0);
 
-      ev.jx0 = vec3f(
-        (p0.x * r0.x + p0.y * r1.x + p0.z * r2.x) * w,
-        (p0.x * r0.y + p0.y * r1.y + p0.z * r2.y) * w,
-        (p0.x * r0.z + p0.y * r1.z + p0.z * r2.z) * w,
-      );
-      ev.jx1 = vec3f(
-        (p1.x * r0.x + p1.y * r1.x + p1.z * r2.x) * w,
-        (p1.x * r0.y + p1.y * r1.y + p1.z * r2.y) * w,
-        (p1.x * r0.z + p1.y * r1.z + p1.z * r2.z) * w,
-      );
-      ev.wrx = wrx;
-      ev.wry = wry;
-      ev.s0 = wrx;
-      ev.s1 = wry;
-      ev.valid = 1u;
+        if (finiteOk) {
+          ev.jx0 = jx0;
+          ev.wrx = wrx;
+          ev.jx1 = jx1;
+          ev.wry = wry;
 
-      var dPose0: array<f32, 6>;
-      var dPose1: array<f32, 6>;
-      dPose0[0] = -p0.y * rotZ + p0.z * rotY;
-      dPose0[1] =  p0.x * rotZ - p0.z * rotX;
-      dPose0[2] = -p0.x * rotY + p0.y * rotX;
-      dPose0[3] =  p0.x;
-      dPose0[4] =  p0.y;
-      dPose0[5] =  p0.z;
-      dPose1[0] = -p1.y * rotZ + p1.z * rotY;
-      dPose1[1] =  p1.x * rotZ - p1.z * rotX;
-      dPose1[2] = -p1.x * rotY + p1.y * rotX;
-      dPose1[3] =  p1.x;
-      dPose1[4] =  p1.y;
-      dPose1[5] =  p1.z;
+          var dPose0: array<f32, 6>;
+          var dPose1: array<f32, 6>;
+          dPose0[0] = -p0.y * rotZ + p0.z * rotY;
+          dPose0[1] =  p0.x * rotZ - p0.z * rotX;
+          dPose0[2] = -p0.x * rotY + p0.y * rotX;
+          dPose0[3] =  p0.x;
+          dPose0[4] =  p0.y;
+          dPose0[5] =  p0.z;
+          dPose1[0] = -p1.y * rotZ + p1.z * rotY;
+          dPose1[1] =  p1.x * rotZ - p1.z * rotX;
+          dPose1[2] = -p1.x * rotY + p1.y * rotX;
+          dPose1[3] =  p1.x;
+          dPose1[4] =  p1.y;
+          dPose1[5] =  p1.z;
 
-      var localLen = 0u;
-      let csrBase = obs.csrStart;
-      for (var d = 0u; d < 6u; d++) {
-        let gIdx = getImgPoseIdx(img, d);
-        if (gIdx < 0) { continue; }
-        obsJyRW[csrBase + localLen] = vec4f(dPose0[d] * w, dPose1[d] * w, bitcast<f32>(u32(gIdx)), 0.0);
-        localLen += 1u;
+          var jyFinite = true;
+          for (var d = 0u; d < 6u; d++) {
+            if (entityStatic[imgBase + d] < 0) { continue; }
+            if (!isFiniteF32(dPose0[d] * w) || !isFiniteF32(dPose1[d] * w)) {
+              jyFinite = false;
+              break;
+            }
+          }
+          if (jyFinite) {
+            var localLen = 0u;
+            let csrBase = obs.csrStart;
+            for (var d = 0u; d < 6u; d++) {
+              if (entityStatic[imgBase + d] < 0) { continue; }
+              obsJyRW[csrBase + localLen] = vec2f(dPose0[d] * w, dPose1[d] * w);
+              localLen += 1u;
+            }
+            for (var j = 0u; j < camNumFree; j++) {
+              let col = bitcast<u32>(entityStatic[camBase + 20u + j]);
+              if (entityStatic[camBase + 8u + col] < 0) { continue; }
+              obsJyRW[csrBase + localLen] = vec2f(pr.dParam0[col] * w, pr.dParam1[col] * w);
+              localLen += 1u;
+            }
+            localCost = softL1CostNorm(r);
+            localErr = r;
+            localValid = 1.0;
+            obsOk = true;
+          }
+        }
       }
-      for (var j = 0u; j < cam.numFree; j++) {
-        let col = cam.freeCols[j];
-        let gIdx = cam.paramIdx[col];
-        if (gIdx < 0) { continue; }
-        obsJyRW[csrBase + localLen] = vec4f(pr.dParam0[col] * w, pr.dParam1[col] * w, bitcast<f32>(u32(gIdx)), 0.0);
-        localLen += 1u;
-      }
-    } else {
+    }
+
+    if (!obsOk) {
+      ev.jx0 = vec3f(0.0);
+      ev.wrx = 0.0;
+      ev.jx1 = vec3f(0.0);
+      ev.wry = 0.0;
       let csrBase = obs.csrStart;
       for (var i = 0u; i < obs.csrLen; i++) {
-        obsJyRW[csrBase + i] = vec4f(0.0);
+        obsJyRW[csrBase + i] = vec2f(0.0);
       }
     }
 
@@ -674,8 +744,8 @@ fn evalObs(
 }
 
 // ---------------------------------------------------------------------------
-// 2a. reducePoints: deterministic point-grouped V_p (sym 3x3) and gX_p
-// Bindings: U0, S9 (read), S10 (read), S11 (rw), S8 (rw)  [4 storage buffers]
+// 2a. reducePoints: deterministic point-grouped V_p (sym 3x3), gX_p, and init obsS
+// Bindings: U0, S12 (r), S6 (r), S13 (rw), S9 (rw), S11 (rw)  [5 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn reducePoints(
@@ -702,7 +772,11 @@ fn reducePoints(
 
     for (var o = start; o < end; o++) {
       let ev = obsEvalR[o];
-      if (ev.valid == 0u) { continue; }
+      if (!obsIsValid(ev)) {
+        obsSRW[o] = vec2f(0.0);
+        continue;
+      }
+      obsSRW[o] = vec2f(ev.wrx, ev.wry);
       let j0 = ev.jx0;
       let j1 = ev.jx1;
       neumaierAdd(&v00, &c00, j0.x * j0.x + j1.x * j1.x);
@@ -741,9 +815,9 @@ fn reducePoints(
 }
 
 // ---------------------------------------------------------------------------
-// 2b. invertPointsAndRhsObs: damp V_p, diagonally equilibrated 3x3 inverse,
-//     compute vInvGx, and write obsEval.s0/s1 = Jx_o * vInvGx for rhsY.
-// Bindings: U0, S9 (read), S12 (read), S13 (rw), S6 (rw), S8 (rw) [5 storage]
+// 2b. invertPointsAndRhsObs: damp V_p, diagonally equilibrated SPD 3x3 inverse,
+//     compute vInvGx, and write obsS[o] = Jx_o * vInvGx for rhsY.
+// Bindings: U0, S12 (r), S14 (r), S6 (r), S15 (rw), S9 (rw), S11 (rw)  [6 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn invertPointsAndRhsObs(
@@ -786,23 +860,27 @@ fn invertPointsAndRhsObs(
       let c22 = 1.0 - b01 * b01;
       let det = c00 + b01 * c01 + b02 * c02;
 
-      if (!isFiniteF32(det) || abs(det) <= 1e-12) {
+      // Strict SPD check matching CPU invertSym3x3: det > tol and positive diagonal cofactors.
+      if (!isFiniteF32(det) || !(det > 1e-12) || !(c00 > 0.0) || !(c11 > 0.0) || !(c22 > 0.0)) {
         singular = 1u;
       } else {
         let invDet = 1.0 / det;
-        out.v00 = c00 * invDet * s0 * s0;
-        out.v01 = c01 * invDet * s0 * s1;
-        out.v02 = c02 * invDet * s0 * s2;
-        out.v11 = c11 * invDet * s1 * s1;
-        out.v12 = c12 * invDet * s1 * s2;
-        out.v22 = c22 * invDet * s2 * s2;
-
-        let vgx0 = out.v00 * n.gx0 + out.v01 * n.gx1 + out.v02 * n.gx2;
-        let vgx1 = out.v01 * n.gx0 + out.v11 * n.gx1 + out.v12 * n.gx2;
-        let vgx2 = out.v02 * n.gx0 + out.v12 * n.gx1 + out.v22 * n.gx2;
-        if (!isFiniteF32(vgx0) || !isFiniteF32(vgx1) || !isFiniteF32(vgx2)) {
+        let i00 = c00 * invDet * s0 * s0;
+        let i01 = c01 * invDet * s0 * s1;
+        let i02 = c02 * invDet * s0 * s2;
+        let i11 = c11 * invDet * s1 * s1;
+        let i12 = c12 * invDet * s1 * s2;
+        let i22 = c22 * invDet * s2 * s2;
+        let vgx0 = i00 * n.gx0 + i01 * n.gx1 + i02 * n.gx2;
+        let vgx1 = i01 * n.gx0 + i11 * n.gx1 + i12 * n.gx2;
+        let vgx2 = i02 * n.gx0 + i12 * n.gx1 + i22 * n.gx2;
+        if (!isFiniteF32(i00) || !isFiniteF32(i01) || !isFiniteF32(i02) ||
+            !isFiniteF32(i11) || !isFiniteF32(i12) || !isFiniteF32(i22) ||
+            !isFiniteF32(vgx0) || !isFiniteF32(vgx1) || !isFiniteF32(vgx2)) {
           singular = 1u;
         } else {
+          out.v00 = i00; out.v01 = i01; out.v02 = i02;
+          out.v11 = i11; out.v12 = i12; out.v22 = i22;
           out.vgx0 = vgx0;
           out.vgx1 = vgx1;
           out.vgx2 = vgx2;
@@ -812,13 +890,11 @@ fn invertPointsAndRhsObs(
           let end = ptPtr[p + 1u];
           let vg = vec3f(vgx0, vgx1, vgx2);
           for (var o = start; o < end; o++) {
-            let ev = obsEvalRW[o];
-            if (ev.valid == 0u) {
-              obsEvalRW[o].s0 = 0.0;
-              obsEvalRW[o].s1 = 0.0;
+            let ev = obsEvalR[o];
+            if (!obsIsValid(ev)) {
+              obsSRW[o] = vec2f(0.0);
             } else {
-              obsEvalRW[o].s0 = dot(ev.jx0, vg);
-              obsEvalRW[o].s1 = dot(ev.jx1, vg);
+              obsSRW[o] = vec2f(dot(ev.jx0, vg), dot(ev.jx1, vg));
             }
           }
         }
@@ -834,8 +910,9 @@ fn invertPointsAndRhsObs(
 }
 
 // ---------------------------------------------------------------------------
-// 3a. buildPoseBlocks: 1 workgroup per image -> lower-tri pose block + diagY
-// Bindings: U0, S2, S16, S1, S10, S15 (read), S20, S21 (rw)  [7 storage]
+// 3a. buildPoseBlocks: 1 workgroup per image -> diagY (LM damping diagonal)
+//     Shared-memory tree reduction: 7 barriers total (strictly uniform).
+// Bindings: U0, S2, S17, S1, S8 (r), S23 (rw)  [5 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn buildPoseBlocks(
@@ -848,17 +925,108 @@ fn buildPoseBlocks(
   var k = 0u;
   var obsStart = 0u;
   var obsEnd = 0u;
-  var blockOff = 0u;
   var pStart = 0u;
   if (validImg) {
-    let img = imgStatic[imgIdx];
-    k = min(img.poseLen, MAX_POSE_FREE);
-    obsStart = img.obsStart;
-    obsEnd = img.obsEnd;
-    blockOff = img.blockOff;
+    let ib = imgBaseOf(imgIdx);
+    k = min(bitcast<u32>(entityStatic[ib + 9u]), MAX_POSE_FREE);
+    obsStart = bitcast<u32>(entityStatic[ib + 6u]);
+    obsEnd = bitcast<u32>(entityStatic[ib + 7u]);
     if (k > 0u) {
-      pStart = u32(img.poseStart);
+      pStart = u32(entityStatic[ib + 8u]);
     }
+  }
+  let isActive = validImg && (k > 0u);
+
+  var diag: array<f32, MAX_POSE_FREE>;
+  var comp: array<f32, MAX_POSE_FREE>;
+  for (var i = 0u; i < MAX_POSE_FREE; i++) {
+    diag[i] = 0.0;
+    comp[i] = 0.0;
+  }
+
+  if (isActive) {
+    for (var idx = obsStart + tid; idx < obsEnd; idx += WG_SIZE) {
+      let o = imgObsList[idx];
+      let csrBase = obsStatic[o].csrStart;
+      for (var i = 0u; i < k; i++) {
+        let e = obsJyR[csrBase + i];
+        neumaierAdd(&diag[i], &comp[i], e.x * e.x + e.y * e.y);
+      }
+    }
+  }
+
+  let base = tid * 8u;
+  for (var i = 0u; i < MAX_POSE_FREE; i++) {
+    wgVec[base + i] = diag[i] + comp[i];
+  }
+  workgroupBarrier();
+  if (tid < 32u) {
+    let d = tid * 8u;
+    let s = (tid + 32u) * 8u;
+    for (var j = 0u; j < MAX_POSE_FREE; j++) { wgVec[d + j] += wgVec[s + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 16u) {
+    let d = tid * 8u;
+    let s = (tid + 16u) * 8u;
+    for (var j = 0u; j < MAX_POSE_FREE; j++) { wgVec[d + j] += wgVec[s + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 8u) {
+    let d = tid * 8u;
+    let s = (tid + 8u) * 8u;
+    for (var j = 0u; j < MAX_POSE_FREE; j++) { wgVec[d + j] += wgVec[s + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 4u) {
+    let d = tid * 8u;
+    let s = (tid + 4u) * 8u;
+    for (var j = 0u; j < MAX_POSE_FREE; j++) { wgVec[d + j] += wgVec[s + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 2u) {
+    let d = tid * 8u;
+    let s = (tid + 2u) * 8u;
+    for (var j = 0u; j < MAX_POSE_FREE; j++) { wgVec[d + j] += wgVec[s + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 1u) {
+    let d = tid * 8u;
+    let s = (tid + 1u) * 8u;
+    for (var j = 0u; j < MAX_POSE_FREE; j++) { wgVec[d + j] += wgVec[s + j]; }
+  }
+  workgroupBarrier();
+  if (tid == 0u && isActive) {
+    for (var j = 0u; j < k; j++) {
+      diagY[pStart + j] = wgVec[j];
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3b. buildPoseSchurBlocks: 1 WG per image -> exact Schur-Jacobi pose blocks
+//     S_ii - D_y,i = U_ii - sum_p W_ip V_p^-1 W_ip^T (unique image per point!).
+//     Shared-memory tree reduction: 7 barriers total (vs 88).
+// Bindings: U0, S2, S17, S1, S6, S8, S16 (r), S22 (rw)  [7 storage]
+// ---------------------------------------------------------------------------
+@compute @workgroup_size(64)
+fn buildPoseSchurBlocks(
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let imgIdx = wid.x;
+  let tid = lid.x;
+  let validImg = imgIdx < uniforms.numImages;
+  var k = 0u;
+  var obsStart = 0u;
+  var obsEnd = 0u;
+  var blockOff = 0u;
+  if (validImg) {
+    let ib = imgBaseOf(imgIdx);
+    k = min(bitcast<u32>(entityStatic[ib + 9u]), MAX_POSE_FREE);
+    obsStart = bitcast<u32>(entityStatic[ib + 6u]);
+    obsEnd = bitcast<u32>(entityStatic[ib + 7u]);
+    blockOff = bitcast<u32>(entityStatic[ib + 10u]);
   }
   let isActive = validImg && (k > 0u);
 
@@ -872,87 +1040,110 @@ fn buildPoseBlocks(
   if (isActive) {
     for (var idx = obsStart + tid; idx < obsEnd; idx += WG_SIZE) {
       let o = imgObsList[idx];
-      if (obsEvalR[o].valid == 0u) { continue; }
-      let csrBase = obsStatic[o].csrStart;
+      let ev = obsEvalR[o];
+      if (!obsIsValid(ev)) { continue; }
+      let obs = obsStatic[o];
+      let csrBase = obs.csrStart;
+      let jx0 = ev.jx0;
+      let jx1 = ev.jx1;
+      let vi = ptVinvR[obs.pt];
+
       var j0: array<f32, MAX_POSE_FREE>;
       var j1: array<f32, MAX_POSE_FREE>;
+      var w0: array<f32, MAX_POSE_FREE>;
+      var w1: array<f32, MAX_POSE_FREE>;
+      var w2: array<f32, MAX_POSE_FREE>;
+      var tv0: array<f32, MAX_POSE_FREE>;
+      var tv1: array<f32, MAX_POSE_FREE>;
+      var tv2: array<f32, MAX_POSE_FREE>;
       for (var i = 0u; i < k; i++) {
         let e = obsJyR[csrBase + i];
         j0[i] = e.x;
         j1[i] = e.y;
+        let wi0 = e.x * jx0.x + e.y * jx1.x;
+        let wi1 = e.x * jx0.y + e.y * jx1.y;
+        let wi2 = e.x * jx0.z + e.y * jx1.z;
+        w0[i] = wi0;
+        w1[i] = wi1;
+        w2[i] = wi2;
+        tv0[i] = vi.v00 * wi0 + vi.v01 * wi1 + vi.v02 * wi2;
+        tv1[i] = vi.v01 * wi0 + vi.v11 * wi1 + vi.v12 * wi2;
+        tv2[i] = vi.v02 * wi0 + vi.v12 * wi1 + vi.v22 * wi2;
       }
+
       var tIdx = 0u;
       for (var j = 0u; j < k; j++) {
         let jx = j0[j];
         let jy = j1[j];
+        let tj0 = tv0[j];
+        let tj1 = tv1[j];
+        let tj2 = tv2[j];
         for (var i = 0u; i <= j; i++) {
-          let x = j0[i] * jx + j1[i] * jy;
-          let s = tri[tIdx];
-          let t = s + x;
-          if (abs(s) >= abs(x)) {
-            comp[tIdx] += (s - t) + x;
-          } else {
-            comp[tIdx] += (x - t) + s;
-          }
-          tri[tIdx] = t;
+          let x = (j0[i] * jx + j1[i] * jy) - (w0[i] * tj0 + w1[i] * tj1 + w2[i] * tj2);
+          neumaierAdd(&tri[tIdx], &comp[tIdx], x);
           tIdx += 1u;
         }
       }
     }
   }
 
-  // Unrolled pair reductions (11 calls vs 21): identical tree order, ~48% fewer barriers, strictly uniform.
-  let p0 = wgReduceSumPair(tid, tri[0] + comp[0], tri[1] + comp[1]);
-  let p1 = wgReduceSumPair(tid, tri[2] + comp[2], tri[3] + comp[3]);
-  let p2 = wgReduceSumPair(tid, tri[4] + comp[4], tri[5] + comp[5]);
-  let p3 = wgReduceSumPair(tid, tri[6] + comp[6], tri[7] + comp[7]);
-  let p4 = wgReduceSumPair(tid, tri[8] + comp[8], tri[9] + comp[9]);
-  let p5 = wgReduceSumPair(tid, tri[10] + comp[10], tri[11] + comp[11]);
-  let p6 = wgReduceSumPair(tid, tri[12] + comp[12], tri[13] + comp[13]);
-  let p7 = wgReduceSumPair(tid, tri[14] + comp[14], tri[15] + comp[15]);
-  let p8 = wgReduceSumPair(tid, tri[16] + comp[16], tri[17] + comp[17]);
-  let p9 = wgReduceSumPair(tid, tri[18] + comp[18], tri[19] + comp[19]);
-  let p10 = wgReduceSum(tid, tri[20] + comp[20]);
+  let base = tid * MAX_POSE_TRI;
+  for (var t = 0u; t < MAX_POSE_TRI; t++) {
+    wgTri[base + t] = tri[t] + comp[t];
+  }
+  workgroupBarrier();
+  if (tid < 32u) {
+    let d = tid * MAX_POSE_TRI;
+    let s = (tid + 32u) * MAX_POSE_TRI;
+    for (var t = 0u; t < MAX_POSE_TRI; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 16u) {
+    let d = tid * MAX_POSE_TRI;
+    let s = (tid + 16u) * MAX_POSE_TRI;
+    for (var t = 0u; t < MAX_POSE_TRI; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 8u) {
+    let d = tid * MAX_POSE_TRI;
+    let s = (tid + 8u) * MAX_POSE_TRI;
+    for (var t = 0u; t < MAX_POSE_TRI; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 4u) {
+    let d = tid * MAX_POSE_TRI;
+    let s = (tid + 4u) * MAX_POSE_TRI;
+    for (var t = 0u; t < MAX_POSE_TRI; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 2u) {
+    let d = tid * MAX_POSE_TRI;
+    let s = (tid + 2u) * MAX_POSE_TRI;
+    for (var t = 0u; t < MAX_POSE_TRI; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 1u) {
+    let d = tid * MAX_POSE_TRI;
+    let s = (tid + 1u) * MAX_POSE_TRI;
+    for (var t = 0u; t < MAX_POSE_TRI; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
   if (tid == 0u && isActive) {
-    if (0u < k) {
-      poseBlocks[blockOff + 0u] = p0.x; diagY[pStart + 0u] = p0.x;
-    }
-    if (1u < k) {
-      poseBlocks[blockOff + 1u * k + 0u] = p0.y;
-      poseBlocks[blockOff + 1u * k + 1u] = p1.x; diagY[pStart + 1u] = p1.x;
-    }
-    if (2u < k) {
-      poseBlocks[blockOff + 2u * k + 0u] = p1.y;
-      poseBlocks[blockOff + 2u * k + 1u] = p2.x;
-      poseBlocks[blockOff + 2u * k + 2u] = p2.y; diagY[pStart + 2u] = p2.y;
-    }
-    if (3u < k) {
-      poseBlocks[blockOff + 3u * k + 0u] = p3.x;
-      poseBlocks[blockOff + 3u * k + 1u] = p3.y;
-      poseBlocks[blockOff + 3u * k + 2u] = p4.x;
-      poseBlocks[blockOff + 3u * k + 3u] = p4.y; diagY[pStart + 3u] = p4.y;
-    }
-    if (4u < k) {
-      poseBlocks[blockOff + 4u * k + 0u] = p5.x;
-      poseBlocks[blockOff + 4u * k + 1u] = p5.y;
-      poseBlocks[blockOff + 4u * k + 2u] = p6.x;
-      poseBlocks[blockOff + 4u * k + 3u] = p6.y;
-      poseBlocks[blockOff + 4u * k + 4u] = p7.x; diagY[pStart + 4u] = p7.x;
-    }
-    if (5u < k) {
-      poseBlocks[blockOff + 5u * k + 0u] = p7.y;
-      poseBlocks[blockOff + 5u * k + 1u] = p8.x;
-      poseBlocks[blockOff + 5u * k + 2u] = p8.y;
-      poseBlocks[blockOff + 5u * k + 3u] = p9.x;
-      poseBlocks[blockOff + 5u * k + 4u] = p9.y;
-      poseBlocks[blockOff + 5u * k + 5u] = p10; diagY[pStart + 5u] = p10;
+    var tIdx = 0u;
+    for (var j = 0u; j < k; j++) {
+      let rowOff = blockOff + j * k;
+      for (var i = 0u; i <= j; i++) {
+        poseBlocks[rowOff + i] = wgTri[tIdx];
+        tIdx += 1u;
+      }
     }
   }
 }
 
 // ---------------------------------------------------------------------------
-// 3b. buildCamBlocksChunked: 1 workgroup per cam chunk -> partial lower-tri
-// Bindings: U0, S18, S3, S17, S1, S2, S10, S15 (read), S23 (rw)  [8 storage]
+// 3c. buildCamBlocksChunked: 1 workgroup per cam chunk -> partial lower-tri
+//     Shared-memory tree reduction: 7 barriers total (vs 144).
+// Bindings: U0, S19, S2, S18, S1, S8 (r), S26 (rw)  [6 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn buildCamBlocksChunked(
@@ -968,8 +1159,8 @@ fn buildCamBlocksChunked(
   var outOff = 0u;
   if (validCh) {
     let ch = camChunks[chIdx];
-    let cam = camStatic[ch.x];
-    cLen = min(cam.numFree, MAX_CAM_FREE);
+    let cb = camBaseOf(ch.x, uniforms.numImages);
+    cLen = min(bitcast<u32>(entityStatic[cb + 4u]), MAX_CAM_FREE);
     chStart = ch.y;
     chEnd = ch.z;
     outOff = ch.w * CAM_BLOCK_STRIDE;
@@ -986,9 +1177,8 @@ fn buildCamBlocksChunked(
   if (isActive) {
     for (var idx = chStart + tid; idx < chEnd; idx += WG_SIZE) {
       let o = camObsList[idx];
-      if (obsEvalR[o].valid == 0u) { continue; }
       let obs = obsStatic[o];
-      let pLen = imgStatic[obs.img].poseLen;
+      let pLen = bitcast<u32>(entityStatic[imgBaseOf(obs.img) + 9u]);
       let cBase = obs.csrStart + pLen;
       var j0: array<f32, MAX_CAM_FREE>;
       var j1: array<f32, MAX_CAM_FREE>;
@@ -1002,84 +1192,66 @@ fn buildCamBlocksChunked(
         let jx = j0[j];
         let jy = j1[j];
         for (var i = 0u; i <= j; i++) {
-          let x = j0[i] * jx + j1[i] * jy;
-          let s = tri[tIdx];
-          let t = s + x;
-          if (abs(s) >= abs(x)) {
-            comp[tIdx] += (s - t) + x;
-          } else {
-            comp[tIdx] += (x - t) + s;
-          }
-          tri[tIdx] = t;
+          neumaierAdd(&tri[tIdx], &comp[tIdx], j0[i] * jx + j1[i] * jy);
           tIdx += 1u;
         }
       }
     }
   }
 
-  // Unrolled pair reductions (18 calls vs 36): identical tree order, 50% fewer barriers, strictly uniform.
-  let c0 = wgReduceSumPair(tid, tri[0] + comp[0], tri[1] + comp[1]);
-  let c1 = wgReduceSumPair(tid, tri[2] + comp[2], tri[3] + comp[3]);
-  let c2 = wgReduceSumPair(tid, tri[4] + comp[4], tri[5] + comp[5]);
-  let c3 = wgReduceSumPair(tid, tri[6] + comp[6], tri[7] + comp[7]);
-  let c4 = wgReduceSumPair(tid, tri[8] + comp[8], tri[9] + comp[9]);
-  let c5 = wgReduceSumPair(tid, tri[10] + comp[10], tri[11] + comp[11]);
-  let c6 = wgReduceSumPair(tid, tri[12] + comp[12], tri[13] + comp[13]);
-  let c7 = wgReduceSumPair(tid, tri[14] + comp[14], tri[15] + comp[15]);
-  let c8 = wgReduceSumPair(tid, tri[16] + comp[16], tri[17] + comp[17]);
-  let c9 = wgReduceSumPair(tid, tri[18] + comp[18], tri[19] + comp[19]);
-  let c10 = wgReduceSumPair(tid, tri[20] + comp[20], tri[21] + comp[21]);
-  let c11 = wgReduceSumPair(tid, tri[22] + comp[22], tri[23] + comp[23]);
-  let c12 = wgReduceSumPair(tid, tri[24] + comp[24], tri[25] + comp[25]);
-  let c13 = wgReduceSumPair(tid, tri[26] + comp[26], tri[27] + comp[27]);
-  let c14 = wgReduceSumPair(tid, tri[28] + comp[28], tri[29] + comp[29]);
-  let c15 = wgReduceSumPair(tid, tri[30] + comp[30], tri[31] + comp[31]);
-  let c16 = wgReduceSumPair(tid, tri[32] + comp[32], tri[33] + comp[33]);
-  let c17 = wgReduceSumPair(tid, tri[34] + comp[34], tri[35] + comp[35]);
+  let base = tid * CAM_BLOCK_STRIDE;
+  for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) {
+    wgTri[base + t] = tri[t] + comp[t];
+  }
+  workgroupBarrier();
+  if (tid < 32u) {
+    let d = tid * CAM_BLOCK_STRIDE;
+    let s = (tid + 32u) * CAM_BLOCK_STRIDE;
+    for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 16u) {
+    let d = tid * CAM_BLOCK_STRIDE;
+    let s = (tid + 16u) * CAM_BLOCK_STRIDE;
+    for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 8u) {
+    let d = tid * CAM_BLOCK_STRIDE;
+    let s = (tid + 8u) * CAM_BLOCK_STRIDE;
+    for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 4u) {
+    let d = tid * CAM_BLOCK_STRIDE;
+    let s = (tid + 4u) * CAM_BLOCK_STRIDE;
+    for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 2u) {
+    let d = tid * CAM_BLOCK_STRIDE;
+    let s = (tid + 2u) * CAM_BLOCK_STRIDE;
+    for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
+  if (tid < 1u) {
+    let d = tid * CAM_BLOCK_STRIDE;
+    let s = (tid + 1u) * CAM_BLOCK_STRIDE;
+    for (var t = 0u; t < CAM_BLOCK_STRIDE; t++) { wgTri[d + t] += wgTri[s + t]; }
+  }
+  workgroupBarrier();
   let cTri = (cLen * (cLen + 1u)) >> 1u;
   if (tid == 0u && isActive) {
-    if (0u < cTri) { camBlockPartials[outOff + 0u] = c0.x; }
-    if (1u < cTri) { camBlockPartials[outOff + 1u] = c0.y; }
-    if (2u < cTri) { camBlockPartials[outOff + 2u] = c1.x; }
-    if (3u < cTri) { camBlockPartials[outOff + 3u] = c1.y; }
-    if (4u < cTri) { camBlockPartials[outOff + 4u] = c2.x; }
-    if (5u < cTri) { camBlockPartials[outOff + 5u] = c2.y; }
-    if (6u < cTri) { camBlockPartials[outOff + 6u] = c3.x; }
-    if (7u < cTri) { camBlockPartials[outOff + 7u] = c3.y; }
-    if (8u < cTri) { camBlockPartials[outOff + 8u] = c4.x; }
-    if (9u < cTri) { camBlockPartials[outOff + 9u] = c4.y; }
-    if (10u < cTri) { camBlockPartials[outOff + 10u] = c5.x; }
-    if (11u < cTri) { camBlockPartials[outOff + 11u] = c5.y; }
-    if (12u < cTri) { camBlockPartials[outOff + 12u] = c6.x; }
-    if (13u < cTri) { camBlockPartials[outOff + 13u] = c6.y; }
-    if (14u < cTri) { camBlockPartials[outOff + 14u] = c7.x; }
-    if (15u < cTri) { camBlockPartials[outOff + 15u] = c7.y; }
-    if (16u < cTri) { camBlockPartials[outOff + 16u] = c8.x; }
-    if (17u < cTri) { camBlockPartials[outOff + 17u] = c8.y; }
-    if (18u < cTri) { camBlockPartials[outOff + 18u] = c9.x; }
-    if (19u < cTri) { camBlockPartials[outOff + 19u] = c9.y; }
-    if (20u < cTri) { camBlockPartials[outOff + 20u] = c10.x; }
-    if (21u < cTri) { camBlockPartials[outOff + 21u] = c10.y; }
-    if (22u < cTri) { camBlockPartials[outOff + 22u] = c11.x; }
-    if (23u < cTri) { camBlockPartials[outOff + 23u] = c11.y; }
-    if (24u < cTri) { camBlockPartials[outOff + 24u] = c12.x; }
-    if (25u < cTri) { camBlockPartials[outOff + 25u] = c12.y; }
-    if (26u < cTri) { camBlockPartials[outOff + 26u] = c13.x; }
-    if (27u < cTri) { camBlockPartials[outOff + 27u] = c13.y; }
-    if (28u < cTri) { camBlockPartials[outOff + 28u] = c14.x; }
-    if (29u < cTri) { camBlockPartials[outOff + 29u] = c14.y; }
-    if (30u < cTri) { camBlockPartials[outOff + 30u] = c15.x; }
-    if (31u < cTri) { camBlockPartials[outOff + 31u] = c15.y; }
-    if (32u < cTri) { camBlockPartials[outOff + 32u] = c16.x; }
-    if (33u < cTri) { camBlockPartials[outOff + 33u] = c16.y; }
-    if (34u < cTri) { camBlockPartials[outOff + 34u] = c17.x; }
-    if (35u < cTri) { camBlockPartials[outOff + 35u] = c17.y; }
+    for (var t = 0u; t < cTri; t++) {
+      camBlockPartials[outOff + t] = wgTri[t];
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
-// 4a. reducePoses: 1 workgroup per image -> outY[poseStart..+k] = sum Jy^T * s
-// Bindings: U0, S2, S16, S1, S10, S15 (read), S19 (rw)  [6 storage]
+// 4a. reducePoses: 1 WG per image -> outY[poseStart..+k] = sum Jy^T * obsS
+//     Reads split 8 B obsS + 8 B obsJyR; unrolled 7 barriers (strictly uniform).
+// Bindings: U0, S2, S17, S1, S10, S8 (r), S20 (rw)  [6 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn reducePoses(
@@ -1094,12 +1266,12 @@ fn reducePoses(
   var obsEnd = 0u;
   var pStart = 0u;
   if (validImg) {
-    let img = imgStatic[imgIdx];
-    k = min(img.poseLen, MAX_POSE_FREE);
-    obsStart = img.obsStart;
-    obsEnd = img.obsEnd;
+    let ib = imgBaseOf(imgIdx);
+    k = min(bitcast<u32>(entityStatic[ib + 9u]), MAX_POSE_FREE);
+    obsStart = bitcast<u32>(entityStatic[ib + 6u]);
+    obsEnd = bitcast<u32>(entityStatic[ib + 7u]);
     if (k > 0u) {
-      pStart = u32(img.poseStart);
+      pStart = u32(entityStatic[ib + 8u]);
     }
   }
   let isActive = validImg && (k > 0u);
@@ -1114,27 +1286,16 @@ fn reducePoses(
   if (isActive) {
     for (var idx = obsStart + tid; idx < obsEnd; idx += WG_SIZE) {
       let o = imgObsList[idx];
-      let ev = obsEvalR[o];
-      if (ev.valid == 0u) { continue; }
-      let s0 = ev.s0;
-      let s1 = ev.s1;
+      let sv = obsSR[o];
+      if (sv.x == 0.0 && sv.y == 0.0) { continue; }
       let csrBase = obsStatic[o].csrStart;
       for (var i = 0u; i < k; i++) {
         let e = obsJyR[csrBase + i];
-        let x = e.x * s0 + e.y * s1;
-        let s = acc[i];
-        let t = s + x;
-        if (abs(s) >= abs(x)) {
-          comp[i] += (s - t) + x;
-        } else {
-          comp[i] += (x - t) + s;
-        }
-        acc[i] = t;
+        neumaierAdd(&acc[i], &comp[i], e.x * sv.x + e.y * sv.y);
       }
     }
   }
 
-  // Single 6-step parallel tree reduction (7 barriers vs 24).
   let base = tid * 8u;
   wgVec[base + 0u] = acc[0] + comp[0];
   wgVec[base + 1u] = acc[1] + comp[1];
@@ -1143,16 +1304,42 @@ fn reducePoses(
   wgVec[base + 4u] = acc[4] + comp[4];
   wgVec[base + 5u] = acc[5] + comp[5];
   workgroupBarrier();
-  for (var stride = 32u; stride > 0u; stride >>= 1u) {
-    if (tid < stride) {
-      let dst = tid * 8u;
-      let src = (tid + stride) * 8u;
-      for (var j = 0u; j < 6u; j++) {
-        wgVec[dst + j] += wgVec[src + j];
-      }
-    }
-    workgroupBarrier();
+  if (tid < 32u) {
+    let dst = tid * 8u;
+    let src = (tid + 32u) * 8u;
+    for (var j = 0u; j < 6u; j++) { wgVec[dst + j] += wgVec[src + j]; }
   }
+  workgroupBarrier();
+  if (tid < 16u) {
+    let dst = tid * 8u;
+    let src = (tid + 16u) * 8u;
+    for (var j = 0u; j < 6u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 8u) {
+    let dst = tid * 8u;
+    let src = (tid + 8u) * 8u;
+    for (var j = 0u; j < 6u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 4u) {
+    let dst = tid * 8u;
+    let src = (tid + 4u) * 8u;
+    for (var j = 0u; j < 6u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 2u) {
+    let dst = tid * 8u;
+    let src = (tid + 2u) * 8u;
+    for (var j = 0u; j < 6u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 1u) {
+    let dst = tid * 8u;
+    let src = (tid + 1u) * 8u;
+    for (var j = 0u; j < 6u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
   if (tid == 0u && isActive) {
     for (var j = 0u; j < k; j++) {
       outY[pStart + j] = wgVec[j];
@@ -1161,8 +1348,9 @@ fn reducePoses(
 }
 
 // ---------------------------------------------------------------------------
-// 4b. reduceCamsChunked: 1 workgroup per cam chunk -> camPartials[outOff*8+i]
-// Bindings: U0, S18, S17, S3, S1, S2, S10, S15 (read), S22 (rw)  [8 storage]
+// 4b. reduceCamsChunked: 1 WG per cam chunk -> camPartials[outOff*8+i]
+//     Reads split 8 B obsS + 8 B obsJyR; unrolled 7 barriers (strictly uniform).
+// Bindings: U0, S19, S18, S2, S1, S10, S8 (r), S24 (rw)  [7 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn reduceCamsChunked(
@@ -1178,8 +1366,8 @@ fn reduceCamsChunked(
   var outOff = 0u;
   if (validCh) {
     let ch = camChunks[chIdx];
-    let cam = camStatic[ch.x];
-    cLen = min(cam.numFree, MAX_CAM_FREE);
+    let cb = camBaseOf(ch.x, uniforms.numImages);
+    cLen = min(bitcast<u32>(entityStatic[cb + 4u]), MAX_CAM_FREE);
     chStart = ch.y;
     chEnd = ch.z;
     outOff = ch.w * MAX_CAM_FREE;
@@ -1196,29 +1384,18 @@ fn reduceCamsChunked(
   if (isActive) {
     for (var idx = chStart + tid; idx < chEnd; idx += WG_SIZE) {
       let o = camObsList[idx];
-      let ev = obsEvalR[o];
-      if (ev.valid == 0u) { continue; }
+      let sv = obsSR[o];
+      if (sv.x == 0.0 && sv.y == 0.0) { continue; }
       let obs = obsStatic[o];
-      let pLen = imgStatic[obs.img].poseLen;
+      let pLen = bitcast<u32>(entityStatic[imgBaseOf(obs.img) + 9u]);
       let cBase = obs.csrStart + pLen;
-      let s0 = ev.s0;
-      let s1 = ev.s1;
       for (var i = 0u; i < cLen; i++) {
         let e = obsJyR[cBase + i];
-        let x = e.x * s0 + e.y * s1;
-        let s = acc[i];
-        let t = s + x;
-        if (abs(s) >= abs(x)) {
-          comp[i] += (s - t) + x;
-        } else {
-          comp[i] += (x - t) + s;
-        }
-        acc[i] = t;
+        neumaierAdd(&acc[i], &comp[i], e.x * sv.x + e.y * sv.y);
       }
     }
   }
 
-  // Single 6-step parallel tree reduction (7 barriers vs 32).
   let base = tid * 8u;
   wgVec[base + 0u] = acc[0] + comp[0];
   wgVec[base + 1u] = acc[1] + comp[1];
@@ -1229,16 +1406,42 @@ fn reduceCamsChunked(
   wgVec[base + 6u] = acc[6] + comp[6];
   wgVec[base + 7u] = acc[7] + comp[7];
   workgroupBarrier();
-  for (var stride = 32u; stride > 0u; stride >>= 1u) {
-    if (tid < stride) {
-      let dst = tid * 8u;
-      let src = (tid + stride) * 8u;
-      for (var j = 0u; j < 8u; j++) {
-        wgVec[dst + j] += wgVec[src + j];
-      }
-    }
-    workgroupBarrier();
+  if (tid < 32u) {
+    let dst = tid * 8u;
+    let src = (tid + 32u) * 8u;
+    for (var j = 0u; j < 8u; j++) { wgVec[dst + j] += wgVec[src + j]; }
   }
+  workgroupBarrier();
+  if (tid < 16u) {
+    let dst = tid * 8u;
+    let src = (tid + 16u) * 8u;
+    for (var j = 0u; j < 8u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 8u) {
+    let dst = tid * 8u;
+    let src = (tid + 8u) * 8u;
+    for (var j = 0u; j < 8u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 4u) {
+    let dst = tid * 8u;
+    let src = (tid + 4u) * 8u;
+    for (var j = 0u; j < 8u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 2u) {
+    let dst = tid * 8u;
+    let src = (tid + 2u) * 8u;
+    for (var j = 0u; j < 8u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
+  if (tid < 1u) {
+    let dst = tid * 8u;
+    let src = (tid + 1u) * 8u;
+    for (var j = 0u; j < 8u; j++) { wgVec[dst + j] += wgVec[src + j]; }
+  }
+  workgroupBarrier();
   if (tid == 0u && isActive) {
     for (var j = 0u; j < cLen; j++) {
       camPartials[outOff + j] = wgVec[j];
@@ -1247,8 +1450,8 @@ fn reduceCamsChunked(
 }
 
 // ---------------------------------------------------------------------------
-// 5. schurMatVecPoints: 1 thread per point -> obsEval.s = Jy*vec - Jx*Vinv*b
-// Bindings: U0, S9, S1, S15, S14, S24 (read), S6 (rw)  [6 storage]
+// 5. schurMatVecPoints: 1 thread per point -> obsS = Jy*inY - Jx*Vinv*b
+// Bindings: U0, S12, S1, S2, S8, S6, S16, S27 (r), S9 (rw)  [8 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn schurMatVecPoints(@builtin(global_invocation_id) gid: vec3u) {
@@ -1260,24 +1463,39 @@ fn schurMatVecPoints(@builtin(global_invocation_id) gid: vec3u) {
   var b = vec3f(0.0);
 
   for (var o = start; o < end; o++) {
-    let ev = obsEvalRW[o];
-    if (ev.valid == 0u) {
-      obsEvalRW[o].s0 = 0.0;
-      obsEvalRW[o].s1 = 0.0;
+    let ev = obsEvalR[o];
+    if (!obsIsValid(ev)) {
+      obsSRW[o] = vec2f(0.0);
       continue;
     }
     let obs = obsStatic[o];
+    let ib = imgBaseOf(obs.img);
+    let pLen = bitcast<u32>(entityStatic[ib + 9u]);
+    let cb = camBaseOf(obs.cam, uniforms.numImages);
+    let cLen = bitcast<u32>(entityStatic[cb + 4u]);
     let csrBase = obs.csrStart;
     var jv0 = 0.0;
     var jv1 = 0.0;
-    for (var i = 0u; i < obs.csrLen; i++) {
-      let e = obsJyR[csrBase + i];
-      let vi = inY[bitcast<u32>(e.z)];
-      jv0 += e.x * vi;
-      jv1 += e.y * vi;
+    if (pLen > 0u) {
+      let pStart = u32(entityStatic[ib + 8u]);
+      for (var i = 0u; i < pLen; i++) {
+        let e = obsJyR[csrBase + i];
+        let vi = inY[pStart + i];
+        jv0 += e.x * vi;
+        jv1 += e.y * vi;
+      }
     }
-    obsEvalRW[o].s0 = jv0;
-    obsEvalRW[o].s1 = jv1;
+    if (cLen > 0u) {
+      let cStart = u32(entityStatic[cb + 5u]);
+      let cBase = csrBase + pLen;
+      for (var j = 0u; j < cLen; j++) {
+        let e = obsJyR[cBase + j];
+        let vi = inY[cStart + j];
+        jv0 += e.x * vi;
+        jv1 += e.y * vi;
+      }
+    }
+    obsSRW[o] = vec2f(jv0, jv1);
     b += ev.jx0 * jv0 + ev.jx1 * jv1;
   }
 
@@ -1289,72 +1507,80 @@ fn schurMatVecPoints(@builtin(global_invocation_id) gid: vec3u) {
   );
 
   for (var o = start; o < end; o++) {
-    let ev = obsEvalRW[o];
-    if (ev.valid == 0u) { continue; }
-    obsEvalRW[o].s0 = ev.s0 - dot(ev.jx0, t);
-    obsEvalRW[o].s1 = ev.s1 - dot(ev.jx1, t);
+    let ev = obsEvalR[o];
+    if (!obsIsValid(ev)) { continue; }
+    let cur = obsSRW[o];
+    obsSRW[o] = vec2f(cur.x - dot(ev.jx0, t), cur.y - dot(ev.jx1, t));
   }
 }
 
 // ---------------------------------------------------------------------------
-// 6. backSubstituteX: deltaX_p = -Vinv_p * gX_p - Vinv_p * (W_p^T * deltaY)
-// Bindings: U0, S9, S1, S15, S10, S14, S24 (read), S25, S8 (rw)  [8 storage]
+// 6. backSubstituteX: reads pcgXRZR[i].x * uniforms.pcgScale directly (no inY upload).
+//    Stores finiteness validity in deltaXRW[p].w (1.0 valid, 0.0 bad).
+// Bindings: U0, S12, S1, S2, S8, S6, S16, S35 (r), S29 (rw)  [8 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
-fn backSubstituteX(
-  @builtin(global_invocation_id) gid: vec3u,
-  @builtin(local_invocation_id) lid: vec3u,
-  @builtin(workgroup_id) wid: vec3u,
-) {
+fn backSubstituteX(@builtin(global_invocation_id) gid: vec3u) {
   let p = gid.x;
-  var bad = 0u;
+  if (p >= uniforms.numPts) { return; }
 
-  if (p < uniforms.numPts) {
-    let start = ptPtr[p];
-    let end = ptPtr[p + 1u];
-    var wt0 = 0.0;
-    var wt1 = 0.0;
-    var wt2 = 0.0;
+  let start = ptPtr[p];
+  let end = ptPtr[p + 1u];
+  let scale = uniforms.pcgScale;
+  var wt0 = 0.0;
+  var wt1 = 0.0;
+  var wt2 = 0.0;
 
-    for (var o = start; o < end; o++) {
-      let ev = obsEvalR[o];
-      if (ev.valid == 0u) { continue; }
-      let obs = obsStatic[o];
-      let csrBase = obs.csrStart;
-      var jv0 = 0.0;
-      var jv1 = 0.0;
-      for (var i = 0u; i < obs.csrLen; i++) {
+  for (var o = start; o < end; o++) {
+    let ev = obsEvalR[o];
+    if (!obsIsValid(ev)) { continue; }
+    let obs = obsStatic[o];
+    let ib = imgBaseOf(obs.img);
+    let pLen = bitcast<u32>(entityStatic[ib + 9u]);
+    let cb = camBaseOf(obs.cam, uniforms.numImages);
+    let cLen = bitcast<u32>(entityStatic[cb + 4u]);
+    let csrBase = obs.csrStart;
+    var jv0 = 0.0;
+    var jv1 = 0.0;
+    if (pLen > 0u) {
+      let pStart = u32(entityStatic[ib + 8u]);
+      for (var i = 0u; i < pLen; i++) {
         let e = obsJyR[csrBase + i];
-        let dyi = inY[bitcast<u32>(e.z)];
+        let dyi = pcgXRZR[pStart + i].x * scale;
         jv0 += e.x * dyi;
         jv1 += e.y * dyi;
       }
-      wt0 += ev.jx0.x * jv0 + ev.jx1.x * jv1;
-      wt1 += ev.jx0.y * jv0 + ev.jx1.y * jv1;
-      wt2 += ev.jx0.z * jv0 + ev.jx1.z * jv1;
     }
-
-    let vi = ptVinvR[p];
-    let dx0 = -vi.vgx0 - (vi.v00 * wt0 + vi.v01 * wt1 + vi.v02 * wt2);
-    let dx1 = -vi.vgx1 - (vi.v01 * wt0 + vi.v11 * wt1 + vi.v12 * wt2);
-    let dx2 = -vi.vgx2 - (vi.v02 * wt0 + vi.v12 * wt1 + vi.v22 * wt2);
-    if (!isFiniteF32(dx0) || !isFiniteF32(dx1) || !isFiniteF32(dx2)) {
-      bad = 1u;
-      deltaXRW[p] = vec4f(0.0);
-    } else {
-      deltaXRW[p] = vec4f(dx0, dx1, dx2, 1.0);
+    if (cLen > 0u) {
+      let cStart = u32(entityStatic[cb + 5u]);
+      let cBase = csrBase + pLen;
+      for (var j = 0u; j < cLen; j++) {
+        let e = obsJyR[cBase + j];
+        let dyi = pcgXRZR[cStart + j].x * scale;
+        jv0 += e.x * dyi;
+        jv1 += e.y * dyi;
+      }
     }
+    wt0 += ev.jx0.x * jv0 + ev.jx1.x * jv1;
+    wt1 += ev.jx0.y * jv0 + ev.jx1.y * jv1;
+    wt2 += ev.jx0.z * jv0 + ev.jx1.z * jv1;
   }
 
-  let anyBad = wgReduceOrU32(lid.x, bad);
-  if (lid.x == 0u) {
-    wgStats[wid.x] = vec4f(0.0, 0.0, 0.0, f32(anyBad));
+  let vi = ptVinvR[p];
+  let dx0 = -vi.vgx0 - (vi.v00 * wt0 + vi.v01 * wt1 + vi.v02 * wt2);
+  let dx1 = -vi.vgx1 - (vi.v01 * wt0 + vi.v11 * wt1 + vi.v12 * wt2);
+  let dx2 = -vi.vgx2 - (vi.v02 * wt0 + vi.v12 * wt1 + vi.v22 * wt2);
+  if (!isFiniteF32(dx0) || !isFiniteF32(dx1) || !isFiniteF32(dx2)) {
+    deltaXRW[p] = vec4f(0.0, 0.0, 0.0, 0.0);
+  } else {
+    deltaXRW[p] = vec4f(dx0, dx1, dx2, 1.0);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 7. evalModelChange: predicted decrease -(r^T J d + 0.5 ||J d||^2)
-// Bindings: U0, S1, S10, S15, S26, S24 (read), S8 (rw)  [6 storage]
+// 7. evalModelChange: predicted decrease -(r^T J d + 0.5 ||J d||^2).
+//    Reads pcgXRZR[i].x * uniforms.pcgScale directly; propagates dxBad via wgStats.w.
+// Bindings: U0, S1, S2, S6, S8, S30, S35 (r), S11 (rw)  [7 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn evalModelChange(
@@ -1365,35 +1591,59 @@ fn evalModelChange(
   let o = gid.x;
   var rJd = 0.0;
   var jdSq = 0.0;
+  var bad = 0u;
 
   if (o < uniforms.numObs) {
-    let ev = obsEvalR[o];
-    if (ev.valid != 0u) {
-      let obs = obsStatic[o];
-      let dx = deltaXR[obs.pt].xyz;
-      var jd0 = dot(ev.jx0, dx);
-      var jd1 = dot(ev.jx1, dx);
-      let csrBase = obs.csrStart;
-      for (var i = 0u; i < obs.csrLen; i++) {
-        let e = obsJyR[csrBase + i];
-        let dyi = inY[bitcast<u32>(e.z)];
-        jd0 += e.x * dyi;
-        jd1 += e.y * dyi;
+    let obs = obsStatic[o];
+    let dx4 = deltaXR[obs.pt];
+    if (dx4.w < 0.5) {
+      bad = 1u;
+    } else {
+      let ev = obsEvalR[o];
+      if (obsIsValid(ev)) {
+        let scale = uniforms.pcgScale;
+        var jd0 = dot(ev.jx0, dx4.xyz);
+        var jd1 = dot(ev.jx1, dx4.xyz);
+        let ib = imgBaseOf(obs.img);
+        let pLen = bitcast<u32>(entityStatic[ib + 9u]);
+        let cb = camBaseOf(obs.cam, uniforms.numImages);
+        let cLen = bitcast<u32>(entityStatic[cb + 4u]);
+        let csrBase = obs.csrStart;
+        if (pLen > 0u) {
+          let pStart = u32(entityStatic[ib + 8u]);
+          for (var i = 0u; i < pLen; i++) {
+            let e = obsJyR[csrBase + i];
+            let dyi = pcgXRZR[pStart + i].x * scale;
+            jd0 += e.x * dyi;
+            jd1 += e.y * dyi;
+          }
+        }
+        if (cLen > 0u) {
+          let cStart = u32(entityStatic[cb + 5u]);
+          let cBase = csrBase + pLen;
+          for (var j = 0u; j < cLen; j++) {
+            let e = obsJyR[cBase + j];
+            let dyi = pcgXRZR[cStart + j].x * scale;
+            jd0 += e.x * dyi;
+            jd1 += e.y * dyi;
+          }
+        }
+        rJd = ev.wrx * jd0 + ev.wry * jd1;
+        jdSq = jd0 * jd0 + jd1 * jd1;
       }
-      rJd = ev.wrx * jd0 + ev.wry * jd1;
-      jdSq = jd0 * jd0 + jd1 * jd1;
     }
   }
 
   let pairSum = wgReduceSumPair(lid.x, rJd, jdSq);
+  let anyBad = wgReduceOrU32(lid.x, bad);
   if (lid.x == 0u) {
-    wgStats[wid.x] = vec4f(pairSum.x, pairSum.y, 0.0, 0.0);
+    wgStats[wid.x] = vec4f(pairSum.x, pairSum.y, 0.0, f32(anyBad));
   }
 }
 
 // ---------------------------------------------------------------------------
-// 8. evalTrialCost: Soft-L1 cost & depth validity on candidate params + X+dX
-// Bindings: U0, S1, S3, S4, S5, S26, S10 (read), S8 (rw)  [7 storage]
+// 8. evalTrialCost: Soft-L1 cost & validity strictly over active obsIsValid set.
+// Bindings: U0, S1, S2, S3, S4, S30, S6 (r), S11 (rw)  [7 storage]
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64)
 fn evalTrialCost(
@@ -1406,29 +1656,29 @@ fn evalTrialCost(
   var invalid = 0u;
 
   if (o < uniforms.numObs) {
-    let obs = obsStatic[o];
-    let cam = camStatic[obs.cam];
-    let po = obs.img * IMG_POSE_STRIDE;
-    let camOff = uniforms.numImages * IMG_POSE_STRIDE + obs.cam * CAM_PARAM_STRIDE;
+    if (obsIsValid(obsEvalR[o])) {
+      let obs = obsStatic[o];
+      let camKind = bitcast<u32>(entityStatic[camBaseOf(obs.cam, uniforms.numImages)]);
+      let po = obs.img * IMG_POSE_STRIDE;
+      let camOff = uniforms.numImages * IMG_POSE_STRIDE + obs.cam * CAM_PARAM_STRIDE;
 
-    let p = ptXyz[obs.pt].xyz + deltaXR[obs.pt].xyz;
-    let r0 = vec3f(sceneParams[po], sceneParams[po + 1u], sceneParams[po + 2u]);
-    let r1 = vec3f(sceneParams[po + 3u], sceneParams[po + 4u], sceneParams[po + 5u]);
-    let r2 = vec3f(sceneParams[po + 6u], sceneParams[po + 7u], sceneParams[po + 8u]);
-    let t = vec3f(sceneParams[po + 9u], sceneParams[po + 10u], sceneParams[po + 11u]);
+      let p = ptXyz[obs.pt].xyz + deltaXR[obs.pt].xyz;
+      let r0 = vec3f(sceneParams[po], sceneParams[po + 1u], sceneParams[po + 2u]);
+      let r1 = vec3f(sceneParams[po + 3u], sceneParams[po + 4u], sceneParams[po + 5u]);
+      let r2 = vec3f(sceneParams[po + 6u], sceneParams[po + 7u], sceneParams[po + 8u]);
+      let t = vec3f(sceneParams[po + 9u], sceneParams[po + 10u], sceneParams[po + 11u]);
 
-    let xc = dot(r0, p) + t.x;
-    let yc = dot(r1, p) + t.y;
-    let zc = dot(r2, p) + t.z;
+      let xc = dot(r0, p) + t.x;
+      let yc = dot(r1, p) + t.y;
+      let zc = dot(r2, p) + t.z;
 
-    let pr = projectOnly(camOff, cam.kind, xc, yc, zc);
-    if (pr.z > 0.5) {
-      let rx = pr.x - obs.u;
-      let ry = pr.y - obs.v;
-      let sq = rx * rx + ry * ry;
-      localCost = softL1Cost(sq);
-    } else if (obsEvalR[o].valid != 0u) {
-      invalid = 1u;
+      let pr = projectOnly(camOff, camKind, xc, yc, zc);
+      if (pr.z > 0.5) {
+        let r = safeNorm2(pr.x - obs.u, pr.y - obs.v);
+        localCost = softL1CostNorm(r);
+      } else {
+        invalid = 1u;
+      }
     }
   }
 
@@ -1440,13 +1690,51 @@ fn evalTrialCost(
 }
 
 // ---------------------------------------------------------------------------
-// 9. Resident-GPU Batched PCG (block-Jacobi preconditioned, 1 workgroup)
-// Eliminates per-PCG-iteration mapAsync() round-trips.
+// 9. Resident-GPU Batched PCG (Schur-Jacobi preconditioned, parallel blocks)
 // ---------------------------------------------------------------------------
 
-// Solve L * L^T * z = r in place into pcgXRZ[start..start+len].z (exact match with factorBlockInPlace).
-// Assumes pcgXRZ[start..start+len].y holds r; falls back to diagonal when lOff == 0xffffffffu.
-fn applyPcgBlock(blk: vec4u) {
+// 9a. pcgInitSetup (1 WG): U31, S32(rw), S34(rw), S39(rw)  [3 storage]
+@compute @workgroup_size(64)
+fn pcgInitSetup(@builtin(local_invocation_id) lid: vec3u) {
+  let tid = lid.x;
+  let numY = pcgParams.x;
+
+  var rNormLocal = 0.0;
+  for (var i = tid; i < numY; i += WG_SIZE) {
+    let ri = pcgXRZ[i].y;
+    pcgXRZ[i].x = 0.0;
+    pcgXRZ[i].z = 0.0;
+    rNormLocal += ri * ri;
+  }
+  let rNormSq = wgReduceSum(tid, rNormLocal);
+
+  if (tid == 0u) {
+    let tolSq = pcgScalars[3];
+    let finiteR = isFiniteF32(rNormSq);
+    let trivialDone = finiteR && (rNormSq <= tolSq || rNormSq <= 1e-24);
+    let done = select(0.0, 1.0, trivialDone || !finiteR);
+    pcgScalars[0] = 0.0;
+    pcgScalars[1] = 0.0;
+    pcgScalars[2] = rNormSq;
+    pcgScalars[4] = done;
+    pcgScalars[5] = 0.0;
+    pcgScalars[6] = 0.0;
+    pcgScalars[7] = select(0.0, 1.0, !finiteR);
+    if (done > 0.5) {
+      zeroPcgIndirect();
+    }
+  }
+}
+
+// 9b. pcgApplyBlocks (ceil(numBlocks/64) WGs): exact k-bounded block Cholesky solve.
+//     U31, S33(r), S34(rw), S36(r), S37(r)  [4 storage]
+@compute @workgroup_size(64)
+fn pcgApplyBlocks(@builtin(global_invocation_id) gid: vec3u) {
+  let b = gid.x;
+  if (b >= pcgParams.y || pcgScalarsR[4] > 0.5) {
+    return;
+  }
+  let blk = pcgBlocks[b];
   let start = blk.x;
   let k = min(blk.y, MAX_CAM_FREE);
   let lOff = blk.z;
@@ -1457,10 +1745,8 @@ fn applyPcgBlock(blk: vec4u) {
     return;
   }
   if (lOff == 0xffffffffu) {
-    for (var i = 0u; i < MAX_CAM_FREE; i++) {
-      if (i < k) {
-        pcgXRZ[start + i].z = pcgXRZ[start + i].y * pcgBlockData[dOff + i];
-      }
+    for (var i = 0u; i < k; i++) {
+      pcgXRZ[start + i].z = pcgXRZ[start + i].y * pcgBlockData[dOff + i];
     }
     return;
   }
@@ -1469,85 +1755,58 @@ fn applyPcgBlock(blk: vec4u) {
     return;
   }
   // Forward substitution: L * y = r (store y in .z)
-  for (var i = 0u; i < MAX_CAM_FREE; i++) {
-    if (i < k) {
-      var s = pcgXRZ[start + i].y;
-      let rowOff = lOff + i * k;
-      for (var j = 0u; j < MAX_CAM_FREE; j++) {
-        if (j < i) {
-          s -= pcgBlockData[rowOff + j] * pcgXRZ[start + j].z;
-        }
-      }
-      pcgXRZ[start + i].z = s * pcgBlockData[dOff + i];
+  for (var i = 0u; i < k; i++) {
+    var s = pcgXRZ[start + i].y;
+    let rowOff = lOff + i * k;
+    for (var j = 0u; j < i; j++) {
+      s -= pcgBlockData[rowOff + j] * pcgXRZ[start + j].z;
     }
+    pcgXRZ[start + i].z = s * pcgBlockData[dOff + i];
   }
   // Backward substitution: L^T * z = y
-  for (var rev = 0u; rev < MAX_CAM_FREE; rev++) {
-    if (rev < k) {
-      let i = k - 1u - rev;
-      let val = pcgXRZ[start + i].z * pcgBlockData[dOff + i];
-      pcgXRZ[start + i].z = val;
-      let rowOff = lOff + i * k;
-      for (var j = 0u; j < MAX_CAM_FREE; j++) {
-        if (j < i) {
-          pcgXRZ[start + j].z -= pcgBlockData[rowOff + j] * val;
-        }
-      }
+  for (var rev = 0u; rev < k; rev++) {
+    let i = k - 1u - rev;
+    let val = pcgXRZ[start + i].z * pcgBlockData[dOff + i];
+    pcgXRZ[start + i].z = val;
+    let rowOff = lOff + i * k;
+    for (var j = 0u; j < i; j++) {
+      pcgXRZ[start + j].z -= pcgBlockData[rowOff + j] * val;
     }
   }
 }
 
-// 9a. pcgInit: U27, S28(rw), S29(rw), S31(rw), S32(r), S33(r)  [5 storage]
+// 9c. pcgInitDot (1 WG): p = z, rz = r^T z, verify rz > 0 and finite.
+//     U31, S32(rw), S34(rw), S28(rw), S39(rw)  [4 storage]
 @compute @workgroup_size(64)
-fn pcgInit(@builtin(local_invocation_id) lid: vec3u) {
+fn pcgInitDot(@builtin(local_invocation_id) lid: vec3u) {
   let tid = lid.x;
   let numY = pcgParams.x;
-  let numBlocks = pcgParams.y;
-
-  // Initialize x=0, compute rNormSq; r is pre-loaded in pcgXRZ[i].y and damp in .w.
-  var rNormLocal = 0.0;
-  for (var i = tid; i < numY; i += WG_SIZE) {
-    let ri = pcgXRZ[i].y;
-    pcgXRZ[i].x = 0.0;
-    pcgXRZ[i].z = 0.0;
-    rNormLocal += ri * ri;
-  }
-  let rNormSq = wgReduceSum(tid, rNormLocal);
-  workgroupBarrier();
-
-  for (var b = tid; b < numBlocks; b += WG_SIZE) {
-    applyPcgBlock(pcgBlocks[b]);
-  }
-  workgroupBarrier();
+  let wasDone = pcgScalars[4] > 0.5;
 
   var rzLocal = 0.0;
-  for (var i = tid; i < numY; i += WG_SIZE) {
-    let ri = pcgXRZ[i].y;
-    let zi = pcgXRZ[i].z;
-    inYRW[i] = zi;
-    rzLocal += ri * zi;
+  if (!wasDone) {
+    for (var i = tid; i < numY; i += WG_SIZE) {
+      let ri = pcgXRZ[i].y;
+      let zi = pcgXRZ[i].z;
+      inYRW[i] = zi;
+      rzLocal += ri * zi;
+    }
   }
   let rz = wgReduceSum(tid, rzLocal);
 
-  if (tid == 0u) {
-    let tolSq = pcgScalars[3];
-    let done = select(0.0, 1.0, rNormSq <= tolSq || !isFiniteF32(rz) || rNormSq <= 1e-24);
+  if (tid == 0u && !wasDone) {
+    let rzValid = isFiniteF32(rz) && rz > 0.0;
     pcgScalars[0] = rz;
-    pcgScalars[1] = 0.0;
-    pcgScalars[2] = rNormSq;
-    pcgScalars[4] = done;
-    pcgScalars[5] = 0.0;
-    pcgScalars[6] = 0.0;
-    pcgScalars[7] = select(1.0, 0.0, isFiniteF32(rz));
-    if (done > 0.5) {
-      pcgIndirect[0] = 0u;
-      pcgIndirect[4] = 0u;
-      pcgIndirect[8] = 0u;
+    if (!rzValid) {
+      pcgScalars[4] = 1.0;
+      pcgScalars[7] = 1.0;
+      zeroPcgIndirect();
     }
   }
 }
 
-// 9b. pcgFoldApAndDot: U27, S3(r), S18(r), S24(r), S28(rw), S29(rw), S30(r), S34(r)  [7 storage]
+// 9d. pcgFoldApAndDot (1 WG): fold Ap + camPartialsR, compute pAp.
+//     U31, S2(r), S19(r), S27(r), S32(rw), S34(rw), S21(r), S25(r), S39(rw)  [8 storage]
 @compute @workgroup_size(64)
 fn pcgFoldApAndDot(@builtin(local_invocation_id) lid: vec3u) {
   let tid = lid.x;
@@ -1562,14 +1821,17 @@ fn pcgFoldApAndDot(@builtin(local_invocation_id) lid: vec3u) {
   }
   workgroupBarrier();
 
-  // Fold camPartialsR deterministically on lane 0 (few chunks/free params).
   if (!done && tid == 0u && numCamChunks > 0u) {
+    // Infer numImages from entityStatic length vs numCamChunks? Derive cam base via loop isn't needed:
+    // cam chunks have camIdx in ch.x and outOff in ch.w; wait, entityStatic starts with images!
+    // Use pcgParams.w high bits? No — pass numImages via pcgIndirect[15]!
+    let numImages = pcgIndirect[15];
     for (var ch = 0u; ch < numCamChunks; ch++) {
       let cInfo = camChunks[ch];
-      let cam = camStatic[cInfo.x];
-      let cLen = cam.numFree;
+      let cb = camBaseOf(cInfo.x, numImages);
+      let cLen = bitcast<u32>(entityStatic[cb + 4u]);
       if (cLen == 0u) { continue; }
-      let start = u32(cam.blockStart);
+      let start = u32(entityStatic[cb + 5u]);
       let off = cInfo.w * MAX_CAM_FREE;
       for (var j = 0u; j < cLen; j++) {
         pcgXRZ[start + j].z += camPartialsR[off + j];
@@ -1592,23 +1854,21 @@ fn pcgFoldApAndDot(@builtin(local_invocation_id) lid: vec3u) {
       pcgScalars[1] = pAp;
       if (!(pAp > 1e-30) || !isFiniteF32(pAp)) {
         pcgScalars[4] = 1.0;
-        pcgIndirect[0] = 0u;
-        pcgIndirect[4] = 0u;
-        pcgIndirect[8] = 0u;
-        if (pcgScalars[6] < 0.5) {
-          pcgScalars[7] = 0.0;
+        zeroPcgIndirect();
+        if (!isFiniteF32(pAp) || pcgScalars[6] < 0.5) {
+          pcgScalars[7] = 1.0;
         }
       }
     }
   }
 }
 
-// 9c. pcgStepUpdate: U27, S28(rw), S29(rw), S31(rw), S32(r), S33(r), S35(r)  [6 storage]
+// 9e. pcgStepPrimal (1 WG): update x and r, evaluate convergence.
+//     U31, S32(rw), S34(rw), S27(r), S38(r), S39(rw)  [5 storage]
 @compute @workgroup_size(64)
-fn pcgStepUpdate(@builtin(local_invocation_id) lid: vec3u) {
+fn pcgStepPrimal(@builtin(local_invocation_id) lid: vec3u) {
   let tid = lid.x;
   let numY = pcgParams.x;
-  let numBlocks = pcgParams.y;
   let maxIters = f32(pcgParams.w);
 
   let doneFlag = pcgScalars[4];
@@ -1625,7 +1885,7 @@ fn pcgStepUpdate(@builtin(local_invocation_id) lid: vec3u) {
   var rNormLocal = 0.0;
   if (!wasDone) {
     for (var i = tid; i < numY; i += WG_SIZE) {
-      let pi = inYRW[i];
+      let pi = inY[i];
       let api = pcgXRZ[i].z;
       let xi = pcgXRZ[i].x + select(alpha, 0.0, badAlpha) * pi;
       let ri = pcgXRZ[i].y - select(alpha, 0.0, badAlpha) * api;
@@ -1638,67 +1898,65 @@ fn pcgStepUpdate(@builtin(local_invocation_id) lid: vec3u) {
   let qr = wgReduceSumPair(tid, qLocal, rNormLocal);
   let qCur = qr.x;
   let rNormSq = qr.y;
-  workgroupBarrier();
 
-  let convergedEarly =
-    wasDone ||
-    badAlpha ||
-    !isFiniteF32(rNormSq) ||
-    rNormSq <= tolSq ||
-    iter >= maxIters ||
-    (iter >= 2.0 && qCur != 0.0 && (iter * (qCur - qPrev)) / qCur < 0.1);
+  if (tid == 0u && !wasDone) {
+    let convergedEarly =
+      badAlpha ||
+      !isFiniteF32(rNormSq) ||
+      rNormSq <= tolSq ||
+      iter >= maxIters ||
+      (iter >= 2.0 && qCur != 0.0 && (iter * (qCur - qPrev)) / qCur < 0.1);
 
-  if (!convergedEarly) {
-    for (var b = tid; b < numBlocks; b += WG_SIZE) {
-      applyPcgBlock(pcgBlocks[b]);
+    pcgScalars[2] = rNormSq;
+    pcgScalars[5] = qCur;
+    pcgScalars[6] = iter;
+    if (convergedEarly) {
+      pcgScalars[4] = 1.0;
+      zeroPcgIndirect();
+      if (badAlpha || !isFiniteF32(rNormSq)) {
+        pcgScalars[7] = 1.0;
+      }
     }
   }
-  workgroupBarrier();
+}
+
+// 9f. pcgStepBeta (1 WG): compute rzNew = r^T z, guard overflow/sign, update p = z + beta * p.
+//     U31, S32(rw), S35(r), S28(rw), S39(rw)  [4 storage]
+@compute @workgroup_size(64)
+fn pcgStepBeta(@builtin(local_invocation_id) lid: vec3u) {
+  let tid = lid.x;
+  let numY = pcgParams.x;
+  let wasDone = pcgScalars[4] > 0.5;
+  let rz = pcgScalars[0];
 
   var rzNewLocal = 0.0;
-  if (!convergedEarly) {
+  if (!wasDone) {
     for (var i = tid; i < numY; i += WG_SIZE) {
-      rzNewLocal += pcgXRZ[i].y * pcgXRZ[i].z;
+      rzNewLocal += pcgXRZR[i].y * pcgXRZR[i].z;
     }
   }
   let rzNew = wgReduceSum(tid, rzNewLocal);
-  let badBeta = !isFiniteF32(rzNew);
-  let beta = select(rzNew / max(rz, 1e-30), 0.0, badBeta);
+  let rawBeta = rzNew / max(rz, 1e-30);
+  let badBeta =
+    !isFiniteF32(rzNew) ||
+    !(rz > 0.0) ||
+    !(rzNew >= 0.0) ||
+    !isFiniteF32(rawBeta) ||
+    rawBeta < 0.0;
 
-  if (!convergedEarly) {
+  if (!wasDone && !badBeta) {
     for (var i = tid; i < numY; i += WG_SIZE) {
-      inYRW[i] = pcgXRZ[i].z + beta * inYRW[i];
+      inYRW[i] = pcgXRZR[i].z + rawBeta * inYRW[i];
     }
   }
 
-  if (tid == 0u) {
-    if (wasDone) {
-      pcgScalars[4] = doneFlag;
-    } else if (convergedEarly) {
-      pcgScalars[2] = rNormSq;
+  if (tid == 0u && !wasDone) {
+    if (badBeta) {
       pcgScalars[4] = 1.0;
-      pcgIndirect[0] = 0u;
-      pcgIndirect[4] = 0u;
-      pcgIndirect[8] = 0u;
-      pcgScalars[5] = qCur;
-      pcgScalars[6] = iter;
-      if (badAlpha || !isFiniteF32(rNormSq)) {
-        pcgScalars[7] = 0.0;
-      }
+      pcgScalars[7] = 1.0;
+      zeroPcgIndirect();
     } else {
       pcgScalars[0] = rzNew;
-      pcgScalars[2] = rNormSq;
-      pcgScalars[4] = select(0.0, 1.0, badBeta);
-      if (badBeta) {
-        pcgIndirect[0] = 0u;
-        pcgIndirect[4] = 0u;
-        pcgIndirect[8] = 0u;
-      }
-      pcgScalars[5] = qCur;
-      pcgScalars[6] = iter;
-      if (badBeta) {
-        pcgScalars[7] = 0.0;
-      }
     }
   }
 }

@@ -267,7 +267,7 @@ test.describe('WebGPU splat render validation', () => {
     });
     for (const { count, ...actual } of cases) {
       expect(actual, `${count} active Gaussians`).toEqual({
-        lastDepth: 0.5, lastKey: 0x80000000, lastIndex: count - 1,
+        lastDepth: 0.5, lastKey: 0x7fffff80, lastIndex: count - 1,
         firstChangedPaddingWord: { splats: -1, depths: -1, indices: -1 },
       });
     }

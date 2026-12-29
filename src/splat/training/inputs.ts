@@ -12,8 +12,7 @@ import { createCanvas2D, releaseCanvas2D } from '../../utils/canvas2d';
 import { readPhotoMetadata } from '../../utils/imageDimensions';
 import { decodeRasterBitmap, isTiffBlob } from '../../utils/rasterDecode';
 import { isReconstructionSnapshot } from '../../reconstruction/reconstructionService';
-import { modelMaxGaussians } from './kernels';
-import { localPhotoWorkers, trainingPhotoBytes } from './photoBudget';
+import { localPhotoWorkers, modelMaxGaussians, trainingPhotoBytes } from './photoBudget';
 import {
   MAX_RASTER_PIXELS,
   MAX_TRAINING_VIEWS,
@@ -41,6 +40,8 @@ export type { TrainingData, TrainingView };
 
 const PHOTO_MEASURE = 'colmap-gaussian-photos';
 const MISSING_PHOTOS = 'Load the registered photos with the reconstruction or provide an image mapping.';
+// Keep small mobile captures inside iOS Safari's VRAM budget alongside structure, rays, pairs, and the 250k model.
+const MOBILE_MAX_RASTER_PIXELS = 480_000;
 
 /** Sample across the capture rather than truncating the trajectory. Count
  * bound images first so holes in a partial import do not bias the sample. */
@@ -216,7 +217,9 @@ export async function prepareTraining(
     const started = performance.now();
     const images = await selectPhotos(scene, dataset, signal);
     // Large captures trade resolution for coverage before sampling.
-    const maxPixels = Math.min(MAX_RASTER_PIXELS, Math.floor(trainingPhotoBytes() / (4 * images.length)));
+    const mobileBudget = hasMobileSceneBudget();
+    const pixelCap = mobileBudget ? Math.min(MAX_RASTER_PIXELS, MOBILE_MAX_RASTER_PIXELS) : MAX_RASTER_PIXELS;
+    const maxPixels = Math.min(pixelCap, Math.floor(trainingPhotoBytes() / (4 * images.length)));
     // Imported archives and videos may share a reader, even on local scenes.
     const media = loadedFiles?.cameraImport ?? loadedFiles?.nativeMedia;
     const sourceKind = media?.source.kind ?? dataset.getSourceType();
@@ -232,7 +235,7 @@ export async function prepareTraining(
         return false;
       }
     });
-    const concurrency = hasMobileSceneBudget()
+    const concurrency = mobileBudget
       ? 1
       : allPrewarmedUnrectified
         ? Math.min(4, images.length)

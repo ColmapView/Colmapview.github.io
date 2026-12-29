@@ -15,9 +15,12 @@ import {
   type PrewarmPhotoEntry,
   putPrewarmedPhoto,
   rebindTrainingPhotoPrewarmSceneKey,
+  releaseTrainingPhotoPrewarmBytes,
+  reserveTrainingPhotoPrewarmBytes,
   startTrainingPhotoPrewarm,
   stopTrainingPhotoPrewarmWorkers,
   takePrewarmedPhoto,
+  takePrewarmedPhotoEntry,
 } from './photoPrewarm';
 import { computeTrainingTargetSize, planPhoto } from './trainingCamera';
 import type { PrewarmPhotoRequest, WorkerPhotoResponse } from './trainingPhoto.worker';
@@ -363,5 +366,33 @@ describe('training photo prewarm', () => {
     expect(hasPrewarmedPhoto(oldLayer, 'a.jpg')).toBe(false);
     expect(hasPrewarmedPhoto(newLayer, 'a.jpg')).toBe(true);
     expect(takePrewarmedPhoto(newLayer, 'a.jpg', 4, 4, 8, 8)).toEqual(rgba);
+  });
+
+  it('evicts incompatible entries and reclaims bytes in takePrewarmedPhotoEntry', () => {
+    const sceneKey = { id: 'evict-incompatible' };
+    const rgba = new Uint8Array(4 * 4 * 4).fill(33);
+    initTrainingPhotoPrewarmSession(sceneKey);
+    const fullRemaining = getTrainingPhotoPrewarmRemainingBytes(sceneKey);
+    expect(putPrewarmedPhoto(sceneKey, 'small.jpg', {
+      width: 4, height: 4, sourceWidth: 100, sourceHeight: 100, rgba,
+    })).toBe(true);
+    expect(getTrainingPhotoPrewarmRemainingBytes(sceneKey)).toBe(fullRemaining - rgba.byteLength);
+
+    // Incompatible target dimensions (4x4 < 0.8 * 100x100) must evict and reclaim bytes.
+    expect(takePrewarmedPhotoEntry(sceneKey, 'small.jpg', 100, 100, 10_000, 1280, 100, 100)).toBeNull();
+    expect(hasPrewarmedPhoto(sceneKey, 'small.jpg')).toBe(false);
+    expect(getTrainingPhotoPrewarmRemainingBytes(sceneKey)).toBe(fullRemaining);
+  });
+
+  it('atomically reserves and releases external prewarm budget', () => {
+    const sceneKey = { id: 'reserve' };
+    initTrainingPhotoPrewarmSession(sceneKey);
+    const budget = getTrainingPhotoPrewarmRemainingBytes(sceneKey);
+    expect(reserveTrainingPhotoPrewarmBytes(sceneKey, budget)).toBe(true);
+    expect(getTrainingPhotoPrewarmRemainingBytes(sceneKey)).toBe(0);
+    // Second reservation must fail while full budget is reserved.
+    expect(reserveTrainingPhotoPrewarmBytes(sceneKey, 64)).toBe(false);
+    releaseTrainingPhotoPrewarmBytes(sceneKey, budget);
+    expect(getTrainingPhotoPrewarmRemainingBytes(sceneKey)).toBe(budget);
   });
 });

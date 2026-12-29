@@ -250,6 +250,32 @@ describe('SlidingBucketSelector', () => {
     expect(released).toEqual(['second', 'b1-first']);
     expect(selector.activeCount).toBe(0);
   });
+
+  it('prefers well-spaced sharp frames over boundary-adjacent frames when minGapSec is set', () => {
+    const released: string[] = [];
+    const selector = new SlidingBucketSelector<string>(buckets, {
+      preferSharp: true,
+      minGapSec: 1.0,
+      release: (p) => released.push(p),
+    });
+
+    // Bucket 0 [0, 3): emit frame near end at t = 2.9.
+    expect(selector.push({ timestampSec: 2.9, sharpness: 100, payload: 'b0-end' })).toBeNull();
+    // Bucket 1 [3, 6): first frame at t = 3.1 (gap 0.2s < 1.0s) is sharper,
+    // second frame at t = 4.2 (gap 1.3s >= 1.0s) is slightly softer -> spaced wins!
+    const w0 = selector.push({ timestampSec: 3.1, sharpness: 90, payload: 'b1-close' });
+    expect(w0?.payload).toBe('b0-end');
+    expect(selector.push({ timestampSec: 4.2, sharpness: 50, payload: 'b1-spaced' })).toBeNull();
+    expect(released).toContain('b1-close');
+
+    // Bucket 2 [6, 9]: only unspaced frames exist inside minGapSec -> still emits one!
+    const w1 = selector.push({ timestampSec: 4.8, sharpness: 40, payload: 'b1-spaced-softer' });
+    expect(w1).toBeNull();
+    expect(released).toContain('b1-spaced-softer');
+    const w1Done = selector.push({ timestampSec: 6.1, sharpness: 10, payload: 'b2-only' });
+    expect(w1Done?.payload).toBe('b1-spaced');
+    expect(selector.flush()?.payload).toBe('b2-only');
+  });
 });
 
 describe('probeRawVideo and extractRawVideoFrames', () => {

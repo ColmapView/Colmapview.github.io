@@ -10,6 +10,7 @@ import {
 import { anySignal, createAbortError as createSharedAbortError, timeoutSignal } from '../utils/abortSignals';
 import { formatMiB } from '../utils/formatBytes';
 import { isTiffBytes, readPhotoMetadata } from '../utils/imageDimensions';
+import { readBlobArrayBuffer } from '../vfs/opfsIo';
 import {
   bakeUprightPhoto,
   normalizedRegisteredName,
@@ -27,6 +28,185 @@ const HEADER_SLICE_BYTES = 64 * 1024;
 
 function isTiffFileNameOrType(file: File): boolean {
   return /tiff/i.test(file.type ?? '') || /\.tiff?$/i.test(file.name ?? '');
+}
+
+const MAX_EXIF_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_CONTAINER_SCAN_CHUNKS = 8192;
+
+function isPngHeader(head: Uint8Array): boolean {
+  return (
+    head.length >= 8 &&
+    head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+    head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a
+  );
+}
+
+function isWebpWithExifFlag(head: Uint8Array): boolean {
+  return (
+    head.length >= 21 &&
+    head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 &&
+    head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50 &&
+    head[12] === 0x56 && head[13] === 0x50 && head[14] === 0x38 && head[15] === 0x58 &&
+    (head[20] & 0x08) !== 0
+  );
+}
+
+/**
+ * Scan RIFF chunks via 8-byte `file.slice` reads to locate a trailing WebP `EXIF` chunk
+ * past the initial 64 KiB header window without reading the entire image payload.
+ * Returns a minimal synthetic WebP (`RIFF`/`WEBP`/`VP8X`/`EXIF`) container or `null`.
+ */
+export async function probeWebpExifContainer(
+  file: Blob,
+  head: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!isWebpWithExifFlag(head) || head.length < 30) return null;
+  let offset = 12;
+  for (let i = 0; i < MAX_CONTAINER_SCAN_CHUNKS && offset + 8 <= file.size; i++) {
+    signal?.throwIfAborted();
+    let hdr: Uint8Array;
+    if (offset + 8 <= head.length) {
+      hdr = head.subarray(offset, offset + 8);
+    } else {
+      hdr = new Uint8Array(await readBlobArrayBuffer(file.slice(offset, offset + 8)));
+      if (hdr.length < 8) return null;
+    }
+    const chunkLen = (hdr[4] | (hdr[5] << 8) | (hdr[6] << 16) | (hdr[7] << 24)) >>> 0;
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + chunkLen;
+    if (dataEnd > file.size) return null;
+    // 'EXIF'
+    if (hdr[0] === 0x45 && hdr[1] === 0x58 && hdr[2] === 0x49 && hdr[3] === 0x46) {
+      if (chunkLen === 0 || chunkLen > MAX_EXIF_CHUNK_BYTES) return null;
+      const exifBytes =
+        dataEnd <= head.length
+          ? head.subarray(dataStart, dataEnd)
+          : new Uint8Array(await readBlobArrayBuffer(file.slice(dataStart, dataEnd)));
+      if (exifBytes.length !== chunkLen) return null;
+      const pad = chunkLen & 1;
+      const total = 12 + 18 + 8 + chunkLen + pad;
+      const out = new Uint8Array(total);
+      const view = new DataView(out.buffer);
+      out.set([0x52, 0x49, 0x46, 0x46], 0); // 'RIFF'
+      view.setUint32(4, total - 8, true);
+      out.set([0x57, 0x45, 0x42, 0x50], 8); // 'WEBP'
+      out.set(head.subarray(12, 30), 12); // original VP8X chunk (18 bytes)
+      out.set([0x45, 0x58, 0x49, 0x46], 30); // 'EXIF'
+      view.setUint32(34, chunkLen, true);
+      out.set(exifBytes, 38);
+      return out;
+    }
+    const next = dataEnd + (chunkLen & 1);
+    if (next <= offset) return null;
+    offset = next;
+  }
+  return null;
+}
+
+/**
+ * Scan PNG 8-byte chunk headers via `file.slice`, skipping `IDAT` bodies so large PNGs
+ * are never read entirely into RAM just to check for an `eXIf` chunk.
+ * Returns a minimal synthetic PNG (`sig` + `IHDR` + `eXIf` + `IEND`) or `null`.
+ */
+export async function probePngExifContainer(
+  file: Blob,
+  head: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!isPngHeader(head)) return null;
+  let offset = 8;
+  for (let i = 0; i < MAX_CONTAINER_SCAN_CHUNKS && offset + 8 <= file.size; i++) {
+    signal?.throwIfAborted();
+    let hdr: Uint8Array;
+    if (offset + 8 <= head.length) {
+      hdr = head.subarray(offset, offset + 8);
+    } else {
+      hdr = new Uint8Array(await readBlobArrayBuffer(file.slice(offset, offset + 8)));
+      if (hdr.length < 8) return null;
+    }
+    const chunkLen = ((hdr[0] << 24) | (hdr[1] << 16) | (hdr[2] << 8) | hdr[3]) >>> 0;
+    const t0 = hdr[4], t1 = hdr[5], t2 = hdr[6], t3 = hdr[7];
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + chunkLen;
+    if (dataEnd > file.size) return null;
+    // 'IEND'
+    if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) return null;
+    // 'eXIf'
+    if (t0 === 0x65 && t1 === 0x58 && t2 === 0x49 && t3 === 0x66) {
+      if (chunkLen === 0 || chunkLen > MAX_EXIF_CHUNK_BYTES) return null;
+      const exifBytes =
+        dataEnd <= head.length
+          ? head.subarray(dataStart, dataEnd)
+          : new Uint8Array(await readBlobArrayBuffer(file.slice(dataStart, dataEnd)));
+      if (exifBytes.length !== chunkLen) return null;
+      const hasIhdr =
+        head.length >= 33 &&
+        head[12] === 0x49 && head[13] === 0x48 && head[14] === 0x44 && head[15] === 0x52;
+      const ihdrLen = hasIhdr ? 25 : 0;
+      const total = 8 + ihdrLen + (12 + chunkLen) + 12;
+      const out = new Uint8Array(total);
+      const view = new DataView(out.buffer);
+      out.set(head.subarray(0, 8), 0);
+      let cursor = 8;
+      if (hasIhdr) {
+        out.set(head.subarray(8, 33), cursor);
+        cursor += 25;
+      }
+      view.setUint32(cursor, chunkLen, false);
+      out.set([0x65, 0x58, 0x49, 0x66], cursor + 4);
+      out.set(exifBytes, cursor + 8);
+      cursor += 12 + chunkLen; // leaves 4-byte CRC placeholder
+      out.set([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82], cursor);
+      return out;
+    }
+    const next = dataEnd + 4;
+    if (next <= offset) return null;
+    offset = next;
+  }
+  return null;
+}
+
+/**
+ * Zero-alloc synchronous JPEG header probe for EXIF-free JPEGs (no APP1 segment
+ * before Start Of Scan). Returns `{ width, height, orientation: 1 }` iff a valid
+ * SOF frame header AND SOS/EOI are reached with zero `0xFFE1` (APP1) segments.
+ */
+function parseJpegHeaderFast(
+  head: Uint8Array,
+): { readonly width: number; readonly height: number; readonly orientation: 1 } | null {
+  const len = head.length;
+  if (len < 4 || head[0] !== 0xff || head[1] !== 0xd8) return null;
+  let i = 2;
+  let width = 0;
+  let height = 0;
+  while (i + 1 < len) {
+    if (head[i] !== 0xff) return null;
+    while (i < len && head[i] === 0xff) i += 1;
+    if (i >= len) return null;
+    const marker = head[i++];
+    if (marker === 0xe1) return null; // APP1 (EXIF / XMP) present -> full parser path.
+    if (marker === 0xda || marker === 0xd9) {
+      return width > 0 && height > 0 ? { width, height, orientation: 1 } : null;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (i + 1 >= len) return null;
+    const segLen = (head[i] << 8) | head[i + 1];
+    if (segLen < 2 || i + segLen > len) return null;
+    if (
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc &&
+      segLen >= 8
+    ) {
+      height = (head[i + 3] << 8) | head[i + 4];
+      width = (head[i + 5] << 8) | head[i + 6];
+    }
+    i += segLen;
+  }
+  return null;
 }
 
 /**
@@ -54,36 +234,17 @@ function canHaveTrailingExif(head: Uint8Array): boolean {
     }
     return true;
   }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    len >= 8 &&
-    head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
-    head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a
-  ) {
-    let i = 8;
-    while (i + 8 <= len) {
-      const chunkLen = ((head[i] << 24) | (head[i + 1] << 16) | (head[i + 2] << 8) | head[i + 3]) >>> 0;
-      const t0 = head[i + 4], t1 = head[i + 5], t2 = head[i + 6], t3 = head[i + 7];
-      // 'eXIf'
-      if (t0 === 0x65 && t1 === 0x58 && t2 === 0x49 && t3 === 0x66) return true;
-      // 'IEND'
-      if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) return false;
-      i += 12 + chunkLen;
-      if (i > len) break;
-    }
-    return true;
+  // PNG: handled via probePngExifContainer skipping IDAT bodies.
+  if (isPngHeader(head)) {
+    return false;
   }
-  // WebP: 'RIFF' .... 'WEBP'
+  // WebP: 'RIFF' .... 'WEBP' (handled via probeWebpExifContainer when VP8X EXIF bit is set).
   if (
     len >= 21 &&
     head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 &&
     head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50
   ) {
-    // VP8X extended header stores EXIF presence in bit 3 (0x08) of byte 20.
-    if (head[12] === 0x56 && head[13] === 0x50 && head[14] === 0x38 && head[15] === 0x58) {
-      return (head[20] & 0x08) !== 0;
-    }
-    return false;
+    return isWebpWithExifFlag(head);
   }
   return true;
 }
@@ -437,9 +598,25 @@ export async function prepareSfmMediaMetadata(
       const headBytes = slicedHead && !isTiffBytes(slicedHead) ? slicedHead : null;
       photoSignal.throwIfAborted();
 
-      let headerMeta = await readMetadata(headBytes ? new Blob([headBytes]) : file);
-      if (headBytes && !headerMeta.size && file.size > HEADER_SLICE_BYTES) {
+      const fastJpeg = headBytes ? parseJpegHeaderFast(headBytes) : null;
+      let headerMeta = fastJpeg
+        ? { size: { width: fastJpeg.width, height: fastJpeg.height }, orientation: 1 as const, canScaleJpeg: false }
+        : await readMetadata(headBytes ? new Blob([headBytes]) : file);
+      if (!fastJpeg && headBytes && !headerMeta.size && file.size > HEADER_SLICE_BYTES) {
         headerMeta = await readMetadata(file);
+      }
+      let webpExifContainer: Uint8Array<ArrayBuffer> | null = null;
+      if (headBytes && file.size > HEADER_SLICE_BYTES && isWebpWithExifFlag(headBytes)) {
+        webpExifContainer = await probeWebpExifContainer(file, headBytes, photoSignal);
+        if (webpExifContainer && headerMeta.orientation === 1) {
+          const exifMeta = await readMetadata(new Blob([webpExifContainer]));
+          if (exifMeta.orientation !== 1) {
+            headerMeta = {
+              ...headerMeta,
+              orientation: exifMeta.orientation,
+            };
+          }
+        }
       }
       photoSignal.throwIfAborted();
 
@@ -516,10 +693,23 @@ export async function prepareSfmMediaMetadata(
           metadata.make == null &&
           metadata.model == null &&
           metadata.focalLength == null &&
-          metadata.focalLength35 == null &&
-          canHaveTrailingExif(headBytes)
+          metadata.focalLength35 == null
         ) {
-          metadata = await extractMetadata(file, '', presetDims);
+          if (isPngHeader(headBytes)) {
+            const pngContainer = await probePngExifContainer(file, headBytes, photoSignal);
+            if (pngContainer) {
+              metadata = await extractMetadata(pngContainer, '', presetDims);
+              metadata.fileSize = file.size;
+            }
+          } else if (isWebpWithExifFlag(headBytes)) {
+            const container = webpExifContainer ?? (await probeWebpExifContainer(file, headBytes, photoSignal));
+            if (container) {
+              metadata = await extractMetadata(container, '', presetDims);
+              metadata.fileSize = file.size;
+            }
+          } else if (canHaveTrailingExif(headBytes)) {
+            metadata = await extractMetadata(file, '', presetDims);
+          }
         }
       } else {
         metadata = await extractMetadata(file, '', presetDims);

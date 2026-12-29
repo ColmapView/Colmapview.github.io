@@ -335,6 +335,28 @@ function loadDimensions(url) {
 
 const isTiffFile = (file) => /tiff/i.test(file?.type ?? '') || /\.tiff?$/i.test(file?.name ?? '')
 
+// Fast check: returns true iff `bytes` is a JPEG whose header reaches SOS (0xFFDA) or
+// EOI (0xFFD9) without any APP1 (0xFFE1: EXIF or XMP) segment.
+function jpegHasNoApp1BeforeSos(bytes) {
+  const len = bytes.byteLength
+  if (len < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false
+  let i = 2
+  while (i + 1 < len) {
+    if (bytes[i] !== 0xff) return false
+    while (i < len && bytes[i] === 0xff) i += 1
+    if (i >= len) return false
+    const marker = bytes[i++]
+    if (marker === 0xe1) return false
+    if (marker === 0xda || marker === 0xd9) return true
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue
+    if (i + 1 >= len) return false
+    const segLen = (bytes[i] << 8) | bytes[i + 1]
+    if (segLen < 2 || i + segLen > len) return false
+    i += segLen
+  }
+  return false
+}
+
 /**
  * Parse EXIF + basic dimensions for an image file.
  * Returns a flat, normalized metadata object (null fields when absent).
@@ -343,6 +365,9 @@ const isTiffFile = (file) => /tiff/i.test(file?.type ?? '') || /\.tiff?$/i.test(
  * instead, which doesn't need to wait for the full transcode).
  */
 export async function extractMetadata(file, url, presetDims = null) {
+  if (presetDims && file instanceof Uint8Array && jpegHasNoApp1BeforeSos(file)) {
+    return normalizeExifMetadata({}, presetDims, file.byteLength)
+  }
   const [dims, exif] = await Promise.all([
     presetDims ? Promise.resolve(presetDims) : loadDimensions(url),
     // XMP carries drone gimbal attitude and vendor GNSS/RTK uncertainties; TIFF,

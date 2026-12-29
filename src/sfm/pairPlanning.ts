@@ -18,7 +18,6 @@ import type { LoadedDescriptors, MatchPairDescriptor, SfmWorkerPool } from './wo
 
 const GPU_VLAD_BATCH_SIZE = 64;
 const GPU_VLAD_MIN_IMAGES = 16;
-const GPU_VLAD_MAX_TOPK = 64;
 
 export { topKSimilarSymmetric };
 
@@ -33,7 +32,7 @@ export const DEFAULT_SEQUENTIAL_REVISIT_K = 6;
 export const DEFAULT_RETRIEVAL_TRAIN_SAMPLES = 20_000;
 export const MAX_RETRIEVAL_TRAIN_IMAGES = 128;
 export const DEFAULT_RETRIEVAL_SEED = 1;
-export const BRIDGE_PAIRS_PER_COMPONENT = 8;
+export const BRIDGE_PAIRS_PER_COMPONENT = 32;
 export const MAX_BRIDGE_REPAIR_PAIRS = 128;
 export const LOW_DEGREE_THRESHOLD = 3;
 export const LOW_DEGREE_VLAD_NEIGHBORS = 12;
@@ -73,6 +72,7 @@ export function selectDiverseRetrievalIndex(
   k: number,
   extra: number,
   poolK: number,
+  similarityMatrix?: Float32Array | null,
 ): { index: Int32Array; width: number } {
   const width = k + extra;
   const index = new Int32Array(n * width).fill(-1);
@@ -86,6 +86,11 @@ export function selectDiverseRetrievalIndex(
     return { index, width };
   }
 
+  const hasSimMatrix =
+    similarityMatrix != null && similarityMatrix.length >= n * n;
+  const dot = (a: number, b: number): number =>
+    hasSimMatrix ? similarityMatrix[a * n + b] : vectorDot(vectors, vecLen, a, b);
+
   const taken = new Int32Array(extra);
   const hasScores = rankedScore !== null && rankedScore.length >= n * poolK;
   for (let i = 0; i < n; i++) {
@@ -97,10 +102,10 @@ export function selectDiverseRetrievalIndex(
       const c = rankedIndex[srcBase + q];
       if (c < 0) break;
       const sRaw = hasScores ? rankedScore[srcBase + q] : Number.NaN;
-      const toQuery = Number.isFinite(sRaw) ? sRaw : vectorDot(vectors, vecLen, i, c);
+      const toQuery = Number.isFinite(sRaw) ? sRaw : dot(i, c);
       let covered = false;
       for (let t = 0; t < have && !covered; t++) {
-        covered = vectorDot(vectors, vecLen, c, taken[t]) > toQuery;
+        covered = dot(c, taken[t]) > toQuery;
       }
       if (covered) continue;
       taken[have] = c;
@@ -188,6 +193,57 @@ export function extractGpsCoords(photo: PreparedSfmPhoto): { lat: number; lon: n
   return null;
 }
 
+export const SEQUENTIAL_MULTI_SCALE_HOPS = [15, 22, 32, 48] as const;
+
+/**
+ * Append multi-scale exponential temporal hops (15, 22, 32, 48) for sequential
+ * video pairing, skipping hops too large relative to the sequence length.
+ */
+export function appendSequentialMultiScaleHops(
+  uuids: readonly string[],
+  pushPair: (a: string, b: string) => void,
+): void {
+  const n = uuids.length;
+  const maxHop = Math.max(16, Math.floor(n * 0.6));
+  for (const hop of SEQUENTIAL_MULTI_SCALE_HOPS) {
+    if (hop >= maxHop) continue;
+    for (let i = 0; i + hop < n; i++) {
+      pushPair(uuids[i], uuids[i + hop]);
+    }
+  }
+}
+
+/**
+ * Filter a ranked retrieval pool (`n * poolK`) to keep up to `k` visually similar
+ * neighbors strictly outside the sequential temporal window (including circular
+ * wraparound when `n >= 24`).
+ */
+export function filterRetrievalIndexExcludingWindow(
+  topIndex: Int32Array,
+  n: number,
+  poolK: number,
+  k: number,
+  excludeWindow: number,
+): Int32Array {
+  const out = new Int32Array(n * k).fill(-1);
+  if (n <= 0 || k <= 0 || poolK <= 0) return out;
+  const checkWrap = n >= 24;
+  for (let i = 0; i < n; i++) {
+    const srcBase = i * poolK;
+    const dstBase = i * k;
+    let kept = 0;
+    for (let q = 0; q < poolK && kept < k; q++) {
+      const c = topIndex[srcBase + q];
+      if (c < 0 || c === i) continue;
+      const dist = Math.abs(i - c);
+      if (dist <= excludeWindow) continue;
+      if (checkWrap && n - dist <= excludeWindow) continue;
+      out[dstBase + kept++] = c;
+    }
+  }
+  return out;
+}
+
 export function buildEarlyAdjacency(
   prePhotoRefs: readonly Pick<PreparedSfmPhoto, 'uuid' | 'registeredName'>[],
   preStrategy: ReturnType<typeof planPairStrategy>,
@@ -224,6 +280,7 @@ export function buildEarlyAdjacency(
   } else if (preStrategy === 'sequential') {
     const seq = sequentialPairs(preUuids, { overlap: 10, loopClosure: preUuids.length >= 24 });
     for (const [a, b] of seq) addEdge(a, b);
+    appendSequentialMultiScaleHops(preUuids, addEdge);
   } else if (preStrategy === 'retrieval' && preSequentialOrder) {
     const sortedPreUuids = sortPhotosByName(prePhotoRefs).map((i) => prePhotoRefs[i].uuid);
     const seq = sequentialPairs(sortedPreUuids, {
@@ -324,6 +381,7 @@ export function planBridgeRepairPairs(
   useSequentialOrder: boolean,
   simTopIndex?: Int32Array | null,
   simTopK = 0,
+  similarityMatrix?: Float32Array | null,
 ): MatchPairDescriptor[] {
   const n = photos.length;
   if (n < 2) return [];
@@ -341,12 +399,16 @@ export function planBridgeRepairPairs(
     return [];
   }
 
+  const hasSimMatrix =
+    similarityMatrix != null && similarityMatrix.length >= n * n;
   const hasVlad =
-    vladVectors !== null && vladVecLen > 0 && vladVectors.length >= n * vladVecLen;
+    hasSimMatrix ||
+    (vladVectors !== null && vladVecLen > 0 && vladVectors.length >= n * vladVecLen);
   const hasSimTop =
     simTopIndex != null && simTopK > 0 && simTopIndex.length >= n * simTopK;
   const vladDot = (idxA: number, idxB: number): number => {
-    if (!hasVlad || !vladVectors) return 0;
+    if (hasSimMatrix && similarityMatrix) return similarityMatrix[idxA * n + idxB];
+    if (!vladVectors || vladVecLen <= 0) return 0;
     const oa = idxA * vladVecLen;
     const ob = idxB * vladVecLen;
     let s = 0;
@@ -397,30 +459,11 @@ export function planBridgeRepairPairs(
       const compB = components[cj];
       if (compB.length < 2) continue;
       let addedForPair = 0;
-
-      // Reuse precomputed similarity neighbor lists before falling back to dot products.
-      if (hasSimTop) {
-        const tryFromComp = (srcComp: string[], targetCompId: number) => {
-          for (const a of srcComp) {
-            if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
-            const ia = indexByUuid.get(a)!;
-            const base = ia * simTopK;
-            for (let k = 0; k < simTopK; k++) {
-              if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
-              const ib = simTopIndex[base + k];
-              if (ib < 0 || ib >= n || compOfIdx[ib] !== targetCompId) continue;
-              const before = out.length;
-              pushBridge(a, photos[ib].uuid);
-              if (out.length > before) addedForPair++;
-            }
-          }
-        };
-        tryFromComp(compA, cj);
-        tryFromComp(compB, ci);
-        if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) continue;
-      }
-
       const remaining = BRIDGE_PAIRS_PER_COMPONENT - addedForPair;
+
+      // 1a. When VLAD vectors or full similarity matrix are available, select the
+      // globally top cross-component pairs across ALL (a in compA, b in compB) so
+      // compA[0] alone cannot monopolize the budget when simTopK >= n - 1.
       if (hasVlad) {
         const top: Array<{ a: string; b: string; score: number }> = [];
         const totalPairs = compA.length * compB.length;
@@ -445,7 +488,42 @@ export function planBridgeRepairPairs(
           }
         }
         for (let k = 0; k < top.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; k++) {
+          const before = out.length;
           pushBridge(top[k].a, top[k].b);
+          if (out.length > before) addedForPair++;
+        }
+      } else if (hasSimTop) {
+        // Without VLAD vectors/matrix, rank cross-component candidates across ALL
+        // members of both components by best retrieval rank k (score = -k).
+        const top: Array<{ a: string; b: string; score: number }> = [];
+        const bestRankByKey = new Map<string, { a: string; b: string; rank: number }>();
+        const scanComp = (srcComp: string[], targetCompId: number) => {
+          for (const a of srcComp) {
+            const ia = indexByUuid.get(a)!;
+            const base = ia * simTopK;
+            for (let k = 0; k < simTopK; k++) {
+              const ib = simTopIndex[base + k];
+              if (ib < 0 || ib >= n || compOfIdx[ib] !== targetCompId) continue;
+              const b = photos[ib].uuid;
+              const key = pairCacheKey(a, b);
+              if (verifiedPairKeys.has(key) || addedKeys.has(key)) continue;
+              const prev = bestRankByKey.get(key);
+              if (!prev || k < prev.rank) {
+                bestRankByKey.set(key, { a, b, rank: k });
+              }
+              break;
+            }
+          }
+        };
+        scanComp(compA, cj);
+        scanComp(compB, ci);
+        for (const item of bestRankByKey.values()) {
+          insertTopK(top, remaining, { a: item.a, b: item.b, score: -item.rank });
+        }
+        for (let k = 0; k < top.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; k++) {
+          const before = out.length;
+          pushBridge(top[k].a, top[k].b);
+          if (out.length > before) addedForPair++;
         }
       } else {
         for (const a of compA) {
@@ -456,6 +534,31 @@ export function planBridgeRepairPairs(
             if (out.length > before) addedForPair++;
           }
           if (addedForPair >= BRIDGE_PAIRS_PER_COMPONENT || out.length >= MAX_BRIDGE_REPAIR_PAIRS) break;
+        }
+      }
+
+      // 1b. If sequential order is available and budget remains, add closest
+      // cross-component sequential boundary pairs (|seqPos(a) - seqPos(b)| <= 4).
+      if (useSequentialOrder && addedForPair < BRIDGE_PAIRS_PER_COMPONENT && out.length < MAX_BRIDGE_REPAIR_PAIRS) {
+        const seqLeft = BRIDGE_PAIRS_PER_COMPONENT - addedForPair;
+        const seqTop: Array<{ a: string; b: string; score: number }> = [];
+        for (const a of compA) {
+          const pa = seqPosByUuid.get(a);
+          if (pa === undefined) continue;
+          for (const b of compB) {
+            const pb = seqPosByUuid.get(b);
+            if (pb === undefined) continue;
+            const dist = Math.abs(pa - pb);
+            if (dist > 4) continue;
+            const key = pairCacheKey(a, b);
+            if (verifiedPairKeys.has(key) || addedKeys.has(key)) continue;
+            insertTopK(seqTop, seqLeft, { a, b, score: -dist });
+          }
+        }
+        for (let k = 0; k < seqTop.length && out.length < MAX_BRIDGE_REPAIR_PAIRS; k++) {
+          const before = out.length;
+          pushBridge(seqTop[k].a, seqTop[k].b);
+          if (out.length > before) addedForPair++;
         }
       }
     }
@@ -510,6 +613,7 @@ export interface SelectPairsResult {
   readonly vladVecLen: number;
   readonly simTopIndex?: Int32Array | null;
   readonly simTopK?: number;
+  readonly similarityMatrix?: Float32Array | null;
 }
 
 export async function selectPairs(
@@ -534,6 +638,7 @@ export async function selectPairs(
   let retainedVladVecLen = 0;
   let retainedSimTopIndex: Int32Array | null = null;
   let retainedSimTopK = 0;
+  let retainedSimMatrix: Float32Array | null = null;
 
   const pushPair = (a: string, b: string) => {
     if (a === b) return;
@@ -549,6 +654,7 @@ export async function selectPairs(
     touchingUuids?: ReadonlySet<string>,
     topKOverride?: number,
     retainVlad = false,
+    excludeSequentialWindow?: number,
   ): Promise<void> => {
     const trainCount = Math.min(n, MAX_RETRIEVAL_TRAIN_IMAGES);
     const trainIndices: number[] =
@@ -675,8 +781,11 @@ export async function selectPairs(
     );
     let gpuVladFailed = false;
     if (canGpuVlad) {
-      for (let start = 0; start < n; start += GPU_VLAD_BATCH_SIZE) {
-        const end = Math.min(n, start + GPU_VLAD_BATCH_SIZE);
+      // Send the full resident batch once when supported so GPU VLAD reuses the cached codebook
+      // and avoids per-64-image round-trip overhead.
+      const resBatchSize = matchSession?.encodeVladResidentBatchGpu ? n : GPU_VLAD_BATCH_SIZE;
+      for (let start = 0; start < n; start += resBatchSize) {
+        const end = Math.min(n, start + resBatchSize);
         const batchIds = Array.from({ length: end - start }, (_, k) => uuidByIndex[start + k]);
         const missingOffsets: number[] = [];
         if (matchSession?.encodeVladResidentBatchGpu) {
@@ -793,25 +902,30 @@ export async function selectPairs(
     });
 
     const k = Math.min(topKOverride ?? DEFAULT_RETRIEVAL_TOP_K, n - 1);
-    const useDiverse = topKOverride === undefined && n > k + 1;
+    const excludeWin =
+      excludeSequentialWindow && excludeSequentialWindow > 0 ? excludeSequentialWindow : 0;
+    const useDiverse = topKOverride === undefined && excludeWin === 0 && n > k + 1;
     const extra = useDiverse
       ? Math.min(Math.max(0, Math.round(k * DEFAULT_RETRIEVAL_SPREAD_OUT)), n - 1 - k)
       : 0;
-    const poolK = extra > 0
-      ? Math.min(Math.max(k + extra, DEFAULT_RETRIEVAL_DIVERSE_POOL), n - 1)
-      : k;
+    const poolK = excludeWin > 0
+      ? Math.min(n - 1, Math.max(k + 2 * excludeWin + 8, 48))
+      : extra > 0
+        ? Math.min(Math.max(k + extra, DEFAULT_RETRIEVAL_DIVERSE_POOL), n - 1)
+        : k;
     let topIndex: Int32Array;
     let topScore: Float32Array | null = null;
+    let simMatrix: Float32Array | null = null;
     const gpuTopK =
       matchSession?.isGpuActive &&
       matchSession.topKVladGpu &&
-      poolK <= GPU_VLAD_MAX_TOPK &&
       n >= GPU_VLAD_MIN_IMAGES
         ? await matchSession.topKVladGpu(vectors, n, vecLen, poolK)
         : null;
     if (gpuTopK) {
       topIndex = gpuTopK.index;
       topScore = gpuTopK.score;
+      simMatrix = gpuTopK.similarity ?? null;
     } else {
       const sliceCount = n <= 256 || pool.concurrency <= 2
         ? 1
@@ -865,12 +979,15 @@ export async function selectPairs(
       retainedVladVecLen = vecLen;
       retainedSimTopIndex = topIndex;
       retainedSimTopK = poolK;
+      retainedSimMatrix = simMatrix;
     }
 
     const pairSelection =
-      extra > 0
-        ? selectDiverseRetrievalIndex(vectors, vecLen, topIndex, topScore, n, k, extra, poolK)
-        : { index: topIndex, width: poolK };
+      excludeWin > 0
+        ? { index: filterRetrievalIndexExcludingWindow(topIndex, n, poolK, k, excludeWin), width: k }
+        : extra > 0
+          ? selectDiverseRetrievalIndex(vectors, vecLen, topIndex, topScore, n, k, extra, poolK, simMatrix)
+          : { index: topIndex, width: poolK };
     const pairs = retrievalPairs(pairSelection.index, pairSelection.width);
     for (const [ia, ib] of pairs) {
       const a = uuidByIndex[ia];
@@ -894,8 +1011,9 @@ export async function selectPairs(
     for (const [a, b] of seq) {
       pushPair(a, b);
     }
+    appendSequentialMultiScaleHops(uuidByIndex, pushPair);
     if (n > 30) {
-      await addRetrievalPairs(undefined, DEFAULT_SEQUENTIAL_REVISIT_K, true);
+      await addRetrievalPairs(undefined, DEFAULT_SEQUENTIAL_REVISIT_K, true, 10);
     }
     return {
       pairs: result,
@@ -903,6 +1021,7 @@ export async function selectPairs(
       vladVecLen: retainedVladVecLen,
       simTopIndex: retainedSimTopIndex,
       simTopK: retainedSimTopK,
+      similarityMatrix: retainedSimMatrix,
     };
   }
 
@@ -945,6 +1064,7 @@ export async function selectPairs(
           vladVecLen: retainedVladVecLen,
           simTopIndex: retainedSimTopIndex,
           simTopK: retainedSimTopK,
+          similarityMatrix: retainedSimMatrix,
         };
       }
     }
@@ -969,5 +1089,6 @@ export async function selectPairs(
     vladVecLen: retainedVladVecLen,
     simTopIndex: retainedSimTopIndex,
     simTopK: retainedSimTopK,
+    similarityMatrix: retainedSimMatrix,
   };
 }

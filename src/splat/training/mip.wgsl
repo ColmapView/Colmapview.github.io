@@ -7,6 +7,8 @@ struct FilterCamera {
 }
 
 override sigmaScale: f32;
+const MIN_SCALE = 1e-6;
+const MAX_SCALE = 16.0;
 @group(0) @binding(0) var<storage, read> cameras: array<FilterCamera>;
 @group(0) @binding(1) var<storage, read_write> params: array<Gaussian>;
 @group(0) @binding(2) var<uniform> frame: Frame;
@@ -48,12 +50,43 @@ fn smoothGaussians(@builtin(global_invocation_id) id: vec3u,
   if (isLive) {
     let newW = select(0.0, nearest * sigmaScale, nearest < 1e30);
     let oldW = params[id.x].scale.w;
-    if (frame.step > 1u && oldW > 0.0 && newW != oldW) {
-      let clampedW = select(oldW * 0.8, clamp(newW, oldW * 0.8, oldW * 1.25), newW > 0.0);
-      let delta2 = oldW * oldW - clampedW * clampedW;
-      let s2 = exp(2.0 * params[id.x].scale.xyz) + vec3f(delta2);
-      params[id.x].scale = vec4f(0.5 * log(max(vec3f(1e-12), s2)), clampedW);
-    } else {
+    if (frame.step > 1u && newW != oldW) {
+      let oldScale = params[id.x].scale.xyz;
+      let oldS = exp(oldScale);
+      let oldS2 = oldS * oldS;
+      let minS = max(1e-15, frame.extent * MIN_SCALE);
+      let maxS = max(minS, frame.extent * MAX_SCALE);
+      let bounds = log(vec2f(minS, maxS));
+      var targetW = 0.0;
+      var nextScale = oldScale;
+      if (newW == 0.0) {
+        // Clear filter when unseen, folding old filter variance into world scale.
+        targetW = 0.0;
+        let s2 = clamp(oldS2 + vec3f(oldW * oldW), vec3f(minS * minS), vec3f(maxS * maxS));
+        nextScale = clamp(0.5 * log(max(vec3f(1e-30), s2)), vec3f(bounds.x), vec3f(bounds.y));
+      } else if (oldW > 0.0) {
+        targetW = clamp(newW, oldW * 0.8, oldW * 1.25);
+        let delta2 = oldW * oldW - targetW * targetW;
+        let s2 = clamp(oldS2 + vec3f(delta2), vec3f(minS * minS), vec3f(maxS * maxS));
+        nextScale = clamp(0.5 * log(max(vec3f(1e-30), s2)), vec3f(bounds.x), vec3f(bounds.y));
+      } else {
+        targetW = newW;
+      }
+      // Conserve rendered alpha * prod(s / sigma) across (oldScale, oldW) -> (nextScale, targetW).
+      let newS = exp(nextScale);
+      let newS2 = newS * newS;
+      let oldRatio = oldS * inverseSqrt(max(vec3f(1e-30), oldS2 + vec3f(oldW * oldW)));
+      let newRatio = newS * inverseSqrt(max(vec3f(1e-30), newS2 + vec3f(targetW * targetW)));
+      let oldMass = oldRatio.x * oldRatio.y * oldRatio.z;
+      let newMass = newRatio.x * newRatio.y * newRatio.z;
+      if (newMass > 0.0 && oldMass > 0.0) {
+        let oldLogit = params[id.x].position.w;
+        let oldAlpha = 1.0 / (1.0 + exp(-oldLogit));
+        let newAlpha = clamp(oldAlpha * (oldMass / newMass), 1e-5, 1.0 - 1e-5);
+        params[id.x].position.w = clamp(log(newAlpha / (1.0 - newAlpha)), -10.0, 10.0);
+      }
+      params[id.x].scale = vec4f(nextScale, targetW);
+    } else if (newW != oldW) {
       params[id.x].scale.w = newW;
     }
   }

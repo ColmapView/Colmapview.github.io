@@ -21,6 +21,7 @@ struct SortJob {
 @group(0) @binding(8) var<storage, read_write> scratch: array<vec2u>;
 @group(0) @binding(9) var<storage, read_write> tileOrder: array<u32>;
 @group(0) @binding(10) var<storage, read_write> rasterDispatch: array<u32>;
+@group(0) @binding(11) var<storage, read> activeIds: array<u32>;
 
 // The minimum Mahalanobis distance to the tile is zero inside, otherwise
 // it lies on a facing edge. Minimize along both edges and clamp to the box.
@@ -116,26 +117,30 @@ fn countOrDefer(id: u32, size: vec2f, columns: u32) -> vec2u {
 }
 
 fn visitSplat(id: u32, size: vec2f, columns: u32, emit: bool) {
+  visitSplatCompact(id, id, size, columns, emit);
+}
+
+fn visitSplatCompact(compactIdx: u32, splatId: u32, size: vec2f, columns: u32, emit: bool) {
   if (emit) {
-    let cached = scratch[id];
+    let cached = scratch[compactIdx];
     let base = cached.y >> 16u;
     if (base != WIDE_TAG) {
       var hits = cached.y & 0xffffu;
       if (hits == 1u) {
-        visitTile(base, vec2u(cached.x, id), true);
+        visitTile(base, vec2u(cached.x, splatId), true);
         return;
       }
       while (hits != 0u) {
         let bit = firstTrailingBit(hits);
         let tile = base + (bit >> 2u) * columns + (bit & 3u);
-        visitTile(tile, vec2u(cached.x, id), true);
+        visitTile(tile, vec2u(cached.x, splatId), true);
         hits &= hits - 1u;
       }
       return;
     }
   }
-  let coverage = countOrDefer(id, size, columns);
-  if (!emit) { scratch[id] = coverage; }
+  let coverage = countOrDefer(splatId, size, columns);
+  if (!emit) { scratch[compactIdx] = coverage; }
 }
 
 // Clear per-step tile cursors, mode flag, and stats[0..1] inside the compute pass.
@@ -152,19 +157,19 @@ fn clearFrame(@builtin(local_invocation_index) lane: u32) {
   }
 }
 
-// Only wide boxes (>4 cols or >4 rows) repeat the intersection test. Both passes
-// use the same compiled team path so their counts agree at the support boundary.
-@compute @workgroup_size(GROUP_SIZE)
-fn visitTiles(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
-  let size = vec2f(f32(frame.width), f32(frame.height));
-  let columns = (frame.width + 15u) / 16u;
-  let mode = cursors.mode;
-  let emit = mode == 1u;
-  if (id.x < frame.count && mode != 2u) {
-    visitSplat(id.x, size, columns, emit);
+// Clear only cursors and mode flag so stats[0..1] accumulate across micro-views in B > 1 mode.
+@compute @workgroup_size(ALLOC_GROUP)
+fn clearCursors(@builtin(local_invocation_index) lane: u32) {
+  let tiles = ((frame.width + 15u) / 16u) * ((frame.height + 15u) / 16u);
+  if (lane == 0u) {
+    cursors.mode = 0u;
   }
-  workgroupBarrier();
+  for (var i = lane; i < tiles; i += ALLOC_GROUP) {
+    atomicStore(&cursors.positions[i], 0u);
+  }
+}
 
+fn processWideBoxes(lane: u32, size: vec2f, columns: u32, emit: bool) {
   let count = atomicLoad(&wideCount);
   let local = lane % TEAM_SIZE;
   for (var j = lane / TEAM_SIZE; j < count; j += GROUP_SIZE / TEAM_SIZE) {
@@ -183,6 +188,8 @@ fn visitTiles(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocatio
         }
       }
     } else {
+      let stepY = TEAM_SIZE / w;
+      let stepX = TEAM_SIZE - stepY * w;
       var y = local / w;
       var x = local - y * w;
       while (y < h) {
@@ -190,14 +197,48 @@ fn visitTiles(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocatio
         if (testTile(f, tile, size)) {
           visitTile(tile.y * columns + tile.x, f.key, emit);
         }
-        x += TEAM_SIZE;
-        while (x >= w) {
+        x += stepX;
+        y += stepY;
+        if (x >= w) {
           x -= w;
-          y++;
+          y += 1u;
         }
       }
     }
   }
+}
+
+// Only wide boxes (>4 cols or >4 rows) repeat the intersection test. Both passes
+// use the same compiled team path so their counts agree at the support boundary.
+@compute @workgroup_size(GROUP_SIZE)
+fn visitTiles(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let size = vec2f(f32(frame.width), f32(frame.height));
+  let columns = (frame.width + 15u) / 16u;
+  let mode = cursors.mode;
+  let emit = mode == 1u;
+  if (id.x < frame.count && mode != 2u) {
+    visitSplat(id.x, size, columns, emit);
+  }
+  workgroupBarrier();
+  processWideBoxes(lane, size, columns, emit);
+}
+
+// Indirect visible-only variant: dispatches over finalized activeIds and indexes
+// compact scratch[id.x], skipping all culled Gaussians in both count and emit passes.
+@compute @workgroup_size(GROUP_SIZE)
+fn visitTilesActive(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let size = vec2f(f32(frame.width), f32(frame.height));
+  let columns = (frame.width + 15u) / 16u;
+  let mode = cursors.mode;
+  let emit = mode == 1u;
+  if (mode != 2u) {
+    let splatId = activeIds[id.x];
+    if (splatId != 0xffffffffu && splatId < frame.count) {
+      visitSplatCompact(id.x, splatId, size, columns, emit);
+    }
+  }
+  workgroupBarrier();
+  processWideBoxes(lane, size, columns, emit);
 }
 
 // ceil(log2(ceil(n / RUN_SIZE))) for n >= 1.

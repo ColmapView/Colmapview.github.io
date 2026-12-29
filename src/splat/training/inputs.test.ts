@@ -615,4 +615,38 @@ describe('training source selection', () => {
       useReconstructionStore.setState(prior, true);
     }
   });
+
+  it('caps maxPixels conservatively on mobile when views.length is small', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone OS 26_0 Mobile', deviceMemory: 4, hardwareConcurrency: 4 });
+    const prior = useReconstructionStore.getState();
+    const camera = buildCamera({ cameraId: 1, width: 2048, height: 2048, modelId: CameraModelId.PINHOLE, params: [2048, 2048, 1024, 1024] });
+    const scene = buildReconstruction({
+      cameras: [camera],
+      images: [buildImage({ imageId: 1, name: 'm.jpg', cameraId: 1 })],
+      points3D: [buildPoint3D({ xyz: [0, 0, 3] })],
+    });
+    const loadedFiles = buildLoadedFiles({ imageFiles: [buildFile('m.jpg')] });
+    const seenMaxPixels: number[] = [];
+    vi.stubGlobal('Worker', class {
+      terminate = vi.fn();
+      onmessage!: (event: { data: PhotoResponse }) => void;
+      postMessage(req: PhotoRequest) {
+        seenMaxPixels.push(req.maxPixels);
+        queueMicrotask(() => this.onmessage({
+          data: {
+            width: 4, height: 4, rgba: new Uint8Array(4 * 4 * 4),
+            camera: packCamera({ qvec: req.qvec, tvec: req.tvec }, { width: 4, height: 4, fx: 4, fy: 4, cx: 2, cy: 2 }),
+          },
+        }));
+      }
+    });
+    useReconstructionStore.setState({ reconstruction: scene, sourceType: 'local', loadedFiles, wasmReconstruction: null });
+    try {
+      await prepareTraining(scene, new AbortController().signal, () => {}, 2048);
+      expect(seenMaxPixels).toHaveLength(1);
+      expect(seenMaxPixels[0]).toBeLessThanOrEqual(480_000);
+    } finally {
+      useReconstructionStore.setState(prior, true);
+    }
+  });
 });

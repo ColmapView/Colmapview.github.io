@@ -119,8 +119,9 @@ export function refinePoseCauchy(
       const xc = rotX + t[0];
       const yc = rotY + t[1];
       const zc = rotZ + t[2];
+      if (!buildNormal && !validMask[i]) continue;
       if (!(zc > DEPTH_EPSILON)) {
-        if (!buildNormal && validMask[i]) {
+        if (!buildNormal) {
           return { cost: Infinity, meanErr: Infinity, valid: 0 };
         }
         continue;
@@ -130,7 +131,7 @@ export function refinePoseCauchy(
         ? projectCamPointWithJacobian(P, 0, kind, xc, yc, zc, projUV, dPoint, dParams)
         : projectCamPoint(P, 0, kind, xc, yc, zc, projUV, 0);
       if (!ok) {
-        if (!buildNormal && validMask[i]) {
+        if (!buildNormal) {
           return { cost: Infinity, meanErr: Infinity, valid: 0 };
         }
         continue;
@@ -220,9 +221,12 @@ export function refinePoseCauchy(
       curR.set(candR);
       curT.set(candT);
       curP.set(candP);
+      if (converged || iter + 1 >= maxIterations) {
+        curEval = candEval;
+        break;
+      }
       curEval = evalPose(curR, curT, curP, true);
       damping = Math.max(damping / 10, 1e-12);
-      if (converged) break;
     } else {
       damping *= 10;
       if (damping > 1e8) break;
@@ -371,6 +375,9 @@ export function solvePnpPose(
   // Fallback: Pure-TS normalized DLT PnP with RANSAC + orthonormalization.
   // Hoist scratch buffers outside solveDltSubset to avoid per-trial allocations.
   const dltAtA = new Float64Array(144);
+  const dltEigA = new Float64Array(144);
+  const dltEigV = new Float64Array(144);
+  const dltEigOut = new Float64Array(12);
   const dltRow = new Float64Array(12);
   const dltRraw = new Float64Array(9);
   const dltR = new Float64Array(9);
@@ -430,7 +437,7 @@ export function solvePnpPose(
       for (let b = a + 1; b < 12; b++) dltAtA[b * 12 + a] = dltAtA[a * 12 + b];
     }
 
-    const pVec = smallestEigenvectorNxN(dltAtA, 12);
+    const pVec = smallestEigenvectorNxN(dltAtA, 12, dltEigA, dltEigV, dltEigOut);
     if (!pVec) return false;
 
     dltRraw[0] = pVec[0]; dltRraw[1] = pVec[1]; dltRraw[2] = pVec[2];
@@ -468,7 +475,7 @@ export function solvePnpPose(
       tScaled1 = -tScaled1;
       tScaled2 = -tScaled2;
     }
-    orthonormalize3x3(dltR);
+    if (!orthonormalize3x3(dltR)) return false;
 
     dltT[0] = tScaled0 / scale - (dltR[0] * mx + dltR[1] * my + dltR[2] * mz);
     dltT[1] = tScaled1 / scale - (dltR[3] * mx + dltR[4] * my + dltR[5] * mz);
@@ -497,7 +504,7 @@ export function solvePnpPose(
     return (rngState >>> 0) % max;
   };
 
-  const trials = Math.min(maxIters, validCount <= 10 ? 20 : 120);
+  const trials = Math.max(0, maxIters);
   const sample: number[] = [];
 
   if (solveDltSubset(validIdx)) {

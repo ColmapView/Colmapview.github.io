@@ -62,8 +62,8 @@ struct TriParams {
 const GRAD_SCALE_ROT: f32 = 65536.0;
 const GRAD_SCALE_EPI: f32 = 32768.0;
 const MAX_ROT_EDGE_GRAD: f32 = 0.25;
-const MAX_EPI_CORR_GRAD: f32 = 0.08;
-const MAX_EPI_EDGE_GRAD: f32 = 1.0;
+const MAX_EPI_CORR_GRAD: f32 = 0.5;
+const MAX_EPI_EDGE_GRAD: f32 = 16.0;
 
 // Globally unique bindings across all entry points (max 7 storage buffers/stage).
 @group(0) @binding(0) var<uniform> rotParams: RotAvgParams;
@@ -87,7 +87,7 @@ const MAX_EPI_EDGE_GRAD: f32 = 1.0;
 @group(0) @binding(16) var<storage, read> triCamIntr: array<vec4f>;
 @group(0) @binding(17) var<storage, read> triTrackPtr: array<u32>;
 @group(0) @binding(18) var<storage, read> triObsMeta: array<u32>;
-@group(0) @binding(19) var<storage, read> triObsData: array<vec4f>;
+@group(0) @binding(19) var<storage, read> triObsData: array<vec2f>;
 @group(0) @binding(20) var<storage, read_write> triOutPts: array<vec4f>;
 
 // ---------------------------------------------------------------------------
@@ -209,6 +209,8 @@ fn rotAvgZeroGrad(@builtin(global_invocation_id) gid: vec3u) {
   atomicStore(&gradOmega[b], 0);
   atomicStore(&gradOmega[b + 1u], 0);
   atomicStore(&gradOmega[b + 2u], 0);
+  rotAdamM[cam] = vec4f(0.0);
+  rotAdamV[cam] = vec4f(0.0);
 }
 
 @compute @workgroup_size(128)
@@ -283,6 +285,11 @@ fn epipolarZeroGrad(@builtin(global_invocation_id) gid: vec3u) {
   atomicStore(&gradOmega[b], 0);
   atomicStore(&gradOmega[b + 1u], 0);
   atomicStore(&gradOmega[b + 2u], 0);
+  let a = cam * 2u;
+  epiAdamM[a] = vec4f(0.0);
+  epiAdamM[a + 1u] = vec4f(0.0);
+  epiAdamV[a] = vec4f(0.0);
+  epiAdamV[a + 1u] = vec4f(0.0);
 }
 
 @compute @workgroup_size(128)
@@ -309,12 +316,15 @@ fn epipolarPairGrad(@builtin(global_invocation_id) gid: vec3u) {
   let bHat = bVec / nb;
 
   let eVec = cross(ui, uj);
-  let ne = sqrt(dot(eVec, eVec) + 1e-8);
+  let ne = sqrt(dot(eVec, eVec) + 1e-4);
   let eHat = eVec / ne;
-
   let r = dot(bHat, eHat);
   let invD = 1.0 / max(1e-5, epiParams.delta);
-  let dLdr = w * r * inverseSqrt(1.0 + (r * invD) * (r * invD));
+  let u = r * invD;
+  // Normalize Pseudo-Huber derivative by delta so fine-stage gradients do not
+  // quantize to 0 under GRAD_SCALE_EPI = 32768.0. Floor ne with 1e-4 so
+  // near-collinear rays (< 0.6 deg parallax) cannot blow up 1/ne.
+  let dLdr = w * u * inverseSqrt(1.0 + u * u);
 
   let gb = clamp(dLdr * (eHat - r * bHat) / nb, vec3f(-MAX_EPI_CORR_GRAD), vec3f(MAX_EPI_CORR_GRAD));
   let ge = dLdr * (bHat - r * eHat) / ne;
@@ -361,7 +371,8 @@ fn epipolarEdgeGrad(@builtin(global_invocation_id) gid: vec3u) {
   let bHat = bVec / nb;
 
   let c = dot(bHat, bDir);
-  let coeff = -epiParams.lambdaDir * tw.w;
+  let robustScale = inverseSqrt(1.0 + max(0.0, 1.0 - c) * 4.0);
+  let coeff = -epiParams.lambdaDir * tw.w * robustScale;
   let gb = clamp(coeff * (bDir - c * bHat) / nb, vec3f(-MAX_EPI_EDGE_GRAD), vec3f(MAX_EPI_EDGE_GRAD));
   let qGb = vec3i(round(gb * GRAD_SCALE_EPI));
   let bi = edge.idxA * 3u;
@@ -514,7 +525,7 @@ fn solveDlt4x4(mIn: array<f32, 16>) -> vec4f {
       let p = pairP[idx];
       let q = pairQ[idx];
       let apq = m4Get(&M, p, q);
-      if (abs(apq) <= 1e-7) { continue; }
+      if (abs(apq) <= 1e-11) { continue; }
       let app = m4Get(&M, p, p);
       let aqq = m4Get(&M, q, q);
       let tau = (aqq - app) / (2.0 * apq);
@@ -572,7 +583,7 @@ fn solveDlt4x4(mIn: array<f32, 16>) -> vec4f {
   return vec4f(X, 1.0);
 }
 
-fn obsReprojErr(cam: u32, od: vec4f, X: vec3f) -> f32 {
+fn obsReprojErr(cam: u32, od: vec2f, X: vec3f) -> f32 {
   let R = loadRot(cam);
   let C = camCenters[cam].xyz;
   let xc = mulRotVec(R, X - C);
@@ -580,12 +591,8 @@ fn obsReprojErr(cam: u32, od: vec4f, X: vec3f) -> f32 {
     return 1e9;
   }
   let intr = triCamIntr[cam];
-  // Compare in undistorted pixel space using od.xy so radial distortion doesn't falsely reject valid tracks.
-  let up = intr.x * (xc.x / xc.z) + intr.z;
-  let vp = intr.y * (xc.y / xc.z) + intr.w;
-  let uo = intr.x * od.x + intr.z;
-  let vo = intr.y * od.y + intr.w;
-  return length(vec2f(up - uo, vp - vo));
+  // Compare directly in undistorted pixel space without redundant principal-point terms.
+  return length(vec2f(intr.x * (xc.x / xc.z - od.x), intr.y * (xc.y / xc.z - od.y)));
 }
 
 @compute @workgroup_size(64)
@@ -708,11 +715,11 @@ fn triangulateTracks(@builtin(global_invocation_id) gid: vec3u) {
         rayFar = ray;
       } else {
         let d0 = dot(ray0, ray);
+        let df = dot(rayFar, ray);
         if (d0 < minDot) {
           minDot = d0;
           rayFar = ray;
         }
-        let df = dot(rayFar, ray);
         if (df < minDot) {
           minDot = df;
         }

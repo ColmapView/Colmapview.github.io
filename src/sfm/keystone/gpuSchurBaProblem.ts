@@ -20,7 +20,7 @@ export const CAM_BLOCK_STRIDE = 36; // 8 * 9 / 2 lower-triangle entries
 export const CAM_CHUNK_SIZE = 2048;
 
 export const GPU_BA_MIN_OBS = 10_000;
-export const GPU_BA_MIN_Y = 300;
+export const GPU_BA_MIN_Y = 900;
 
 /** Max PCG iterations per LM step (Jacobi / block-Jacobi preconditioned CG). */
 export const PCG_MAX_ITERS = 128;
@@ -90,12 +90,12 @@ export interface GpuBaProblem {
 
 export interface GpuBaBufferSizes {
   readonly obsStaticBytes: number;
-  readonly imgStaticBytes: number;
-  readonly camStaticBytes: number;
+  readonly entityStaticBytes: number;
   readonly sceneParamsBytes: number;
   readonly ptXyzBytes: number;
   readonly obsEvalBytes: number;
   readonly obsJyBytes: number;
+  readonly obsSBytes: number;
   readonly wgStatsBytes: number;
   readonly ptPtrBytes: number;
   readonly ptNormalBytes: number;
@@ -108,12 +108,17 @@ export interface GpuBaBufferSizes {
   readonly camPartialsBytes: number;
   readonly camBlockPartialsBytes: number;
   readonly deltaXBytes: number;
+  readonly pcgScalarsBytes: number;
+  readonly pcgXRZBytes: number;
+  readonly pcgBlocksBytes: number;
+  readonly pcgBlockDataBytes: number;
+  readonly rhsYBytes: number;
+  readonly pcgIndirectBytes: number;
 }
 
 export interface PackedStaticGpuBuffers {
   readonly obsStaticBufData: ArrayBuffer;
-  readonly imgStaticData: Int32Array<ArrayBuffer>;
-  readonly camStaticData: Int32Array<ArrayBuffer>;
+  readonly entityStaticData: Int32Array<ArrayBuffer>;
   readonly uniformsData: ArrayBuffer;
   readonly uniformsU32: Uint32Array<ArrayBuffer>;
   readonly uniformsF32: Float32Array<ArrayBuffer>;
@@ -345,15 +350,17 @@ export function computeBufferSizes(
   totalObsEntries: number,
   totalPoseBlockCells: number,
   maxWg: number,
+  pcgBlockCount: number,
+  pcgDataLen: number,
 ): GpuBaBufferSizes {
   return {
     obsStaticBytes: Math.max(32, numObs * 32),
-    imgStaticBytes: Math.max(48, numImages * 48),
-    camStaticBytes: Math.max(112, numCameras * 112),
+    entityStaticBytes: Math.max(160, (numImages * 12 + numCameras * 28) * 4),
     sceneParamsBytes: Math.max(48, (numImages + numCameras) * IMG_POSE_STRIDE * 4),
     ptXyzBytes: Math.max(16, numPts * 16),
-    obsEvalBytes: Math.max(48, numObs * 48),
-    obsJyBytes: Math.max(16, totalObsEntries * 16),
+    obsEvalBytes: Math.max(32, numObs * 32),
+    obsJyBytes: Math.max(8, totalObsEntries * 8),
+    obsSBytes: Math.max(8, numObs * 8),
     wgStatsBytes: Math.max(16, maxWg * 16),
     ptPtrBytes: Math.max(16, (numPts + 1) * 4),
     ptNormalBytes: Math.max(48, numPts * 48),
@@ -366,6 +373,12 @@ export function computeBufferSizes(
     camPartialsBytes: Math.max(16, numCamChunks * MAX_CAM_FREE * 4),
     camBlockPartialsBytes: Math.max(16, numCamChunks * CAM_BLOCK_STRIDE * 4),
     deltaXBytes: Math.max(16, numPts * 16),
+    pcgScalarsBytes: 32,
+    pcgXRZBytes: Math.max(16, numY * 16),
+    pcgBlocksBytes: Math.max(16, pcgBlockCount * 16),
+    pcgBlockDataBytes: Math.max(16, pcgDataLen * 4),
+    rhsYBytes: Math.max(16, numY * 4),
+    pcgIndirectBytes: 64,
   };
 }
 
@@ -375,11 +388,12 @@ export function checkGpuLimits(
   maxWg: number,
   numImages: number,
   numCamChunks: number,
+  numBlockWg = 0,
 ): boolean {
   const maxStorage = limits.maxStorageBufferBindingSize;
   const maxBuffer = limits.maxBufferSize;
   const maxDim = limits.maxComputeWorkgroupsPerDimension;
-  if (maxWg > maxDim || numImages > maxDim || numCamChunks > maxDim) {
+  if (maxWg > maxDim || numImages > maxDim || numCamChunks > maxDim || numBlockWg > maxDim) {
     return false;
   }
   const allSizes = Object.values(sizes) as number[];
@@ -436,46 +450,46 @@ export function packStaticBuffers(
     obsStaticU32[base + 7] = 0;
   }
 
-  const imgStaticData = new Int32Array(sizes.imgStaticBytes / 4);
+  const entityStaticData = new Int32Array(sizes.entityStaticBytes / 4);
   for (let i = 0; i < state.numImages; i++) {
     const base = i * 12;
     const pi = i * 6;
-    imgStaticData[base] = poseParamIdx[pi];
-    imgStaticData[base + 1] = poseParamIdx[pi + 1];
-    imgStaticData[base + 2] = poseParamIdx[pi + 2];
-    imgStaticData[base + 3] = poseParamIdx[pi + 3];
-    imgStaticData[base + 4] = poseParamIdx[pi + 4];
-    imgStaticData[base + 5] = poseParamIdx[pi + 5];
-    imgStaticData[base + 6] = imgObsPtr[i];
-    imgStaticData[base + 7] = imgObsPtr[i + 1];
-    imgStaticData[base + 8] = imgPoseStart[i];
-    imgStaticData[base + 9] = imgPoseLen[i];
-    imgStaticData[base + 10] = poseBlockOff[i];
-    imgStaticData[base + 11] = 0;
+    entityStaticData[base] = poseParamIdx[pi];
+    entityStaticData[base + 1] = poseParamIdx[pi + 1];
+    entityStaticData[base + 2] = poseParamIdx[pi + 2];
+    entityStaticData[base + 3] = poseParamIdx[pi + 3];
+    entityStaticData[base + 4] = poseParamIdx[pi + 4];
+    entityStaticData[base + 5] = poseParamIdx[pi + 5];
+    entityStaticData[base + 6] = imgObsPtr[i];
+    entityStaticData[base + 7] = imgObsPtr[i + 1];
+    entityStaticData[base + 8] = imgPoseStart[i];
+    entityStaticData[base + 9] = imgPoseLen[i];
+    entityStaticData[base + 10] = poseBlockOff[i];
+    entityStaticData[base + 11] = 0;
   }
 
-  const camStaticData = new Int32Array(sizes.camStaticBytes / 4);
+  const camEntityBase = state.numImages * 12;
   for (let c = 0; c < state.numCameras; c++) {
-    const base = c * 28;
+    const base = camEntityBase + c * 28;
     const freeCols = camFreeCols[c];
-    camStaticData[base] = state.cameraModel[c];
-    camStaticData[base + 1] = camObsPtr[c];
-    camStaticData[base + 2] = camObsPtr[c + 1];
-    camStaticData[base + 3] = camBlockOff[c];
-    camStaticData[base + 4] = freeCols.length;
-    camStaticData[base + 5] = camBlockStart[c];
-    camStaticData[base + 6] = 0;
-    camStaticData[base + 7] = 0;
+    entityStaticData[base] = state.cameraModel[c];
+    entityStaticData[base + 1] = camObsPtr[c];
+    entityStaticData[base + 2] = camObsPtr[c + 1];
+    entityStaticData[base + 3] = camBlockOff[c];
+    entityStaticData[base + 4] = freeCols.length;
+    entityStaticData[base + 5] = camBlockStart[c];
+    entityStaticData[base + 6] = 0;
+    entityStaticData[base + 7] = 0;
     const pBase = c * CAMERA_PARAM_STRIDE;
     for (let k = 0; k < CAMERA_PARAM_STRIDE; k++) {
-      camStaticData[base + 8 + k] = camParamIdx[pBase + k];
+      entityStaticData[base + 8 + k] = camParamIdx[pBase + k];
     }
     for (let j = 0; j < freeCols.length && j < MAX_CAM_FREE; j++) {
-      camStaticData[base + 20 + j] = freeCols[j];
+      entityStaticData[base + 20 + j] = freeCols[j];
     }
   }
 
-  const uniformsData = new ArrayBuffer(32);
+  const uniformsData = new ArrayBuffer(48);
   const uniformsU32 = new Uint32Array(uniformsData);
   const uniformsF32 = new Float32Array(uniformsData);
   uniformsU32[0] = numObs;
@@ -486,6 +500,7 @@ export function packStaticBuffers(
   uniformsU32[5] = numCamChunks;
   uniformsF32[6] = 1e-4;
   uniformsF32[7] = DEPTH_EPSILON;
+  uniformsF32[8] = 1.0;
 
   const ptPtrU32 = new Uint32Array(
     activePtPtr.buffer as ArrayBuffer,
@@ -495,8 +510,7 @@ export function packStaticBuffers(
 
   return {
     obsStaticBufData,
-    imgStaticData,
-    camStaticData,
+    entityStaticData,
     uniformsData,
     uniformsU32,
     uniformsF32,

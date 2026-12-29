@@ -79,6 +79,8 @@ function getPipelines(device: GPUDevice): Promise<GlobalSfmPipelines | null> {
         createPipeline(device, module, 'rotAvgZeroGrad', [
           storageEntry(0, 'uniform', true),
           storageEntry(4, 'storage'),
+          storageEntry(5, 'storage'),
+          storageEntry(6, 'storage'),
         ]),
         createPipeline(device, module, 'rotAvgPairGrad', [
           storageEntry(0, 'uniform', true),
@@ -98,6 +100,8 @@ function getPipelines(device: GPUDevice): Promise<GlobalSfmPipelines | null> {
           storageEntry(7, 'uniform', true),
           storageEntry(9, 'storage'),
           storageEntry(4, 'storage'),
+          storageEntry(13, 'storage'),
+          storageEntry(14, 'storage'),
         ]),
         createPipeline(device, module, 'epipolarPairGrad', [
           storageEntry(7, 'uniform', true),
@@ -205,6 +209,28 @@ async function readBackF32(buf: GPUBuffer, byteLength: number): Promise<Float32A
   return copy;
 }
 
+function getMaxWorkgroupsPerDim(device: GPUDevice): number {
+  const lim = device.limits?.maxComputeWorkgroupsPerDimension;
+  return typeof lim === 'number' && Number.isFinite(lim) && lim > 0 ? lim : 65535;
+}
+
+function pushSolverErrorScopes(device: GPUDevice): () => Promise<boolean> {
+  const canScope =
+    typeof device.pushErrorScope === 'function' &&
+    typeof device.popErrorScope === 'function';
+  if (!canScope) return async () => false;
+  device.pushErrorScope('out-of-memory');
+  device.pushErrorScope('validation');
+  let open = true;
+  return async () => {
+    if (!open) return false;
+    open = false;
+    const valErr = await device.popErrorScope().catch(() => null);
+    const oomErr = await device.popErrorScope().catch(() => null);
+    return Boolean(valErr || oomErr);
+  };
+}
+
 function packRotMats(rotations: Float64Array, numCams: number): Float32Array {
   const out = new Float32Array(numCams * 12);
   for (let c = 0; c < numCams; c++) {
@@ -274,13 +300,27 @@ function packEdges(edges: readonly VerifiedPairRelPose[]): {
   const edgeT = new Float32Array(Math.max(16, n * 4));
 
   let meanW = 0;
-  for (let i = 0; i < n; i++) meanW += edges[i].weight;
+  let meanTW = 0;
+  for (let i = 0; i < n; i++) {
+    const e = edges[i];
+    meanW += e.weight;
+    const pFactor = e.parallaxDeg !== undefined
+      ? Math.max(0.05, Math.min(1.0, Math.pow(e.parallaxDeg / 2.0, 2)))
+      : 1.0;
+    meanTW += e.weight * pFactor;
+  }
   meanW = n > 0 ? meanW / n : 1;
+  meanTW = n > 0 ? meanTW / n : 1;
   const invMeanW = meanW > 1e-12 ? 1.0 / meanW : 1.0;
+  const invMeanTW = meanTW > 1e-12 ? 1.0 / meanTW : 1.0;
 
   for (let i = 0; i < n; i++) {
     const e = edges[i];
     const wNorm = e.weight * invMeanW;
+    const pFactor = e.parallaxDeg !== undefined
+      ? Math.max(0.05, Math.min(1.0, Math.pow(e.parallaxDeg / 2.0, 2)))
+      : 1.0;
+    const tNorm = e.weight * pFactor * invMeanTW;
     u32[i * 4] = e.idxA;
     u32[i * 4 + 1] = e.idxB;
     f32[i * 4 + 2] = wNorm;
@@ -294,7 +334,7 @@ function packEdges(edges: readonly VerifiedPairRelPose[]): {
 
     const t = e.t_ab;
     const to = i * 4;
-    edgeT[to] = t[0]; edgeT[to + 1] = t[1]; edgeT[to + 2] = t[2]; edgeT[to + 3] = wNorm;
+    edgeT[to] = t[0]; edgeT[to + 1] = t[1]; edgeT[to + 2] = t[2]; edgeT[to + 3] = tNorm;
   }
   return { edgeRecs, edgeR, edgeT };
 }
@@ -325,7 +365,13 @@ export async function solveGlobalRotationsGpu(
   const pipes = await getPipelines(device);
   if (!pipes) return null;
 
+  const camWg = Math.ceil(numCams / 128);
+  const edgeWg = Math.ceil(edges.length / 128);
+  const maxWg = getMaxWorkgroupsPerDim(device);
+  if (camWg > maxWg || edgeWg > maxWg) return null;
+
   const pool: GPUBuffer[] = [];
+  const closeScopes = pushSolverErrorScopes(device);
   try {
     const rotData = packRotMats(initRotations, numCams);
     const { edgeRecs, edgeR } = packEdges(edges);
@@ -370,20 +416,13 @@ export async function solveGlobalRotationsGpu(
     writeBuf(device, edgeRBuf, edgeR);
     writeBuf(device, paramUniformBuf, new Uint8Array(allParamsBuf));
 
-    const bgZero = makeBg(device, pipes.rotAvgZeroGrad, [[0, paramUniformBuf, paramSize], [4, gradBuf]]);
+    const bgZero = makeBg(device, pipes.rotAvgZeroGrad, [[0, paramUniformBuf, paramSize], [4, gradBuf], [5, adamMBuf], [6, adamVBuf]]);
     const bgPair = makeBg(device, pipes.rotAvgPairGrad, [[0, paramUniformBuf, paramSize], [1, rotMatsBuf], [2, edgesBuf], [3, edgeRBuf], [4, gradBuf]]);
     const bgStep = makeBg(device, pipes.rotAvgAdamStep, [[0, paramUniformBuf, paramSize], [1, rotMatsBuf], [4, gradBuf], [5, adamMBuf], [6, adamVBuf]]);
 
-    const camWg = Math.ceil(numCams / 128);
-    const edgeWg = Math.ceil(edges.length / 128);
     const enc = device.createCommandEncoder({ label: 'global-sfm:rotAvg' });
 
-    // Zero initial gradients & Adam state once.
-    enc.clearBuffer(gradBuf);
-    enc.clearBuffer(adamMBuf);
-    enc.clearBuffer(adamVBuf);
-
-    // Fuse all G1 iterations into ONE compute pass via dynamic uniform offsets.
+    // Fuse all G1 iterations (including iter-0 gradient/Adam zeroing) into ONE compute pass.
     const p = enc.beginComputePass();
     for (let it = 0; it < iters; it++) {
       const dynOffset = [it * paramStride];
@@ -403,11 +442,14 @@ export async function solveGlobalRotationsGpu(
 
     enc.copyBufferToBuffer(rotMatsBuf, 0, stageBuf, 0, rotBytes);
     device.queue.submit([enc.finish()]);
+    if (await closeScopes()) return null;
     const outF32 = await readBackF32(stageBuf, rotBytes);
     return { rotations: unpackRotMats(outF32, numCams) };
   } catch {
+    await closeScopes();
     return null;
   } finally {
+    await closeScopes();
     for (const b of pool) b.destroy();
   }
 }
@@ -442,7 +484,14 @@ export async function solveEpipolarAlignmentGpu(
   const pipes = await getPipelines(device);
   if (!pipes) return null;
 
+  const camWg = Math.ceil(numCams / 128);
+  const corrWg = Math.ceil(numCorr / 128);
+  const edgeWg = Math.ceil(edges.length / 128);
+  const maxWg = getMaxWorkgroupsPerDim(device);
+  if (camWg > maxWg || corrWg > maxWg || edgeWg > maxWg) return null;
+
   const pool: GPUBuffer[] = [];
+  const closeScopes = pushSolverErrorScopes(device);
   try {
     const rotData = packRotMats(initRotations, numCams);
     const centerData = packCenters(initCenters, numCams);
@@ -480,7 +529,7 @@ export async function solveEpipolarAlignmentGpu(
       const lrC = coarse ? 0.03 * (1 - 0.5 * tLocal) : 0.008 * (1 - 0.75 * tLocal);
       const lrR = coarse ? 0.004 * (1 - 0.5 * tLocal) : 0.0015 * (1 - 0.75 * tLocal);
       const delta = coarse ? 0.015 : 0.004;
-      const lambdaDir = coarse ? 0.25 : 0.03;
+      const lambdaDir = coarse ? 12.0 : 2.5;
 
       u[0] = numCams;
       u[1] = numCorr;
@@ -505,7 +554,7 @@ export async function solveEpipolarAlignmentGpu(
     writeBuf(device, corrRaysBuf, corrRays);
     writeBuf(device, paramUniformBuf, new Uint8Array(allParamsBuf));
 
-    const bgZero = makeBg(device, pipes.epipolarZeroGrad, [[7, paramUniformBuf, paramSize], [9, gradCBuf], [4, gradOBuf]]);
+    const bgZero = makeBg(device, pipes.epipolarZeroGrad, [[7, paramUniformBuf, paramSize], [9, gradCBuf], [4, gradOBuf], [13, adamMBuf], [14, adamVBuf]]);
     const bgPair = makeBg(device, pipes.epipolarPairGrad, [
       [7, paramUniformBuf, paramSize], [1, rotMatsBuf], [8, centersBuf],
       [10, corrMetaBuf], [11, corrRaysBuf], [9, gradCBuf], [4, gradOBuf],
@@ -519,16 +568,9 @@ export async function solveEpipolarAlignmentGpu(
       [9, gradCBuf], [4, gradOBuf], [13, adamMBuf], [14, adamVBuf],
     ]);
 
-    const camWg = Math.ceil(numCams / 128);
-    const corrWg = Math.ceil(numCorr / 128);
-    const edgeWg = Math.ceil(edges.length / 128);
     const enc = device.createCommandEncoder({ label: 'global-sfm:epipolar' });
-    enc.clearBuffer(gradCBuf);
-    enc.clearBuffer(gradOBuf);
-    enc.clearBuffer(adamMBuf);
-    enc.clearBuffer(adamVBuf);
 
-    // Fuse all G2 iterations into ONE compute pass via dynamic uniform offsets.
+    // Fuse all G2 iterations (including iter-0 gradient/Adam zeroing) into ONE compute pass.
     const p = enc.beginComputePass();
     for (let it = 0; it < iters; it++) {
       const dynOffset = [it * paramStride];
@@ -552,6 +594,7 @@ export async function solveEpipolarAlignmentGpu(
     enc.copyBufferToBuffer(rotMatsBuf, 0, rotStage, 0, rotBytes);
     enc.copyBufferToBuffer(centersBuf, 0, centerStage, 0, centerBytes);
     device.queue.submit([enc.finish()]);
+    if (await closeScopes()) return null;
 
     const [rotOut, centerOut] = await Promise.all([
       readBackF32(rotStage, rotBytes),
@@ -562,8 +605,10 @@ export async function solveEpipolarAlignmentGpu(
       centers: unpackCenters(centerOut, numCams),
     };
   } catch {
+    await closeScopes();
     return null;
   } finally {
+    await closeScopes();
     for (const b of pool) b.destroy();
   }
 }
@@ -588,17 +633,15 @@ export async function triangulateTracksGpu(
   const pipes = await getPipelines(device);
   if (!pipes) return null;
 
+  const triWg = Math.ceil(tracks.numTracks / 64);
+  if (triWg > getMaxWorkgroupsPerDim(device)) return null;
+
   const pool: GPUBuffer[] = [];
+  const closeScopes = pushSolverErrorScopes(device);
   try {
     const rotData = packRotMats(rotations, numCams);
     const centerData = packCenters(centers, numCams);
-    const obsData = new Float32Array(tracks.numObs * 4);
-    for (let k = 0; k < tracks.numObs; k++) {
-      obsData[k * 4] = tracks.obsNormXY[k * 2];
-      obsData[k * 4 + 1] = tracks.obsNormXY[k * 2 + 1];
-      obsData[k * 4 + 2] = tracks.obsPxXY[k * 2];
-      obsData[k * 4 + 3] = tracks.obsPxXY[k * 2 + 1];
-    }
+    const obsData = tracks.obsNormXY;
 
     const outBytes = tracks.numTracks * 16;
     const paramsBuf = new ArrayBuffer(32);
@@ -636,14 +679,17 @@ export async function triangulateTracksGpu(
     const pass = enc.beginComputePass();
     pass.setPipeline(pipes.triangulateTracks.pipeline);
     pass.setBindGroup(0, bg);
-    pass.dispatchWorkgroups(Math.ceil(tracks.numTracks / 64));
+    pass.dispatchWorkgroups(triWg);
     pass.end();
     enc.copyBufferToBuffer(outBuf, 0, stageBuf, 0, outBytes);
     device.queue.submit([enc.finish()]);
+    if (await closeScopes()) return null;
     return await readBackF32(stageBuf, outBytes);
   } catch {
+    await closeScopes();
     return null;
   } finally {
+    await closeScopes();
     for (const b of pool) b.destroy();
   }
 }

@@ -209,7 +209,7 @@ export function createMatchSession(
   const pendingCpu: QueuedPair[] = [];
   const results: RawPairMatchResult[] = [];
   const inFlightGpu = new Set<Promise<void>>();
-  const inFlightPreloads = new Set<string>();
+  const inFlightPreloads = new Map<string, Promise<boolean>>();
   const gpuLru = new GpuDescriptorLru(cacheBudgetBytes);
   let pendingPreloadBytes = 0;
   let currentTileSize = computeGpuTileSize(cacheBudgetBytes, GPU_DEFAULT_AVG_ENTRY_BYTES);
@@ -581,11 +581,23 @@ export function createMatchSession(
             let handedToTask = false;
             try {
               const needIds = new Set<string>();
+              const pendingPreloadPromises: Promise<boolean>[] = [];
               for (const id of batchIds) {
                 if (gpuLru.has(id)) {
                   gpuLru.touch(id);
                 } else {
+                  const inflight = inFlightPreloads.get(id);
+                  if (inflight) pendingPreloadPromises.push(inflight);
                   needIds.add(id);
+                }
+              }
+              if (pendingPreloadPromises.length > 0) {
+                await Promise.all(pendingPreloadPromises);
+                for (const id of [...needIds]) {
+                  if (gpuLru.has(id)) {
+                    gpuLru.touch(id);
+                    needIds.delete(id);
+                  }
                 }
               }
 
@@ -1079,7 +1091,6 @@ export function createMatchSession(
       return;
     }
     const workerRef = gpuWorker;
-    inFlightPreloads.add(id);
     pendingPreloadBytes += approxBytes;
     const reqId = allocId();
     const req: GpuMatchWorkerRequest = {
@@ -1090,20 +1101,22 @@ export function createMatchSession(
       desc,
       dim,
     };
-    void workerRef
+    const preloadPromise = workerRef
       .request<GpuMatchWorkerResponse>(reqId, req)
       .then((resp) => {
         if (!closed && !gpuFailed && resp.ok && resp.type === 'upload' && resp.result.ok) {
           gpuLru.mark(id, approxBytes);
+          return true;
         }
+        return false;
       })
-      .catch(() => {
-        // Fire-and-forget preload failures are non-fatal; matching reloads on demand.
-      })
+      .catch(() => false)
       .finally(() => {
         inFlightPreloads.delete(id);
         pendingPreloadBytes = Math.max(0, pendingPreloadBytes - approxBytes);
       });
+    inFlightPreloads.set(id, preloadPromise);
+    void preloadPromise;
   };
 
   const encodeVladBatchGpu = async (
@@ -1220,25 +1233,17 @@ export function createMatchSession(
     try {
       const reqId = allocId();
       const transferSet = new Set<ArrayBuffer>();
-      const clonedPairs: GpuVerifyPairInput[] = pairs.map((p) => {
-        const ptsA = p.ptsA.slice();
-        const ptsB = p.ptsB.slice();
-        const order = p.order ? p.order.slice() : null;
-        addTransferableIfOwned(ptsA, true, transferSet);
-        addTransferableIfOwned(ptsB, true, transferSet);
-        if (order) addTransferableIfOwned(order, true, transferSet);
-        return {
-          ...p,
-          ptsA,
-          ptsB,
-          ...(order ? { order } : {}),
-        };
+      const reqPairs: GpuVerifyPairInput[] = pairs.map((p) => {
+        addTransferableIfOwned(p.ptsA, true, transferSet);
+        addTransferableIfOwned(p.ptsB, true, transferSet);
+        if (p.order) addTransferableIfOwned(p.order, true, transferSet);
+        return p;
       });
       const req: GpuMatchWorkerRequest = {
         id: reqId,
         type: 'verifyBatch',
         runId,
-        pairs: clonedPairs,
+        pairs: reqPairs,
       };
       const resp = await gpuWorker.request<GpuMatchWorkerResponse>(
         reqId,
@@ -1301,24 +1306,18 @@ export function createMatchSession(
     try {
       const reqId = allocId();
       const transferSet = new Set<ArrayBuffer>();
-      const imgCopies: GlobalSfmImageInput[] = images.map((im) => {
-        const xy = im.xy.slice();
-        addTransferableIfOwned(xy, true, transferSet);
-        const rgb = im.rgb ? im.rgb.slice() : undefined;
-        if (rgb) addTransferableIfOwned(rgb, true, transferSet);
-        return { ...im, xy, ...(rgb ? { rgb } : {}) };
-      });
-      const pairCopies: GlobalSfmPairInput[] = pairs.map((p) => {
-        const inliers = p.inliers.slice();
-        addTransferableIfOwned(inliers, true, transferSet);
-        return { ...p, F: [...p.F], inliers };
-      });
+      // Only transfer caller-owned im.xy; im.rgb and p.inliers stay shared with
+      // featureStore and verifiedMatches so incremental fallback still reads them
+      // if Global SfM rejects.
+      for (const im of images) {
+        addTransferableIfOwned(im.xy, true, transferSet);
+      }
       const req: GpuMatchWorkerRequest = {
         id: reqId,
         type: 'runGlobalSfm',
         runId,
-        images: imgCopies,
-        pairs: pairCopies,
+        images,
+        pairs,
         ...(options ? { options } : {}),
       };
       const resp = await gpuWorker.request<GpuMatchWorkerResponse>(

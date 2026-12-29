@@ -482,6 +482,9 @@ async function runStereo(
     let encoder: GPUCommandEncoder | undefined;
     let tripletsInEncoder = 0;
     const dirtyLayers = new Set<number>();
+    const layerHasLuma = new Uint8Array(plan.layers);
+    const layerWidth = new Uint32Array(plan.layers);
+    const layerHeight = new Uint32Array(plan.layers);
     const pendingLuma: { layer: number; width: number; height: number }[] = [];
     const flushEncoder = (copyReadback = false) => {
       if (!encoder) return;
@@ -518,13 +521,21 @@ async function runStereo(
         await pacer.pace(bytes, flushEncoder, signal);
         queue.writeTexture({ texture: photos, origin: [0, 0, layer] }, rgba.buffer,
           { offset: rgba.byteOffset, bytesPerRow: width * 4 }, [width, height]);
-        pendingLuma.push({ layer, width, height });
+        layerHasLuma[layer] = 0;
+        layerWidth[layer] = width;
+        layerHeight[layer] = height;
         uploadedBytes += bytes;
         uploads++;
       }
       encoder ??= device.createCommandEncoder({ label: 'Stereo batch' });
       for (let r = 0; r < ROLES.length; r++) {
-        dirtyLayers.add(plan.uses[i * ROLES.length + r].layer);
+        const { layer } = plan.uses[i * ROLES.length + r];
+        dirtyLayers.add(layer);
+        // Only run convertLuma for layers actually used by a matching (maxDepth > 0) triplet.
+        if (maxDepth > 0 && !layerHasLuma[layer]) {
+          pendingLuma.push({ layer, width: layerWidth[layer], height: layerHeight[layer] });
+          layerHasLuma[layer] = 1;
+        }
       }
       if (pendingLuma.length) {
         for (let l = 0; l < pendingLuma.length; l++) {

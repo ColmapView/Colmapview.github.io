@@ -39,6 +39,62 @@ let matchingInitPromise: Promise<unknown> | null = null;
 let cachedCodebook: CachedVladCodebook | null = null;
 const kmeansSlices = new Map<number, { samples: Float32Array | Uint8Array; dim: number; assign: Int32Array }>();
 
+// Small LRU f32 descriptor cache for CPU fallback matching (avoids re-widening the
+// same uint8 descriptor buffers across repeated pairs).
+const MAX_DESC_F32_CACHE_ENTRIES = 6;
+interface CachedF32Desc {
+  rawU8: Uint8Array;
+  hash: number;
+  f32: Float32Array;
+}
+const descF32Cache: CachedF32Desc[] = [];
+
+function hashU8(u8: Uint8Array): number {
+  let h = 2166136261 >>> 0;
+  const len = u8.length;
+  const step = Math.max(1, len >>> 6);
+  for (let i = 0; i < len; i += step) {
+    h ^= u8[i];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  if (len > 0) {
+    h ^= u8[len - 1];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h ^ len;
+}
+
+function u8Equal(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function getDescriptorsAsFloatCached(desc: Float32Array | Uint8Array): Float32Array {
+  if (desc instanceof Float32Array) return desc;
+  const h = hashU8(desc);
+  for (let i = descF32Cache.length - 1; i >= 0; i--) {
+    const entry = descF32Cache[i];
+    if (entry.hash === h && u8Equal(entry.rawU8, desc)) {
+      if (i !== descF32Cache.length - 1) {
+        descF32Cache.splice(i, 1);
+        descF32Cache.push(entry);
+      }
+      return entry.f32;
+    }
+  }
+  const f32 = descriptorsAsFloat(desc);
+  if (desc.byteLength > 0 && desc.byteLength <= 8 * 1024 * 1024) {
+    if (descF32Cache.length >= MAX_DESC_F32_CACHE_ENTRIES) {
+      descF32Cache.shift();
+    }
+    descF32Cache.push({ rawU8: desc.slice(), hash: h, f32 });
+  }
+  return f32;
+}
+
 function ensureMatchingWasm(): Promise<unknown> {
   if (!matchingInitPromise) {
     matchingInitPromise = initMatchingWasm().catch((error: unknown) => {
@@ -162,8 +218,8 @@ async function handleMessage(msg: MatchVerifyWorkerRequest): Promise<void> {
     if (msg.type === 'matchWasm') {
       await ensureMatchingWasm();
       const raw = match_descriptors(
-        descriptorsAsFloat(msg.descA),
-        descriptorsAsFloat(msg.descB),
+        getDescriptorsAsFloatCached(msg.descA),
+        getDescriptorsAsFloatCached(msg.descB),
         msg.dim,
         msg.ratioThreshold,
         msg.crossCheck,

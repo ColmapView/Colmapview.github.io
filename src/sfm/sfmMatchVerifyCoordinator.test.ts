@@ -355,9 +355,9 @@ describe('SfmMatchVerifyCoordinator', () => {
       runVerifyPair: vi.fn(async (task) => {
         verifyTasks.push(task as unknown as Record<string, unknown>);
         const mask = new Float32Array(200);
-        // Pass 1: 20/200 = 10% (< 15% default gate) -> weak: true, relaxed spread (unique=8 >= ceil(20*0.35)=7, extent=15 >= 12)
-        // Pass 2 (repair): 20/200 = 10% (>= 8% bridge gate) -> upgraded to strong!
-        mask.fill(1, 0, 20);
+        // Pass 1: 24/200 = 12% (< 15% default gate) -> weak: true, relaxed spread (unique=9 >= ceil(24*0.35)=9, extent=15 >= 12)
+        // Pass 2 (repair): 24/200 = 12% (>= 12% bridge gate, >= 20 inliers) -> upgraded to strong!
+        mask.fill(1, 0, 24);
         return {
           inlierMask: mask,
           F: [
@@ -365,9 +365,9 @@ describe('SfmMatchVerifyCoordinator', () => {
             [0, 1, 0],
             [0, 0, 1],
           ],
-          inlierCount: 20,
+          inlierCount: 24,
           hInlierCount: null,
-          spread: { count: 20, uniqueA: 8, uniqueB: 8, extentA: 15, extentB: 15 },
+          spread: { count: 24, uniqueA: 9, uniqueB: 9, extentA: 15, extentB: 15 },
         };
       }),
     } as unknown as SfmWorkerPool;
@@ -375,8 +375,8 @@ describe('SfmMatchVerifyCoordinator', () => {
     const { BRIDGE_MIN_INLIER_RATIO, BRIDGE_RATIO_THRESHOLD } = await import(
       './sfmMatchVerifyCoordinator'
     );
-    expect(BRIDGE_MIN_INLIER_RATIO).toBe(0.08);
-    expect(BRIDGE_RATIO_THRESHOLD).toBe(0.90);
+    expect(BRIDGE_MIN_INLIER_RATIO).toBe(0.12);
+    expect(BRIDGE_RATIO_THRESHOLD).toBe(0.85);
 
     const coordinator = new SfmMatchVerifyCoordinator({
       cache,
@@ -409,7 +409,8 @@ describe('SfmMatchVerifyCoordinator', () => {
       finishSession: false,
     });
     expect(pass).toBe(1);
-    expect('distances' in verifyTasks[0]).toBe(false);
+    expect(verifyTasks[0].order).toBeInstanceOf(Uint32Array);
+    expect(verifyTasks[0].distances).toBeInstanceOf(Float32Array);
     expect(coordinator.verifiedMatches).toHaveLength(1);
     expect(coordinator.verifiedMatches[0].weak).toBe(true);
     expect(coordinator.getVerifiedPairKeys().has('a__b')).toBe(false);
@@ -424,5 +425,112 @@ describe('SfmMatchVerifyCoordinator', () => {
     expect(coordinator.verifiedMatches).toHaveLength(1);
     expect(coordinator.verifiedMatches[0].weak).toBeUndefined();
     expect(coordinator.getVerifiedPairKeys().has('a__b')).toBe(true);
+  });
+
+  it('coalesces GPU verify batches and falls back to CPU WASM when gpuResults[i] is null', async () => {
+    const cache = {
+      readFeatures: vi.fn(async () => null),
+      writeMatchBatch: vi.fn(async () => undefined),
+    } as unknown as SfmCache;
+    const signal = new AbortController().signal;
+    const featureStore = new SfmFeatureStore({
+      cache,
+      opfsDirectoryName: null,
+      fingerprint: 'fp',
+      signal,
+    });
+    featureStore.rememberFeatures('a', makeFeature(200));
+    featureStore.rememberFeatures('b', makeFeature(200));
+    featureStore.rememberFeatures('c', makeFeature(200));
+
+    const batchSizes: number[] = [];
+    let sessionOnPairDone: ((item: RawPairMatchResult, done: number, total: number) => void) | undefined;
+    const session = {
+      isGpuActive: true,
+      enqueuePairs: vi.fn((pairs: readonly { idA: string; idB: string }[]) => {
+        // Emit all pairs synchronously in the same tick; microtask coalescing must batch them together.
+        for (let i = 0; i < pairs.length; i++) {
+          sessionOnPairDone?.(
+            {
+              idA: pairs[i].idA,
+              idB: pairs[i].idB,
+              pairs: new Uint32Array(400),
+              distances: new Float32Array(200).fill(0.1),
+              count: 200,
+            },
+            i + 1,
+            pairs.length,
+          );
+        }
+      }),
+      verifyBatchGpu: vi.fn(async (pairs: readonly unknown[]) => {
+        batchSizes.push(pairs.length);
+        const mask = new Float32Array(200);
+        mask.fill(1, 0, 50);
+        // First pair succeeds on GPU, second returns null -> must fall back to CPU WASM.
+        return [
+          {
+            F: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            inlierMask: mask,
+            inlierCount: 50,
+            hInlierCount: null,
+            spread: { count: 50, uniqueA: 30, uniqueB: 30, extentA: 50, extentB: 50 },
+            truncCost: 1,
+          },
+          null,
+        ];
+      }),
+      drain: vi.fn(async () => undefined),
+      finish: vi.fn(async () => ({ results: [], backend: 'webgpu' as const })),
+      close: vi.fn(async () => undefined),
+      setAllowCpuFallback: vi.fn(),
+    };
+
+    const runVerifyPair = vi.fn(async () => {
+      const mask = new Float32Array(200);
+      mask.fill(1, 0, 40);
+      return {
+        F: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        inlierMask: mask,
+        inlierCount: 40,
+        hInlierCount: null,
+        spread: { count: 40, uniqueA: 25, uniqueB: 25, extentA: 40, extentB: 40 },
+      };
+    });
+
+    const pool = {
+      concurrency: 2,
+      openMatchSession: vi.fn((_load, opts) => {
+        sessionOnPairDone = opts?.onPairDone;
+        return session;
+      }),
+      runMatchPairs: vi.fn(),
+      runVerifyPair,
+    } as unknown as SfmWorkerPool;
+
+    const coordinator = new SfmMatchVerifyCoordinator({
+      cache,
+      pool,
+      featureStore,
+      initialFingerprint: 'fp',
+      initialCachedBatch: new Map(),
+      signal,
+      abortRun: vi.fn(),
+      onProgress: vi.fn(),
+    });
+    coordinator.openSession(['a', 'b', 'c']);
+    coordinator.unlockFullVerifyConcurrency();
+
+    await coordinator.runMatchPass(
+      [
+        { idA: 'a', idB: 'b' },
+        { idA: 'b', idB: 'c' },
+      ],
+      { isRepair: true, finishSession: true },
+    );
+
+    expect(batchSizes).toEqual([2]);
+    expect(runVerifyPair).toHaveBeenCalledTimes(1);
+    expect(coordinator.verifiedMatches).toHaveLength(2);
   });
 });

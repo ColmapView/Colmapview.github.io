@@ -9,9 +9,10 @@ const LEVELS = 4;
 const SIGMA = 1.5;
 const RHO = 3;
 const TAPS = 1 + Math.round(4 * RHO * SIGMA ** (LEVELS - 1));
+const BASE_SIGMA = 1;
+const BASE_RADIUS = Math.round(4 * BASE_SIGMA);
 const LANES = 256;
 const COLUMNS = 4;
-const PREBLUR = 0;
 const BASE = 1;
 const CASCADE = 2;
 const INTEGRATE = 3;
@@ -22,7 +23,11 @@ function createFilters({ device, createBuffer }: KernelContext) {
   const size = (1 + TAPS) * 16;
   const alignment = device.limits.minUniformBufferOffsetAlignment;
   const stride = Math.ceil(size / alignment) * alignment;
-  const offsets = new Uint32Array(2 + 2 * LEVELS);
+  // Eliminate PREBLUR completely: CASCADE 0 (blur 1.0) + CASCADE 1 (blur 1.5) produce
+  // the exact sigma=1.5 image needed by BASE, saving 2 full-image passes per observation.
+  const passCount = 1 + 2 * LEVELS;
+  const offsets = new Uint32Array(passCount);
+  const stages = new Uint8Array(passCount);
   const buffer = createBuffer({
     label: 'Structure filters', size: offsets.length * stride,
     usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true,
@@ -48,6 +53,7 @@ function createFilters({ device, createBuffer }: KernelContext) {
   let next = 0;
   function add(stage: number, sigma: number, level = 0, scale = 0) {
     const offset = next * stride;
+    stages[next] = stage;
     offsets[next++] = offset;
     const p = offset / 4;
     words[p] = stage;
@@ -58,22 +64,28 @@ function createFilters({ device, createBuffer }: KernelContext) {
       taps(p + 5, level === 0 ? 0 : 2 * scale);
     }
   }
-  add(PREBLUR, SIGMA);
-  add(BASE, 1);
-  let previous = 0;
-  for (let level = 0; level < LEVELS; level++) {
+  const s0 = 1;
+  const s1 = SIGMA;
+  add(CASCADE, s0, 0);
+  add(CASCADE, Math.sqrt(s1 * s1 - s0 * s0), 1);
+  add(BASE, BASE_SIGMA);
+  add(INTEGRATE, RHO * s0, 0, s0);
+  add(INTEGRATE, RHO * s1, 1, s1);
+  let previous = s1;
+  for (let level = 2; level < LEVELS; level++) {
     const scale = SIGMA ** level;
     add(CASCADE, Math.sqrt(scale * scale - previous * previous), level);
     add(INTEGRATE, RHO * scale, level, scale);
     previous = scale;
   }
   buffer.unmap();
-  return { buffer, size, offsets };
+  return { buffer, size, offsets, stages };
 }
 
 export type StructureController = {
   (encoder: GPUCommandEncoder, count: Population, width: number, height: number): void;
   clear: (encoder: GPUCommandEncoder) => void;
+  dispose: () => void;
   dispatchInPass: (
     pass: GPUComputePassEncoder,
     count: Population,
@@ -81,6 +93,7 @@ export type StructureController = {
     height: number,
     frameSlice?: BufferSlice,
     photoSlice?: BufferSlice,
+    active?: { ids: GPUBuffer; dispatch: GPUBuffer },
   ) => void;
 };
 
@@ -92,8 +105,8 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
       const ST_LANES = ${LANES}u;
       const ST_COLUMNS = ${COLUMNS}u;
       const ST_TAPS = ${TAPS}u;
+      const ST_BASE_RADIUS = ${BASE_RADIUS}u;
       const ST_LEVELS = ${LEVELS}u;
-      const ST_PREBLUR = ${PREBLUR}u;
       const ST_BASE = ${BASE}u;
       const ST_CASCADE = ${CASCADE}u;
       const ST_INTEGRATE = ${INTEGRATE}u;
@@ -165,22 +178,61 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
     { binding: 5, buffer: history, type: 'storage' as const },
     { binding: 10, buffer: field, type: 'storage' as const },
   ];
+  const scoreActiveSpecs = [
+    ...scoreSpecs,
+    { binding: 13, buffer: ctx.activeIds, type: 'read-only-storage' as const },
+  ];
   const pipeline = (entryPoint: string, mode: GPUPipelineLayout | 'auto' = layout) =>
     device.createComputePipelineAsync({ label: entryPoint, layout: mode, compute: { module, entryPoint } });
-  const [clearPeak, rows, columns, score] = await Promise.all([
+  const [clearPeak, rows, rowsBase, columns, columnsBase, score, scoreActive] = await Promise.all([
     pipeline('clearPeak', 'auto'),
     pipeline('structureRows'),
+    pipeline('structureRowsBase'),
     pipeline('structureColumns'),
+    pipeline('structureColumnsBase'),
     createDynamicPipeline(device, 'scoreStructure', module, 'scoreStructure', scoreSpecs),
+    createDynamicPipeline(device, 'scoreStructureActive', module, 'scoreStructureActive', scoreActiveSpecs),
   ]);
   const clearPeakGroup = device.createBindGroup({
     layout: clearPeak.getBindGroupLayout(0),
     entries: [{ binding: 11, resource: { buffer: peak } }],
   });
   const scoreCache = createFrameBindGroupCache(device, score, scoreSpecs, 'scoreStructure');
+  const scoreActiveLayout = scoreActive.getBindGroupLayout(0);
+  const scoreActiveGroups = new WeakMap<GPUBuffer, WeakMap<GPUBuffer, GPUBindGroup>>();
+  function getScoreActiveGroup(frameBuffer: GPUBuffer, idsBuffer: GPUBuffer): GPUBindGroup {
+    let inner = scoreActiveGroups.get(frameBuffer);
+    if (!inner) {
+      inner = new WeakMap();
+      scoreActiveGroups.set(frameBuffer, inner);
+    }
+    let group = inner.get(idsBuffer);
+    if (!group) {
+      group = device.createBindGroup({
+        layout: scoreActiveLayout,
+        entries: scoreActiveSpecs.map(s => ({
+          binding: s.binding,
+          resource: {
+            buffer: s.binding === 0 ? frameBuffer : s.binding === 13 ? idsBuffer : s.buffer,
+            ...(s.size !== undefined ? { offset: 0, size: s.size } : {}),
+          },
+        })),
+      });
+      inner.set(idsBuffer, group);
+    }
+    return group;
+  }
   const dynamicOffsets = new Uint32Array(3);
+  let disposed = false;
 
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const buf of imageBuffers) buf.destroy();
+    filters.buffer.destroy();
+  };
   const clear = (encoder: GPUCommandEncoder) => {
+    if (disposed) return;
     encoder.clearBuffer(peak);
   };
   const dispatchInPass = (
@@ -190,8 +242,9 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
     height: number,
     frameSlice?: BufferSlice,
     photoSlice?: BufferSlice,
+    active?: { ids: GPUBuffer; dispatch: GPUBuffer },
   ) => {
-    if (!count) return;
+    if (!count || disposed) return;
     const f = frameSlice?.buffer ?? frame;
     const fOff = frameSlice?.offset ?? 0;
     const p = photoSlice?.buffer ?? target;
@@ -208,23 +261,31 @@ export async function createStructure(ctx: KernelContext, history: GPUBuffer): P
     dynamicOffsets[1] = pOff;
     for (let i = 0; i < filters.offsets.length; i++) {
       dynamicOffsets[2] = filters.offsets[i];
-      pass.setPipeline(rows);
+      const isBase = filters.stages[i] === BASE;
+      pass.setPipeline(isBase ? rowsBase : rows);
       pass.setBindGroup(0, group, dynamicOffsets, 0, 3);
       pass.dispatchWorkgroups(strips, height);
-      pass.setPipeline(columns);
+      pass.setPipeline(isBase ? columnsBase : columns);
       pass.dispatchWorkgroups(x, y);
     }
-    pass.setPipeline(score);
-    pass.setBindGroup(0, scoreCache.get(f), [fOff]);
-    dispatchGaussians(pass, count);
+    if (active) {
+      pass.setPipeline(scoreActive);
+      pass.setBindGroup(0, getScoreActiveGroup(f, active.ids), [fOff]);
+      pass.dispatchWorkgroupsIndirect(active.dispatch, 0);
+    } else {
+      pass.setPipeline(score);
+      pass.setBindGroup(0, scoreCache.get(f), [fOff]);
+      dispatchGaussians(pass, count);
+    }
   };
   const observe = ((encoder, count, width, height) => {
-    if (!count) return;
+    if (!count || disposed) return;
     const pass = encoder.beginComputePass({ label: 'Structure observation' });
     dispatchInPass(pass, count, width, height);
     pass.end();
   }) as StructureController;
   observe.clear = clear;
+  observe.dispose = dispose;
   observe.dispatchInPass = dispatchInPass;
   return observe;
 }

@@ -23,11 +23,21 @@ fn packCore(i: u32) {
   var sigma = s;
   var mass = 1.0;
   if (g.scale.w != 0.0) {
-    sigma = sqrt(s * s + vec3f(g.scale.w * g.scale.w));
-    let ratio = s / sigma;
+    let wAbs = abs(g.scale.w);
+    let s2 = s * s;
+    let w2 = wAbs * wAbs;
+    let sigma2 = s2 + vec3f(w2);
+    let finite = (sigma2 > vec3f(0.0)) & (sigma2 < vec3f(3.4e38)) & (s < vec3f(1e19));
+    let invSigma = select(vec3f(0.0), inverseSqrt(sigma2), finite);
+    sigma = select(max(s, vec3f(wAbs)), sigma2 * invSigma, finite);
+    let ratio = select(
+      select(vec3f(0.0), vec3f(1.0), s >= vec3f(wAbs)),
+      s * invSigma,
+      finite,
+    );
     mass = ratio.x * ratio.y * ratio.z;
   }
-  let alpha = mass / (1.0 + exp(-g.position.w));
+  let alpha = select(0.0, mass / (1.0 + exp(-g.position.w)), mass == mass);
   let dc = (g.color.xyz - vec3f(0.5)) / SH_C0;
   let qLen = max(1e-8, length(g.rotation));
   splats[i] = ViewerGaussian(vec4f(g.position.xyz, alpha), vec4f(sigma, 0.0),

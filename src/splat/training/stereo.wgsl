@@ -167,10 +167,11 @@ fn search(src: Camera, dst: Camera, p: vec2f) -> vec2f {
     if (ratio > 0.0 && inside(dst, q, abs(dx) + abs(dy) + 0.5)) {
       cost = energy(a, gather(dst, q, dx, dy, invDims), COMP_OVER_9);
     }
-    // Compare distinct valid local minima, then fit a subpixel parabola.
-    if (d >= 2u && older < 10.0 && previous < 10.0 && cost < 10.0
+    // Compare distinct valid local minima, ignoring sub-threshold d < 4 minima so
+    // they cannot pollute `second` or clobber deeper valid matches, then fit a parabola.
+    if (d >= 4u && older < 10.0 && previous < 10.0 && cost < 10.0
       && previous <= older && previous < cost) {
-      if (d > 3u && previous < best) {
+      if (previous < best) {
         second = best;
         best = previous;
         let curvature = max(older + cost - 2.0 * previous, 1e-8);
@@ -258,7 +259,10 @@ fn distantDepth(p: vec2f) -> f32 {
   let a = dot(direction, direction);
   let b = dot(delta, direction);
   let c = dot(delta, delta) - rig.sphere.w * rig.sphere.w;
-  let z = (sqrt(max(0.0, b * b - a * c)) - b) / max(a, 1e-8);
+  let disc = b * b - a * c;
+  if (disc <= 0.0) { return 0.0; }
+  let z = (sqrt(disc) - b) / max(a, 1e-8);
+  if (z <= 0.0) { return 0.0; }
   let world = origin + z * direction;
   let color = localColor(rig.anchor, p);
   let left = colorError(rig.partner, world, color);

@@ -212,6 +212,35 @@ describe('convertLiveSnapshotToPreview', () => {
     expect(frame.cameras[0].aspect).toBeCloseTo(0.5, 6);
   });
 
+  it('prefers camera-carried width and height over stale dimsByUuid when computing fovY and aspect', () => {
+    const controller = new AbortController();
+    const frame = convertLiveSnapshotToPreview(
+      {
+        cameras: [
+          {
+            uuid: 'cam-refined',
+            width: 618,
+            height: 411,
+            R: [
+              [1, 0, 0],
+              [0, 1, 0],
+              [0, 0, 1],
+            ],
+            t: [0, 0, 0],
+            K: { fx: 580.65, fy: 580.65, cx: 309, cy: 205.5 },
+          },
+        ],
+        pos: new Float64Array(0),
+        col: null,
+      },
+      controller.signal,
+      new Map([['cam-refined', { width: 4946, height: 3286 }]]),
+    );
+    expect(frame.cameras[0].aspect).toBeCloseTo(618 / 411, 5);
+    expect(frame.cameras[0].fovY).toBeCloseTo(2 * Math.atan(411 / (2 * 580.65)) * (180 / Math.PI), 4);
+    expect(frame.cameras[0].fovY).toBeLessThan(45);
+  });
+
   it('handles null or short color arrays gracefully', () => {
     const controller = new AbortController();
     const withNull = convertLiveSnapshotToPreview(

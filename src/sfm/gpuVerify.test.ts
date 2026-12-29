@@ -502,4 +502,34 @@ describe('gpuVerify CPU geometry & PROSAC F-RANSAC', () => {
       else g.GPUShaderStage = savedStage;
     }
   });
+
+  it('PROSAC produces distinct hypotheses on early expansion steps and ignores out-of-bounds order entries', () => {
+    const scene = buildSyntheticStereoScene({
+      inliers: 80,
+      outliers: 20,
+      noiseSigmaPx: 0.1,
+      seed: 99,
+    });
+    const order = new Uint32Array(scene.count);
+    for (let i = 0; i < scene.count; i++) order[i] = i;
+    // Inject one out-of-bounds index inside early pool to ensure guard works cleanly.
+    order[9] = 999999;
+
+    const gen = generateProsacHypotheses(scene.ptsA, scene.ptsB, scene.count, order, {
+      hypCount: 32,
+      seed: 42,
+    });
+    expect(gen.count).toBeGreaterThanOrEqual(24);
+
+    // Check early hypotheses are not identical copies of {order[0..7]}.
+    const uniqueHashes = new Set<string>();
+    const checkCount = Math.min(16, gen.count);
+    for (let h = 0; h < checkCount; h++) {
+      const b = h * 12;
+      uniqueHashes.add(
+        `${gen.hyps[b].toFixed(5)},${gen.hyps[b + 1].toFixed(5)},${gen.hyps[b + 4].toFixed(5)},${gen.hyps[b + 8].toFixed(5)}`,
+      );
+    }
+    expect(uniqueHashes.size).toBeGreaterThan(10);
+  });
 });

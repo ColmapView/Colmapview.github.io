@@ -554,6 +554,13 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
           },
         );
       }
+      const dimsByImageName = new Map<string, { width: number; height: number }>();
+      for (const img of reconstruction.images.values()) {
+        const cam = reconstruction.cameras.get(img.cameraId);
+        if (cam && cam.width > 0 && cam.height > 0) {
+          dimsByImageName.set(img.name, { width: cam.width, height: cam.height });
+        }
+      }
       if (registeredInputPaths) {
         // Only update registration status for photos that actually participated in this run;
         // photos added mid-run stay 'unposed'.
@@ -563,9 +570,19 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
         for (const path of registeredInputPaths) {
           const entry = entries.get(path);
           if (!entry) continue;
-          const nextStatus = registeredSet.has(path) ? 'registered' : 'unregistered';
-          if (entry.registrationStatus !== nextStatus) {
-            entries.set(path, { ...entry, registrationStatus: nextStatus });
+          const isRegistered = registeredSet.has(path);
+          const nextStatus = isRegistered ? 'registered' : 'unregistered';
+          const dims = isRegistered
+            ? (dimsByImageName.get(entry.registeredName) ??
+              (entry.effectiveName ? dimsByImageName.get(entry.effectiveName) : undefined))
+            : undefined;
+          const dimsChanged = dims !== undefined && (entry.width !== dims.width || entry.height !== dims.height);
+          if (entry.registrationStatus !== nextStatus || dimsChanged) {
+            entries.set(path, {
+              ...entry,
+              registrationStatus: nextStatus,
+              ...(dimsChanged ? { width: dims.width, height: dims.height } : {}),
+            });
             changed = true;
           }
         }
@@ -573,7 +590,23 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
           nextMediaLayer = { ...nextMediaLayer, entries };
         }
       } else {
-        nextMediaLayer = markMediaRegistration(nextMediaLayer, new Set(commit.registeredPaths));
+        const registeredSet = new Set(commit.registeredPaths);
+        nextMediaLayer = markMediaRegistration(nextMediaLayer, registeredSet);
+        const entries = new Map(nextMediaLayer.entries);
+        let dimsChangedAny = false;
+        for (const [path, entry] of entries) {
+          if (!registeredSet.has(path)) continue;
+          const dims =
+            dimsByImageName.get(entry.registeredName) ??
+            (entry.effectiveName ? dimsByImageName.get(entry.effectiveName) : undefined);
+          if (dims && (entry.width !== dims.width || entry.height !== dims.height)) {
+            entries.set(path, { ...entry, width: dims.width, height: dims.height });
+            dimsChangedAny = true;
+          }
+        }
+        if (dimsChangedAny) {
+          nextMediaLayer = { ...nextMediaLayer, entries };
+        }
       }
     }
 

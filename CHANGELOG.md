@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-29
+
+### Added
+
+- Add multi-scale exponential temporal hops (`+15, +22, +32, +48`) and outside-window VLAD loop-closure retrieval for sequential video pairing.
+- Add wide-angle lens support (`clampFocalPx >= 0.30 * maxDim`) with rotation-observable focal search and monotonic boundary-collapse protection.
+- Add full-baseline track observation striding (`maxObsPerPoint`) for Exact FP64 Cholesky bundle adjustment on long-track video scenes.
+- Add BA2 radial-distortion/focal runaway recovery, camera-intrinsics/wide-baseline quality gates, and Keystone catastrophic-regression rollback protection.
+
+### Changed
+
+- Upgrade Global SfM with parallax-conditioned cheirality (`>= 0.5°`), parallax-weighted MST/epipolar alignment, true multi-view track merging in retriangulation, multi-view scale-component enforcement, and adaptive weak-camera auditing.
+- Optimize end-to-end GPU SfM (SIFT, VLAD, matching, verification, GPU Schur BA) and WebGPU 3DGS training kernels/schedules (projection, rasterization, subgroups backward, structure/stereo/bins, lazy Adam) with updated Lean formal proofs and numeric E2E coverage.
+
+### Fixed
+
+- Preserve authoritative camera `width`/`height` across SfM snapshots, commits, media hydration, and Keystone pose refinement so Refine no longer corrupts poses.
+- Prevent boundary-adjacent duplicate frame selection in sharp-frame video extraction (`SlidingBucketSelector` `minGapSec`).
+- Propagate `detectScale` through Global SfM verification/reprojection gates and tighten faint SIFT response filtering.
+
 ## [0.28.0] - 2026-12-28
 
 ### Added

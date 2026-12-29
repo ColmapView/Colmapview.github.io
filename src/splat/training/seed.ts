@@ -15,6 +15,7 @@ export interface SeedRequest {
   stereoRadii?: Float32Array;
   sceneCenter?: readonly [number, number, number];
   shellCount?: number;
+  mortonReorder?: boolean;
 }
 
 /** Materialize raw optimizer rows in one pass, preserving every float's bits. */
@@ -148,8 +149,30 @@ function mortonOrderRange(seeds: Float32Array, start: number, count: number): Ui
     codes[i] = ((expandBits10(qx) << 2) | (expandBits10(qy) << 1) | expandBits10(qz)) >>> 0;
     order[i] = i;
   }
-  order.sort((a, b) => codes[a] - codes[b]);
-  return order;
+  // 3-pass 10-bit LSD radix sort over 30-bit Morton codes (O(N), stable).
+  let src = order;
+  let dst = new Uint32Array(count);
+  const counts = new Uint32Array(1024);
+  for (let shift = 0; shift < 30; shift += 10) {
+    counts.fill(0);
+    for (let i = 0; i < count; i++) {
+      counts[(codes[src[i]] >>> shift) & 0x3ff]++;
+    }
+    let sum = 0;
+    for (let b = 0; b < 1024; b++) {
+      const c = counts[b];
+      counts[b] = sum;
+      sum += c;
+    }
+    for (let i = 0; i < count; i++) {
+      const idx = src[i];
+      dst[counts[(codes[idx] >>> shift) & 0x3ff]++] = idx;
+    }
+    const tmp = src;
+    src = dst;
+    dst = tmp;
+  }
+  return src;
 }
 
 /**

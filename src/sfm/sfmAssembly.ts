@@ -21,6 +21,7 @@ import type {
 
 interface SelfCalDistortionRow {
   readonly sensorId?: string | number | null;
+  readonly cameraGroupKey?: string;
   readonly imageUuid?: string;
   readonly full?: boolean;
   readonly fisheye?: boolean;
@@ -56,6 +57,7 @@ export function extractSolvedDistortion(
   summary: Record<string, unknown> | null,
   cameraUuid: string,
   sensorId: string | number | null,
+  cameraGroupKey?: string,
 ): SfmSolvedDistortion | null {
   const rows = summary?.selfCalDistortion;
   if (!Array.isArray(rows) || rows.length === 0) return null;
@@ -63,8 +65,11 @@ export function extractSolvedDistortion(
   const typed = rows as readonly SelfCalDistortionRow[];
   const row =
     typed.find((entry) => entry.imageUuid === cameraUuid) ??
+    (cameraGroupKey !== undefined
+      ? typed.find((entry) => entry.cameraGroupKey === cameraGroupKey)
+      : undefined) ??
     (sensorId !== null && sensorId !== undefined
-      ? typed.find((entry) => entry.sensorId === sensorId)
+      ? typed.find((entry) => entry.sensorId === sensorId && entry.cameraGroupKey === undefined)
       : undefined);
 
   if (!row || row.fisheye) return null;
@@ -122,7 +127,7 @@ export function mapSerializedCamera(
     R: cam.R,
     t: cam.t,
     K: cam.K,
-    distortion: extractSolvedDistortion(summary, cam.uuid, sensorId),
+    distortion: extractSolvedDistortion(summary, cam.uuid, sensorId, photo?.sensorGroupKey),
     groupKey: photo?.sensorGroupKey,
   };
 }

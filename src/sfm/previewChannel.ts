@@ -6,6 +6,8 @@ import type { SfmLivePreviewFrame, SfmPreviewCamera } from './types';
 
 export interface SfmLiveSnapshotCamera {
   readonly uuid: string;
+  readonly width?: number;
+  readonly height?: number;
   readonly R: readonly (readonly number[])[];
   readonly t: readonly number[];
   readonly K: {
@@ -64,7 +66,12 @@ export function convertLiveSnapshotToPreview(
       points2D: [],
     };
     const { position, quaternion } = getImageWorldPose(colmapImage);
-    const dims = dimsByUuid?.get(cam.uuid);
+    const camHasDims =
+      typeof cam.width === 'number' && Number.isFinite(cam.width) && cam.width > 0 &&
+      typeof cam.height === 'number' && Number.isFinite(cam.height) && cam.height > 0;
+    const dims = camHasDims
+      ? { width: cam.width!, height: cam.height! }
+      : dimsByUuid?.get(cam.uuid);
     const hasDims = dims !== undefined && dims.width > 0 && dims.height > 0;
     const aspect = hasDims
       ? cam.K.fx > 0 && cam.K.fy > 0

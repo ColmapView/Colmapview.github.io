@@ -3,6 +3,7 @@ import { bundleAdjust, type BundleAdjustOptions } from './schurBa';
 import { bundleAdjustGpu, isGpuBaModelSupported, shouldUseGpuBa } from './gpuSchurBa';
 import {
   computeViewingRaysForImage,
+  freeParamIndices,
   getCameraFxFyCxCy,
   hasBogusCameraParams,
   projectCamPoint,
@@ -163,8 +164,11 @@ export function stateToSerializedCameras(state: KeystoneSceneState): KeystoneSer
     const kind = state.cameraModel[cam];
     const [fx, fy, cx, cy] = getCameraFxFyCxCy(state.cameraParams, cam, kind);
     const distortion = extractCameraDistortion(state.cameraParams, cam, kind);
+    const w = state.cameraWidth[cam];
+    const h = state.cameraHeight[cam];
     out.push({
       uuid: state.imageUuids[i],
+      ...(w > 0 && h > 0 ? { width: w, height: h } : {}),
       R: [
         [state.rotation[ro], state.rotation[ro + 1], state.rotation[ro + 2]],
         [state.rotation[ro + 3], state.rotation[ro + 4], state.rotation[ro + 5]],
@@ -778,13 +782,18 @@ export function registerUnposedImages(
       }
 
       // Re-evaluate 2D-3D reprojection error with the refined pose to compute post-refinement
-      // inliers, enforcing unique imageOf per 3D point (lowest error wins per point).
+      // inliers, enforcing unique 1-to-1 (kp, pt) matching (lowest error wins).
+      const alreadyObserved = new Set<number>();
+      for (let kp = state.imageOffset[imgIdx]; kp < state.imageOffset[imgIdx + 1]; kp++) {
+        const p = state.pointOf[kp];
+        if (p >= 0 && state.alive[p]) alreadyObserved.add(p);
+      }
+
       const maxErrSq = MAX_REG_ERROR_PX * MAX_REG_ERROR_PX;
       const ro = imgIdx * 9;
       const to = imgIdx * 3;
       const projUV = new Float64Array(2);
-      const bestKpByPt = new Map<number, { kp: number; errSq: number }>();
-      let postInlierCount = 0;
+      const postInliers: Array<{ readonly kp: number; readonly p: number; readonly errSq: number }> = [];
 
       for (let i = 0; i < count; i++) {
         const px = worldPts[i * 3];
@@ -799,16 +808,23 @@ export function registerUnposedImages(
         const dy = projUV[1] - imagePts[i * 2 + 1];
         const errSq = dx * dx + dy * dy;
         if (errSq > maxErrSq) continue;
-        postInlierCount += 1;
-        const kp = kpIdx[i];
-        const p = ptId[i];
-        const prev = bestKpByPt.get(p);
-        if (!prev || errSq < prev.errSq) {
-          bestKpByPt.set(p, { kp, errSq });
-        }
+        postInliers.push({ kp: kpIdx[i], p: ptId[i], errSq });
       }
 
-      if (postInlierCount < minInliers) {
+      postInliers.sort((a, b) => a.errSq - b.errSq);
+      const usedKp = new Set<number>();
+      const usedPt = new Set<number>(alreadyObserved);
+      const acceptedPairs: Array<{ readonly kp: number; readonly p: number }> = [];
+      for (let i = 0; i < postInliers.length; i++) {
+        const item = postInliers[i];
+        if (state.pointOf[item.kp] >= 0) continue;
+        if (usedKp.has(item.kp) || usedPt.has(item.p)) continue;
+        usedKp.add(item.kp);
+        usedPt.add(item.p);
+        acceptedPairs.push({ kp: item.kp, p: item.p });
+      }
+
+      if (acceptedPairs.length < minInliers) {
         state.rotation.set(prevR, imgIdx * 9);
         state.translation.set(prevT, imgIdx * 3);
         state.cameraParams.set(prevP, cam * CAMERA_PARAM_STRIDE);
@@ -819,22 +835,15 @@ export function registerUnposedImages(
       regPerCam[cam] += 1;
 
       // Ensure viewing rays exist for the newly registered image before triangulation.
-      computeViewingRaysForImage(state, imgIdx);
-
-      // Build set of 3D points already observed by this image (defensive check).
-      const alreadyObserved = new Set<number>();
-      for (let kp = state.imageOffset[imgIdx]; kp < state.imageOffset[imgIdx + 1]; kp++) {
-        const p = state.pointOf[kp];
-        if (p >= 0 && state.alive[p]) alreadyObserved.add(p);
+      // When raysDirty is already true, triangulateImages will recompute rays for all registered images.
+      if (!state.raysDirty) {
+        computeViewingRaysForImage(state, imgIdx);
       }
 
-      // Continue tracks for post-refinement inlier keypoints (unique image per 3D point).
-      for (const [p, { kp }] of bestKpByPt.entries()) {
-        if (alreadyObserved.has(p)) continue;
-        if (state.pointOf[kp] < 0) {
-          state.pointOf[kp] = p;
-          alreadyObserved.add(p);
-        }
+      // Continue tracks for unique 1-to-1 post-refinement inlier pairs.
+      for (let i = 0; i < acceptedPairs.length; i++) {
+        const pair = acceptedPairs[i];
+        state.pointOf[pair.kp] = pair.p;
       }
 
       // Immediately triangulate the newly registered image so later views can resect against it.
@@ -896,6 +905,34 @@ function hasSharedCameraAcrossComponents(state: KeystoneSceneState): boolean {
     if (set.size > 1) return true;
   }
   return false;
+}
+
+function checkCatastrophicRegression(
+  initialPoints: number,
+  finalPoints: number,
+  initialRegistered: number,
+  finalRegistered: number,
+  initialReprojErrorPx: number,
+  finalReprojErrorPx: number,
+  maxReprojectionErrorPx: number,
+): string | undefined {
+  if (initialPoints < 50) return undefined;
+  if (finalRegistered < Math.floor(initialRegistered * 0.5)) {
+    return `lost over 50% of registered cameras (${initialRegistered} -> ${finalRegistered})`;
+  }
+  if (finalPoints < Math.floor(initialPoints * 0.25)) {
+    return `lost over 75% of 3D points (${initialPoints} -> ${finalPoints})`;
+  }
+  if (
+    finalRegistered <= initialRegistered &&
+    Number.isFinite(initialReprojErrorPx) &&
+    initialReprojErrorPx > 0 &&
+    Number.isFinite(finalReprojErrorPx) &&
+    finalReprojErrorPx > Math.max(initialReprojErrorPx * 2.5 + 1.0, maxReprojectionErrorPx * 2.0)
+  ) {
+    return `reprojection error exploded (${initialReprojErrorPx.toFixed(2)}px -> ${finalReprojErrorPx.toFixed(2)}px)`;
+  }
+  return undefined;
 }
 
 /**
@@ -1157,6 +1194,7 @@ export function runKeystoneRounds(
     if (sharedIntrinsics) {
       const csr = buildPointObsCSR(state);
       if (csr.numLivePoints > 0) {
+        filterNegativeDepth(state, csr);
         const obs = buildObservedMask(state);
         const covis = buildCovisibilityCounts(state, csr);
         const gauge = selectSharedIntrinsicsGauge(
@@ -1191,7 +1229,15 @@ export function runKeystoneRounds(
           ? 'non-finite pose or point coordinates'
           : !initialBogus && hasAnyBogusCameras(state)
             ? 'diverged camera intrinsics'
-            : undefined;
+            : checkCatastrophicRegression(
+                initialPoints,
+                roundCounts.numPoints,
+                initialRegistered,
+                countRegistered(state),
+                initialReprojErrorPx,
+                computeMeanReprojectionError(state),
+                options.maxReprojectionErrorPx,
+              );
     if (!roundInvalidReason) {
       bestSnapshot = captureSnapshot(state);
       bestRoundsCompleted = round + 1;
@@ -1232,6 +1278,16 @@ export function runKeystoneRounds(
         rollbackReason = 'non-finite pose or point coordinates';
       } else if (!initialBogus && hasAnyBogusCameras(state)) {
         rollbackReason = 'diverged camera intrinsics';
+      } else {
+        rollbackReason = checkCatastrophicRegression(
+          initialPoints,
+          finalCounts.numPoints,
+          initialRegistered,
+          countRegistered(state),
+          initialReprojErrorPx,
+          computeMeanReprojectionError(state),
+          options.maxReprojectionErrorPx,
+        );
       }
     }
     if (rollbackReason) {
@@ -1319,8 +1375,39 @@ export async function runKeystoneRoundsAsync(
     gauge: ReturnType<typeof selectGlobalGauge>,
     baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR },
   ): Promise<void> => {
-    const numObs = baOpts.existingCsr?.obsKp.length ?? 0;
-    const estY = state.numImages * 6 + state.numCameras * 8;
+    let regIncluded = 0;
+    const usedCamMask = new Uint8Array(state.numCameras);
+    for (let i = 0; i < state.numImages; i++) {
+      if (!state.registered[i]) continue;
+      if (baOpts.includeImages && !baOpts.includeImages[i]) continue;
+      regIncluded += 1;
+      usedCamMask[state.imageCamera[i]] = 1;
+    }
+    let estCamY = 0;
+    if (baOpts.refineFocalLength || baOpts.refinePrincipalPoint || baOpts.refineExtraParams) {
+      for (let c = 0; c < state.numCameras; c++) {
+        if (!usedCamMask[c] || baOpts.constantCamera?.[c]) continue;
+        estCamY += freeParamIndices(
+          state.cameraModel[c],
+          baOpts.refineFocalLength,
+          baOpts.refinePrincipalPoint,
+          baOpts.refineExtraParams,
+        ).length;
+      }
+    }
+    const estY = Math.max(0, regIncluded * 6 - 7) + estCamY;
+    let numObs = 0;
+    if (baOpts.existingCsr) {
+      if (!baOpts.includeImages) {
+        numObs = baOpts.existingCsr.obsKp.length;
+      } else {
+        const { obsKp } = baOpts.existingCsr;
+        for (let k = 0; k < obsKp.length; k++) {
+          const img = state.imageOf[obsKp[k]];
+          if (state.registered[img] && baOpts.includeImages[img]) numObs += 1;
+        }
+      }
+    }
     if (shouldUseGpuBa(numObs, estY)) {
       const gpuStats = await bundleAdjustGpu(gpuDevice, state, gauge, baOpts);
       if (gpuStats) return;
@@ -1498,6 +1585,7 @@ export async function runKeystoneRoundsAsync(
     if (sharedIntrinsics) {
       const csr = buildPointObsCSR(state);
       if (csr.numLivePoints > 0) {
+        filterNegativeDepth(state, csr);
         const obs = buildObservedMask(state);
         const covis = buildCovisibilityCounts(state, csr);
         const gauge = selectSharedIntrinsicsGauge(state.numImages, state.component, obs, state.rotation, state.translation, covis);
@@ -1523,7 +1611,15 @@ export async function runKeystoneRoundsAsync(
           ? 'non-finite pose or point coordinates'
           : !initialBogus && hasAnyBogusCameras(state)
             ? 'diverged camera intrinsics'
-            : undefined;
+            : checkCatastrophicRegression(
+                initialPoints,
+                roundCounts.numPoints,
+                initialRegistered,
+                countRegistered(state),
+                initialReprojErrorPx,
+                computeMeanReprojectionError(state),
+                options.maxReprojectionErrorPx,
+              );
     if (!roundInvalidReason) {
       bestSnapshot = captureSnapshot(state);
       bestRoundsCompleted = round + 1;
@@ -1560,6 +1656,17 @@ export async function runKeystoneRoundsAsync(
       if (finalCounts.numPoints === 0) rollbackReason = '0 triangulated 3D points';
       else if (hasNonFiniteState(state)) rollbackReason = 'non-finite pose or point coordinates';
       else if (!initialBogus && hasAnyBogusCameras(state)) rollbackReason = 'diverged camera intrinsics';
+      else {
+        rollbackReason = checkCatastrophicRegression(
+          initialPoints,
+          finalCounts.numPoints,
+          initialRegistered,
+          countRegistered(state),
+          initialReprojErrorPx,
+          computeMeanReprojectionError(state),
+          options.maxReprojectionErrorPx,
+        );
+      }
     }
     if (rollbackReason) {
       if (bestSnapshot !== null) {

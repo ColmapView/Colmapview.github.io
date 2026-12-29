@@ -210,7 +210,10 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
 
     const newWasmDispose = vi.fn();
     const newWasm = makeMockWasm(newWasmDispose);
-    const newRec = buildReconstruction({ images: [buildImage({ imageId: 1, name: 'baked/a.jpg' })] });
+    const newRec = buildReconstruction({
+      cameras: [{ cameraId: 1, modelId: 1, width: 1200, height: 800, params: [1000, 1000, 600, 400] }],
+      images: [buildImage({ imageId: 1, cameraId: 1, name: 'baked/a.jpg' })],
+    });
     const session = makeSessionLayer();
     const commit = makeCommit({ registeredPaths: [p('images/a.jpg')], unregisteredPaths: [p('images/b.jpg')] });
 
@@ -556,6 +559,34 @@ describe('reconstructionStore VFS and WebSfM lifecycle', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('commitSfmScene updates registered mediaLayer entry dimensions to match committed reconstruction cameras', () => {
+    const store = useReconstructionStore.getState();
+    store.setMediaLayer(makeMediaLayer([
+      { path: p('images/a.jpg'), registeredName: 'a.jpg', width: 4946, height: 3286, orientation: 1, sourceKind: 'photo', registrationStatus: 'registered' },
+      { path: p('images/b.jpg'), registeredName: 'b.jpg', width: 4946, height: 3286, orientation: 1, sourceKind: 'photo', registrationStatus: 'unposed' },
+    ]));
+    const newRec = buildReconstruction({
+      cameras: [{ cameraId: 1, modelId: 2, width: 618, height: 411, params: [580, 309, 205.5, 0] }],
+      images: [buildImage({ imageId: 1, cameraId: 1, name: 'a.jpg' })],
+    });
+    store.commitSfmScene({
+      reconstruction: newRec,
+      wasmReconstruction: null,
+      commit: makeCommit({ registeredPaths: [p('images/a.jpg')], unregisteredPaths: [p('images/b.jpg')] }),
+      sessionLayer: makeSessionLayer(),
+      isExtend: false,
+      registeredInputPaths: new Set([p('images/a.jpg'), p('images/b.jpg')]),
+    });
+    const entryA = useReconstructionStore.getState().mediaLayer?.entries.get(p('images/a.jpg'));
+    const entryB = useReconstructionStore.getState().mediaLayer?.entries.get(p('images/b.jpg'));
+    expect(entryA?.width).toBe(618);
+    expect(entryA?.height).toBe(411);
+    expect(entryA?.registrationStatus).toBe('registered');
+    expect(entryB?.width).toBe(4946);
+    expect(entryB?.height).toBe(3286);
+    expect(entryB?.registrationStatus).toBe('unregistered');
   });
 
   it('pointCloudStore.applyPersistedPatch keeps showSplats in sync with colorMode', () => {

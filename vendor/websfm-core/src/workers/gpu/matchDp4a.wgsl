@@ -113,22 +113,22 @@ fn rowTop2Int(acc: vec4<u32>, col0: u32) -> T2I {
   return c2;
 }
 
-fn colTop2Int(d0: u32, d1: u32, d2: u32, d3: u32, row0: u32) -> T2I {
+fn colTop2IntCached(d0: u32, d1: u32, d2: u32, d3: u32, row0: u32, nA0: i32, nA1: i32, nA2: i32, nA3: i32) -> T2I {
   var c2 = T2I(NONE, SENT_I32, SENT_I32);
   if (row0 < P.nA) {
-    c2 = mergeInt(c2, T2I(row0, i32(normA[row0]) - 2 * i32(d0), SENT_I32));
+    c2 = mergeInt(c2, T2I(row0, nA0 - 2 * i32(d0), SENT_I32));
   }
   let r1 = row0 + 16u;
   if (r1 < P.nA) {
-    c2 = mergeInt(c2, T2I(r1, i32(normA[r1]) - 2 * i32(d1), SENT_I32));
+    c2 = mergeInt(c2, T2I(r1, nA1 - 2 * i32(d1), SENT_I32));
   }
   let r2 = row0 + 32u;
   if (r2 < P.nA) {
-    c2 = mergeInt(c2, T2I(r2, i32(normA[r2]) - 2 * i32(d2), SENT_I32));
+    c2 = mergeInt(c2, T2I(r2, nA2 - 2 * i32(d2), SENT_I32));
   }
   let r3 = row0 + 48u;
   if (r3 < P.nA) {
-    c2 = mergeInt(c2, T2I(r3, i32(normA[r3]) - 2 * i32(d3), SENT_I32));
+    c2 = mergeInt(c2, T2I(r3, nA3 - 2 * i32(d3), SENT_I32));
   }
   return c2;
 }
@@ -162,6 +162,19 @@ fn nn2TileDp4a(@builtin(local_invocation_id) lid: vec3<u32>,
   // Cooperative-load mapping: 256 threads <-> 64 rows x 4 vec4<u32> (= 16 u32 words).
   let lr = t / KV_VEC4;
   let lq = t % KV_VEC4;
+
+  // Hoist normA loads into registers once across all B tiles.
+  let row0 = rowBase + ty;
+  var nA0: i32 = 0;
+  var nA1: i32 = 0;
+  var nA2: i32 = 0;
+  var nA3: i32 = 0;
+  if (P.doCols == 1u) {
+    if (row0 < P.nA) { nA0 = i32(normA[row0]); }
+    if (row0 + 16u < P.nA) { nA1 = i32(normA[row0 + 16u]); }
+    if (row0 + 32u < P.nA) { nA2 = i32(normA[row0 + 32u]); }
+    if (row0 + 48u < P.nA) { nA3 = i32(normA[row0 + 48u]); }
+  }
 
   let nTilesB = (P.nB + TB - 1u) / TB;
   for (var tb = 0u; tb < nTilesB; tb++) {
@@ -243,11 +256,10 @@ fn nn2TileDp4a(@builtin(local_invocation_id) lid: vec3<u32>,
 
     // Column reduce via reused shared memory.
     if (P.doCols == 1u) {
-      let row0 = rowBase + ty;
-      sh[tx * 16u + ty] = packInt(colTop2Int(acc0.x, acc1.x, acc2.x, acc3.x, row0));
-      sh[(tx + 16u) * 16u + ty] = packInt(colTop2Int(acc0.y, acc1.y, acc2.y, acc3.y, row0));
-      sh[(tx + 32u) * 16u + ty] = packInt(colTop2Int(acc0.z, acc1.z, acc2.z, acc3.z, row0));
-      sh[(tx + 48u) * 16u + ty] = packInt(colTop2Int(acc0.w, acc1.w, acc2.w, acc3.w, row0));
+      sh[tx * 16u + ty] = packInt(colTop2IntCached(acc0.x, acc1.x, acc2.x, acc3.x, row0, nA0, nA1, nA2, nA3));
+      sh[(tx + 16u) * 16u + ty] = packInt(colTop2IntCached(acc0.y, acc1.y, acc2.y, acc3.y, row0, nA0, nA1, nA2, nA3));
+      sh[(tx + 32u) * 16u + ty] = packInt(colTop2IntCached(acc0.z, acc1.z, acc2.z, acc3.z, row0, nA0, nA1, nA2, nA3));
+      sh[(tx + 48u) * 16u + ty] = packInt(colTop2IntCached(acc0.w, acc1.w, acc2.w, acc3.w, row0, nA0, nA1, nA2, nA3));
       workgroupBarrier();
       if (t < TB) {
         var cr = T2I(NONE, SENT_I32, SENT_I32);

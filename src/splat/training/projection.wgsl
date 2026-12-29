@@ -29,8 +29,10 @@ struct Coast {
   @align(16) rates: AdamRates,
 }
 
+const MAX_COAST_GAP = 24u;
+
 struct CoastTable {
-  entries: array<Coast, 99>,
+  entries: array<Coast, 24>,
 }
 
 @group(0) @binding(1) var<storage, read_write> gaussians: array<Gaussian>;
@@ -40,7 +42,7 @@ struct CoastTable {
 @group(0) @binding(5) var<storage, read_write> history: array<History>;
 @group(0) @binding(13) var<storage, read_write> bands: array<Bands>;
 @group(0) @binding(14) var<storage, read_write> bandMoments: array<BandMoments>;
-@group(0) @binding(15) var<storage, read_write> coastTable: array<Coast, 99>;
+@group(0) @binding(15) var<storage, read_write> coastTable: array<Coast, 24>;
 @group(0) @binding(16) var<storage, read_write> activeIds: array<u32>;
 @group(0) @binding(17) var<storage, read_write> activeDispatch: array<atomic<u32>>;
 @group(0) @binding(18) var<uniform> coastTableRead: CoastTable;
@@ -223,31 +225,46 @@ fn projectGaussians(@builtin(global_invocation_id) id: vec3u, @builtin(local_inv
       if (all(abs(center - 0.5 * size) <= 1.25 * size) && p.w >= -5.5373343) {
         let centerRay = (0.5 * size - frame.intrinsics.zw) / frame.intrinsics.xy;
         let lim = 0.65 * size / abs(frame.intrinsics.xy);
-        let j = jacobian(clamp(ray, centerRay - lim, centerRay + lim), invZ);
-        let qLen = max(1e-8, length(gaussians[i].rotation));
-        let r = axes(gaussians[i].rotation / qLen);
-        let shape = footprint(j, r, gaussians[i].scale);
-        let cov = shape.covariance;
-        // Preserve integrated mass under both filters. Export bakes the world
-        // filter into scale and opacity; the viewer applies the pixel filter.
-        let mass = shape.ratio.x * shape.ratio.y * shape.ratio.z;
-        let invSqrtDet = inverseSqrt(shape.blurredDet);
-        let alpha = opacity(p.w) * mass * (sqrt(shape.det) * invSqrtDet);
-        if (alpha > 1.0 / 255.0) {
-          // Exact coordinate extrema of the alpha >= 1/255 ellipse, with a small
-          // outward rounding margin for covariance inversion in single precision.
-          let radius = sqrt((2.0 * log(255.0 * alpha)) * cov.xz) + vec2f(0.01);
-          if (!any(center + radius < vec2f(0.5)) && !any(center - radius > size - vec2f(0.5))) {
-            // Only accepted splats can reach raster. Clear even fresh children here:
-            // the last growth pass may have used these same bytes for vacancies.
-            derivatives[i] = PackedGradient();
-            // Store the subtraction-free lower-triangular Cholesky factor L of Q = L L^T.
-            // Both cov.z and blurredDet are strictly positive (>= PIXEL_VARIANCE and its square).
-            let invSqrtZ = inverseSqrt(cov.z);
-            let lower = vec3f((cov.z * invSqrtZ) * invSqrtDet, (-cov.y * invSqrtZ) * invSqrtDet, invSqrtZ);
-            let rgb = clamp(evalColor(i), vec3f(0.0), vec3f(1.0));
-            projected[i] = Projected(vec4f(center, z, radius.x), vec4f(lower, radius.y), vec4f(rgb, alpha));
-            visible = true;
+        let clampedRay = clamp(ray, centerRay - lim, centerRay + lim);
+        let scale = gaussians[i].scale;
+        // Conservative pre-axes(q) bounding-sphere screen cull for off-screen centers.
+        let outside = any(center < vec2f(0.5)) || any(center > size - vec2f(0.5));
+        var passSphere = true;
+        if (outside) {
+          let maxS = exp(max(scale.x, max(scale.y, scale.z)));
+          let maxSigma = maxS + abs(scale.w);
+          let k = sqrt(max(0.0, 2.0 * log(255.0 * opacity(p.w))));
+          let jBound = abs(frame.intrinsics.xy) * invZ * (vec2f(1.0) + abs(clampedRay)) * 1.01;
+          let boundR = k * (jBound * maxSigma + vec2f(0.55)) + vec2f(0.02);
+          passSphere = !any(center + boundR < vec2f(0.5)) && !any(center - boundR > size - vec2f(0.5));
+        }
+        if (passSphere) {
+          let j = jacobian(clampedRay, invZ);
+          let qLen = max(1e-8, length(gaussians[i].rotation));
+          let r = axes(gaussians[i].rotation / qLen);
+          let shape = footprint(j, r, scale);
+          let cov = shape.covariance;
+          // Preserve integrated mass under both filters. Export bakes the world
+          // filter into scale and opacity; the viewer applies the pixel filter.
+          let mass = shape.ratio.x * shape.ratio.y * shape.ratio.z;
+          let invSqrtDet = inverseSqrt(shape.blurredDet);
+          let alpha = opacity(p.w) * mass * (sqrt(shape.det) * invSqrtDet);
+          if (alpha > 1.0 / 255.0) {
+            // Exact coordinate extrema of the alpha >= 1/255 ellipse, with a small
+            // outward rounding margin for covariance inversion in single precision.
+            let radius = sqrt((2.0 * log(255.0 * alpha)) * cov.xz) + vec2f(0.01);
+            if (!any(center + radius < vec2f(0.5)) && !any(center - radius > size - vec2f(0.5))) {
+              // Only accepted splats can reach raster. Clear even fresh children here:
+              // the last growth pass may have used these same bytes for vacancies.
+              derivatives[i] = PackedGradient();
+              // Store the subtraction-free lower-triangular Cholesky factor L of Q = L L^T.
+              // Both cov.z and blurredDet are strictly positive (>= PIXEL_VARIANCE and its square).
+              let invSqrtZ = inverseSqrt(cov.z);
+              let lower = vec3f((cov.z * invSqrtZ) * invSqrtDet, (-cov.y * invSqrtZ) * invSqrtDet, invSqrtZ);
+              let rgb = clamp(evalColor(i), vec3f(0.0), vec3f(1.0));
+              projected[i] = Projected(vec4f(center, z, radius.x), vec4f(lower, radius.y), vec4f(rgb, alpha));
+              visible = true;
+            }
           }
         }
       }
@@ -256,8 +273,7 @@ fn projectGaussians(@builtin(global_invocation_id) id: vec3u, @builtin(local_inv
       projected[i].center.z = 0.0;
     }
   }
-  if (lane == 0u) { atomicStore(&wgActiveCount, 0u); }
-  workgroupBarrier();
+  // WebGPU zero-initializes wgActiveCount at workgroup start; no clear barrier needed.
   var localIdx = 0u;
   if (visible) { localIdx = atomicAdd(&wgActiveCount, 1u); }
   workgroupBarrier();
@@ -304,8 +320,9 @@ fn geometryGradient(g: Gaussian, p: Projected, dCenter: vec2f, dConic: vec3f,
   let clampedRay = clamp(ray, centerRay - lim, centerRay + lim);
   let jCenter = jacobian(ray, invZ);
   let j = jacobian(clampedRay, invZ);
-  let invNorm = inverseSqrt(dot(g.rotation, g.rotation));
-  let q = g.rotation * invNorm;
+  let qLen2 = dot(g.rotation, g.rotation);
+  let invNorm = select(1.0, inverseSqrt(qLen2), qLen2 > 1e-24);
+  let q = select(vec4f(1.0, 0.0, 0.0, 0.0), g.rotation * invNorm, qLen2 > 1e-24);
   let r = axes(q);
   let shape = footprint(j, r, g.scale);
 
@@ -396,8 +413,8 @@ fn adamRates(t: f32, weight: f32) -> AdamRates {
       }
     }
   }
-  let shapePolish = bias * pow(0.55, ramp) * resetDamp;
-  let posLr = 0.00032 * frame.extent * pow(0.01, progress) * bias * resetDamp;
+  let shapePolish = bias * inverseSqrt(max(1.0, frame.lrScale)) * pow(0.55, ramp) * resetDamp;
+  let posLr = 0.00032 * frame.extent * pow(0.02, progress) * bias * resetDamp;
   let colorDc = bias * pow(0.45, progress) * pow(0.6, ramp);
   return AdamRates(
     posLr,
@@ -434,8 +451,8 @@ fn missedSteps(previous: u32) -> Coast {
   return Coast(decayM, decayV, 0.999 * invRoot * invRoot, meanStep, rates);
 }
 
-// Precompute the 99-entry lazy-Adam coast lookup and clear activeDispatch once per step.
-@compute @workgroup_size(PROJECTION_GROUP)
+// Precompute the 24-entry lazy-Adam coast lookup and clear activeDispatch once per step.
+@compute @workgroup_size(32)
 fn prepareCoast(@builtin(local_invocation_index) lane: u32) {
   if (lane == 0u) {
     atomicStore(&activeDispatch[0], 0u);
@@ -444,9 +461,10 @@ fn prepareCoast(@builtin(local_invocation_index) lane: u32) {
     atomicStore(&activeDispatch[3], 0u);
   }
   let flushEvery = min(25u, min(DENSIFY_EVERY, max(1u, frame.steps / 30u)));
+  if (frame.step <= flushEvery) { return; }
   let maxGap = select(0u, frame.step - 1u, frame.step > 0u) % flushEvery;
   let gap = lane + 1u;
-  if (gap >= DENSIFY_EVERY || gap + 1u >= frame.step || gap > maxGap) { return; }
+  if (gap > MAX_COAST_GAP || gap + 1u >= frame.step || gap > maxGap) { return; }
   coastTable[lane] = missedSteps(frame.step - 1u - gap);
 }
 
@@ -490,17 +508,19 @@ fn adamBand(value: vec4f, grad: vec4f, packed: vec4u, rate: vec4f, missedRate: v
   return adam(state, grad, rate, seed, epsilon);
 }
 
-fn updateBandSlot(i: u32, slot: u32, value: vec4f, grad: vec4f, rate: vec4f, missedRate: vec4f,
+fn updateBandSlot(i: u32, slot: u32, sh: Bands, shLoaded: bool, grad: vec4f, rate: vec4f, missedRate: vec4f,
                   epsilon: f32, missed: Coast, seed: u32, vFloor: vec4f) {
   let packed = bandMoments[i][slot];
   // Skip zero-grad zero-momentum writes; the variance floor is re-applied on load.
   if (all(grad == vec4f(0.0)) && all(packed == vec4u(0u))) { return; }
+  var value = sh[slot];
+  if (!shLoaded) { value = bands[i][slot]; }
   let s = adamBand(value, grad, packed, rate, missedRate, epsilon, missed, seed, vFloor);
   bands[i][slot] = s.value;
   bandMoments[i][slot] = s.packed;
 }
 
-fn updateBands(i: u32, sh: Bands, a: Appearance, dc: vec4f, rates: AdamRates, missed: Coast, seed: u32) {
+fn updateBands(i: u32, sh: Bands, shLoaded: bool, a: Appearance, dc: vec4f, rates: AdamRates, missed: Coast, seed: u32) {
   // Apply the SH second-moment floor on load, so never-hit splats need
   // no initialization or writes while a newly active band remains zero.
   let stepF = f32(frame.step);
@@ -515,12 +535,14 @@ fn updateBands(i: u32, sh: Bands, a: Appearance, dc: vec4f, rates: AdamRates, mi
   let g1 = b.x * dc3;
   let g2 = b.y * dc3;
   let g3 = b.z * dc3;
-  updateBandSlot(i, 0u, sh[0], vec4f(g1, g2.x), r1, mr1, rates.epsilon, missed, seed + 16u, f1);
-  updateBandSlot(i, 1u, sh[1], vec4f(g2.yz, g3.xy), r1, mr1, rates.epsilon, missed, seed + 20u, f1);
+  updateBandSlot(i, 0u, sh, shLoaded, vec4f(g1, g2.x), r1, mr1, rates.epsilon, missed, seed + 16u, f1);
+  updateBandSlot(i, 1u, sh, shLoaded, vec4f(g2.yz, g3.xy), r1, mr1, rates.epsilon, missed, seed + 20u, f1);
   if (frame.maxShDegree < 2u || frame.step < frame.sh2Start) {
     let packed2 = bandMoments[i][2];
     if (!(g3.z == 0.0 && packed2.x == 0u)) {
-      let s2 = adamBand(sh[2], vec4f(g3.z, 0.0, 0.0, 0.0), packed2, r1, mr1, rates.epsilon,
+      var v2 = sh[2];
+      if (!shLoaded) { v2 = bands[i][2]; }
+      let s2 = adamBand(v2, vec4f(g3.z, 0.0, 0.0, 0.0), packed2, r1, mr1, rates.epsilon,
         missed, seed + 24u, vec4f(v1, 0.0, 0.0, 0.0));
       bands[i][2].x = s2.value.x;
       bandMoments[i][2].x = s2.packed.x;
@@ -540,11 +562,11 @@ fn updateBands(i: u32, sh: Bands, a: Appearance, dc: vec4f, rates: AdamRates, mi
   let g6 = c.z * dc3;
   let g7 = c.w * dc3;
   let g8 = a.last * dc3;
-  updateBandSlot(i, 2u, sh[2], vec4f(g3.z, g4), vec4f(r1.x, r2.yzw), vec4f(mr1.x, mr2.yzw),
+  updateBandSlot(i, 2u, sh, shLoaded, vec4f(g3.z, g4), vec4f(r1.x, r2.yzw), vec4f(mr1.x, mr2.yzw),
     rates.epsilon, missed, seed + 24u, vec4f(v1, v2, v2, v2));
-  updateBandSlot(i, 3u, sh[3], vec4f(g5, g6.x), r2, mr2, rates.epsilon, missed, seed + 28u, f2);
-  updateBandSlot(i, 4u, sh[4], vec4f(g6.yz, g7.xy), r2, mr2, rates.epsilon, missed, seed + 32u, f2);
-  updateBandSlot(i, 5u, sh[5], vec4f(g7.z, g8), r2, mr2, rates.epsilon, missed, seed + 36u, f2);
+  updateBandSlot(i, 3u, sh, shLoaded, vec4f(g5, g6.x), r2, mr2, rates.epsilon, missed, seed + 28u, f2);
+  updateBandSlot(i, 4u, sh, shLoaded, vec4f(g6.yz, g7.xy), r2, mr2, rates.epsilon, missed, seed + 32u, f2);
+  updateBandSlot(i, 5u, sh, shLoaded, vec4f(g7.z, g8), r2, mr2, rates.epsilon, missed, seed + 36u, f2);
 }
 
 fn safeNormalize4(v: vec4f) -> vec4f {
@@ -597,11 +619,14 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
   }
   if (!observed && !flush) { return; }
   let previous = history[i].updates;
-  if (!observed && previous == 0u) { return; }
+  let decayActive = frame.resetEvery == 0u && frame.step > frame.densifyFrom && frame.step <= frame.densifyTo;
+  if (!observed && previous == 0u && !decayActive) { return; }
 
   // Load Gaussian once so Tint/DXC does not reload across read_write stores.
   var g = gaussians[i];
   let sh1Active = frame.maxShDegree >= 1u && frame.step >= frame.sh1Start;
+  var sh: Bands;
+  var shLoaded = false;
   var geometry: GeometryGradient;
   var dLogit = 0.0;
   var a: Appearance;
@@ -620,7 +645,8 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
 
     if (hasColor) {
       if (sh1Active) {
-        let sh = bands[i];
+        sh = bands[i];
+        shLoaded = true;
         a = appearance(i, sh);
         let dRgb = rgb * unit;
         let openChannel = ((a.rgb > vec3f(0.0)) | (dRgb < vec3f(0.0)))
@@ -655,7 +681,7 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
   var missed: Coast;
   if (previous != 0u && previous + 1u < frame.step) {
     let gap = frame.step - previous - 1u;
-    if (gap < DENSIFY_EVERY) {
+    if (gap <= MAX_COAST_GAP) {
       missed = coastTableRead.entries[gap - 1u];
     } else {
       missed = missedSteps(previous);
@@ -675,9 +701,13 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
   let pos = adam(position, vec4f(geometry.position, dLogit),
     vec4f(vec3f(rates.position * posDistScale), rates.opacity), seed, rates.epsilon);
   var nextLogit = pos.value.w;
-  if (frame.resetEvery == 0u && frame.step > frame.densifyFrom && frame.step <= frame.densifyTo) {
-    let decayStart = select(frame.step - 1u, max(previous, frame.densifyFrom), previous > 0u);
-    let decaySteps = f32(frame.step - decayStart);
+  if (decayActive) {
+    let flushEvery = min(25u, min(DENSIFY_EVERY, max(1u, frame.steps / 30u)));
+    let decaySteps = select(
+      select(1.0, min(f32(flushEvery), f32(frame.step - frame.densifyFrom)), !observed),
+      f32(frame.step - max(previous, frame.densifyFrom)),
+      previous > 0u,
+    );
     let curAlpha = opacity(g.position.w);
     let decayPerStep = (4.0 / f32(max(frame.steps, 1000u))) * curAlpha * (1.0 - curAlpha);
     nextLogit -= decaySteps * decayPerStep;
@@ -694,7 +724,11 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
   if (frame.step > frame.densifyFrom && frame.step <= frame.densifyTo) {
     let decayStart = select(frame.step - 1u, max(previous, frame.densifyFrom), previous > 0u);
     let decaySteps = f32(frame.step - decayStart);
-    let distScale = max(frame.extent, length(g.position.xyz - frame.sceneCenter.xyz));
+    let distScale = select(
+      frame.extent,
+      max(frame.extent, length(g.position.xyz - frame.sceneCenter.xyz)),
+      frame.sceneCenter.w > 0.5,
+    );
     let scaleExcess = clamp(exp(g.scale.xyz) / max(distScale, 1e-4) - vec3f(0.10), vec3f(0.0), vec3f(1.0));
     let scaleReg = (0.3 / f32(max(frame.steps, 1000u))) * scaleExcess;
     nextScale -= decaySteps * scaleReg;
@@ -717,7 +751,7 @@ fn updateOneGaussian(i: u32, rates: AdamRates, flush: bool) {
   m.color = color.packed;
   gaussians[i] = g;
   moments[i] = m;
-  if (sh1Active) { updateBands(i, bands[i], a, colorGrad, rates, missed, seed); }
+  if (sh1Active) { updateBands(i, sh, shLoaded, a, colorGrad, rates, missed, seed); }
 }
 
 @compute @workgroup_size(PROJECTION_GROUP)

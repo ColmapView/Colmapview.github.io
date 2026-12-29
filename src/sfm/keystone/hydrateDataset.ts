@@ -293,8 +293,10 @@ export async function hydrateKeystoneDataset(
   let points3D: ReadonlyMap<Point3DId, Point3D> | undefined = reconstruction.points3D;
 
   // Source 1: VFS overlay (active SfM session output prefix or default 'sfm/sparse').
-  if (overlay) {
-    const prefix = sfmSessionLayer?.activeOutputPrefix ?? DEFAULT_SFM_OUTPUT_PREFIX;
+  // Guard with sfmSessionLayer so stale overlay files from an earlier SfM run never
+  // contaminate an imported COLMAP model whose cameras came from loadedFiles/WASM.
+  if (overlay && sfmSessionLayer) {
+    const prefix = sfmSessionLayer.activeOutputPrefix ?? DEFAULT_SFM_OUTPUT_PREFIX;
     const [camEntry, imgEntry, ptsEntry] = await Promise.all([
       cameras.size === 0 ? readOverlayModelFile(overlay, prefix, 'cameras', signal) : Promise.resolve(null),
       !hasPopulatedImages(images) ? readOverlayModelFile(overlay, prefix, 'images', signal) : Promise.resolve(null),

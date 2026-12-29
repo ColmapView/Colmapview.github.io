@@ -260,6 +260,40 @@ function buildSingleImagePointSet(state: KeystoneSceneState, singleImg: number):
  * Triangulate a single candidate set of untriangulated keypoints recursively:
  * any outlier subset of size `>= MIN_RECURSIVE_TRACK_LENGTH` (3) is triangulated again.
  */
+function markFailedClusterMembers(
+  state: KeystoneSceneState,
+  curKp: Int32Array,
+  curCount: number,
+  seedKp: number | undefined,
+  failedKp: Uint8Array,
+  memberStamp: Int32Array,
+  curStamp: number,
+): void {
+  if (seedKp !== undefined) failedKp[seedKp] = 1;
+  const { corrPtr, corrTarget, imageOf, registered, pointOf, rays } = state;
+  // A member m can only be safely memoized as failed if every registered,
+  // untriangulated, nonzero-ray neighbor of m is already inside the failed cluster.
+  for (let i = 0; i < curCount; i++) {
+    const m = curKp[i];
+    if (failedKp[m]) continue;
+    const cStart = corrPtr[m];
+    const cEnd = corrPtr[m + 1];
+    let hasExternalNeighbor = false;
+    for (let e = cStart; e < cEnd; e++) {
+      const tgt = corrTarget[e];
+      if (memberStamp[tgt] === curStamp) continue;
+      if (!registered[imageOf[tgt]]) continue;
+      if (pointOf[tgt] >= 0) continue;
+      if (!hasNonZeroRay(rays, tgt)) continue;
+      hasExternalNeighbor = true;
+      break;
+    }
+    if (!hasExternalNeighbor) {
+      failedKp[m] = 1;
+    }
+  }
+}
+
 function triangulateCandidateSet(
   state: KeystoneSceneState,
   centers: Float64Array,
@@ -270,6 +304,8 @@ function triangulateCandidateSet(
   seedKp?: number,
   failedKp?: Uint8Array,
   pointImageSet?: PointImageSet,
+  memberStamp?: Int32Array,
+  curMemberStamp = 0,
 ): number {
   let addedObs = 0;
   let curKp = candidates;
@@ -292,13 +328,27 @@ function triangulateCandidateSet(
       seed + attempt * 97,
     );
     if (!res.ok) {
-      if (failedKp && seedKp !== undefined && attempt === 0) {
-        failedKp[seedKp] = 1;
+      if (failedKp && attempt === 0) {
+        if (memberStamp && curMemberStamp > 0) {
+          markFailedClusterMembers(
+            state,
+            curKp,
+            curCount,
+            seedKp,
+            failedKp,
+            memberStamp,
+            curMemberStamp,
+          );
+        } else {
+          for (let i = 0; i < curCount; i++) failedKp[curKp[i]] = 1;
+          if (seedKp !== undefined) failedKp[seedKp] = 1;
+        }
       }
       break;
     }
 
     // Enforce unique imageOf per newly created 3D point (keep lowest angular error per image).
+    // Compute angular error lazily only when two inliers collide on the same image.
     let cur = imgDedup.curStamp + 1;
     if (cur === 0x7fffffff) {
       imgDedup.stamp.fill(0);
@@ -310,23 +360,44 @@ function triangulateCandidateSet(
       if (!inlierMask[i]) continue;
       const kp = curKp[i];
       const img = state.imageOf[kp];
-      const err = computeAngularError(state, kp, res.x, res.y, res.z);
       if (imgDedup.stamp[img] !== cur) {
         imgDedup.stamp[img] = cur;
         imgDedup.slot[img] = i;
-        imgDedup.err[img] = err;
+        imgDedup.err[img] = -1;
         uniqueCount += 1;
-      } else if (err < imgDedup.err[img]) {
-        inlierMask[imgDedup.slot[img]] = 0;
-        imgDedup.slot[img] = i;
-        imgDedup.err[img] = err;
       } else {
-        inlierMask[i] = 0;
+        const prevSlot = imgDedup.slot[img];
+        let prevErr = imgDedup.err[img];
+        if (prevErr < 0) {
+          prevErr = computeAngularError(state, curKp[prevSlot], res.x, res.y, res.z);
+          imgDedup.err[img] = prevErr;
+        }
+        const err = computeAngularError(state, kp, res.x, res.y, res.z);
+        if (err < prevErr) {
+          inlierMask[prevSlot] = 0;
+          imgDedup.slot[img] = i;
+          imgDedup.err[img] = err;
+        } else {
+          inlierMask[i] = 0;
+        }
       }
     }
     if (uniqueCount < 2) {
-      if (failedKp && seedKp !== undefined && attempt === 0) {
-        failedKp[seedKp] = 1;
+      if (failedKp && attempt === 0) {
+        if (memberStamp && curMemberStamp > 0) {
+          markFailedClusterMembers(
+            state,
+            curKp,
+            curCount,
+            seedKp,
+            failedKp,
+            memberStamp,
+            curMemberStamp,
+          );
+        } else {
+          for (let i = 0; i < curCount; i++) failedKp[curKp[i]] = 1;
+          if (seedKp !== undefined) failedKp[seedKp] = 1;
+        }
       }
       break;
     }
@@ -486,6 +557,8 @@ export function triangulateImages(
           kp,
           failedKp,
           pointImageSet,
+          dedupStamp,
+          curStamp,
         );
       }
     }

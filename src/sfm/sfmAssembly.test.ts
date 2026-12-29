@@ -35,6 +35,17 @@ describe('sfmAssembly', () => {
       p2: 0,
     });
     expect(extractSolvedDistortion(summary, 'u-fish', 's1')).toBeNull();
+
+    // Distinct cameraGroupKeys sharing a sensorId must never collide.
+    const multiGroupSummary = {
+      selfCalDistortion: [
+        { sensorId: 's1', cameraGroupKey: 's1:4000x3000', full: true, k1: -0.05 },
+        { sensorId: 's1', cameraGroupKey: 's1:3000x4000', full: true, k1: 0.08 },
+      ],
+    };
+    expect(extractSolvedDistortion(multiGroupSummary, 'land', 's1', 's1:4000x3000')).toEqual({ k1: -0.05 });
+    expect(extractSolvedDistortion(multiGroupSummary, 'port', 's1', 's1:3000x4000')).toEqual({ k1: 0.08 });
+    expect(extractSolvedDistortion(multiGroupSummary, 'other', 's1', 's1:9999x9999')).toBeNull();
   });
 
   it('assembles standalone image and pair buffers and strips ownership from featureStore', async () => {

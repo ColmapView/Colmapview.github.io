@@ -139,19 +139,23 @@ export function findBucketIndex(timestampSec: number, buckets: readonly VideoBuc
 export class SlidingBucketSelector<T> {
   private active: SlidingBucketCandidate<T> | null = null;
   private lastBucketIndex = -1;
+  private lastEmittedTimestampSec = Number.NEGATIVE_INFINITY;
   private readonly buckets: readonly VideoBucket[];
   private readonly preferSharp: boolean;
+  private readonly minGapSec: number;
   private readonly release?: (payload: T) => void;
 
   constructor(
     buckets: readonly VideoBucket[],
     options: {
       readonly preferSharp: boolean;
+      readonly minGapSec?: number;
       readonly release?: (payload: T) => void;
     },
   ) {
     this.buckets = buckets;
     this.preferSharp = options.preferSharp;
+    this.minGapSec = options.minGapSec && options.minGapSec > 0 ? options.minGapSec : 0;
     this.release = options.release;
   }
 
@@ -185,7 +189,13 @@ export class SlidingBucketSelector<T> {
       if (this.preferSharp) {
         const nextScore = candidate.sharpness ?? Number.NEGATIVE_INFINITY;
         const prevScore = this.active.sharpness ?? Number.NEGATIVE_INFINITY;
-        if (nextScore > prevScore) {
+        let shouldReplace = nextScore > prevScore;
+        if (this.minGapSec > 0 && Number.isFinite(this.lastEmittedTimestampSec)) {
+          const prevSpaced = this.active.timestampSec - this.lastEmittedTimestampSec >= this.minGapSec;
+          const nextSpaced = candidate.timestampSec - this.lastEmittedTimestampSec >= this.minGapSec;
+          shouldReplace = (nextSpaced && !prevSpaced) || (nextSpaced === prevSpaced && nextScore > prevScore);
+        }
+        if (shouldReplace) {
           this.release?.(this.active.payload);
           this.active = {
             bucketIndex,
@@ -201,6 +211,7 @@ export class SlidingBucketSelector<T> {
     }
 
     const winner = this.active;
+    this.lastEmittedTimestampSec = winner.timestampSec;
     this.active = {
       bucketIndex,
       timestampSec: candidate.timestampSec,
@@ -418,6 +429,7 @@ export async function extractRawVideoFrames(
 
     const activeSelector = new SlidingBucketSelector<HTMLCanvasElement | OffscreenCanvas>(buckets, {
       preferSharp,
+      minGapSec: preferSharp && buckets.length >= 2 ? 0.50 * (durationSec / buckets.length) : 0,
       release: releaseCanvas2D,
     });
     selector = activeSelector;

@@ -337,4 +337,79 @@ describe('runStereo multi-batch flush ordering', () => {
     expect(totalTriplets).toBeGreaterThan(2);
     expect(maxTripletsInSubmit).toBeLessThanOrEqual(2);
   });
+
+  it('skips convertLuma render passes on layers used solely by maxDepth === 0 triplets', async ({ onTestFinished }) => {
+    const GPUBufferUsageMock = {
+      MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256,
+    };
+    const GPUTextureUsageMock = {
+      COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16,
+    };
+    vi.stubGlobal('performance', timing);
+    vi.stubGlobal('GPUBufferUsage', GPUBufferUsageMock);
+    vi.stubGlobal('GPUTextureUsage', GPUTextureUsageMock);
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUMapMode', { READ: 1, WRITE: 2 });
+    onTestFinished(() => {
+      timing.clearMeasures('colmap-gaussian-stereo');
+      vi.unstubAllGlobals();
+    });
+
+    let lumaPassCount = 0;
+    let writeTextureCount = 0;
+    const device = {
+      limits: { maxTextureArrayLayers: 16, minUniformBufferOffsetAlignment: 256 },
+      queue: {
+        writeBuffer: vi.fn(),
+        writeTexture: vi.fn(() => { writeTextureCount++; }),
+        submit: vi.fn(),
+        onSubmittedWorkDone: vi.fn(() => Promise.resolve(undefined)),
+      },
+      createBuffer: vi.fn((desc: { label?: string; size: number }) => {
+        const backing = new ArrayBuffer(desc.size);
+        return {
+          label: desc.label,
+          size: desc.size,
+          destroy: vi.fn(),
+          mapAsync: vi.fn(() => Promise.resolve()),
+          getMappedRange: vi.fn(() => backing),
+        };
+      }),
+      createTexture: vi.fn(() => ({ createView: vi.fn(() => ({})), destroy: vi.fn() })),
+      createSampler: vi.fn(() => ({})),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(async () => ({})),
+      createComputePipelineAsync: vi.fn(async () => ({})),
+      createCommandEncoder: vi.fn(() => ({
+        beginRenderPass: vi.fn(() => {
+          lumaPassCount++;
+          return {
+            setPipeline: vi.fn(), setBindGroup: vi.fn(), setViewport: vi.fn(), setScissorRect: vi.fn(), draw: vi.fn(), end: vi.fn(),
+          };
+        }),
+        clearBuffer: vi.fn(),
+        beginComputePass: vi.fn(() => ({
+          setPipeline: vi.fn(), setBindGroup: vi.fn(), dispatchWorkgroups: vi.fn(), dispatchWorkgroupsIndirect: vi.fn(), end: vi.fn(),
+        })),
+        copyBufferToBuffer: vi.fn(),
+        finish: vi.fn(() => ({})),
+      })),
+    } as unknown as GPUDevice;
+
+    // Rotation-only views (coincident camera centers -> maxDepth === 0 for all triplets).
+    const makeRotatedView = (yawRad: number) => {
+      const c = Math.cos(yawRad), s = Math.sin(yawRad);
+      return {
+        width: 8, height: 8, rgba: new Uint8Array(8 * 8 * 4),
+        camera: new Float32Array([c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 8, 8, 4, 4]),
+      };
+    };
+    const views = [makeRotatedView(-0.2), makeRotatedView(0), makeRotatedView(0.2)];
+    await augmentSeeds(device, { views, seeds: new Float32Array([0, 0, 3, 1, 1, 1]), extent: 3 }, new AbortController().signal);
+    expect(writeTextureCount).toBe(3);
+    expect(lumaPassCount).toBe(0);
+  });
 });

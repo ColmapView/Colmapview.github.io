@@ -78,7 +78,11 @@ fn classifyGaussians(@builtin(global_invocation_id) id: vec3u) {
   let largest = exp(max(scale.x, max(scale.y, scale.z)));
   let afterReset = frame.resetEvery > 0u && frame.step > frame.resetEvery;
   let resetRecovery = afterReset && frame.step % frame.resetEvery <= 2u * DENSIFY_EVERY;
-  let floorAlpha = select(0.005, 0.03, onStructure && !resetRecovery);
+  let floorAlpha = select(
+    select(0.005, 0.015, frame.step >= frame.blendPruneFrom && !resetRecovery),
+    0.03,
+    onStructure && !resetRecovery,
+  );
   let underweight = frame.step >= frame.blendPruneFrom && !resetRecovery
     && stats.views >= 2u && stats.blend < 0.05 * f32(stats.views);
   let distFromCenter = length(gaussians[i].position.xyz - frame.sceneCenter.xyz);
@@ -123,7 +127,8 @@ fn classifyGaussians(@builtin(global_invocation_id) id: vec3u) {
     }
   }
 
-  let score = average / threshold;
+  let meanBlend = stats.blend / f32(max(1u, stats.views));
+  let score = (average / threshold) * pow(clamp(meanBlend, 0.25, 36.0), 0.50);
   let rawPriority = bitcast<u32>(max(1.0, score)) >> 20u;
   c.priority = select(0u, rawPriority - (127u - 3u) * 8u, rawPriority > (127u - 3u) * 8u);
   for (var level = 0u; level < c.levels; level++) {
@@ -344,6 +349,10 @@ fn splitGaussians(@builtin(global_invocation_id) id: vec3u) {
       history[i].blend = 0.0;
     }
     if (granted != 0u) {
+      let oldA = opacity(gaussians[i].position.w);
+      let newA = clamp(1.0 - sqrt(max(1e-6, 1.0 - oldA)), 1e-4, 1.0 - 1e-4);
+      gaussians[i].position.w = log(newA / (1.0 - newA));
+      moments[i].position.w &= 0x0000ffffu;
       let baseMoments = clearFirstMoment(moments[i]);
       let dst = atomicAdd(&growth.count, 1u);
       newGaussian(dst, i, gaussians[i], baseMoments, shActive);
@@ -359,16 +368,22 @@ fn splitGaussians(@builtin(global_invocation_id) id: vec3u) {
   let baseMoments = clearFirstMoment(moments[i]);
   let center = g.position.xyz;
   let sigma = exp(g.scale.xyz);
-  let rotation = axes(normalize(g.rotation));
+  let qLen2 = dot(g.rotation, g.rotation);
+  let qNorm = select(vec4f(1.0, 0.0, 0.0, 0.0), g.rotation * inverseSqrt(qLen2), qLen2 > 1e-24);
+  let rotation = axes(qNorm);
   let scaleBounds = log(frame.extent * vec2f(MIN_SCALE, MAX_SCALE));
   let loScale = vec3f(scaleBounds.x);
   let hiScale = vec3f(scaleBounds.y);
   if (c.action == JITTER) {
+    if (g.position.w > log(4.0)) {
+      g.position.w = log(4.0);
+    }
     g.scale = vec4f(clamp(g.scale.xyz - vec3f(log(1.6)), loScale, hiScale), g.scale.w);
     let seed = c.seed ^ (frame.step * 0x9e3779b9u);
-    g.position = vec4f(center + rotation * (sigma * splitNoise(seed)), g.position.w);
+    let delta = rotation * (sigma * (0.65 * splitNoise(seed)));
+    g.position = vec4f(center - delta, g.position.w);
     newGaussian(i, i, g, baseMoments, shActive);
-    g.position = vec4f(center + rotation * (sigma * splitNoise(seed + 1u)), g.position.w);
+    g.position = vec4f(center + delta, g.position.w);
     newGaussian(tail, i, g, baseMoments, shActive);
     return;
   }

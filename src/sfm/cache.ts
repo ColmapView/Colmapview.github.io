@@ -1,3 +1,4 @@
+import { awaitWithAbort } from '../utils/awaitWithAbort';
 import {
   hasErrorName,
   readBlobArrayBuffer,
@@ -24,6 +25,8 @@ const MATCH_VERSION = 1;
 const MATCH_HEADER_BYTES = 24;
 const MATCH_F_ELEMENTS = 9;
 const MATCH_F_BYTES = MATCH_F_ELEMENTS * 8;
+const MATCH_FLAG_HAS_F = 1;
+const MATCH_FLAG_WEAK = 2;
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -343,7 +346,8 @@ function writeMatchRecordAt(
   writeMagic(bytes.subarray(startOffset, startOffset + 4), MATCH_MAGIC);
   view.setUint32(startOffset + 4, MATCH_VERSION, true);
   view.setUint32(startOffset + 8, record.inlierCount, true);
-  view.setUint32(startOffset + 12, hasF ? 1 : 0, true);
+  const flags = (hasF ? MATCH_FLAG_HAS_F : 0) | (record.weak ? MATCH_FLAG_WEAK : 0);
+  view.setUint32(startOffset + 12, flags, true);
   view.setUint32(startOffset + 16, idABytes.byteLength, true);
   view.setUint32(startOffset + 20, idBBytes.byteLength, true);
 
@@ -390,18 +394,20 @@ export function decodeMatchRecord(input: Uint8Array): SfmPairMatchRecord {
   }
 
   const inlierCount = view.getUint32(8, true);
-  const hasF = view.getUint32(12, true);
-  if (hasF !== 0 && hasF !== 1) {
-    throw new Error(`Corrupt SfM match record: invalid hasF flag (${hasF}).`);
+  const flags = view.getUint32(12, true);
+  if ((flags & ~(MATCH_FLAG_HAS_F | MATCH_FLAG_WEAK)) !== 0) {
+    throw new Error(`Corrupt SfM match record: invalid flags (${flags}).`);
   }
-  if (inlierCount > 0 && hasF === 0) {
+  const hasF = (flags & MATCH_FLAG_HAS_F) !== 0;
+  const weak = (flags & MATCH_FLAG_WEAK) !== 0;
+  if (inlierCount > 0 && !hasF) {
     throw new Error('Corrupt SfM match record: inlierCount > 0 without fundamental matrix F.');
   }
   const idALen = view.getUint32(16, true);
   const idBLen = view.getUint32(20, true);
   const idsLen = idALen + idBLen;
   const padBytes = (4 - (idsLen % 4)) % 4;
-  const fBytes = hasF === 1 ? MATCH_F_BYTES : 0;
+  const fBytes = hasF ? MATCH_F_BYTES : 0;
   const inlierLen = inlierCount * 2;
   const inlierBytes = inlierLen * 4;
   const expectedTotal = MATCH_HEADER_BYTES + idsLen + padBytes + fBytes + inlierBytes;
@@ -424,7 +430,7 @@ export function decodeMatchRecord(input: Uint8Array): SfmPairMatchRecord {
   }
 
   let fundamental: number[] | null = null;
-  if (hasF === 1) {
+  if (hasF) {
     fundamental = readFloat64ArrayLe(view, offset, MATCH_F_ELEMENTS);
     for (let i = 0; i < MATCH_F_ELEMENTS; i++) {
       if (!Number.isFinite(fundamental[i])) {
@@ -436,7 +442,14 @@ export function decodeMatchRecord(input: Uint8Array): SfmPairMatchRecord {
 
   const inliers = readUint32Le(input, view, offset, inlierLen);
 
-  return { idA, idB, inliers, F: fundamental, inlierCount };
+  return {
+    idA,
+    idB,
+    inliers,
+    F: fundamental,
+    inlierCount,
+    ...(weak ? { weak: true } : {}),
+  };
 }
 
 export interface SfmCache {
@@ -559,43 +572,51 @@ async function resolveOpfsFeaturesDir(
   create: boolean,
   signal?: AbortSignal,
 ): Promise<FileSystemDirectoryHandle | null> {
+  throwIfAborted(signal);
   const storage = navigator.storage;
   const cached = opfsFeaturesDirCache.get(dirName);
   if (cached && cached.storage === storage) {
     try {
-      return await cached.promise;
-    } catch {
-      opfsFeaturesDirCache.delete(dirName);
+      return await (signal ? awaitWithAbort(cached.promise, signal) : cached.promise);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (opfsFeaturesDirCache.get(dirName)?.promise === cached.promise) {
+        opfsFeaturesDirCache.delete(dirName);
+      }
     }
   } else if (cached) {
     opfsFeaturesDirCache.delete(dirName);
   }
 
+  // Decouple directory handle resolution from individual caller AbortSignals so one
+  // cancelled caller cannot poison the shared cached promise for other callers.
   const resolvePromise = (async () => {
-    throwIfAborted(signal);
     const opfsRoot = await storage.getDirectory();
-    throwIfAborted(signal);
     const overlayDir = await opfsRoot.getDirectoryHandle(dirName, { create });
-    throwIfAborted(signal);
     const sfmDir = await overlayDir.getDirectoryHandle('sfm', { create });
-    throwIfAborted(signal);
     return sfmDir.getDirectoryHandle('features', { create });
   })();
 
   if (create) {
     opfsFeaturesDirCache.set(dirName, { storage, promise: resolvePromise });
   }
+  resolvePromise.then(
+    () => {
+      if (!create && !opfsFeaturesDirCache.has(dirName)) {
+        opfsFeaturesDirCache.set(dirName, { storage, promise: resolvePromise });
+      }
+    },
+    () => {
+      const entry = opfsFeaturesDirCache.get(dirName);
+      if (entry && entry.promise === resolvePromise) {
+        opfsFeaturesDirCache.delete(dirName);
+      }
+    },
+  );
   try {
-    const handle = await resolvePromise;
-    if (!create) {
-      opfsFeaturesDirCache.set(dirName, { storage, promise: resolvePromise });
-    }
-    return handle;
+    return await (signal ? awaitWithAbort(resolvePromise, signal) : resolvePromise);
   } catch (error) {
-    const entry = opfsFeaturesDirCache.get(dirName);
-    if (entry && entry.promise === resolvePromise) {
-      opfsFeaturesDirCache.delete(dirName);
-    }
+    if (signal?.aborted) throw error;
     if (!create && hasErrorName(error, 'NotFoundError')) {
       return null;
     }

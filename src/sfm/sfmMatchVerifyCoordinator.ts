@@ -14,8 +14,9 @@ import { buildProsacOrder } from './workerUtils';
 
 export const DEFAULT_MIN_VERIFIED_INLIERS = 15;
 export const DEFAULT_MIN_INLIER_RATIO = 0.15;
-export const BRIDGE_MIN_INLIER_RATIO = 0.08;
-export const BRIDGE_RATIO_THRESHOLD = 0.90;
+export const BRIDGE_MIN_INLIER_RATIO = 0.12;
+export const BRIDGE_RATIO_THRESHOLD = 0.85;
+export const BRIDGE_MIN_REPAIR_INLIERS = 20;
 export const DEFAULT_VERIFY_THRESH_PX = 2.0;
 export const SKIP_HOMOGRAPHY_THRESHOLD = 1e9;
 export const MATCH_BATCH_FLUSH_PAIRS = 2000;
@@ -98,6 +99,7 @@ export class SfmMatchVerifyCoordinator {
   private cachedBatch: Map<string, SfmPairMatchRecord>;
   readonly updatedBatch: Map<string, SfmPairMatchRecord>;
   readonly verifiedMatches: SfmPairMatchRecord[] = [];
+  private readonly verifiedMatchIndexByKey = new Map<string, number>();
   readonly verifiedPairKeys = new Set<string>();
   readonly dispatchedPairKeys = new Set<string>();
   readonly repairPairKeys = new Set<string>();
@@ -111,8 +113,11 @@ export class SfmMatchVerifyCoordinator {
 
   private readonly verifyQueue: RawPairMatchResult[] = [];
   private maxVerifyConcurrency: number;
+  private readonly maxGpuVerifyBatches = 2;
   private readonly maxVerifyQueueDepth: number;
-  private activeVerifyCount = 0;
+  private activeGpuVerifyBatches = 0;
+  private activeCpuVerifyCount = 0;
+  private pumpScheduled = false;
   private totalMatchCount = 0;
   private matchedCount = 0;
   private verifiedCount = 0;
@@ -160,7 +165,7 @@ export class SfmMatchVerifyCoordinator {
         this.reportMatchVerifyProgress();
         if (!this.verifyError && item) {
           this.verifyQueue.push(item);
-          this.pumpVerify();
+          this.schedulePumpVerify();
         }
       },
     });
@@ -182,7 +187,7 @@ export class SfmMatchVerifyCoordinator {
 
   unlockFullVerifyConcurrency(): void {
     this.maxVerifyConcurrency = Math.max(1, this.pool.concurrency);
-    this.pumpVerify();
+    this.schedulePumpVerify();
     this.matchSession?.setAllowCpuFallback(true);
   }
 
@@ -200,7 +205,7 @@ export class SfmMatchVerifyCoordinator {
       const cachedMatch = this.cachedBatch.get(pairKey);
       if (cachedMatch) {
         if (cachedMatch.inlierCount > 0) {
-          this.verifiedMatches.push(cachedMatch);
+          this.pushVerifiedMatch(pairKey, cachedMatch);
         }
       } else {
         this.totalMatchCount++;
@@ -222,7 +227,7 @@ export class SfmMatchVerifyCoordinator {
       const cachedMatch = this.cachedBatch.get(pairKey);
       if (cachedMatch) {
         if (cachedMatch.inlierCount > 0) {
-          this.verifiedMatches.push(cachedMatch);
+          this.pushVerifiedMatch(pairKey, cachedMatch);
         }
       } else {
         uncachedPairs.push(pair);
@@ -281,7 +286,7 @@ export class SfmMatchVerifyCoordinator {
             this.reportMatchVerifyProgress();
             if (!this.verifyError && item) {
               this.verifyQueue.push(item);
-              this.pumpVerify();
+              this.schedulePumpVerify();
             }
           },
         });
@@ -353,6 +358,17 @@ export class SfmMatchVerifyCoordinator {
   releaseMatchRetention(): void {
     this.updatedBatch.clear();
     this.verifiedMatches.length = 0;
+    this.verifiedMatchIndexByKey.clear();
+  }
+
+  private pushVerifiedMatch(key: string, record: SfmPairMatchRecord): void {
+    const existingIdx = this.verifiedMatchIndexByKey.get(key);
+    if (existingIdx !== undefined) {
+      this.verifiedMatches[existingIdx] = record;
+    } else {
+      this.verifiedMatchIndexByKey.set(key, this.verifiedMatches.length);
+      this.verifiedMatches.push(record);
+    }
   }
 
   private readonly beforeMatchDispatch = async (): Promise<void> => {
@@ -409,7 +425,11 @@ export class SfmMatchVerifyCoordinator {
   }
 
   private notifyVerifyIdle(): void {
-    if (this.activeVerifyCount === 0 && this.verifyQueue.length === 0) {
+    if (
+      this.activeGpuVerifyBatches === 0 &&
+      this.activeCpuVerifyCount === 0 &&
+      this.verifyQueue.length === 0
+    ) {
       while (this.verifyIdleWaiters.length > 0) {
         this.verifyIdleWaiters.shift()?.();
       }
@@ -452,7 +472,14 @@ export class SfmMatchVerifyCoordinator {
 
   private async waitForVerifyDrain(): Promise<void> {
     this.drainVerifyResumeWaiters();
-    if (this.activeVerifyCount > 0 || this.verifyQueue.length > 0) {
+    if (this.verifyQueue.length > 0 && !this.verifyError && !this.signal.aborted) {
+      this.pumpVerify();
+    }
+    if (
+      this.activeGpuVerifyBatches > 0 ||
+      this.activeCpuVerifyCount > 0 ||
+      this.verifyQueue.length > 0
+    ) {
       await new Promise<void>((resolve) => {
         this.verifyIdleWaiters.push(resolve);
         this.notifyVerifyIdle();
@@ -471,9 +498,12 @@ export class SfmMatchVerifyCoordinator {
     minInlierRatio: number,
   ): void {
     const key = pairCacheKey(raw.idA, raw.idB);
+    const isRepair = this.repairPairKeys.has(key);
     const inliers = verified ? filterVerifiedInliers(raw.pairs, verified.inlierMask) : new Uint32Array(0);
     const inlierCount = inliers.length >>> 1;
     const ratioOk = inlierCount >= 30 || (raw.count > 0 && inlierCount / raw.count >= minInlierRatio);
+    const defaultRatioOk = raw.count > 0 && inlierCount / raw.count >= DEFAULT_MIN_INLIER_RATIO;
+    const repairStrongOk = !isRepair || inlierCount >= BRIDGE_MIN_REPAIR_INLIERS || defaultRatioOk;
     const uniqueMin = Math.max(8, Math.ceil(inlierCount * 0.35));
     let spreadOk = true;
     if (verified?.spread) {
@@ -488,8 +518,8 @@ export class SfmMatchVerifyCoordinator {
     const fFlat = verified ? verified.F.flat() : null;
     const fFinite = fFlat !== null && fFlat.length === 9 && fFlat.every(Number.isFinite);
     const geometryOk = inlierCount >= DEFAULT_MIN_VERIFIED_INLIERS && spreadOk && fFinite;
-    const accepted = geometryOk && ratioOk;
-    const weak = geometryOk && !ratioOk;
+    const accepted = geometryOk && ratioOk && repairStrongOk;
+    const weak = geometryOk && !accepted;
     const kept = accepted || weak;
     const record: SfmPairMatchRecord = {
       idA: raw.idA,
@@ -513,18 +543,7 @@ export class SfmMatchVerifyCoordinator {
     this.dirtySinceFlush++;
     this.maybeFlushMatchBatch();
     if (record.inlierCount > 0) {
-      if (prev?.weak && prev.inlierCount > 0) {
-        const idx = this.verifiedMatches.findIndex(
-          (m) => pairCacheKey(m.idA, m.idB) === key,
-        );
-        if (idx >= 0) {
-          this.verifiedMatches[idx] = record;
-        } else {
-          this.verifiedMatches.push(record);
-        }
-      } else {
-        this.verifiedMatches.push(record);
-      }
+      this.pushVerifiedMatch(key, record);
       if (!record.weak) {
         this.verifiedPairKeys.add(key);
       }
@@ -534,6 +553,10 @@ export class SfmMatchVerifyCoordinator {
   private async verifyOnePair(raw: RawPairMatchResult, minInlierRatio: number): Promise<void> {
     const key = pairCacheKey(raw.idA, raw.idB);
     if (raw.count < 8) {
+      const prev = this.updatedBatch.get(key);
+      if (prev !== undefined && prev.inlierCount > 0 && prev.weak === true) {
+        return;
+      }
       const empty: SfmPairMatchRecord = {
         idA: raw.idA,
         idB: raw.idB,
@@ -560,9 +583,13 @@ export class SfmMatchVerifyCoordinator {
     );
     const scaleFactor = clampVerifyScaleFactor(detectScale);
     const { ptsA, ptsB } = packMatchedCoords(featA, featB, raw.pairs);
+    const distances = raw.distances.length >= raw.count ? raw.distances : null;
+    const order = distances ? buildProsacOrder(distances, raw.count) : null;
     const verified = await this.pool.runVerifyPair({
       ptsA,
       ptsB,
+      order,
+      distances,
       ransacThreshPx: DEFAULT_VERIFY_THRESH_PX * scaleFactor,
       hSkipBelow: SKIP_HOMOGRAPHY_THRESHOLD,
     });
@@ -609,13 +636,49 @@ export class SfmMatchVerifyCoordinator {
       })),
     );
     if (gpuResults && gpuResults.length === ready.length) {
+      const fallbackItems: typeof ready = [];
       for (let i = 0; i < ready.length; i++) {
         const item = ready[i];
+        const res = gpuResults[i];
+        if (res === null) {
+          fallbackItems.push(item);
+          continue;
+        }
         const key = pairCacheKey(item.raw.idA, item.raw.idB);
         const minInlierRatio = this.repairPairKeys.has(key)
           ? BRIDGE_MIN_INLIER_RATIO
           : DEFAULT_MIN_INLIER_RATIO;
-        this.commitVerifiedPairResult(item.raw, item.featA, item.featB, gpuResults[i], minInlierRatio);
+        this.commitVerifiedPairResult(item.raw, item.featA, item.featB, res, minInlierRatio);
+      }
+      if (fallbackItems.length > 0) {
+        await Promise.all(
+          fallbackItems.map(async (item) => {
+            const key = pairCacheKey(item.raw.idA, item.raw.idB);
+            const minInlierRatio = this.repairPairKeys.has(key)
+              ? BRIDGE_MIN_INLIER_RATIO
+              : DEFAULT_MIN_INLIER_RATIO;
+            const detached = item.ptsA.byteLength === 0 || item.ptsB.byteLength === 0;
+            const coords = detached
+              ? packMatchedCoords(item.featA, item.featB, item.raw.pairs)
+              : { ptsA: item.ptsA, ptsB: item.ptsB };
+            const distances = item.raw.distances.length >= item.raw.count ? item.raw.distances : null;
+            const order =
+              item.order && item.order.byteLength > 0
+                ? item.order
+                : distances
+                  ? buildProsacOrder(distances, item.raw.count)
+                  : null;
+            const verified = await this.pool.runVerifyPair({
+              ptsA: coords.ptsA,
+              ptsB: coords.ptsB,
+              order,
+              distances,
+              ransacThreshPx: item.ransacThreshPx,
+              hSkipBelow: SKIP_HOMOGRAPHY_THRESHOLD,
+            });
+            this.commitVerifiedPairResult(item.raw, item.featA, item.featB, verified, minInlierRatio);
+          }),
+        );
       }
       return;
     }
@@ -627,10 +690,22 @@ export class SfmMatchVerifyCoordinator {
         const minInlierRatio = this.repairPairKeys.has(key)
           ? BRIDGE_MIN_INLIER_RATIO
           : DEFAULT_MIN_INLIER_RATIO;
+        const detached = item.ptsA.byteLength === 0 || item.ptsB.byteLength === 0;
+        const coords = detached
+          ? packMatchedCoords(item.featA, item.featB, item.raw.pairs)
+          : { ptsA: item.ptsA, ptsB: item.ptsB };
+        const distances = item.raw.distances.length >= item.raw.count ? item.raw.distances : null;
+        const order =
+          item.order && item.order.byteLength > 0
+            ? item.order
+            : distances
+              ? buildProsacOrder(distances, item.raw.count)
+              : null;
         const verified = await this.pool.runVerifyPair({
-          ptsA: item.ptsA,
-          ptsB: item.ptsB,
-          order: item.order,
+          ptsA: coords.ptsA,
+          ptsB: coords.ptsB,
+          order,
+          distances,
           ransacThreshPx: item.ransacThreshPx,
           hSkipBelow: SKIP_HOMOGRAPHY_THRESHOLD,
         });
@@ -639,53 +714,83 @@ export class SfmMatchVerifyCoordinator {
     );
   }
 
+  private schedulePumpVerify(): void {
+    if (this.pumpScheduled) return;
+    this.pumpScheduled = true;
+    queueMicrotask(() => {
+      this.pumpScheduled = false;
+      if (!this.verifyError && !this.signal.aborted) {
+        this.pumpVerify();
+      }
+    });
+  }
+
   private pumpVerify(): void {
     const canGpuBatch = Boolean(
       this.matchSession?.isGpuActive && this.matchSession.verifyBatchGpu,
     );
-    while (this.activeVerifyCount < this.maxVerifyConcurrency && this.verifyQueue.length > 0 && !this.verifyError) {
-      if (canGpuBatch && this.verifyQueue[0].count >= GPU_VERIFY_MIN_POINTS) {
-        const batch: RawPairMatchResult[] = [];
-        for (let i = 0; i < this.verifyQueue.length && batch.length < GPU_VERIFY_BATCH_SIZE; ) {
-          if (this.verifyQueue[i].count >= GPU_VERIFY_MIN_POINTS) {
-            batch.push(this.verifyQueue.splice(i, 1)[0]);
-          } else {
-            i++;
-          }
-        }
-        if (batch.length > 0) {
-          if (this.verifyQueue.length < this.maxVerifyQueueDepth) {
-            this.drainVerifyResumeWaiters();
-          }
-          this.activeVerifyCount += batch.length;
-          void (async () => {
-            try {
-              this.signal.throwIfAborted();
-              await this.verifyBatchOnGpu(batch);
-              this.verifiedCount += batch.length;
-              this.reportMatchVerifyProgress();
-            } catch (err) {
-              if (!this.verifyError) {
-                this.verifyError = err;
-                this.verifyQueue.length = 0;
-                this.drainVerifyResumeWaiters();
-                this.abortRun(err);
-              }
-            } finally {
-              this.activeVerifyCount -= batch.length;
-              this.pumpVerify();
-              this.notifyVerifyIdle();
-            }
-          })();
-          continue;
+    while (
+      canGpuBatch &&
+      this.activeGpuVerifyBatches < this.maxGpuVerifyBatches &&
+      this.verifyQueue.length > 0 &&
+      !this.verifyError
+    ) {
+      const batch: RawPairMatchResult[] = [];
+      for (let i = 0; i < this.verifyQueue.length && batch.length < GPU_VERIFY_BATCH_SIZE; ) {
+        if (this.verifyQueue[i].count >= GPU_VERIFY_MIN_POINTS) {
+          batch.push(this.verifyQueue.splice(i, 1)[0]);
+        } else {
+          i++;
         }
       }
-
-      const raw = this.verifyQueue.shift()!;
+      if (batch.length === 0) break;
       if (this.verifyQueue.length < this.maxVerifyQueueDepth) {
         this.drainVerifyResumeWaiters();
       }
-      this.activeVerifyCount++;
+      this.activeGpuVerifyBatches++;
+      void (async () => {
+        try {
+          this.signal.throwIfAborted();
+          await this.verifyBatchOnGpu(batch);
+          this.verifiedCount += batch.length;
+          this.reportMatchVerifyProgress();
+        } catch (err) {
+          if (!this.verifyError) {
+            this.verifyError = err;
+            this.verifyQueue.length = 0;
+            this.drainVerifyResumeWaiters();
+            this.abortRun(err);
+          }
+        } finally {
+          this.activeGpuVerifyBatches--;
+          this.pumpVerify();
+          this.notifyVerifyIdle();
+        }
+      })();
+    }
+
+    while (
+      this.activeCpuVerifyCount < this.maxVerifyConcurrency &&
+      this.verifyQueue.length > 0 &&
+      !this.verifyError
+    ) {
+      let pickIdx = -1;
+      if (!canGpuBatch) {
+        pickIdx = 0;
+      } else {
+        for (let i = 0; i < this.verifyQueue.length; i++) {
+          if (this.verifyQueue[i].count < GPU_VERIFY_MIN_POINTS) {
+            pickIdx = i;
+            break;
+          }
+        }
+      }
+      if (pickIdx < 0) break;
+      const raw = this.verifyQueue.splice(pickIdx, 1)[0];
+      if (this.verifyQueue.length < this.maxVerifyQueueDepth) {
+        this.drainVerifyResumeWaiters();
+      }
+      this.activeCpuVerifyCount++;
       const key = pairCacheKey(raw.idA, raw.idB);
       const minInlierRatio = this.repairPairKeys.has(key)
         ? BRIDGE_MIN_INLIER_RATIO
@@ -704,7 +809,7 @@ export class SfmMatchVerifyCoordinator {
             this.abortRun(err);
           }
         } finally {
-          this.activeVerifyCount--;
+          this.activeCpuVerifyCount--;
           this.pumpVerify();
           this.notifyVerifyIdle();
         }

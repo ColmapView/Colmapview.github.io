@@ -840,4 +840,90 @@ describe('gaussian renderer session', () => {
     expect(device.queue.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
     expect(device.popErrorScope).toHaveBeenCalledTimes(1);
   });
+
+  it('resizes offscreen renderTargets on viewport change for directRgba16Float non-black background', async () => {
+    const target = makeTexture('target', 'rgba16float');
+    const { session, renderTargets, destroyedRenderTargets } = createHarness({ directRgba16Float: true });
+    session.setBackgroundColor([0.2, 0.2, 0.2, 1]);
+    session.setCamera(makeFrame({ viewport: { cssWidth: 400, cssHeight: 300, pixelWidth: 800, pixelHeight: 600, dpr: 2 } }));
+    await session.renderToTexture(target, { completion: 'submitted' });
+    expect(renderTargets.map((t) => `${t.width}x${t.height}`)).toEqual(['800x600']);
+
+    session.setCamera(makeFrame({ viewport: { cssWidth: 500, cssHeight: 400, pixelWidth: 1000, pixelHeight: 800, dpr: 2 } }));
+    await session.renderToTexture(target, { completion: 'submitted' });
+    expect(renderTargets.map((t) => `${t.width}x${t.height}`)).toEqual(['800x600', '1000x800']);
+    expect(destroyedRenderTargets.map((t) => `${t.width}x${t.height}`)).toEqual(['800x600']);
+  });
+
+  it('re-sorts when camera.near decreases while nearClamped, and skips sort on Sim(3) scale change', async () => {
+    const target = makeTexture('target');
+    const { session, modules } = createHarness({
+      scene: makeScene({
+        bounds: { min: [0, 0, -5], max: [0, 0, 10], center: [0, 0, 2.5], size: 15 },
+      }),
+    });
+    const baseFrame = makeFrame({ camera: { ...makeFrame().camera, near: 2.0 } });
+    session.setCamera(baseFrame);
+    await session.renderToTexture(target, { completion: 'submitted' });
+    expect(modules.sort.execute).toHaveBeenCalledTimes(1);
+
+    // Uniform Sim(3) scale on viewMatrix depth row keeps normalized depthAxis identical -> no re-sort.
+    const scaledView = new Float32Array(baseFrame.camera.viewMatrix);
+    scaledView[2] *= 3;
+    scaledView[6] *= 3;
+    scaledView[10] *= 3;
+    session.setCamera(makeFrame({ camera: { ...baseFrame.camera, viewMatrix: scaledView, near: 2.0 } }));
+    await session.renderToTexture(target, { completion: 'submitted' });
+    expect(modules.sort.execute).toHaveBeenCalledTimes(1);
+
+    // Decreasing camera.near while nearClamped forces a re-sort.
+    session.setCamera(makeFrame({ camera: { ...baseFrame.camera, near: 0.5 } }));
+    await session.renderToTexture(target, { completion: 'submitted' });
+    expect(modules.sort.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps old pipeline buffers alive when setScene reallocation throws OOM', () => {
+    const initialScene = makeScene({ count: 3 });
+    const { session, device } = createHarness({ scene: initialScene });
+    const initialBuffers = vi.mocked(device.createBuffer).mock.results.map((r) => r.value as FakeBuffer);
+
+    vi.mocked(device.createBuffer).mockImplementationOnce(() => {
+      throw new Error('OOM');
+    });
+    expect(() => session.setScene?.(makeScene({ count: 10 }))).toThrow('OOM');
+    for (const buf of initialBuffers) {
+      expect(buf.destroy).not.toHaveBeenCalled();
+    }
+    expect(initialScene.release).not.toHaveBeenCalled();
+  });
+
+  it('clears failed readyState on a subsequent successful frame, reconfigures mismatched target format, and caches output uniforms', async () => {
+    const { session, device, modules } = createHarness();
+    session.setCamera(makeFrame());
+    const targetRgba8 = makeTexture('rgba8', 'rgba8unorm');
+
+    await session.renderToTexture(targetRgba8, { completion: 'submitted' });
+    expect(session.getReadyState()).toBe('ready');
+    expect(modules.output.setUniforms).toHaveBeenCalledTimes(1);
+
+    // Same viewport & background skips redundant outputModule.setUniforms writeBuffer.
+    await session.renderToTexture(targetRgba8, { completion: 'submitted' });
+    expect(modules.output.setUniforms).toHaveBeenCalledTimes(1);
+
+    // Different target format with non-black background reconfigures output module cleanly.
+    session.setBackgroundColor([0.5, 0.5, 0.5, 1]);
+    await session.renderToTexture(makeTexture('bgra8', 'bgra8unorm'), { completion: 'submitted' });
+    expect(modules.output.configure).toHaveBeenLastCalledWith(expect.objectContaining({ format: 'bgra8unorm' }));
+    expect(modules.output.setUniforms).toHaveBeenCalledTimes(2);
+
+    // Failure sets 'failed', subsequent successful frame restores 'ready'.
+    vi.mocked(device.queue.submit).mockImplementationOnce(() => {
+      throw new Error('transient submit failure');
+    });
+    await expect(session.renderToTexture(targetRgba8, { completion: 'submitted' })).rejects.toThrow('transient submit failure');
+    expect(session.getReadyState()).toBe('failed');
+
+    await session.renderToTexture(targetRgba8, { completion: 'submitted' });
+    expect(session.getReadyState()).toBe('ready');
+  });
 });

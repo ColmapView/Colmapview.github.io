@@ -145,9 +145,14 @@ class DefaultSplatRenderSession implements SplatRenderSession {
   private renderTargets: RenderTargets | null = null;
   private frame: SplatCameraFrame | null = null;
   private sortedDepthAxis: Vec3Tuple | null = null;
-  private sortedViewDepthRow: Vec3Tuple | null = null;
   private sortedNearClamped = false;
+  private sortedNearPlane = 0;
   private sortedViewDepthOffset = 0;
+  private configuredOutputFormat: GPUTextureFormat | null = null;
+  private configuredOutputTargets: RenderTargets | null = null;
+  private lastOutW = 0;
+  private lastOutH = 0;
+  private lastOutBg: WebGpuSplatBackgroundColor | null = null;
   private readonly pendingSceneRenderedCallbacks: Array<() => void> = [];
   private readonly createdAtMs = nowWebGpuSplatTelemetryMs();
   private readyState: SplatRenderReadyState = 'idle';
@@ -223,8 +228,10 @@ class DefaultSplatRenderSession implements SplatRenderSession {
         this.device,
         getWebGpuSplatRendererRequiredLimitsForCount(nextScene.count)
       );
+      // Allocate new buffers before disposing the old set so OOM leaves existing buffers intact.
+      const nextBuffers = createSplatRendererPipelineBuffers(this.device, nextScene.count);
       this.disposePipelineBuffers();
-      this.pipelineBuffers = createSplatRendererPipelineBuffers(this.device, nextScene.count);
+      this.pipelineBuffers = nextBuffers;
       this.pipelineCapacity = nextScene.count;
       this.releasePipelineBufferCounters = trackWebGpuSplatDebugCounter('buffers', 3);
     }
@@ -233,8 +240,8 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     this.configuredCount = nextScene.count;
     this.configuredShDegree = nextScene.shDegree;
     this.sortedDepthAxis = null;
-    this.sortedViewDepthRow = null;
     this.sortedNearClamped = false;
+    this.sortedNearPlane = 0;
     this.sortedViewDepthOffset = 0;
     this.configurePipeline();
     if (this.renderTargets) {
@@ -327,7 +334,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
       throw new Error('Splat render session requires a camera before rendering');
     }
     const useDirectTarget = this.canRenderDirectlyToTarget(target, targetKind);
-    if (!useDirectTarget && !this.renderTargets) {
+    if (!useDirectTarget) {
       this.ensureRenderTargets(frame.viewport.pixelWidth, frame.viewport.pixelHeight);
     }
 
@@ -335,6 +342,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     const shouldSort = positionsChanged || this.shouldSortFrame(frame, depthInfo);
     const projectionUniforms = createSplatProjectionUniforms(frame, this.scene, {
       writeIndices: shouldSort,
+      depthRange: depthInfo,
     });
     const rasterUniforms = createSplatRasterUniforms(frame, this.scene, projectionUniforms);
 
@@ -367,8 +375,8 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     if (shouldSort) {
       const view = frame.camera.viewMatrix;
       this.sortedDepthAxis = getSplatDepthAxis(frame);
-      this.sortedViewDepthRow = [view[2], view[6], view[10]];
       this.sortedNearClamped = depthInfo.nearClamped;
+      this.sortedNearPlane = depthInfo.nearPlane;
       this.sortedViewDepthOffset = view[14];
     }
 
@@ -384,8 +392,25 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     }
 
     const renderTargets = this.requireRenderTargets();
-    const outputModule = this.ensureOutputModule();
-    outputModule.setUniforms(createSplatOutputUniforms(frame, this.backgroundColor));
+    const targetFormat = target.format ?? this.format;
+    const outputModule = this.ensureOutputModule(targetFormat);
+    const outW = frame.viewport.pixelWidth;
+    const outH = frame.viewport.pixelHeight;
+    const bg = this.backgroundColor;
+    if (
+      this.lastOutW !== outW
+      || this.lastOutH !== outH
+      || !this.lastOutBg
+      || this.lastOutBg[0] !== bg[0]
+      || this.lastOutBg[1] !== bg[1]
+      || this.lastOutBg[2] !== bg[2]
+      || this.lastOutBg[3] !== bg[3]
+    ) {
+      outputModule.setUniforms(createSplatOutputUniforms(frame, bg));
+      this.lastOutW = outW;
+      this.lastOutH = outH;
+      this.lastOutBg = copyBackgroundColor(bg);
+    }
     this.rasterModule.execute(
       encoder,
       renderTargets.colorView,
@@ -465,6 +490,11 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     this.rasterModule.destroy();
     this.outputModule?.destroy();
     this.outputModule = null;
+    this.configuredOutputFormat = null;
+    this.configuredOutputTargets = null;
+    this.lastOutW = 0;
+    this.lastOutH = 0;
+    this.lastOutBg = null;
     this.disposePipelineBuffers();
     this.disposeRenderTargets();
     this.scene.release();
@@ -483,15 +513,25 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     );
   }
 
-  private ensureOutputModule(): GPUOutputModule {
+  private ensureOutputModule(targetFormat: GPUTextureFormat = this.format): GPUOutputModule {
     if (!this.outputModule) {
       this.outputModule = this.createOutputModule(this.outputAlgorithm, this.device);
-      if (this.renderTargets) {
-        this.outputModule.configure({
-          buffers: this.renderTargets.output,
-          format: this.format,
-        });
-      }
+      this.configuredOutputFormat = null;
+      this.configuredOutputTargets = null;
+    }
+    if (
+      this.renderTargets
+      && (this.configuredOutputTargets !== this.renderTargets || this.configuredOutputFormat !== targetFormat)
+    ) {
+      this.outputModule.configure({
+        buffers: this.renderTargets.output,
+        format: targetFormat,
+      });
+      this.configuredOutputTargets = this.renderTargets;
+      this.configuredOutputFormat = targetFormat;
+      this.lastOutW = 0;
+      this.lastOutH = 0;
+      this.lastOutBg = null;
     }
     return this.outputModule;
   }
@@ -562,10 +602,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
   private configureRasterAndOutput(): void {
     const renderTargets = this.requireRenderTargets();
     this.configureRaster(renderTargets.format);
-    this.ensureOutputModule().configure({
-      buffers: renderTargets.output,
-      format: this.format,
-    });
+    this.ensureOutputModule(this.format);
   }
 
   private requireRenderTargets(): RenderTargets {
@@ -583,6 +620,8 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     const renderTargets = this.renderTargets;
     const releaseTextureCounters = this.releaseRenderTargetTextureCounters;
     this.renderTargets = null;
+    this.configuredOutputTargets = null;
+    this.configuredOutputFormat = null;
     this.releaseRenderTargetTextureCounters = noopWebGpuSplatDebugCounterRelease;
     try {
       this.destroyRenderTargets(renderTargets);
@@ -593,6 +632,9 @@ class DefaultSplatRenderSession implements SplatRenderSession {
 
   private reportFirstFrame(): void {
     if (this.firstFrameReported) {
+      if (this.readyState === 'failed') {
+        this.readyState = 'ready';
+      }
       return;
     }
 
@@ -641,20 +683,18 @@ class DefaultSplatRenderSession implements SplatRenderSession {
   private shouldSortFrame(frame: SplatCameraFrame, depthInfo: SplatDepthRangeInfo): boolean {
     const view = frame.camera.viewMatrix;
     const depthAxis = getSplatDepthAxis(frame);
-    const depthRow: Vec3Tuple = [view[2], view[6], view[10]];
-    if (
-      !this.sortedDepthAxis
-      || !this.sortedViewDepthRow
-      || !sameDepthAxis(this.sortedDepthAxis, depthAxis)
-      || !sameDepthAxis(this.sortedViewDepthRow, depthRow)
-    ) {
+    // Compare normalized depth axes so uniform Sim(3) scale changes do not force spurious sorts.
+    if (!this.sortedDepthAxis || !sameDepthAxis(this.sortedDepthAxis, depthAxis)) {
       return true;
     }
     if (depthInfo.nearClamped !== this.sortedNearClamped) {
       return true;
     }
-    // Moving backward after near-plane clamping exposes previously clamped splats.
-    if (this.sortedNearClamped && view[14] < this.sortedViewDepthOffset - 1e-6) {
+    // Lowering camera.near or moving backward while near-clamped exposes previously clamped splats.
+    if (
+      this.sortedNearClamped
+      && (depthInfo.nearPlane < this.sortedNearPlane - 1e-6 || view[14] < this.sortedViewDepthOffset - 1e-6)
+    ) {
       return true;
     }
     return false;
@@ -664,13 +704,13 @@ class DefaultSplatRenderSession implements SplatRenderSession {
 export function createSplatProjectionUniforms(
   frame: SplatCameraFrame,
   scene: Pick<GpuGaussianSceneRef, 'count' | 'shDegree' | 'bounds'>,
-  options: { writeIndices?: boolean } = {}
+  options: { writeIndices?: boolean; depthRange?: { nearPlane: number; farPlane: number } } = {}
 ): GPUProjectionUniforms {
   const viewportWidth = requirePositiveInteger(frame.viewport.pixelWidth, 'viewport pixelWidth');
   const viewportHeight = requirePositiveInteger(frame.viewport.pixelHeight, 'viewport pixelHeight');
   const viewMatrix = ensureMatrix(frame.camera.viewMatrix, 'viewMatrix');
   const projMatrix = ensureMatrix(frame.camera.projectionMatrix, 'projectionMatrix');
-  const { nearPlane, farPlane } = createSplatDepthRange(frame, scene.bounds);
+  const { nearPlane, farPlane } = options.depthRange ?? createSplatDepthRange(frame, scene.bounds);
   const rawNear = frame.camera.near;
   const cullNear = frame.camera.kind === 'perspective'
     ? -Math.max(

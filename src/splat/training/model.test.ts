@@ -1,9 +1,9 @@
 import { loadPLYFromBuffer, SH_C0 } from 'gs-toolbox';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readBlobAsArrayBuffer } from '../../parsers/plyPointCloud';
 import { field, readGaussianPlyHeader } from '../loaders/readGaussianPlyHeader';
 import { createGaussianPlyWriter, encodeGaussianPly, seedGaussians, seedGaussiansAsync } from './model';
-import { CORE_FLOATS, GAUSSIAN_FLOATS, interleaveGaussians, SH_FLOATS } from './seed';
+import { CORE_FLOATS, GAUSSIAN_FLOATS, interleaveGaussians, mortonReorderSeeds, SH_FLOATS } from './seed';
 import { appendBackgroundShellSeeds } from './trainingPoints';
 
 function line(...xs: number[]) {
@@ -392,5 +392,46 @@ describe('multi-view background shell seeding', () => {
     expect(augmented.seeds[bestOffset + 3]).toBeCloseTo(242 / 255, 2);
     expect(augmented.seeds[bestOffset + 4]).toBeCloseTo(244 / 255, 2);
     expect(augmented.seeds[bestOffset + 5]).toBeCloseTo(250 / 255, 2);
+  });
+
+  it('enforces mobile 250k ceiling even when maxGaussians is 0 (Auto)', ({ onTestFinished }) => {
+    vi.stubGlobal('navigator', { userAgent: 'iPhone OS 26_0 Mobile' });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const baseCount = 248_000; // 248_000 + 3072 > 250_000 mobile ceiling
+    const seeds = new Float32Array(baseCount * 6);
+    for (let i = 0; i < baseCount; i++) {
+      seeds[i * 6 + 2] = i < 10 ? 20 : 2;
+    }
+    const views = [0, 0.5, -0.5, 1].map(tx => makeView(200, 100, 50, tx));
+    const data = { seeds, extent: 2, views };
+    expect(appendBackgroundShellSeeds(data, 1000, 0)).toBe(data);
+  });
+
+  it('reorders sparse and stereo seeds with 3-pass radix Morton sort while preserving shell tail', () => {
+    // 4 sparse, 3 stereo non-shell, 2 shell tail.
+    const seeds = new Float32Array([
+      10, 10, 10, 0.1, 0, 0,
+      0, 0, 0, 0.2, 0, 0,
+      5, 5, 5, 0.3, 0, 0,
+      0, 0, 1, 0.4, 0, 0,
+      // Stereo non-shell
+      9, 9, 9, 0.5, 0, 0,
+      1, 1, 1, 0.6, 0, 0,
+      4, 4, 4, 0.7, 0, 0,
+      // Shell tail (must stay untouched at end)
+      100, 0, 0, 0.8, 0, 0,
+      -100, 0, 0, 0.9, 0, 0,
+    ]);
+    const stereoRadii = new Float32Array([0.9, 0.1, 0.4, 7.0, 8.0]);
+    const reordered = mortonReorderSeeds(seeds, stereoRadii, 2);
+    // First sparse point must be origin (0,0,0), last sparse point must be (10,10,10).
+    expect([...reordered.seeds.subarray(0, 3)]).toEqual([0, 0, 0]);
+    expect([...reordered.seeds.subarray(3 * 6, 3 * 6 + 3)]).toEqual([10, 10, 10]);
+    // Stereo non-shell sorted by Morton code, keeping radii paired.
+    expect([...reordered.stereoRadii!.subarray(0, 3)]).toEqual([0.1, 0.4, 0.9].map(Math.fround));
+    // Shell tail preserved identically.
+    expect([...reordered.seeds.subarray(7 * 6, 7 * 6 + 3)]).toEqual([100, 0, 0]);
+    expect([...reordered.seeds.subarray(8 * 6, 8 * 6 + 3)]).toEqual([-100, 0, 0]);
+    expect([...reordered.stereoRadii!.subarray(3, 5)]).toEqual([7.0, 8.0]);
   });
 });

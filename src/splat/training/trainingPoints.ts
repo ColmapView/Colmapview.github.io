@@ -4,6 +4,7 @@ import { previewOrdinal } from '../../paging/previewOrdinal';
 import type { Reconstruction } from '../../types/colmap';
 import { cameraCenterFromPacked3x4 } from '../../utils/poseMath';
 import type { ReconstructionPointSource } from '../../reconstruction/reconstructionProtocol';
+import { modelMaxGaussians } from './photoBudget';
 import type { TrainingData } from './types';
 
 const MAX_SEEDS = 160_000;
@@ -177,7 +178,11 @@ export function appendBackgroundShellSeeds(
   }
   const baseCount = Math.floor(data.seeds.length / 6);
   const N = BACKGROUND_SHELL_COUNT;
-  if (maxGaussians && maxGaussians > 0 && baseCount + N > maxGaussians) return data;
+  // Always enforce the device ceiling (e.g. 250k on mobile) even when maxGaussians === 0 (Auto).
+  const ceiling = maxGaussians && maxGaussians > 0
+    ? Math.min(modelMaxGaussians(), maxGaussians)
+    : modelMaxGaussians();
+  if (baseCount + N > ceiling) return data;
 
   const [cx, cy, cz] = trainingSceneCenter(data.views);
   const sample = new Float64Array(Math.min(4096, baseCount));
@@ -203,18 +208,32 @@ export function appendBackgroundShellSeeds(
   const fgMasks = new Uint32Array(data.views.length * WORDS_PER_VIEW);
   const fgLimit = 0.5 * shellRadius;
   const fgSampleCount = Math.min(8192, baseCount);
+  // Hoist foreground filtering out of the view loop so previewOrdinal/Math.hypot run once per point.
+  const fgXYZ = new Float32Array(fgSampleCount * 3);
+  let fgCount = 0;
+  for (let j = 0; j < fgSampleCount; j++) {
+    const k = 6 * previewOrdinal(j, baseCount, fgSampleCount);
+    const sx = data.seeds[k];
+    const sy = data.seeds[k + 1];
+    const sz = data.seeds[k + 2];
+    if (Math.hypot(sx - cx, sy - cy, sz - cz) >= fgLimit) continue;
+    const o = fgCount * 3;
+    fgXYZ[o] = sx;
+    fgXYZ[o + 1] = sy;
+    fgXYZ[o + 2] = sz;
+    fgCount++;
+  }
   for (let vIdx = 0; vIdx < data.views.length; vIdx++) {
     const v = data.views[vIdx];
     const m = v.camera;
     const maskBase = vIdx * WORDS_PER_VIEW;
     const scaleX = GRID_W / v.width;
     const scaleY = GRID_H / v.height;
-    for (let j = 0; j < fgSampleCount; j++) {
-      const k = 6 * previewOrdinal(j, baseCount, fgSampleCount);
-      const sx = data.seeds[k];
-      const sy = data.seeds[k + 1];
-      const sz = data.seeds[k + 2];
-      if (Math.hypot(sx - cx, sy - cy, sz - cz) >= fgLimit) continue;
+    for (let j = 0; j < fgCount; j++) {
+      const o = j * 3;
+      const sx = fgXYZ[o];
+      const sy = fgXYZ[o + 1];
+      const sz = fgXYZ[o + 2];
       const czCam = m[8] * sx + m[9] * sy + m[10] * sz + m[11];
       if (czCam <= near) continue;
       const cxCam = m[0] * sx + m[1] * sy + m[2] * sz + m[3];
@@ -351,10 +370,11 @@ export function appendBackgroundShellSeeds(
       topDots[t] = -Infinity;
       topIdx[t] = 0;
     }
-    for (let j = 0; j < N; j++) {
-      if (!seen[j]) continue;
+    let maxDy = 2;
+    const consider = (j: number) => {
+      if (!seen[j]) return;
       const d = dx * dirs[j * 3] + dy * dirs[j * 3 + 1] + dz * dirs[j * 3 + 2];
-      if (d <= topDots[kUse - 1]) continue;
+      if (d <= topDots[kUse - 1]) return;
       let pos = kUse - 1;
       while (pos > 0 && d > topDots[pos - 1]) {
         topDots[pos] = topDots[pos - 1];
@@ -363,6 +383,19 @@ export function appendBackgroundShellSeeds(
       }
       topDots[pos] = d;
       topIdx[pos] = j;
+      if (topDots[kUse - 1] >= -1) {
+        // Exact unit-sphere chord bound: |y_j - y_k| <= ||d_j - d_k|| = sqrt(2 * (1 - d)).
+        maxDy = Math.sqrt(Math.max(0, 2 * (1 - topDots[kUse - 1]))) + 1e-12;
+      }
+    };
+    // dirs[j*3 + 1] is strictly monotonically decreasing in j, so expand outward and stop at maxDy.
+    for (let j = k - 1; j >= 0; j--) {
+      if (dirs[j * 3 + 1] - dy > maxDy) break;
+      consider(j);
+    }
+    for (let j = k + 1; j < N; j++) {
+      if (dy - dirs[j * 3 + 1] > maxDy) break;
+      consider(j);
     }
     let rSum = 0, gSum = 0, bSum = 0;
     for (let t = 0; t < kUse; t++) {

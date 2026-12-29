@@ -56,13 +56,6 @@ fn stageSplat(lane: u32, pairIndex: u32, forward: bool) {
   cache[lane] = TileSplat(p.center.xy, halfLimit, qLimit, lower, id, p.color);
 }
 
-// Q = L L^T. Use ||L^T d||² instead of d^T Q d to avoid subtracting
-// large nearly equal terms for thin, obliquely oriented ellipses.
-fn whiten(g: TileSplat, pixel: vec2f) -> vec2f {
-  let d = pixel - g.center;
-  return vec2f(dot(g.lower.xy, d), g.lower.z * d.y);
-}
-
 fn unpackPixel(p: u32) -> vec2u { return vec2u(p & 65535u, p >> 16u); }
 
 // Planar f32 storage (3 planes for image) preserves full f32 precision for
@@ -206,15 +199,17 @@ fn render(@builtin(workgroup_id) tile: vec3u,
   if (valid.y) { storeRgb(indices.y, pixels, rgb1); }
   if (valid.z) { storeRgb(indices.z, pixels, rgb2); }
   if (valid.w) { storeRgb(indices.w, pixels, rgb3); }
-  let slot = index * BATCH + lane;
-  rays[slot].mask = mask;
-  rays[slot].base = base;
-  rays[slot].xy = cell.x | (cell.y << 16u);
-  rays[slot].lastHitPlus1 = lastHitPlus1;
-  rays[slot].g0_t0.w = t.x;
-  rays[slot].g1_t1.w = t.y;
-  rays[slot].g2_t2.w = t.z;
-  rays[slot].g3_t3.w = t.w;
+  if (span.x != span.y) {
+    let slot = index * BATCH + lane;
+    rays[slot].mask = mask;
+    rays[slot].base = base;
+    rays[slot].xy = cell.x | (cell.y << 16u);
+    rays[slot].lastHitPlus1 = lastHitPlus1;
+    rays[slot].g0_t0.w = t.x;
+    rays[slot].g1_t1.w = t.y;
+    rays[slot].g2_t2.w = t.z;
+    rays[slot].g3_t3.w = t.w;
+  }
 }
 
 // Fused single-pass 7x7 separable SSIM (sigma = 1.0, radius = 3) + L1 + gentle L2.
@@ -325,9 +320,12 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
       }
       workgroupBarrier();
       // 1) Horizontal 7-tap moment pass: 28x20 -> 22x20 (440 vec4f in slWorkA).
+      // Stride 128 = 5 * 22 + 18 eliminates per-iteration / 22u integer divisions.
+      let initHmY = lane / LOSS_HM_W;
+      let initHmX = lane - initHmY * LOSS_HM_W;
+      var hx = initHmX;
+      var hy = initHmY;
       for (var row = lane; row < LOSS_HM; row += 128u) {
-        let hy = row / LOSS_HM_W;
-        let hx = row - hy * LOSS_HM_W;
         let center = hy * LOSS_IN_W + hx + 3u;
         slWorkA[row] = GW0 * products(slWorkB[center], unpackChannel(slPhoto[center], shift))
           + GW1 * (products(slWorkB[center - 1u], unpackChannel(slPhoto[center - 1u], shift))
@@ -336,13 +334,16 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
                  + products(slWorkB[center + 2u], unpackChannel(slPhoto[center + 2u], shift)))
           + GW3 * (products(slWorkB[center - 3u], unpackChannel(slPhoto[center - 3u], shift))
                  + products(slWorkB[center + 3u], unpackChannel(slPhoto[center + 3u], shift)));
+        hx += 18u;
+        hy += 5u;
+        if (hx >= LOSS_HM_W) { hx -= LOSS_HM_W; hy += 1u; }
       }
       workgroupBarrier();
       // 2) Vertical 7-tap moment pass + ssimCoefficients: 22x20 -> 22x14 (308 triples in slWorkB).
       // Zero-pad (b, r, p) outside [0, dims) to match exact image-border SSIM derivatives.
+      var cx = initHmX;
+      var cy = initHmY;
       for (var idx = lane; idx < LOSS_BRP; idx += 128u) {
-        let cy = idx / LOSS_BRP_W;
-        let cx = idx - cy * LOSS_BRP_W;
         let px = originI + vec2i(i32(cx) - 3, i32(cy) - 3);
         var c = vec3f(0.0);
         if (all(px >= vec2i(0)) && all(px < dimsI)) {
@@ -356,6 +357,9 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
         slWorkB[idx] = c.x;
         slWorkB[LOSS_BRP + idx] = c.y;
         slWorkB[2u * LOSS_BRP + idx] = c.z;
+        cx += 18u;
+        cy += 5u;
+        if (cx >= LOSS_BRP_W) { cx -= LOSS_BRP_W; cy += 1u; }
       }
       workgroupBarrier();
       // 3) Horizontal 7-tap filter on (b, r, p): 22x14 -> 16x14 (224 vec4f in slWorkA).
@@ -405,19 +409,51 @@ fn loss(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) la
     let charb = diff * inverseSqrt(diff * diff + 1e-4);
     let grad = ((1.0 - frame.ssimWeight) * charb - frame.ssimWeight * clampedSsim + diff) / 3.0;
     switch sub {
-      case 0u: { rays[cellSlot].g0_t0 = vec4f(grad, rays[cellSlot].g0_t0.w); }
-      case 1u: { rays[cellSlot].g1_t1 = vec4f(grad, rays[cellSlot].g1_t1.w); }
-      case 2u: { rays[cellSlot].g2_t2 = vec4f(grad, rays[cellSlot].g2_t2.w); }
-      default: { rays[cellSlot].g3_t3 = vec4f(grad, rays[cellSlot].g3_t3.w); }
+      case 0u: {
+        rays[cellSlot].g0_t0.x = grad.x;
+        rays[cellSlot].g0_t0.y = grad.y;
+        rays[cellSlot].g0_t0.z = grad.z;
+      }
+      case 1u: {
+        rays[cellSlot].g1_t1.x = grad.x;
+        rays[cellSlot].g1_t1.y = grad.y;
+        rays[cellSlot].g1_t1.z = grad.z;
+      }
+      case 2u: {
+        rays[cellSlot].g2_t2.x = grad.x;
+        rays[cellSlot].g2_t2.y = grad.y;
+        rays[cellSlot].g2_t2.z = grad.z;
+      }
+      default: {
+        rays[cellSlot].g3_t3.x = grad.x;
+        rays[cellSlot].g3_t3.y = grad.y;
+        rays[cellSlot].g3_t3.z = grad.z;
+      }
     }
     err = u32(round(dot(abs(diff), vec3f(1024.0 / 3.0))));
     cnt = 1u;
   } else if (tileValid) {
     switch sub {
-      case 0u: { rays[cellSlot].g0_t0 = vec4f(0.0); }
-      case 1u: { rays[cellSlot].g1_t1 = vec4f(0.0); }
-      case 2u: { rays[cellSlot].g2_t2 = vec4f(0.0); }
-      default: { rays[cellSlot].g3_t3 = vec4f(0.0); }
+      case 0u: {
+        rays[cellSlot].g0_t0.x = 0.0;
+        rays[cellSlot].g0_t0.y = 0.0;
+        rays[cellSlot].g0_t0.z = 0.0;
+      }
+      case 1u: {
+        rays[cellSlot].g1_t1.x = 0.0;
+        rays[cellSlot].g1_t1.y = 0.0;
+        rays[cellSlot].g1_t1.z = 0.0;
+      }
+      case 2u: {
+        rays[cellSlot].g2_t2.x = 0.0;
+        rays[cellSlot].g2_t2.y = 0.0;
+        rays[cellSlot].g2_t2.z = 0.0;
+      }
+      default: {
+        rays[cellSlot].g3_t3.x = 0.0;
+        rays[cellSlot].g3_t3.y = 0.0;
+        rays[cellSlot].g3_t3.z = 0.0;
+      }
     }
   }
   // Reuse slWorkB[0..255] for 128-lane tree reduction (zero extra shared memory).
@@ -548,6 +584,9 @@ fn backward(@builtin(workgroup_id) tile: vec3u,
       let k = j + select(0u, 32u, upper);
       let bit = 1u << j;
       mask ^= select(vec2u(bit, 0u), vec2u(0u, bit), upper);
+      let sIdx = base + k;
+      let activePx = vec4u(sIdx) < lastHitPlus1;
+      if (!any(activePx)) { continue; }
       let g = cache[k];
       let d = pixel0 - g.center;
       let u0 = dot(g.lower.xy, d);
@@ -559,10 +598,9 @@ fn backward(@builtin(workgroup_id) tile: vec3u,
       let vz0_2 = vz0 * vz0;
       let vz1_2 = vz1 * vz1;
       let q = vec4f(u0 * u0 + vz0_2, u1 * u1 + vz0_2, u2 * u2 + vz1_2, u3 * u3 + vz1_2);
-      let density = exp2(-0.7213475204444817 * q);
+      let density = select(vec4f(0.0), exp2(-0.7213475204444817 * q), activePx);
       let raw = g.color.w * density;
-      let sIdx = base + k;
-      let hitPx = (vec4u(sIdx) < lastHitPlus1) & (raw >= vec4f(MIN_ALPHA));
+      let hitPx = activePx & (raw >= vec4f(MIN_ALPHA));
       if (!any(hitPx)) { continue; }
       var dCenter = vec2f(0.0);
       var dShape = vec3f(0.0);

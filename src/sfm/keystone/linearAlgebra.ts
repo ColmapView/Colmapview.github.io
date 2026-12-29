@@ -66,7 +66,9 @@ export function so3LeftMultiply(
 }
 
 /**
- * Invert a symmetric 3×3 matrix given its upper-triangle entries directly into `out[o..o+8]`.
+ * Invert a symmetric positive-definite 3×3 matrix given its upper-triangle entries
+ * directly into `out[o..o+8]`, using diagonal equilibration for numerical stability
+ * and strict SPD checks (positive equilibrated determinant and diagonal cofactors).
  */
 export function invertSym3x3(
   a00: number,
@@ -78,24 +80,68 @@ export function invertSym3x3(
   out: Float64Array,
   o: number,
 ): boolean {
-  const c00 = a11 * a22 - a12 * a12;
-  const c01 = -(a01 * a22 - a12 * a02);
-  const c02 = a01 * a12 - a11 * a02;
-  const c11 = a00 * a22 - a02 * a02;
-  const c12 = -(a00 * a12 - a01 * a02);
-  const c22 = a00 * a11 - a01 * a01;
-  const det = a00 * c00 + a01 * c01 + a02 * c02;
-  if (!Number.isFinite(det) || Math.abs(det) <= 1e-30) return false;
-  const inv = 1.0 / det;
-  out[o] = c00 * inv;
-  out[o + 1] = c01 * inv;
-  out[o + 2] = c02 * inv;
-  out[o + 3] = c01 * inv;
-  out[o + 4] = c11 * inv;
-  out[o + 5] = c12 * inv;
-  out[o + 6] = c02 * inv;
-  out[o + 7] = c12 * inv;
-  out[o + 8] = c22 * inv;
+  if (
+    !(a00 > 0) ||
+    !(a11 > 0) ||
+    !(a22 > 0) ||
+    !Number.isFinite(a00) ||
+    !Number.isFinite(a11) ||
+    !Number.isFinite(a22) ||
+    !Number.isFinite(a01) ||
+    !Number.isFinite(a02) ||
+    !Number.isFinite(a12)
+  ) {
+    return false;
+  }
+
+  // Diagonal equilibration prevents underflow/overflow on distant or poorly scaled points.
+  const s0 = 1.0 / Math.sqrt(a00);
+  const s1 = 1.0 / Math.sqrt(a11);
+  const s2 = 1.0 / Math.sqrt(a22);
+  const b01 = a01 * s0 * s1;
+  const b02 = a02 * s0 * s2;
+  const b12 = a12 * s1 * s2;
+
+  const c00 = 1.0 - b12 * b12;
+  const c01 = -(b01 - b12 * b02);
+  const c02 = b01 * b12 - b02;
+  const c11 = 1.0 - b02 * b02;
+  const c12 = -(b12 - b01 * b02);
+  const c22 = 1.0 - b01 * b01;
+  const det = c00 + b01 * c01 + b02 * c02;
+
+  // Strict SPD criterion: positive equilibrated determinant and positive diagonal cofactors.
+  if (!Number.isFinite(det) || !(det > 1e-12) || !(c00 > 0) || !(c11 > 0) || !(c22 > 0)) {
+    return false;
+  }
+
+  const invDet = 1.0 / det;
+  const i00 = c00 * invDet * s0 * s0;
+  const i01 = c01 * invDet * s0 * s1;
+  const i02 = c02 * invDet * s0 * s2;
+  const i11 = c11 * invDet * s1 * s1;
+  const i12 = c12 * invDet * s1 * s2;
+  const i22 = c22 * invDet * s2 * s2;
+  if (
+    !Number.isFinite(i00) ||
+    !Number.isFinite(i01) ||
+    !Number.isFinite(i02) ||
+    !Number.isFinite(i11) ||
+    !Number.isFinite(i12) ||
+    !Number.isFinite(i22)
+  ) {
+    return false;
+  }
+
+  out[o] = i00;
+  out[o + 1] = i01;
+  out[o + 2] = i02;
+  out[o + 3] = i01;
+  out[o + 4] = i11;
+  out[o + 5] = i12;
+  out[o + 6] = i02;
+  out[o + 7] = i12;
+  out[o + 8] = i22;
   return true;
 }
 
@@ -185,11 +231,14 @@ export function lmDampDiagonal(diag: number): number {
   return safeDiag;
 }
 
+const _orthoInvT = new Float64Array(9);
+
 /**
- * Newton-Schulz polar iteration to project a near-orthogonal 3×3 matrix onto O(3).
+ * Newton-Schulz polar iteration to project a near-orthogonal 3×3 matrix onto SO(3).
+ * Returns `true` iff the resulting matrix satisfies `||R^T R - I||_F < 1e-6 && det(R) > 0.99`.
  */
-export function orthonormalize3x3(R: Float64Array): void {
-  const invT = new Float64Array(9);
+export function orthonormalize3x3(R: Float64Array): boolean {
+  const invT = _orthoInvT;
   for (let iter = 0; iter < 8; iter++) {
     const a00 = R[0], a01 = R[1], a02 = R[2];
     const a10 = R[3], a11 = R[4], a12 = R[5];
@@ -198,7 +247,7 @@ export function orthonormalize3x3(R: Float64Array): void {
     const c01 = -(a10 * a22 - a12 * a20);
     const c02 = a10 * a21 - a11 * a20;
     const det = a00 * c00 + a01 * c01 + a02 * c02;
-    if (Math.abs(det) < 1e-18 || !Number.isFinite(det)) break;
+    if (Math.abs(det) < 1e-18 || !Number.isFinite(det)) return false;
     const inv = 1.0 / det;
     invT[0] = c00 * inv;
     invT[1] = c01 * inv;
@@ -211,15 +260,47 @@ export function orthonormalize3x3(R: Float64Array): void {
     invT[8] = (a00 * a11 - a01 * a10) * inv;
     for (let i = 0; i < 9; i++) R[i] = 0.5 * (R[i] + invT[i]);
   }
+
+  // Verify ||R^T R - I||_F < 1e-6 and det(R) > 0.99.
+  for (let i = 0; i < 9; i++) {
+    if (!Number.isFinite(R[i])) return false;
+  }
+  const r00 = R[0], r01 = R[1], r02 = R[2];
+  const r10 = R[3], r11 = R[4], r12 = R[5];
+  const r20 = R[6], r21 = R[7], r22 = R[8];
+  const det =
+    r00 * (r11 * r22 - r12 * r21) -
+    r01 * (r10 * r22 - r12 * r20) +
+    r02 * (r10 * r21 - r11 * r20);
+  if (!Number.isFinite(det) || !(det > 0.99)) return false;
+
+  let frobSq = 0;
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      const dot = R[i] * R[j] + R[3 + i] * R[3 + j] + R[6 + i] * R[6 + j];
+      const diff = i === j ? dot - 1.0 : dot;
+      frobSq += diff * diff;
+    }
+  }
+  return Number.isFinite(frobSq) && frobSq < 1e-12;
 }
 
 /**
  * Compute the eigenvector corresponding to the smallest eigenvalue of a symmetric `n×n` matrix
- * using cyclic Jacobi sweeps.
+ * using cyclic Jacobi sweeps. Optional scratch buffers eliminate per-call allocations.
  */
-export function smallestEigenvectorNxN(src: Float64Array, n: number): Float64Array | null {
-  const A = new Float64Array(src);
-  const V = new Float64Array(n * n);
+export function smallestEigenvectorNxN(
+  src: Float64Array,
+  n: number,
+  aScratch?: Float64Array,
+  vScratch?: Float64Array,
+  outScratch?: Float64Array,
+): Float64Array | null {
+  const nn = n * n;
+  const A = aScratch && aScratch.length >= nn ? aScratch : new Float64Array(nn);
+  A.set(src.subarray(0, nn));
+  const V = vScratch && vScratch.length >= nn ? vScratch : new Float64Array(nn);
+  V.fill(0, 0, nn);
   for (let i = 0; i < n; i++) V[i * n + i] = 1.0;
 
   for (let sweep = 0; sweep < 25; sweep++) {
@@ -282,7 +363,7 @@ export function smallestEigenvectorNxN(src: Float64Array, n: number): Float64Arr
       minCol = i;
     }
   }
-  const out = new Float64Array(n);
+  const out = outScratch && outScratch.length >= n ? outScratch : new Float64Array(n);
   for (let i = 0; i < n; i++) out[i] = V[i * n + minCol];
   return out;
 }

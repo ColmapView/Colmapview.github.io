@@ -256,73 +256,229 @@ export function svd3x3(E: ArrayLike<number>): {
   return { U, S, V: Vsorted };
 }
 
+const _svOut = new Float64Array(3);
+const _svE = new Float64Array(9);
+
 /**
- * Clamp focal length to a physically reasonable range `[0.55 * max(w, h), 3.0 * max(w, h)]`.
+ * Zero-allocation closed-form singular values `[s1, s2, s3]` (`s1 >= s2 >= s3 >= 0`)
+ * of a row-major 3×3 matrix via symmetric trigonometric Cardano on `E^T E`.
+ * Falls back to `svd3x3` only on non-finite/degenerate cases.
+ */
+function svdSingularValues3x3(E: ArrayLike<number>, outS: Float64Array): boolean {
+  let scale = 0;
+  for (let i = 0; i < 9; i++) {
+    const a = Math.abs(E[i]);
+    if (a > scale) scale = a;
+  }
+  if (!(scale > 1e-30) || !Number.isFinite(scale)) return false;
+  const inv = 1.0 / scale;
+  const m0 = E[0] * inv, m1 = E[1] * inv, m2 = E[2] * inv;
+  const m3 = E[3] * inv, m4 = E[4] * inv, m5 = E[5] * inv;
+  const m6 = E[6] * inv, m7 = E[7] * inv, m8 = E[8] * inv;
+
+  // Symmetric A = m^T m (upper triangle).
+  const a00 = m0 * m0 + m3 * m3 + m6 * m6;
+  const a11 = m1 * m1 + m4 * m4 + m7 * m7;
+  const a22 = m2 * m2 + m5 * m5 + m8 * m8;
+  const a01 = m0 * m1 + m3 * m4 + m6 * m7;
+  const a02 = m0 * m2 + m3 * m5 + m6 * m8;
+  const a12 = m1 * m2 + m4 * m5 + m7 * m8;
+
+  const p1 = a01 * a01 + a02 * a02 + a12 * a12;
+  if (p1 <= 1e-30) {
+    let e0 = Math.max(0, a00), e1 = Math.max(0, a11), e2 = Math.max(0, a22);
+    if (e0 < e1) { const t = e0; e0 = e1; e1 = t; }
+    if (e1 < e2) { const t = e1; e1 = e2; e2 = t; }
+    if (e0 < e1) { const t = e0; e0 = e1; e1 = t; }
+    outS[0] = Math.sqrt(e0) * scale;
+    outS[1] = Math.sqrt(e1) * scale;
+    outS[2] = Math.sqrt(e2) * scale;
+    return true;
+  }
+
+  const q = (a00 + a11 + a22) / 3.0;
+  const d0 = a00 - q;
+  const d1 = a11 - q;
+  const d2 = a22 - q;
+  const p2 = d0 * d0 + d1 * d1 + d2 * d2 + 2.0 * p1;
+  const p = Math.sqrt(p2 / 6.0);
+  if (!(p > 1e-30) || !Number.isFinite(p)) {
+    const s = Math.sqrt(Math.max(0, q)) * scale;
+    outS[0] = s; outS[1] = s; outS[2] = s;
+    return true;
+  }
+  const invP = 1.0 / p;
+  const b00 = d0 * invP, b11 = d1 * invP, b22 = d2 * invP;
+  const b01 = a01 * invP, b02 = a02 * invP, b12 = a12 * invP;
+  // det(B) / 2
+  const r = 0.5 * (
+    b00 * (b11 * b22 - b12 * b12) -
+    b01 * (b01 * b22 - b12 * b02) +
+    b02 * (b01 * b12 - b11 * b02)
+  );
+  const rc = r <= -1.0 ? -1.0 : r >= 1.0 ? 1.0 : r;
+  const phi = Math.acos(rc) / 3.0;
+  const TWO_PI_3 = (2.0 * Math.PI) / 3.0;
+  const eig0 = q + 2.0 * p * Math.cos(phi);
+  const eig2 = q + 2.0 * p * Math.cos(phi + TWO_PI_3);
+  const eig1 = 3.0 * q - eig0 - eig2;
+  if (!Number.isFinite(eig0) || !Number.isFinite(eig1) || !Number.isFinite(eig2)) {
+    const fb = svd3x3(E);
+    if (!fb) return false;
+    outS[0] = fb.S[0]; outS[1] = fb.S[1]; outS[2] = fb.S[2];
+    return true;
+  }
+  let e0 = Math.max(0, eig0), e1 = Math.max(0, eig1), e2 = Math.max(0, eig2);
+  if (e0 < e1) { const t = e0; e0 = e1; e1 = t; }
+  if (e1 < e2) { const t = e1; e1 = e2; e2 = t; }
+  if (e0 < e1) { const t = e0; e0 = e1; e1 = t; }
+  outS[0] = Math.sqrt(e0) * scale;
+  outS[1] = Math.sqrt(e1) * scale;
+  outS[2] = Math.sqrt(e2) * scale;
+  return true;
+}
+
+/**
+ * Clamp focal length to a physically reasonable range `[0.30 * max(w, h), 3.0 * max(w, h)]`.
  */
 export function clampFocalPx(focalPx: number, width: number, height: number): number {
   const maxDim = Math.max(width, height, 1);
-  return Math.max(0.55 * maxDim, Math.min(3.0 * maxDim, focalPx));
+  return Math.max(0.30 * maxDim, Math.min(3.0 * maxDim, focalPx));
 }
 
 /**
  * FastMap G0a: 1D focal-length interval search minimizing Essential matrix
- * singular-value consistency `|σ1 - σ2| / (σ1 + σ2)` weighted by inlier count.
- * Returns refined global focal scale factor `s in [0.5, 2.0]`.
+ * singular-value consistency `|σ1 - σ2| / (σ1 + σ2)` weighted by inlier count
+ * and rotational observability (`symFrac`).
+ * Returns refined global focal scale factor `s in [0.28, 2.2]`.
  */
 export function searchGlobalFocalScale(
   images: readonly GlobalSfmImageInput[],
   pairs: readonly GlobalSfmPairInput[],
 ): number {
-  const candidates = pairs
-    .filter((p) => p.inlierCount >= 24 && p.F.length === 9)
-    .slice()
-    .sort((a, b) => b.inlierCount - a.inlierCount)
-    .slice(0, 48);
+  const E = _svE;
+  const S = _svOut;
+  const scored: Array<{
+    readonly pair: GlobalSfmPairInput;
+    readonly pairScore: number;
+    readonly symFrac: number;
+  }> = [];
+  const dispScratch: number[] = [];
 
-  if (candidates.length === 0) return 1.0;
+  for (let i = 0; i < pairs.length; i++) {
+    const p = pairs[i];
+    if (p.inlierCount < 24 || p.F.length !== 9) continue;
+    const imgA = images[p.idxA];
+    const imgB = images[p.idxB];
+    const fA0 = clampFocalPx(imgA.focalPriorPx, imgA.width, imgA.height);
+    const fB0 = clampFocalPx(imgB.focalPriorPx, imgB.width, imgB.height);
+    fundamentalToEssential(p.F, fA0, imgA.cx, imgA.cy, fB0, imgB.cx, imgB.cy, E);
 
-  const E = new Float64Array(9);
-  const evalScale = (s: number): number => {
+    let symSq = 0;
+    let totSq = 0;
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const v = E[r * 3 + c];
+        totSq += v * v;
+        const sym = 0.5 * (v + E[c * 3 + r]);
+        symSq += sym * sym;
+      }
+    }
+    const symFrac = totSq > 1e-30 ? Math.sqrt(symSq / totSq) : 0;
+    if (symFrac < 0.04) continue;
+
+    let medDispNorm = 1.0;
+    const pairCount = Math.min(p.inlierCount, p.inliers.length >>> 1);
+    if (pairCount >= 1) {
+      const sampleCount = Math.min(32, pairCount);
+      dispScratch.length = 0;
+      for (let s = 0; s < sampleCount; s++) {
+        const k = sampleCount === pairCount ? s : Math.floor((s * pairCount) / sampleCount);
+        const ia = p.inliers[k * 2];
+        const ib = p.inliers[k * 2 + 1];
+        const dx = imgA.xy[ia * 2] - imgB.xy[ib * 2];
+        const dy = imgA.xy[ia * 2 + 1] - imgB.xy[ib * 2 + 1];
+        dispScratch.push(Math.hypot(dx, dy));
+      }
+      dispScratch.sort((a, b) => a - b);
+      const maxDim = Math.max(imgA.width, imgA.height, imgB.width, imgB.height, 1);
+      medDispNorm = dispScratch[dispScratch.length >> 1] / maxDim;
+    }
+
+    const pairScore = Math.max(0.01, medDispNorm) * Math.sqrt(p.inlierCount);
+    scored.push({ pair: p, pairScore, symFrac });
+  }
+
+  // Pure-translation / near-zero-rotation scenes have skew-symmetric E where
+  // |s1 - s2| / (s1 + s2) collapses monotonically as f -> 0; leave focal to BA.
+  if (scored.length < 4) return 1.0;
+
+  scored.sort((a, b) => b.pairScore - a.pairScore);
+  const candidates = scored.slice(0, 48);
+
+  const evalRawScale = (s: number): number => {
     let weightedErr = 0;
     let totalW = 0;
     for (let k = 0; k < candidates.length; k++) {
-      const p = candidates[k];
+      const item = candidates[k];
+      const p = item.pair;
       const imgA = images[p.idxA];
       const imgB = images[p.idxB];
       const fA = clampFocalPx(imgA.focalPriorPx * s, imgA.width, imgA.height);
       const fB = clampFocalPx(imgB.focalPriorPx * s, imgB.width, imgB.height);
       fundamentalToEssential(p.F, fA, imgA.cx, imgA.cy, fB, imgB.cx, imgB.cy, E);
-      const svd = svd3x3(E);
-      if (!svd) continue;
-      const s1 = svd.S[0];
-      const s2 = svd.S[1];
+      if (!svdSingularValues3x3(E, S)) continue;
+      const s1 = S[0];
+      const s2 = S[1];
       const denom = s1 + s2;
       if (!(denom > 1e-18)) continue;
       const err = Math.abs(s1 - s2) / denom;
-      weightedErr += p.inlierCount * err;
-      totalW += p.inlierCount;
+      const w = p.inlierCount * Math.min(1.0, item.symFrac / 0.12);
+      weightedErr += w * err;
+      totalW += w;
     }
     if (totalW === 0) return 1e9;
-    // Tiny prior stabilizes flat/degenerate (pure rotation / planar) scenes.
-    const logS = Math.log(s);
-    return weightedErr / totalW + 0.0015 * logS * logS;
+    return weightedErr / totalW;
   };
 
-  // Coarse log-spaced grid on [0.5, 2.0].
-  const nGrid = 25;
-  const logMin = Math.log(0.5);
-  const logMax = Math.log(2.0);
+  const evalScale = (s: number): number => {
+    const raw = evalRawScale(s);
+    if (raw >= 1e9) return raw;
+    // Prior stabilizes flat/degenerate curves while preserving strong rotation-observable minima.
+    const logS = Math.log(s);
+    return raw + 0.002 * logS * logS;
+  };
+
+  // Coarse log-spaced grid on [0.28, 2.2].
+  const nGrid = 33;
+  const logMin = Math.log(0.28);
+  const logMax = Math.log(2.2);
   let bestIdx = 0;
   let bestCost = Infinity;
+  let rawBestIdx = 0;
+  let rawBestCost = Infinity;
   const gridS = new Float64Array(nGrid);
   for (let i = 0; i < nGrid; i++) {
     const s = Math.exp(logMin + (logMax - logMin) * (i / (nGrid - 1)));
     gridS[i] = s;
-    const cost = evalScale(s);
+    const raw = evalRawScale(s);
+    if (raw < rawBestCost) {
+      rawBestCost = raw;
+      rawBestIdx = i;
+    }
+    const logS = Math.log(s);
+    const cost = raw >= 1e9 ? raw : raw + 0.002 * logS * logS;
     if (cost < bestCost) {
       bestCost = cost;
       bestIdx = i;
     }
+  }
+
+  // Boundary-collapse guard: if the raw Essential SV residual decreases monotonically
+  // into a search boundary with no interior minimum, focal length is unobservable
+  // (typical of small-rotation forward push-in videos). Leave focal at 1.0 for BA.
+  if (rawBestIdx === 0 || rawBestIdx === nGrid - 1) {
+    return 1.0;
   }
 
   // Golden-section refinement on bracketing interval.
@@ -400,6 +556,15 @@ function triangulateTwoViewDepths(
  * candidates and select the winner via cheirality + parallax check on up to 64
  * evenly-spaced inliers.
  */
+const _decW = new Float64Array([0, -1, 0, 1, 0, 0, 0, 0, 1]);
+const _decWt = new Float64Array([0, 1, 0, -1, 0, 0, 0, 0, 1]);
+const _decUW = new Float64Array(9);
+const _decUWt = new Float64Array(9);
+const _decR1 = new Float64Array(9);
+const _decR2 = new Float64Array(9);
+const _decT1 = new Float64Array(3);
+const _decT2 = new Float64Array(3);
+
 export function decomposeEssentialAndCheirality(
   E: ArrayLike<number>,
   xyA: Float32Array,
@@ -411,53 +576,67 @@ export function decomposeEssentialAndCheirality(
   fB: number,
   cxB: number,
   cyB: number,
-): { R: Float64Array; t: Float64Array; cheiralityScore: number; medianDepthOk: boolean } | null {
-  const svd = svd3x3(E);
+  precomputedSvd?: { U: Float64Array; S: Float64Array; V: Float64Array } | null,
+): {
+  R: Float64Array;
+  t: Float64Array;
+  cheiralityScore: number;
+  medianDepthOk: boolean;
+  medianParallaxDeg: number;
+} | null {
+  const svd = precomputedSvd !== undefined ? precomputedSvd : svd3x3(E);
   if (!svd) return null;
   const { U, S, V } = svd;
   if (!(S[0] > 1e-15) || S[1] < 1e-6 * S[0]) return null;
 
-  const W = new Float64Array([0, -1, 0, 1, 0, 0, 0, 0, 1]);
-  const Wt = new Float64Array([0, 1, 0, -1, 0, 0, 0, 0, 1]);
-
-  const UW = mul3x3(U, W);
-  const UWt = mul3x3(U, Wt);
-  const R1 = new Float64Array(9);
-  const R2 = new Float64Array(9);
-  mul3x3ABt(UW, V, R1);
-  mul3x3ABt(UWt, V, R2);
+  mul3x3(U, _decW, _decUW);
+  mul3x3(U, _decWt, _decUWt);
+  const R1 = _decR1;
+  const R2 = _decR2;
+  mul3x3ABt(_decUW, V, R1);
+  mul3x3ABt(_decUWt, V, R2);
 
   if (det3x3(R1) < 0) for (let i = 0; i < 9; i++) R1[i] = -R1[i];
   if (det3x3(R2) < 0) for (let i = 0; i < 9; i++) R2[i] = -R2[i];
 
   const tLen = Math.hypot(U[2], U[5], U[8]);
   if (!(tLen > 1e-12)) return null;
-  const t1 = new Float64Array([U[2] / tLen, U[5] / tLen, U[8] / tLen]);
-  const t2 = new Float64Array([-t1[0], -t1[1], -t1[2]]);
+  _decT1[0] = U[2] / tLen;
+  _decT1[1] = U[5] / tLen;
+  _decT1[2] = U[8] / tLen;
+  _decT2[0] = -_decT1[0];
+  _decT2[1] = -_decT1[1];
+  _decT2[2] = -_decT1[2];
 
-  const candidates: Array<{ R: Float64Array; t: Float64Array }> = [
-    { R: R1, t: t1 },
-    { R: R1, t: t2 },
-    { R: R2, t: t1 },
-    { R: R2, t: t2 },
-  ];
+  const candR = [R1, R1, R2, R2];
+  const candT = [_decT1, _decT2, _decT1, _decT2];
 
   const pairCount = inliers.length >> 1;
   if (pairCount === 0) return null;
   const sampleCount = Math.min(64, pairCount);
   const invFA = 1.0 / fA;
   const invFB = 1.0 / fB;
-  const maxCosParallax = Math.cos((0.1 * Math.PI) / 180.0);
+  const maxCosStrict = Math.cos((0.5 * Math.PI) / 180.0);
+  const maxCosLoose = Math.cos((0.1 * Math.PI) / 180.0);
 
+  let bestPosCount = -1;
   let bestScore = -1;
   let bestIdx = 0;
   let bestMedianOk = false;
+  let bestMedianParallaxDeg = 0;
+
+  const zAs = new Float64Array(sampleCount);
+  const zBs = new Float64Array(sampleCount);
+  const cosAngles = new Float64Array(sampleCount);
+  const depthsA: number[] = [];
+  const posCos: number[] = [];
 
   for (let c = 0; c < 4; c++) {
-    const { R, t } = candidates[c];
-    let posCount = 0;
-    let validCount = 0;
-    const depthsA: number[] = [];
+    const R = candR[c];
+    const t = candT[c];
+    let finiteCount = 0;
+    let strictCount = 0;
+    let looseCount = 0;
 
     for (let s = 0; s < sampleCount; s++) {
       const k = Math.floor((s * pairCount) / sampleCount);
@@ -469,34 +648,46 @@ export function decomposeEssentialAndCheirality(
       const yb = (xyB[ib * 2 + 1] - cyB) * invFB;
       const res = triangulateTwoViewDepths(xa, ya, xb, yb, R, t);
       if (!res) continue;
-      if (Math.abs(res.cosAngle) > maxCosParallax) continue;
-      validCount += 1;
-      depthsA.push(res.zA);
-      if (res.zA > 1e-4 && res.zB > 1e-4 && res.zA < 1e6 && res.zB < 1e6) {
-        posCount += 1;
-      }
+      zAs[finiteCount] = res.zA;
+      zBs[finiteCount] = res.zB;
+      cosAngles[finiteCount] = res.cosAngle;
+      finiteCount += 1;
+      const absCos = Math.abs(res.cosAngle);
+      if (absCos <= maxCosStrict) strictCount += 1;
+      if (absCos <= maxCosLoose) looseCount += 1;
     }
 
-    // Fallback for pure low-parallax pairs: accept any finite depth ordering.
-    if (validCount === 0) {
-      for (let s = 0; s < sampleCount; s++) {
-        const k = Math.floor((s * pairCount) / sampleCount);
-        const ia = inliers[k * 2];
-        const ib = inliers[k * 2 + 1];
-        const xa = (xyA[ia * 2] - cxA) * invFA;
-        const ya = (xyA[ia * 2 + 1] - cyA) * invFA;
-        const xb = (xyB[ib * 2] - cxB) * invFB;
-        const yb = (xyB[ib * 2 + 1] - cyB) * invFB;
-        const res = triangulateTwoViewDepths(xa, ya, xb, yb, R, t);
-        if (!res) continue;
-        validCount += 1;
-        depthsA.push(res.zA);
-        if (res.zA > 1e-4 && res.zB > 1e-4) posCount += 1;
+    // Two-tier parallax guard: prefer >= 0.5° points so noisy horizon points
+    // crossing infinity do not pollute cheiralityScore.
+    const tierCos = strictCount >= 8 ? maxCosStrict : looseCount > 0 ? maxCosLoose : Infinity;
+    let posCount = 0;
+    let validCount = 0;
+    depthsA.length = 0;
+    posCos.length = 0;
+
+    for (let i = 0; i < finiteCount; i++) {
+      if (tierCos !== Infinity && Math.abs(cosAngles[i]) > tierCos) continue;
+      const zA = zAs[i];
+      const zB = zBs[i];
+      validCount += 1;
+      depthsA.push(zA);
+      if (tierCos === Infinity) {
+        if (zA > 1e-4 && zB > 1e-4) {
+          posCount += 1;
+          posCos.push(cosAngles[i]);
+        }
+      } else if (zA > 1e-4 && zB > 1e-4 && zA < 1e6 && zB < 1e6) {
+        posCount += 1;
+        posCos.push(cosAngles[i]);
       }
     }
 
     const score = validCount > 0 ? posCount / validCount : 0;
-    if (score > bestScore) {
+    const isBetter =
+      posCount > bestPosCount ||
+      (posCount === bestPosCount && score > bestScore);
+    if (isBetter) {
+      bestPosCount = posCount;
       bestScore = score;
       bestIdx = c;
       if (depthsA.length > 0) {
@@ -505,14 +696,23 @@ export function decomposeEssentialAndCheirality(
       } else {
         bestMedianOk = false;
       }
+      if (posCos.length > 0) {
+        posCos.sort((a, b) => a - b);
+        const medCos = posCos[posCos.length >> 1];
+        bestMedianParallaxDeg =
+          (Math.acos(Math.max(-1.0, Math.min(1.0, medCos))) * 180.0) / Math.PI;
+      } else {
+        bestMedianParallaxDeg = 0;
+      }
     }
   }
 
   return {
-    R: candidates[bestIdx].R,
-    t: candidates[bestIdx].t,
+    R: candR[bestIdx].slice(),
+    t: candT[bestIdx].slice(),
     cheiralityScore: bestScore,
     medianDepthOk: bestMedianOk,
+    medianParallaxDeg: bestMedianParallaxDeg,
   };
 }
 
@@ -605,7 +805,13 @@ export function buildVerifiedPoseGraph(
   images: readonly GlobalSfmImageInput[],
   pairs: readonly GlobalSfmPairInput[],
   focals: Float64Array,
-): { edges: VerifiedPairRelPose[]; componentImages: number[] } {
+): {
+  edges: VerifiedPairRelPose[];
+  componentImages: number[];
+  timing: { pass1Ms: number; pass2Ms: number; repairCount: number; pruneMs: number };
+} {
+  const _now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const tPass1 = _now();
   const numImages = images.length;
   const rawEdges: VerifiedPairRelPose[] = [];
   const E = new Float64Array(9);
@@ -635,16 +841,24 @@ export function buildVerifiedPoseGraph(
     const svRatio = svd && svd.S[0] > 1e-15 ? svd.S[1] / svd.S[0] : 0;
     const inlSlice = p.inliers.subarray(0, p.inlierCount * 2);
     const decomp = svRatio > 1e-6
-      ? decomposeEssentialAndCheirality(E, imgA.xy, imgB.xy, inlSlice, fA, imgA.cx, imgA.cy, fB, imgB.cx, imgB.cy)
+      ? decomposeEssentialAndCheirality(E, imgA.xy, imgB.xy, inlSlice, fA, imgA.cx, imgA.cy, fB, imgB.cx, imgB.cy, svd)
       : null;
-    const pass1Ok = Boolean(decomp && decomp.cheiralityScore >= 0.65 && decomp.medianDepthOk);
+    const pass1Ok = Boolean(
+      decomp &&
+      decomp.medianDepthOk &&
+      (decomp.cheiralityScore >= 0.65 ||
+        (svRatio >= 0.92 && decomp.cheiralityScore >= 0.55 && decomp.medianParallaxDeg < 1.5)),
+    );
     pass1.push({ pair: p, svRatio, decomp, pass1Ok });
-    if (pass1Ok && decomp && svRatio >= 0.85 && p.inlierCount >= 60) {
+    if (pass1Ok && decomp && svRatio >= 0.85 && p.inlierCount >= 24) {
       cleanPass1Edges.push({ idxA: p.idxA, idxB: p.idxB, R_ab: decomp.R });
     }
   }
 
   const cleanAdj = buildRelRotationAdj(cleanPass1Edges);
+  const pass1Ms = _now() - tPass1;
+  const tPass2 = _now();
+  let repairCount = 0;
   const TRI_SUSPECT_RAD = (5 * Math.PI) / 180;
   const MAX_FIVE_PT_SAMPLES = 96;
 
@@ -661,13 +875,19 @@ export function buildVerifiedPoseGraph(
       : { count: 0, medianRad: Infinity };
 
     let chosenDecomp = item.pass1Ok ? item.decomp : null;
+    const pass1TriVerified =
+      item.pass1Ok && item.svRatio >= 0.70 && tri1.count >= 1 && tri1.medianRad <= TRI_SUSPECT_RAD;
     const needsRepair =
-      !item.pass1Ok ||
-      item.svRatio < 0.85 ||
-      p.inlierCount < 80 ||
-      (tri1.count > 0 && tri1.medianRad > TRI_SUSPECT_RAD);
+      !pass1TriVerified &&
+      (
+        !item.pass1Ok ||
+        item.svRatio < 0.85 ||
+        (tri1.count > 0 && tri1.medianRad > TRI_SUSPECT_RAD) ||
+        (tri1.count === 0 && p.inlierCount < 30)
+      );
 
     if (needsRepair) {
+      repairCount += 1;
       const pairCount = inlSlice.length >>> 1;
       const sampleCount = Math.min(MAX_FIVE_PT_SAMPLES, pairCount);
       const pts1: [number, number][] = new Array(sampleCount);
@@ -681,12 +901,18 @@ export function buildVerifiedPoseGraph(
         pts1[s] = [(imgA.xy[ia * 2] - imgA.cx) * invFA, (imgA.xy[ia * 2 + 1] - imgA.cy) * invFA];
         pts2[s] = [(imgB.xy[ib * 2] - imgB.cx) * invFB, (imgB.xy[ib * 2 + 1] - imgB.cy) * invFB];
       }
+      const scaleA = imgA.detectScale;
+      const scaleB = imgB.detectScale;
+      const validScale = (s: unknown): number =>
+        typeof s === 'number' && Number.isFinite(s) && s > 0 ? Math.min(1, s) : 1;
+      const effScale = Math.min(validScale(scaleA), validScale(scaleB));
+      const scaleFactor = effScale < 1 ? Math.min(8, 1 / effScale) : 1;
       const res5 = ransacEssential(pts1, pts2, {
-        thresh: 1.2 / Math.min(fA, fB),
-        maxIters: 32,
-        minIters: 12,
+        thresh: (1.2 * scaleFactor) / Math.min(fA, fB),
+        maxIters: item.pass1Ok ? 40 : 60,
+        minIters: item.pass1Ok ? 12 : 16,
         confidence: 0.99,
-        maxAlternatives: 2,
+        maxAlternatives: 3,
       });
       if (res5 && res5.count >= 12) {
         const candEs = res5.alternatives.length > 0
@@ -726,9 +952,11 @@ export function buildVerifiedPoseGraph(
         if (bestDecomp) {
           const keepPass1 =
             item.pass1Ok &&
-            item.svRatio >= 0.85 &&
-            tri1.count > 0 &&
-            (bestTriCount === 0 || tri1.medianRad < bestErr);
+            (
+              (tri1.count > 0 && (bestTriCount === 0 || tri1.medianRad <= bestErr)) ||
+              (item.svRatio >= 0.85 && !(tri1.count > 0 && bestTriCount > 0 && bestErr < tri1.medianRad)) ||
+              (item.svRatio >= 0.92 && !(tri1.count > 0 && bestTriCount > 0 && bestErr < tri1.medianRad - 1e-3))
+            );
           if (!keepPass1) {
             chosenDecomp = bestDecomp;
           }
@@ -745,11 +973,15 @@ export function buildVerifiedPoseGraph(
       inliers: inlSlice,
       weight: p.inlierCount * chosenDecomp.cheiralityScore,
       cheiralityScore: chosenDecomp.cheiralityScore,
+      parallaxDeg: chosenDecomp.medianParallaxDeg,
     });
   }
 
+  const pass2Ms = _now() - tPass2;
+  const tPrune = _now();
   // Prune triangle rotation loop inconsistencies (median > 10°) with connectivity protection.
   const filteredEdges = pruneLoopInconsistentEdges(numImages, rawEdges, (10 * Math.PI) / 180);
+  const pruneMs = _now() - tPrune;
 
   // Extract largest connected component via BFS.
   const adj: number[][] = Array.from({ length: numImages }, () => []);
@@ -783,7 +1015,223 @@ export function buildVerifiedPoseGraph(
   for (const idx of bestComp) inComp[idx] = 1;
   const compEdges = filteredEdges.filter((e) => inComp[e.idxA] && inComp[e.idxB]);
   bestComp.sort((a, b) => a - b);
-  return { edges: compEdges, componentImages: bestComp };
+  return {
+    edges: compEdges,
+    componentImages: bestComp,
+    timing: { pass1Ms, pass2Ms, repairCount, pruneMs },
+  };
+}
+
+function addRelRotationAdjEdge(
+  edgeMap: RelRotationAdj,
+  idxA: number,
+  idxB: number,
+  R_ab: Float64Array,
+): void {
+  let mA = edgeMap.get(idxA);
+  if (!mA) {
+    mA = new Map();
+    edgeMap.set(idxA, mA);
+  }
+  mA.set(idxB, { R: R_ab, forward: true });
+  let mB = edgeMap.get(idxB);
+  if (!mB) {
+    mB = new Map();
+    edgeMap.set(idxB, mB);
+  }
+  mB.set(idxA, { R: R_ab, forward: false });
+}
+
+/**
+ * Find the shortest simple path(s) in `adj` from `start` to `goal` up to `maxDepth`
+ * hops and return the minimum SO(3) cycle residual for edge `(start -> goal, R_ab)`.
+ */
+function shortestCycleErrRad(
+  adj: RelRotationAdj,
+  start: number,
+  goal: number,
+  R_ab: Float64Array,
+  maxDepth = 5,
+): { found: boolean; errRad: number } {
+  const startNbrs = adj.get(start);
+  if (!startNbrs || !adj.has(goal)) return { found: false, errRad: Infinity };
+
+  const dist = new Map<number, number>([[start, 0]]);
+  const queue: Array<{ node: number; depth: number; R: Float64Array }> = [
+    { node: start, depth: 0, R: new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]) },
+  ];
+  const stepR = new Float64Array(9);
+  let head = 0;
+  let foundDepth = maxDepth + 1;
+  let bestErr = Infinity;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur.depth >= foundDepth || cur.depth >= maxDepth) continue;
+    const nbrs = adj.get(cur.node);
+    if (!nbrs) continue;
+    const nextDepth = cur.depth + 1;
+    for (const [nxt, entry] of nbrs) {
+      if (nxt === cur.node) continue;
+      if (nxt === goal) {
+        readDirectedRelR(entry, stepR);
+        const Rpath = mul3x3(stepR, cur.R);
+        const err = rotationAngleDiffRad(Rpath, R_ab);
+        if (nextDepth < foundDepth) {
+          foundDepth = nextDepth;
+          bestErr = err;
+        } else if (err < bestErr) {
+          bestErr = err;
+        }
+        continue;
+      }
+      if (nextDepth >= maxDepth || nextDepth >= foundDepth) continue;
+      const prevD = dist.get(nxt);
+      if (prevD !== undefined && prevD < nextDepth) continue;
+      if (prevD === undefined) {
+        dist.set(nxt, nextDepth);
+        readDirectedRelR(entry, stepR);
+        queue.push({ node: nxt, depth: nextDepth, R: mul3x3(stepR, cur.R) });
+      }
+    }
+  }
+
+  return bestErr < Infinity ? { found: true, errRad: bestErr } : { found: false, errRad: Infinity };
+}
+
+/**
+ * Extract all connected components of `edges` sorted descending by size.
+ */
+export function extractConnectedComponents(
+  numImages: number,
+  edges: ReadonlyArray<{ idxA: number; idxB: number }>,
+): number[][] {
+  const adj: number[][] = Array.from({ length: numImages }, () => []);
+  for (let e = 0; e < edges.length; e++) {
+    const edge = edges[e];
+    if (edge.idxA < 0 || edge.idxB < 0 || edge.idxA >= numImages || edge.idxB >= numImages) continue;
+    adj[edge.idxA].push(edge.idxB);
+    adj[edge.idxB].push(edge.idxA);
+  }
+  const visited = new Uint8Array(numImages);
+  const comps: number[][] = [];
+  for (let i = 0; i < numImages; i++) {
+    if (visited[i] || adj[i].length === 0) continue;
+    const queue = [i];
+    visited[i] = 1;
+    const comp: number[] = [];
+    while (queue.length > 0) {
+      const u = queue.pop()!;
+      comp.push(u);
+      for (const v of adj[u]) {
+        if (!visited[v]) {
+          visited[v] = 1;
+          queue.push(v);
+        }
+      }
+    }
+    comp.sort((a, b) => a - b);
+    comps.push(comp);
+  }
+  comps.sort((a, b) => b.length - a.length);
+  return comps;
+}
+
+type WeightedRelRotationEntry = RelRotationEntry & { weight: number };
+type WeightedRelRotationAdj = Map<number, Map<number, WeightedRelRotationEntry>>;
+
+function buildWeightedRelRotationAdj(
+  edges: ReadonlyArray<VerifiedPairRelPose>,
+): WeightedRelRotationAdj {
+  const edgeMap: WeightedRelRotationAdj = new Map();
+  const addAdj = (u: number, v: number, R: Float64Array, forward: boolean, weight: number) => {
+    let m = edgeMap.get(u);
+    if (!m) {
+      m = new Map();
+      edgeMap.set(u, m);
+    }
+    m.set(v, { R, forward, weight });
+  };
+  for (const e of edges) {
+    addAdj(e.idxA, e.idxB, e.R_ab, true, e.weight);
+    addAdj(e.idxB, e.idxA, e.R_ab, false, e.weight);
+  }
+  return edgeMap;
+}
+
+function removeWeightedRelRotationEdge(
+  adj: WeightedRelRotationAdj,
+  idxA: number,
+  idxB: number,
+): void {
+  adj.get(idxA)?.delete(idxB);
+  adj.get(idxB)?.delete(idxA);
+}
+
+interface WeightedTriangleStats {
+  readonly count: number;
+  readonly wMed: number;
+  readonly goodCnt: number;
+  readonly goodFrac: number;
+  readonly minErr: number;
+}
+
+function computeWeightedTriangleStats(
+  adj: WeightedRelRotationAdj,
+  e: VerifiedPairRelPose,
+  maxAngleRad: number,
+): WeightedTriangleStats {
+  const nA = adj.get(e.idxA);
+  const nB = adj.get(e.idxB);
+  if (!nA || !nB) {
+    return { count: 0, wMed: Infinity, goodCnt: 0, goodFrac: 0, minErr: Infinity };
+  }
+  const smaller = nA.size < nB.size ? nA : nB;
+  const other = nA.size < nB.size ? nB : nA;
+  const tris: Array<{ err: number; tw: number }> = [];
+  let totalW = 0;
+  let goodW = 0;
+  let goodCnt = 0;
+  let minErr = Infinity;
+  for (const c of smaller.keys()) {
+    if (c === e.idxA || c === e.idxB || !other.has(c)) continue;
+    const eBC = nB.get(c);
+    const eCA = adj.get(c)?.get(e.idxA);
+    if (!eBC || !eCA) continue;
+    readDirectedRelR(eBC, _triRbc);
+    readDirectedRelR(eCA, _triRca);
+    mul3x3(_triRbc, e.R_ab, _triRtmp);
+    mul3x3(_triRca, _triRtmp, _triRloop);
+    const err = rotationAngleDiffRad(_triRloop, _triIdentity);
+    const tw = Math.min(eBC.weight, eCA.weight);
+    tris.push({ err, tw });
+    totalW += tw;
+    if (err <= maxAngleRad) {
+      goodW += tw;
+      goodCnt += 1;
+    }
+    if (err < minErr) minErr = err;
+  }
+  if (tris.length === 0) {
+    return { count: 0, wMed: Infinity, goodCnt: 0, goodFrac: 0, minErr: Infinity };
+  }
+  tris.sort((a, b) => a.err - b.err);
+  let acc = 0;
+  let wMed = tris[tris.length - 1].err;
+  for (let i = 0; i < tris.length; i++) {
+    acc += tris[i].tw;
+    if (acc >= totalW * 0.5) {
+      wMed = tris[i].err;
+      break;
+    }
+  }
+  return {
+    count: tris.length,
+    wMed,
+    goodCnt,
+    goodFrac: goodW / Math.max(1e-9, totalW),
+    minErr,
+  };
 }
 
 export function pruneLoopInconsistentEdges(
@@ -792,13 +1240,13 @@ export function pruneLoopInconsistentEdges(
   maxAngleRad: number,
 ): VerifiedPairRelPose[] {
   if (edges.length < 3) return edges;
-  const edgeMap = buildRelRotationAdj(edges);
-  const fallbackMaxRad = (30 * Math.PI) / 180;
+  const fallbackMaxRad = (22 * Math.PI) / 180;
   const kept: VerifiedPairRelPose[] = [];
   const pruned: VerifiedPairRelPose[] = [];
-  const triErrByEdge = new Map<VerifiedPairRelPose, { count: number; medianRad: number }>();
+  const noTriEdges: VerifiedPairRelPose[] = [];
+  const errByEdge = new Map<VerifiedPairRelPose, number>();
 
-  // Disjoint-Set Union to preserve every connected component of `edges`.
+  // Disjoint-Set Union to track connected components of `kept`.
   const parent = new Int32Array(numImages);
   for (let i = 0; i < numImages; i++) parent[i] = i;
   const find = (x: number): number => {
@@ -820,41 +1268,152 @@ export function pruneLoopInconsistentEdges(
     return true;
   };
 
+  // Phase 1: Incremental weighted 3-cycle triangle peeling.
+  // Compute triangle stats once, then update only edges (u, c) and (v, c) sharing
+  // a common neighbor c with the removed edge (u, v).
+  const active = new Set<VerifiedPairRelPose>(edges);
+  const adj = buildWeightedRelRotationAdj(edges);
+  const edgeObjMap = new Map<string, VerifiedPairRelPose>();
+  const edgeKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  const statsByEdge = new Map<VerifiedPairRelPose, WeightedTriangleStats>();
   for (const e of edges) {
-    const tri = computeMedianTriangleLoopErrRad(edgeMap, e.idxA, e.idxB, e.R_ab);
-    triErrByEdge.set(e, tri);
-    if (tri.count === 0 || tri.medianRad <= maxAngleRad) {
-      kept.push(e);
-      union(e.idxA, e.idxB);
-    } else {
-      pruned.push(e);
+    edgeObjMap.set(edgeKey(e.idxA, e.idxB), e);
+    statsByEdge.set(e, computeWeightedTriangleStats(adj, e, maxAngleRad));
+  }
+  const zeroGoodMinErrThresh = maxAngleRad * 1.2;
+
+  for (let iter = 0; iter < edges.length; iter++) {
+    let worstZeroGood: { e: VerifiedPairRelPose; st: WeightedTriangleStats } | null = null;
+    let worstGeneral: { e: VerifiedPairRelPose; st: WeightedTriangleStats; score: number } | null = null;
+
+    for (const e of active) {
+      const st = statsByEdge.get(e)!;
+      if (st.count === 0 || st.wMed <= maxAngleRad) continue;
+      if (st.goodCnt === 0 && st.minErr > zeroGoodMinErrThresh) {
+        if (
+          !worstZeroGood ||
+          st.minErr > worstZeroGood.st.minErr + 1e-9 ||
+          (Math.abs(st.minErr - worstZeroGood.st.minErr) <= 1e-9 && e.weight < worstZeroGood.e.weight)
+        ) {
+          worstZeroGood = { e, st };
+        }
+      }
+      const score =
+        (1 - st.goodFrac) * 100 +
+        (st.wMed * 180) / Math.PI -
+        Math.min(20, Math.log2(Math.max(1, e.weight)));
+      if (
+        !worstGeneral ||
+        score > worstGeneral.score + 1e-9 ||
+        (Math.abs(score - worstGeneral.score) <= 1e-9 && e.weight < worstGeneral.e.weight)
+      ) {
+        worstGeneral = { e, st, score };
+      }
+    }
+
+    const pick = worstZeroGood ?? worstGeneral;
+    if (!pick) break;
+    const u = pick.e.idxA;
+    const v = pick.e.idxB;
+    // Collect common neighbors BEFORE deleting (u, v) from adj.
+    const commonNbrs: number[] = [];
+    const nU = adj.get(u);
+    const nV = adj.get(v);
+    if (nU && nV) {
+      const smaller = nU.size < nV.size ? nU : nV;
+      const other = nU.size < nV.size ? nV : nU;
+      for (const c of smaller.keys()) {
+        if (c !== u && c !== v && other.has(c)) commonNbrs.push(c);
+      }
+    }
+    active.delete(pick.e);
+    statsByEdge.delete(pick.e);
+    removeWeightedRelRotationEdge(adj, u, v);
+    errByEdge.set(pick.e, pick.st.wMed);
+    pruned.push(pick.e);
+    for (let i = 0; i < commonNbrs.length; i++) {
+      const c = commonNbrs[i];
+      const eUC = edgeObjMap.get(edgeKey(u, c));
+      if (eUC && active.has(eUC)) {
+        statsByEdge.set(eUC, computeWeightedTriangleStats(adj, eUC, maxAngleRad));
+      }
+      const eVC = edgeObjMap.get(edgeKey(v, c));
+      if (eVC && active.has(eVC)) {
+        statsByEdge.set(eVC, computeWeightedTriangleStats(adj, eVC, maxAngleRad));
+      }
     }
   }
 
-  // Union-Find Kruskal bridge-restoration guard: restore only edges connecting
-  // distinct components without re-adding bad cycle edges.
+  for (const e of active) {
+    const st = statsByEdge.get(e)!;
+    if (st.count > 0) {
+      errByEdge.set(e, st.wMed);
+      kept.push(e);
+      union(e.idxA, e.idxB);
+    } else {
+      noTriEdges.push(e);
+    }
+  }
+
+  const passesBridgeGate = (e: VerifiedPairRelPose): boolean => {
+    const nInl = e.inliers.length >>> 1;
+    return (
+      nInl === 0 ||
+      (nInl >= 40 && e.cheiralityScore >= 0.65) ||
+      (nInl >= 24 && e.cheiralityScore >= 0.75)
+    );
+  };
+
+  // Phase 2: Short-cycle check (depth <= 5) & geometric bridge vetting for tri.count === 0 edges.
+  if (noTriEdges.length > 0) {
+    const keptAdj = buildRelRotationAdj(kept);
+    noTriEdges.sort((a, b) => b.weight - a.weight);
+    const shortCycleMaxRad = maxAngleRad * 1.5;
+    for (const e of noTriEdges) {
+      const cyc = shortestCycleErrRad(keptAdj, e.idxA, e.idxB, e.R_ab, 5);
+      if (cyc.found) {
+        errByEdge.set(e, cyc.errRad);
+        if (cyc.errRad <= shortCycleMaxRad) {
+          kept.push(e);
+          addRelRotationAdjEdge(keptAdj, e.idxA, e.idxB, e.R_ab);
+          union(e.idxA, e.idxB);
+        } else {
+          pruned.push(e);
+        }
+      } else {
+        if (passesBridgeGate(e)) {
+          kept.push(e);
+          addRelRotationAdjEdge(keptAdj, e.idxA, e.idxB, e.R_ab);
+          union(e.idxA, e.idxB);
+        } else {
+          // Weak unverified bridge: hard-reject.
+          errByEdge.set(e, Math.PI);
+          pruned.push(e);
+        }
+      }
+    }
+  }
+
+  // Phase 3: Strictly capped Kruskal bridge-restoration guard (NEVER restore > 22 deg
+  // or weak unverified bridges failing the geometric inlier/cheirality gate).
   if (pruned.length > 0) {
-    const tierAndBucket = (e: VerifiedPairRelPose): { tier: number; bucket: number } => {
-      const tri = triErrByEdge.get(e)!;
-      const tier = tri.count === 0 || tri.medianRad <= fallbackMaxRad ? 0 : 1;
-      const errDeg = tri.count > 0 ? (tri.medianRad * 180) / Math.PI : 12;
-      return { tier, bucket: Math.floor(errDeg / 3) };
-    };
-    pruned.sort((a, b) => {
-      const ka = tierAndBucket(a);
-      const kb = tierAndBucket(b);
-      if (ka.tier !== kb.tier) return ka.tier - kb.tier;
-      if (ka.bucket !== kb.bucket) return ka.bucket - kb.bucket;
+    const eligible = pruned.filter(
+      (e) => (errByEdge.get(e) ?? Infinity) <= fallbackMaxRad && passesBridgeGate(e),
+    );
+    eligible.sort((a, b) => {
+      const ba = Math.floor(((errByEdge.get(a) ?? Math.PI) * 180) / Math.PI / 3);
+      const bb = Math.floor(((errByEdge.get(b) ?? Math.PI) * 180) / Math.PI / 3);
+      if (ba !== bb) return ba - bb;
       return b.weight - a.weight;
     });
-    for (const e of pruned) {
+    for (const e of eligible) {
       if (union(e.idxA, e.idxB)) {
         kept.push(e);
       }
     }
   }
 
-  return kept.length >= Math.min(edges.length, Math.max(1, numImages - 1)) ? kept : edges;
+  return kept.length > 0 ? kept : edges;
 }
 
 /**
@@ -877,19 +1436,30 @@ export function buildMstInit(
     return { rotations, centers, registered, componentImages: [], anchorIdx: 0 };
   }
 
-  // Build adjacency and pick highest total-weight node as anchor.
+  // Build adjacency and score each edge by weight penalized by triangle cycle error
+  // so cycle-verified backbone edges anchor the MST before unverified/noisy edges.
   interface AdjEdge {
     to: number;
     edge: VerifiedPairRelPose;
     forward: boolean; // true if edge.idxA == from, edge.idxB == to
+    mstScore: number;
   }
+  const edgeMap = buildRelRotationAdj(edges);
   const adj: AdjEdge[][] = Array.from({ length: numImages }, () => []);
   const nodeWeight = new Float64Array(numImages);
   for (const e of edges) {
-    adj[e.idxA].push({ to: e.idxB, edge: e, forward: true });
-    adj[e.idxB].push({ to: e.idxA, edge: e, forward: false });
-    nodeWeight[e.idxA] += e.weight;
-    nodeWeight[e.idxB] += e.weight;
+    const tri = computeMedianTriangleLoopErrRad(edgeMap, e.idxA, e.idxB, e.R_ab);
+    const cycleFactor =
+      tri.count > 0 ? 1.0 / (1.0 + ((tri.medianRad * 180) / Math.PI) / 2.0) : 0.35;
+    const parallaxFactor =
+      e.parallaxDeg !== undefined
+        ? Math.max(0.15, Math.min(1.0, e.parallaxDeg / 2.0))
+        : 1.0;
+    const mstScore = e.weight * cycleFactor * parallaxFactor;
+    adj[e.idxA].push({ to: e.idxB, edge: e, forward: true, mstScore });
+    adj[e.idxB].push({ to: e.idxA, edge: e, forward: false, mstScore });
+    nodeWeight[e.idxA] += mstScore;
+    nodeWeight[e.idxB] += mstScore;
   }
 
   let anchorIdx = 0;
@@ -912,8 +1482,8 @@ export function buildMstInit(
   const relax = (u: number) => {
     for (const ae of adj[u]) {
       if (registered[ae.to]) continue;
-      if (ae.edge.weight > bestW[ae.to]) {
-        bestW[ae.to] = ae.edge.weight;
+      if (ae.mstScore > bestW[ae.to]) {
+        bestW[ae.to] = ae.mstScore;
         bestEdge[ae.to] = ae;
         bestFrom[ae.to] = u;
       }

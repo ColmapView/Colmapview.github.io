@@ -9,6 +9,7 @@ import {
 import { COLMAP_PIXEL_CENTER_SHIFT } from '../commit';
 import { clearSfmPreview, convertLiveSnapshotToPreview, setSfmPreview, type SfmCameraDims } from '../previewChannel';
 import { trainingPhotoBytes } from '../../splat/training/photoBudget';
+import { MAX_RASTER_PIXELS } from '../../splat/training/photoPrewarm';
 import { DEFAULT_TRAINING_SETTINGS } from '../../splat/training/settings';
 import { computeTrainingTargetSize } from '../../splat/training/trainingCamera';
 import type { SfmPrewarmPhotoDims } from '../reconstruct';
@@ -116,7 +117,8 @@ function defaultPrewarmPlanner(
   photoDims: SfmPrewarmPhotoDims,
 ): { targetWidth: number; targetHeight: number } | null {
   const viewCount = Math.min(512, Math.max(1, photoDims.totalPhotos));
-  const maxPixels = Math.floor(trainingPhotoBytes() / (4 * viewCount));
+  const maxPixels = Math.min(MAX_RASTER_PIXELS, Math.floor(trainingPhotoBytes() / (4 * viewCount)));
+  if (maxPixels < 4) return null;
   const target = computeTrainingTargetSize(
     { width: photoDims.width, height: photoDims.height },
     maxPixels,
@@ -296,8 +298,6 @@ export class SfmJobController {
     });
 
     let succeeded = false;
-    let finished = false;
-    let prewarmStarted = false;
     const prewarmState: { mod: typeof import('../../splat/training/photoPrewarm') | null } = { mod: null };
     try {
       const { runSfmReconstruction, extendSfmReconstruction } = await import('../reconstruct');
@@ -344,6 +344,10 @@ export class SfmJobController {
                 maxImageSize: options?.maxTrainingImageSize ?? DEFAULT_TRAINING_SETTINGS.maxImageSize,
                 hasBudget: (bytes: number) =>
                   prewarmMod!.getTrainingPhotoPrewarmRemainingBytes(latestMediaLayer) >= bytes,
+                reserveBudget: (bytes: number) =>
+                  prewarmMod!.reserveTrainingPhotoPrewarmBytes(latestMediaLayer, bytes),
+                releaseBudget: (bytes: number) =>
+                  prewarmMod!.releaseTrainingPhotoPrewarmBytes(latestMediaLayer, bytes),
                 onDecoded: (
                   registeredName: string,
                   entry: {
@@ -363,37 +367,6 @@ export class SfmJobController {
           if (!signal.aborted) {
             timer.enter(mapSfmStageLabel(progress.stage));
             this.host.setJob({ status: 'running', mode: effectiveMode, progress, startedAt });
-            if (options?.chainTraining && !prewarmStarted && progress.stage === 'reconstructing') {
-              prewarmStarted = true;
-              const startWith = (mod: typeof import('../../splat/training/photoPrewarm')) => {
-                prewarmState.mod = mod;
-                if (signal.aborted || (finished && !succeeded)) {
-                  mod.clearTrainingPhotoPrewarm();
-                  return;
-                }
-                const current = this.host.getState();
-                const activeLayer = current.mediaLayer;
-                if (!activeLayer) return;
-                mod.startTrainingPhotoPrewarm({
-                  sceneKey: activeLayer,
-                  photos: getActiveMediaEntries(activeLayer),
-                  dataset,
-                  overlay: current.sceneVfs?.overlay ?? null,
-                  maxImageSize: options?.maxTrainingImageSize,
-                  preserveExisting: true,
-                  signal,
-                });
-              };
-              if (prewarmMod) {
-                startWith(prewarmMod);
-              } else {
-                void import('../../splat/training/photoPrewarm')
-                  .then(startWith)
-                  .catch(() => {
-                    // Best-effort pre-warm; training prepares photos normally on fallback.
-                  });
-              }
-            }
           }
         },
       };
@@ -421,7 +394,36 @@ export class SfmJobController {
         signal,
       });
       if (!committed || signal.aborted) return false;
-      prewarmState.mod?.rebindTrainingPhotoPrewarmSceneKey(latestMediaLayer, this.host.getState().mediaLayer);
+      const committedMediaLayer = this.host.getState().mediaLayer;
+      prewarmState.mod?.rebindTrainingPhotoPrewarmSceneKey(latestMediaLayer, committedMediaLayer);
+      // Defer background photo prewarm until mediaLayer contains baked upright paths/names.
+      if (options?.chainTraining && committedMediaLayer) {
+        const startWith = (mod: typeof import('../../splat/training/photoPrewarm')) => {
+          prewarmState.mod = mod;
+          if (signal.aborted) {
+            mod.clearTrainingPhotoPrewarm();
+            return;
+          }
+          mod.startTrainingPhotoPrewarm({
+            sceneKey: committedMediaLayer,
+            photos: getActiveMediaEntries(committedMediaLayer),
+            dataset,
+            overlay: this.host.getState().sceneVfs?.overlay ?? null,
+            maxImageSize: options?.maxTrainingImageSize,
+            preserveExisting: true,
+            signal,
+          });
+        };
+        if (prewarmMod) {
+          startWith(prewarmMod);
+        } else {
+          void import('../../splat/training/photoPrewarm')
+            .then(startWith)
+            .catch(() => {
+              // Best-effort pre-warm; training prepares photos normally on fallback.
+            });
+        }
+      }
 
       this.secondary = result.secondaryModelPayloads.length > 0
         ? {
@@ -468,8 +470,7 @@ export class SfmJobController {
         });
       }
     } finally {
-      finished = true;
-      // Clear any pre-warmed RGBA frames even if Stage 2–4 failed before 'reconstructing'.
+      // Clear any pre-warmed RGBA frames even if Stage 2–4 failed before commit.
       if (!succeeded && prewarmState.mod) {
         prewarmState.mod.clearTrainingPhotoPrewarm();
       }
@@ -549,7 +550,7 @@ export class SfmJobController {
 
       const entries = getActiveMediaEntries(currentMediaLayer);
       const dimsByUuid = new Map<string, SfmCameraDims>();
-      const inputImages = [];
+      const inputImages: Array<{ uuid: string; name: string; width: number; height: number }> = [];
       for (const entry of entries) {
         if (signal.aborted) return false;
         const uuid = currentMediaLayer && state.sfmSessionLayer?.pathToUuid.get(entry.path)
@@ -596,6 +597,30 @@ export class SfmJobController {
       });
       if (signal.aborted) return false;
 
+      // Prefer authoritative camera dimensions from the hydrated reconstruction over potentially stale mediaLayer metadata.
+      const hydratedDimsByName = new Map<string, SfmCameraDims>();
+      for (const img of hydratedDataset.images.values()) {
+        const cam = hydratedDataset.cameras.get(img.cameraId);
+        if (cam && cam.width > 0 && cam.height > 0) {
+          const d: SfmCameraDims = { width: cam.width, height: cam.height };
+          hydratedDimsByName.set(img.name, d);
+          if (!dimsByUuid.has(img.name)) {
+            dimsByUuid.set(img.name, d);
+          }
+        }
+      }
+      for (let i = 0; i < inputImages.length; i++) {
+        const entry = entries[i];
+        const hydratedDims =
+          hydratedDimsByName.get(entry.registeredName) ??
+          (entry.effectiveName ? hydratedDimsByName.get(entry.effectiveName) : undefined);
+        if (hydratedDims) {
+          const imgInput = inputImages[i];
+          dimsByUuid.set(imgInput.uuid, hydratedDims);
+          inputImages[i] = { ...imgInput, width: hydratedDims.width, height: hydratedDims.height };
+        }
+      }
+
       timer.enter('Refine');
       const keystoneResult = await runKeystoneRefinement({
         dataset: hydratedDataset,
@@ -639,7 +664,12 @@ export class SfmJobController {
         registeredName: entry.registeredName,
       }));
       const uuidByName = new Map<string, string>();
-      for (const p of photos) uuidByName.set(p.registeredName, p.uuid);
+      for (let i = 0; i < photos.length; i++) {
+        const p = photos[i];
+        uuidByName.set(p.registeredName, p.uuid);
+        const effName = entries[i]?.effectiveName;
+        if (effName) uuidByName.set(effName, p.uuid);
+      }
 
       // Preserve full keypoint lists (including unmatched keypoints) so images.bin
       // indices stay aligned with any OPFS-cached matches on subsequent Keystone runs.

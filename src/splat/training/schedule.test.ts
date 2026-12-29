@@ -15,8 +15,8 @@ describe('training settings and schedule', () => {
       sh1Start: 300,
       sh2Start: 750,
       shDegree: 2,
-      autoLrScale: 1.0,
-      effectiveLrScale: 1.0,
+      autoLrScale: Math.sqrt(7000 / 3000),
+      effectiveLrScale: Math.sqrt(7000 / 3000),
       densifyGradThreshold: 0.0004,
       ssimWeight: 0.2,
     });
@@ -50,19 +50,20 @@ describe('training settings and schedule', () => {
       blendPruneFrom: 300,
       sh1Start: 100,
       sh2Start: 250,
-      autoLrScale: 1.0,
     });
+    expect(s1000.autoLrScale).toBeCloseTo(1.65, 6);
 
     for (const [midSteps, densifyTo, blendPruneFrom] of [[1500, 900, 400], [2000, 1200, 500], [3000, 1800, 800]] as const) {
-      expect(computeTrainingSchedule(midSteps)).toMatchObject({
+      const sMid = computeTrainingSchedule(midSteps);
+      expect(sMid).toMatchObject({
         densifyFrom: 100,
         densifyTo,
         densifyEvery: 100,
         resetEvery: 0,
         structureEvery: 500,
         blendPruneFrom,
-        autoLrScale: 1.0,
       });
+      expect(sMid.autoLrScale).toBeCloseTo(Math.min(1.65, Math.sqrt(7000 / midSteps)), 6);
     }
 
     const s7000 = computeTrainingSchedule(7000);
@@ -106,18 +107,20 @@ describe('training settings and schedule', () => {
   });
 
   it('gates SH activation by shDegree and multiplies effectiveLrScale', () => {
+    const lr3000 = Math.sqrt(7000 / 3000);
     const sh0 = computeTrainingSchedule(3000, { shDegree: 0, lrScale: 1.5 });
     expect(sh0.sh1Start).toBe(0xffff_ffff);
     expect(sh0.sh2Start).toBe(0xffff_ffff);
-    expect(sh0.effectiveLrScale).toBeCloseTo(1.5, 6);
+    expect(sh0.effectiveLrScale).toBeCloseTo(lr3000 * 1.5, 6);
 
     const sh1 = computeTrainingSchedule(3000, { shDegree: 1, lrScale: 0.5 });
     expect(sh1.sh1Start).toBe(300);
     expect(sh1.sh2Start).toBe(0xffff_ffff);
-    expect(sh1.effectiveLrScale).toBeCloseTo(0.5, 6);
+    expect(sh1.effectiveLrScale).toBeCloseTo(lr3000 * 0.5, 6);
 
     const tiny = computeTrainingSchedule(200);
     expect(tiny.densifyTo).toBe(0);
     expect(tiny.densifyEvery).toBe(100);
+    expect(computeTrainingSchedule(100).autoLrScale).toBe(1.0);
   });
 });
