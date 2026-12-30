@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-12-29
+
+### Added
+
+- Add stepwise, rollback-safe progressive camera model promotion (`SIMPLE_PINHOLE -> SIMPLE_RADIAL -> RADIAL -> OPENCV`) with sensor monotonicity, corner round-trip, BIC, RMS/outer-ring drop, and pose/focal stability gates (`progressiveCamera.ts`).
+- Add zero-allocation single-pass outer/inner residual anisotropy pre-screening (`minPreScreenOuterRmsPx = 0.20`, `minPreScreenOuterOverInner = 1.25`) so well-fit scenes skip trial BA in ~10–60 ms while distorted lenses and explicit `radial2`/`opencv`/`full_opencv` requests (`forcePromoteUpTo`) still promote progressively.
+- Add opt-in `progressiveCameraModel` support in `KeystoneOptions` (default `false`), `SfmSettings`, and `GlobalSfmOptions` (default `true`), forwarding progressive camera diagnostics and `stageMs.g4ProgCam` timings from the GPU Global SfM worker to reconstruction logs.
+
 ## [0.28.2] - 2026-12-29
 
 ### Added
