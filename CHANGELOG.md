@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.4] - 2026-12-30
+
+### Fixed
+
+- Preserve solved camera distortion when `cameraGrouping: 'shared'` uses `dim:WxH` group keys, align Global SfM gauge scale axis selection to `|-R_far * (C_far - C_anchor)|`, add `ba3` distortion/focal runaway rollback protection, and refresh `finalMetrics` after post-BA co-visibility and multi-view scale checks (`runGlobalSfm.ts`).
+- Eliminate cross-denominator `posCount` cheirality bias in `decomposeEssentialAndCheirality` and handle equal-depth shortest paths in `shortestCycleErrRad` (`relativePose.ts`).
+- Compute Global SfM EXIF focal priors using `focalPlaneXRes` and CIPA 35mm diagonal scaling, and attach `.catch()` handlers to queued feature cache writes (`reconstruct.ts`).
+- Run progressive camera model promotion on CPU fallback when `gpuDevice` is unavailable, keep constant-camera masks active during promotion BA, and remove dead `sharedIntrinsics` branching (`refiner.ts`).
+- Drain in-flight training batches and flush final steps before tearing down GPU resources on `earlyStop` (`train.ts`).
+- Filter `SESSION_CREATED_MARKER` in OPFS overlay `getFileHandle`, surface worker `onmessageerror` failures in `ManagedWorker`, and coalesce synchronous store updates while preserving active splat display defaults during extend (`opfsOverlayMount.ts`, `workerPool.ts`, `reconstructionStore.ts`).
+
+### Changed
+
+- Replace `@react-three/drei` with lightweight in-repo `HtmlOverlay` and `BillboardGroup` components, removing `@react-three/drei` and pruning 33 transitive packages from `package-lock.json`.
+- Move raw license supplement sources out of `public/licenses/` into `licenses/supplements/` (keeping generated `dist/licenses/dependencies.md` intact), update `viteLicenseNotices.ts`, `scripts/websfm/sync.mjs`, `NOTICE`, and `CONTRIBUTING.md`, and remove obsolete supplement texts (`dist/licenses/`: `-48.2%`).
+- Split Vite vendor chunks cleanly (`react-vendor` / `three-vendor`), lazy-load modals (`ImageDetailModal`, `HotkeyHelpModal`, `SplatPickerModal`, `DistanceInputModal`), extract shared constants/types to fix defeated dynamic imports (`matchGpu.worker`: `-58.8%`), instantiate only required `gs-toolbox` modules directly (`gaussianRenderer`: `-47.9%`), losslessly compress `public/favicon.ico` (`-72.1%`), and remove verified dead exports and unused CSS rules (`dist/` total `-409.9 KB`, main `index` `-108 KB`).
+- Speed up local tooling and test suites via cached ESLint with ignored generated/vendor trees, incremental per-project TypeScript checks, split Vitest `node` / `jsdom` projects (`-36.4%` runtime), and fake timers in `WebGpuSplatCanvasLayer.test.tsx`.
+
+### Performance
+
+- Defer `pcgXRZBuf` readback and fuse 3 compute pass boundaries in `gpuSchurBa.ts` (`-1` GPU submit and `-1` CPU-GPU sync stall per LM iteration), and unroll the 6-DoF Schur fast path in `schurBa.ts`.
+- Replace `O(P·k²)` pair adjacency with `O(P·k)` Union-Find in `enforceMultiViewScaleComponent`, hoist scratch buffers in `pruneLowParallaxPoints`, switch loop edge keys to numeric indices, hoist intrinsics and reuse pre-screen metrics in `progressiveCamera.ts`, and chunk VLAD GPU encoding batches to cap peak RAM (`pairPlanning.ts`).
+- Defer fallback 3DGS raster shader compilation and replace 27-barrier shared-memory exposure reduction with 0-barrier `subgroupAdd` + `subgroupElect` in `rasterBackwardSubgroups.wgsl`.
+- Cache decompressed FFmpeg WASM blobs across frames in `softwareVideoDecoder.ts`, avoid token-array allocations in `images.ts` (`skipPoints2D`) and `points3d.ts`, and reuse scratch sets in `BatchedArrowMeshes.tsx`.
+
 ## [0.28.3] - 2026-12-29
 
 ### Added
