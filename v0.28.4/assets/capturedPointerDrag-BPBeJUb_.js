@@ -1,0 +1,1 @@
+function p({event:t,onMove:r,onEnd:o,stopPropagation:i=!1}){t.preventDefault(),i&&t.stopPropagation?.();const e=t.currentTarget;e.setPointerCapture(t.pointerId);const n=()=>{e.removeEventListener("pointermove",r),e.removeEventListener("pointerup",n),o?.()};e.addEventListener("pointermove",r),e.addEventListener("pointerup",n)}export{p as s};

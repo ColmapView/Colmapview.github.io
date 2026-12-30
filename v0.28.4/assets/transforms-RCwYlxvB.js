@@ -1,0 +1,1 @@
+const x=.28209479177387814;function g(n){return 1/(1+Math.exp(-n))}function m(n){const h=n.length/4;for(let i=0;i<h;i++){const o=i*4,c=n[o],r=n[o+1],f=n[o+2],l=n[o+3],t=Math.sqrt(c*c+r*r+f*f+l*l);if(t>0){const e=1/t;n[o]*=e,n[o+1]*=e,n[o+2]*=e,n[o+3]*=e}else n[o]=1,n[o+1]=0,n[o+2]=0,n[o+3]=0}}export{x as S,m as n,g as s};
