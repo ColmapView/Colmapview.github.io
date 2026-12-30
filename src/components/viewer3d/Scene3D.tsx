@@ -12,15 +12,18 @@ import { SplatBackendStatusNotifier } from './SplatBackendStatusNotifier';
 import { UnposedMediaOverlay } from './UnposedMediaOverlay';
 import { GlobalContextMenu } from './contextMenu/GlobalContextMenu';
 import { Scene3DErrorBoundary } from './Scene3DErrorBoundary';
-import { DistanceInputModal } from '../modals/DistanceInputModal';
 import { wasFrustumTapRecent } from './frustumTouchGuards';
 import { getSceneContainerStyle, shouldDeselectCanvasPointerMiss } from './scene3dViewModel';
 import { useSceneContextMenuController } from './useSceneContextMenuController';
 import { useSceneSplatRuntimeController } from './useSceneSplatRuntimeController';
 import { SceneBackgroundColor, SceneContent, SceneLoadingFallback } from './Scene3DContent';
+import { useShowDistanceModal } from './useDistanceModalStoreFacade';
 
 const WebGpuSplatCanvasLayer = lazy(() =>
   import('./WebGpuSplatCanvasLayer').then((m) => ({ default: m.WebGpuSplatCanvasLayer })),
+);
+const LazyDistanceInputModal = lazy(() =>
+  import('../modals/DistanceInputModal').then((m) => ({ default: m.DistanceInputModal })),
 );
 
 export function Scene3D() {
@@ -158,7 +161,17 @@ export function Scene3D() {
       <FooterBranding />
       <PickingCursor />
       <GlobalContextMenu />
-      <DistanceInputModal />
+      <DistanceModalSlot />
     </div>
+  );
+}
+
+function DistanceModalSlot() {
+  const showDistanceModal = useShowDistanceModal();
+  if (!showDistanceModal) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyDistanceInputModal />
+    </Suspense>
   );
 }

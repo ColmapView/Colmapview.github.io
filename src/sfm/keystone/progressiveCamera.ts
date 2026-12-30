@@ -133,6 +133,21 @@ function freezeObservations(state: KeystoneSceneState): FrozenObsSet {
     total += 1;
   }
 
+  const numCams = state.numCameras;
+  const cxArr = new Float64Array(numCams);
+  const cyArr = new Float64Array(numCams);
+  const invHalfW = new Float64Array(numCams);
+  const invHalfH = new Float64Array(numCams);
+  for (let c = 0; c < numCams; c++) {
+    const [, , cx, cy] = getCameraFxFyCxCy(state.cameraParams, c, state.cameraModel[c]);
+    cxArr[c] = cx;
+    cyArr[c] = cy;
+    invHalfW[c] = 1.0 / Math.max(1.0, state.cameraWidth[c] * 0.5);
+    invHalfH[c] = 1.0 / Math.max(1.0, state.cameraHeight[c] * 0.5);
+  }
+  const innerSq = INNER_RING_MAX_RNORM * INNER_RING_MAX_RNORM;
+  const outerSq = OUTER_RING_MIN_RNORM * OUTER_RING_MIN_RNORM;
+
   const kps = new Int32Array(total);
   const pts = new Int32Array(total);
   const cams = new Int32Array(total);
@@ -145,15 +160,11 @@ function freezeObservations(state: KeystoneSceneState): FrozenObsSet {
     const img = state.imageOf[kp];
     if (!state.registered[img]) continue;
     const cam = state.imageCamera[img];
-    const kind = state.cameraModel[cam];
-    const [, , cx, cy] = getCameraFxFyCxCy(state.cameraParams, cam, kind);
-    const halfW = Math.max(1.0, state.cameraWidth[cam] * 0.5);
-    const halfH = Math.max(1.0, state.cameraHeight[cam] * 0.5);
-    const u = state.xy[kp * 2];
-    const v = state.xy[kp * 2 + 1];
-    const rNorm = Math.hypot((u - cx) / halfW, (v - cy) / halfH);
-    const inner = rNorm < INNER_RING_MAX_RNORM ? 1 : 0;
-    const outer = rNorm >= OUTER_RING_MIN_RNORM ? 1 : 0;
+    const nx = (state.xy[kp * 2] - cxArr[cam]) * invHalfW[cam];
+    const ny = (state.xy[kp * 2 + 1] - cyArr[cam]) * invHalfH[cam];
+    const rNormSq = nx * nx + ny * ny;
+    const inner = rNormSq < innerSq ? 1 : 0;
+    const outer = rNormSq >= outerSq ? 1 : 0;
 
     kps[idx] = kp;
     pts[idx] = pt;
@@ -437,6 +448,7 @@ export async function tryProgressiveCameraPromotion(
 
   for (let tier = 0; tier < maxTiers; tier++) {
     const candidates: Array<{ camIdx: number; fromKind: KeystoneCameraModelKind; toKind: KeystoneCameraModelKind }> = [];
+    let reusedBaseMetrics: Map<number, CameraMetrics> | null = null;
     if (frozen === null) {
       const scan = scanCameraPreScreenStats(state);
       for (let c = 0; c < state.numCameras; c++) {
@@ -516,10 +528,11 @@ export async function tryProgressiveCameraPromotion(
         candidates.push(cand);
       }
       if (candidates.length === 0) break;
+      reusedBaseMetrics = screenMetrics;
     }
 
     const activeFrozen = frozen;
-    const baseMetrics = evaluateCamerasOnFrozen(
+    const baseMetrics = reusedBaseMetrics ?? evaluateCamerasOnFrozen(
       state,
       activeFrozen,
       candidates.map((cand) => cand.camIdx),

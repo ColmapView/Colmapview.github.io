@@ -439,11 +439,3 @@ export function useSelectedImageTexture(
   }, [texture]);
   return texture;
 }
-
-/**
- * Clear the high-resolution selected image texture.
- * Call this when loading a new reconstruction.
- */
-export function clearSelectedImageTexture(): void {
-  clearSelectedImageTextureCache();
-}

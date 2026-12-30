@@ -644,7 +644,13 @@ function createDiskBackedOverlayMount(
   const getFileHandle = async (path: VfsPath): Promise<FileSystemFileHandle | null> => {
     const normalized = normalizeVfsPath(path);
     if (normalized === null) throw new VfsPathError(path);
-    if (normalized === VFS_ROOT || normalized === DOWNLOAD_RETAIN_MARKER) return null;
+    if (
+      normalized === VFS_ROOT ||
+      normalized === DOWNLOAD_RETAIN_MARKER ||
+      normalized === SESSION_CREATED_MARKER
+    ) {
+      return null;
+    }
     return getNestedFileHandle(overlayDir, normalized);
   };
 

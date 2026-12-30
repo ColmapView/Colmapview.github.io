@@ -70,21 +70,3 @@ export function getTransformCommitState(hasPendingTransform: boolean): Transform
     canResetTransform: hasPendingTransform,
   };
 }
-
-export function getTransformPanelState({
-  transform,
-  showGizmo,
-  hasDroppedFiles,
-}: TransformPanelStateInput): TransformPanelState {
-  // This panel subscribes to the whole transform anyway — the sliders read every
-  // component of it — so it applies the shared selector rather than duplicating
-  // the subscription its facade would otherwise need.
-  const commit = getTransformCommitState(selectHasPendingTransform({ transform }));
-  const tooltip = `Transform (T): ${showGizmo ? 'On' : 'Off'}${commit.hasChanges ? ' (dbl-click to apply)' : ''}`;
-
-  return {
-    ...commit,
-    canReloadDroppedFiles: hasDroppedFiles,
-    tooltip,
-  };
-}

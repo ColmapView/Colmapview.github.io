@@ -43,18 +43,6 @@
     "source": "https://github.com/jnordberg/gif.js/tree/55bdbfea897753787fd2f4efc62f144371351522"
   },
   {
-    "name": "maath",
-    "version": "0.10.8",
-    "file": "maath.txt",
-    "source": "https://github.com/pmndrs/math/tree/626d198fbae28ba82f2f1b184db7fcafd4d23846"
-  },
-  {
-    "name": "stats-gl",
-    "version": "2.4.2",
-    "file": "stats-gl.txt",
-    "source": "https://github.com/RenaudRohlinger/stats-gl/tree/c12b2e391d5a88616e0b30f3c7f0577966426239"
-  },
-  {
     "name": "libarchive.js",
     "version": "2.0.2",
     "file": "libarchive-js.txt",

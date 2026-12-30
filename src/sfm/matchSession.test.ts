@@ -290,4 +290,41 @@ describe('MatchSession Wave 10 regressions', () => {
     expect(capturedTransfer).not.toContain(inliers.buffer);
     await session.close();
   });
+
+  it('fails pending work cleanly when worker fires onmessageerror', async () => {
+    const { createSfmWorkerPool } = await import('./workerPool');
+    let createdWorker: {
+      onmessage: ((event: MessageEvent<unknown>) => void) | null;
+      onerror: ((event: ErrorEvent) => void) | null;
+      onmessageerror?: ((event: MessageEvent<unknown>) => void) | null;
+      postMessage: (msg: unknown) => void;
+      terminate: () => void;
+    } | null = null;
+    let terminated = false;
+    const pool = createSfmWorkerPool({
+      concurrency: 1,
+      hasWebGpu: false,
+      createCpuWorker: () => {
+        createdWorker = {
+          onmessage: null,
+          onerror: null,
+          onmessageerror: null,
+          postMessage: () => {
+            queueMicrotask(() => {
+              createdWorker?.onmessageerror?.({} as MessageEvent<unknown>);
+            });
+          },
+          terminate: () => {
+            terminated = true;
+          },
+        };
+        return createdWorker;
+      },
+    });
+    await expect(
+      pool.runRetrieval({ op: 'vladEncode', desc: new Uint8Array(128), dim: 128, words: 4 }),
+    ).rejects.toThrow(/deserialization/i);
+    expect(terminated).toBe(true);
+    pool.terminateAll();
+  });
 });

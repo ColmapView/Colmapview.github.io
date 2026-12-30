@@ -1,4 +1,4 @@
-import { Billboard } from '@react-three/drei';
+import { BillboardGroup as Billboard } from './shared/BillboardGroup';
 import { CANVAS_COLORS } from '../../theme';
 import { CanvasTextSprite } from './CanvasTextSprite';
 

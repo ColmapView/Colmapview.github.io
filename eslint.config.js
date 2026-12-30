@@ -8,7 +8,21 @@ import viewer from './scripts/viewerRules.mjs'
 import testPractices from './scripts/testPractices.mjs'
 
 export default defineConfig([
-  globalIgnores(['.tmp/**', '.playwright-cli/**', 'dist', 'colmap-wasm', 'coverage', 'playwright-report', 'test-results', 'vendor']),
+  globalIgnores([
+    '.tmp/**',
+    '.playwright-cli/**',
+    'dist',
+    'colmap-wasm',
+    'coverage',
+    'playwright-report',
+    'test-results',
+    'vendor',
+    'tests/pycolmap/.venv/**',
+    'tests/pycolmap/fixtures/**',
+    'formal/.lake/**',
+    'public/wasm/**',
+    'public/gif.worker.js',
+  ]),
   {
     files: ['scripts/**/*.mjs', '*.config.js'],
     extends: [js.configs.recommended],

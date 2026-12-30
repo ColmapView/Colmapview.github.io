@@ -133,6 +133,22 @@ export function parseImagePose(line: string, photometric: boolean, expectingObse
   };
 }
 
+function countWhitespaceTokens(line: string): number {
+  let count = 0;
+  let inToken = false;
+  for (let i = 0; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    const isWs = code === 32 || code === 9 || code === 13 || code === 10 || code === 12 || code === 11;
+    if (isWs) {
+      inToken = false;
+    } else if (!inToken) {
+      inToken = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function parseImagesText(text: string, skipPoints2D = false): Map<number, Image> {
   assertDeclaredColmapTextSchema(text, 'images');
   const images = new Map<number, Image>();
@@ -163,13 +179,12 @@ export function parseImagesText(text: string, skipPoints2D = false): Map<number,
     if (!nextIsHeader && i < lines.length && !lines[i].startsWith('#')) {
       const pointsLine = lines[i].trim();
       if (pointsLine !== '') {
-        const pointsParts = pointsLine.split(/\s+/);
-
         // Points are in triplets: X, Y, POINT3D_ID (quadruplets in photometric schema)
         const stride = photometric ? 4 : 3;
         if (skipPoints2D) {
-          numPoints2D = Math.floor(pointsParts.length / stride);
+          numPoints2D = Math.floor(countWhitespaceTokens(pointsLine) / stride);
         } else {
+          const pointsParts = pointsLine.split(/\s+/);
           for (let j = 0; j + stride - 1 < pointsParts.length; j += stride) {
             const x = parseObservationCoordinate(pointsParts[j]);
             const y = parseObservationCoordinate(pointsParts[j + 1]);

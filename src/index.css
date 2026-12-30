@@ -58,12 +58,10 @@
   /* Borders */
   --border-color: #2a2a2a;
   --border-light: #3a3a3a;
-  --border-subtle: #222222;
 
   /* Accent (Silver/Neutral) */
   --accent: #b8b8b8;
   --accent-hover: #d0d0d0;
-  --accent-dim: rgba(184, 184, 184, 0.12);
   --accent-focus: rgba(184, 184, 184, 0.25);
 
   /* Semantic Colors */
@@ -73,11 +71,6 @@
   --info: #6b8bb8;
 
   /* 3D Visualization Colors */
-  --frustum-default: #ff0000;
-  --frustum-selected: #ff00ff;
-  --point-triangulated: #00ff00;
-  --point-untriangulated: #ff0000;
-  --match-line: #ff00ff;
 
   /* Typography */
   --font-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -85,7 +78,6 @@
 
   /* Spacing Scale */
   --sp-0: 0;
-  --sp-px: 1px;
   --sp-0\.5: 0.125rem;
   --sp-1: 0.25rem;
   --sp-1\.5: 0.375rem;
@@ -96,58 +88,25 @@
   --sp-4: 1rem;
   --sp-5: 1.25rem;
   --sp-6: 1.5rem;
-  --sp-7: 1.75rem;
   --sp-8: 2rem;
-  --sp-9: 2.25rem;
   --sp-10: 2.5rem;
-  --sp-11: 2.75rem;
   --sp-12: 3rem;
-  --sp-14: 3.5rem;
-  --sp-16: 4rem;
-  --sp-20: 5rem;
-  --sp-24: 6rem;
-  --sp-28: 7rem;
-  --sp-32: 8rem;
-  --sp-36: 9rem;
-  --sp-40: 10rem;
-  --sp-44: 11rem;
-  --sp-48: 12rem;
-  --sp-52: 13rem;
-  --sp-56: 14rem;
-  --sp-60: 15rem;
-  --sp-64: 16rem;
-  --sp-72: 18rem;
-  --sp-80: 20rem;
-  --sp-96: 24rem;
 
   /* Border Radius */
-  --radius-none: 0;
-  --radius-sm: 0.125rem;
   --radius: 0.25rem;
-  --radius-md: 0.375rem;
   --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
-  --radius-2xl: 1rem;
   --radius-full: 9999px;
 
   /* Shadows */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5), 0 2px 4px rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.6), 0 4px 8px rgba(0, 0, 0, 0.4);
 
   /* Transitions */
-  --transition-fast: 0.1s ease-out;
-  --transition-base: 0.15s ease-out;
-  --transition-slow: 0.25s ease-out;
-  --transition-smooth: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 
   /* Component Sizes */
   --scrollbar-width: 12px;
   --scrollbar-thumb: var(--border-light);
   --scrollbar-track: var(--bg-secondary);
   --control-btn-size: 2.5rem;
-  --control-panel-gap: 0.5rem;
   --tap-target-min: 44px; /* mirrors TOUCH.minTapTarget (src/theme/sizing.ts) */
   --tool-modal-width: auto;
 
@@ -161,15 +120,11 @@
   --slider-container-height: 20px;
 
   /* Z-Index Scale */
-  --z-base: 0;
-  --z-dropdown: 100;
   --z-sticky: 200;
   --z-overlay: 500;
   --z-touch-drawer-backdrop: 997;
   --z-touch-drawer: 998;
-  --z-fab: 999;
   --z-modal: 1000;
-  --z-contextMenu: 2100;
   --z-toast: 1100;
   --z-tooltip: 2000;
 
@@ -545,13 +500,10 @@ legend {
    profile dropdown/selector menus and the drop-zone hover cards fell back to their
    static (in-flow) position. */
 .top-full { top: 100%; }
-.right-1 { right: 0.25rem; }
 .right-2 { right: 0.5rem; }
 .right-3 { right: 0.75rem; }
 .right-4 { right: 1rem; }
 .right-6 { right: 1.5rem; }
-.right-full { right: 100%; }
-.bottom-1 { bottom: 0.25rem; }
 .bottom-2 { bottom: 0.5rem; }
 .bottom-3 { bottom: 0.75rem; }
 .bottom-4 { bottom: 1rem; }
@@ -821,7 +773,6 @@ legend {
 
 /* Text Transform */
 .uppercase { text-transform: uppercase; }
-.capitalize { text-transform: capitalize; }
 
 /* Letter Spacing */
 .tracking-tight { letter-spacing: -0.025em; }
@@ -979,7 +930,6 @@ legend {
 /* Border Radius */
 .rounded-sm { border-radius: 0.125rem; }
 .rounded { border-radius: 0.25rem; }
-.rounded-md { border-radius: 0.375rem; }
 .rounded-lg { border-radius: 0.5rem; }
 .rounded-full { border-radius: 9999px; }
 
@@ -1062,7 +1012,6 @@ legend {
 
 /* Touch Action */
 .touch-none { touch-action: none; }
-.touch-auto { touch-action: auto; }
 .safe-area-inset { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 
 /* ============================================
@@ -1175,10 +1124,6 @@ legend {
    of pinning three more literals. */
 
 /* Composite hover states */
-.hover-interactive:hover {
-  background-color: var(--bg-hover);
-  color: var(--text-primary);
-}
 
 /* ============================================
    ACTIVE (PRESS) STATE UTILITIES
@@ -2197,7 +2142,6 @@ details[open] > .panel-details-summary .panel-details-chevron {
        per-utility list could not express. The override stops at --sp-12 (48px)
        because the rungs above it are page gutters and a 204px panel has no room
        to spend one; they stay at their :root value. */
-    --sp-px: 1px;      /*  1 -> 0.85  -> 1  (lands on itself) */
     --sp-0\.5: 2px;    /*  2 -> 1.70  -> 2  (lands on itself) */
     --sp-1: 3px;       /*  4 -> 3.40  -> 3  */
     --sp-1\.5: 5px;    /*  6 -> 5.10  -> 5  */
@@ -2208,11 +2152,8 @@ details[open] > .panel-details-summary .panel-details-chevron {
     --sp-4: 14px;      /* 16 -> 13.60 -> 14 */
     --sp-5: 17px;      /* 20 -> 17.00 -> 17 */
     --sp-6: 20px;      /* 24 -> 20.40 -> 20 */
-    --sp-7: 24px;      /* 28 -> 23.80 -> 24 */
     --sp-8: 27px;      /* 32 -> 27.20 -> 27 */
-    --sp-9: 31px;      /* 36 -> 30.60 -> 31 */
     --sp-10: 34px;     /* 40 -> 34.00 -> 34 */
-    --sp-11: 37px;     /* 44 -> 37.40 -> 37 */
     --sp-12: 41px;     /* 48 -> 40.80 -> 41 */
   }
 
@@ -2504,19 +2445,14 @@ input.hue-slider::-moz-range-thumb { background: var(--text-primary); }
   --text-muted: #5e645d;
   --border-color: #d4d6d1;
   --border-light: #a1a69f;
-  --border-subtle: #e1e3dd;
   --accent: #343e38;
   --accent-hover: #202923;
-  --accent-dim: rgba(52, 62, 56, 0.1);
   --accent-focus: rgba(52, 62, 56, 0.25);
   --success: #326b3b;
   --warning: #805b18;
   --error: #a23c3c;
   --info: #365d93;
-  --shadow-xs: 0 1px 2px rgba(0,0,0,.06);
   --shadow-sm: 0 2px 4px rgba(0,0,0,.08);
-  --shadow-md: 0 4px 12px rgba(0,0,0,.1);
-  --shadow-lg: 0 8px 24px rgba(0,0,0,.12);
 }
 :root[data-ui-theme="light"] .viewer-control-selected {
   background-color: #d6ded7;

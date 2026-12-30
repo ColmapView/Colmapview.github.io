@@ -16,26 +16,13 @@ import {
   FrustumIcon,
   GridIcon,
   ImageIcon,
-  MatchBlinkIcon,
-  MatchOffIcon,
-  MatchOnIcon,
   OrbitIcon,
-  RainbowIcon,
-  RigBlinkIcon,
-  RigIcon,
-  RigOffIcon,
-  SelectionBlinkIcon,
-  SelectionOffIcon,
-  SelectionStaticIcon,
 } from '../../../icons';
 import type {
   AxesGridButtonIcon,
   CameraDisplayButtonIcon,
   CameraModeButtonIcon,
-  MatchesButtonIcon,
   PointCloudButtonIcon,
-  RigButtonIcon,
-  SelectionButtonIcon,
 } from './viewerControlsViewModel';
 
 const CONTROL_ICON_CLASS_NAME = 'w-6 h-6';
@@ -90,40 +77,5 @@ export function renderCameraDisplayButtonIcon(iconKind: CameraDisplayButtonIcon)
       return icon(ArrowIcon);
     case 'imageplane':
       return icon(ImageIcon);
-  }
-}
-
-export function renderMatchesButtonIcon(iconKind: MatchesButtonIcon): ReactNode {
-  switch (iconKind) {
-    case 'matchesOff':
-      return icon(MatchOffIcon);
-    case 'matchesStatic':
-      return icon(MatchOnIcon);
-    case 'matchesBlink':
-      return icon(MatchBlinkIcon);
-  }
-}
-
-export function renderSelectionButtonIcon(iconKind: SelectionButtonIcon): ReactNode {
-  switch (iconKind) {
-    case 'selectionOff':
-      return icon(SelectionOffIcon);
-    case 'selectionStatic':
-      return icon(SelectionStaticIcon);
-    case 'selectionBlink':
-      return icon(SelectionBlinkIcon);
-    case 'selectionRainbow':
-      return icon(RainbowIcon);
-  }
-}
-
-export function renderRigButtonIcon(iconKind: RigButtonIcon): ReactNode {
-  switch (iconKind) {
-    case 'rigOff':
-      return icon(RigOffIcon);
-    case 'rigStatic':
-      return icon(RigIcon);
-    case 'rigBlink':
-      return icon(RigBlinkIcon);
   }
 }

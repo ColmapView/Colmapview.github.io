@@ -63,12 +63,12 @@ This software includes or depends on the following third-party components:
 - websfm-core 1.1.1-colmapview.1 (MIT License), Copyright (c) 2026 Felix Dahle.
   Vendored in-browser SfM WebAssembly and WebGPU matching modules (inspired by
   WebSfM): https://github.com/fdahle/websfm
-  Full crate notices: public/licenses/websfm-core.txt
+  Full crate notices: licenses/supplements/websfm-core.txt
 
 Every production build emits licenses/dependencies.md with the bundled
 dependencies' versions, copyright notices and full license texts. The About
 page links to it. Separately copied font notices remain in public/fonts/.
-public/licenses/supplements.json records reviewed notice sources for packages
+licenses/supplements/supplements.json records reviewed notice sources for packages
 whose npm tarballs omit license files or whose worker-only code is not in
 Vite's main inventory. Builds reject unreviewed missing notices
 and require supplement review when one of those package versions changes.

@@ -506,10 +506,21 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       clearImageMetrics: true,
       closeContextMenus: true,
     });
+    const incomingLoadedFiles: LoadedFiles = {
+      imageFiles: new Map(),
+      hasMasks: mediaLayer.hasMasks,
+      ...(splatState ?? {}),
+    };
+    const { resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch } = resolveIncomingLoadedFiles(
+      incomingLoadedFiles,
+      get().loadedFiles,
+      get().requestedSplatSourceId,
+    );
+    applyLoadedFilesVisualSideEffects(resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch);
     updateObservationIntegrityNotification();
     set({
       reconstruction: null,
-      sceneGeneration: get().sceneGeneration + 1,
+      sceneGeneration: prev.sceneGeneration + 1,
       reconstructionEditRevision: 0,
       wasmReconstruction: null,
       reconstructionOrigin: null,
@@ -526,14 +537,12 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       maskUrlBase: null,
       imageNameToUrl: null,
       sourceManifest: null,
+      loadedFiles: resolvedLoadedFiles,
+      requestedSplatSourceId: null,
+      splatNoneChosen: !hasSplatFile && (prev.requestedSplatSourceId === '' || prev.splatNoneChosen),
       loading: false,
       error: null,
       progress: 100,
-    });
-    get().setLoadedFiles({
-      imageFiles: new Map(),
-      hasMasks: mediaLayer.hasMasks,
-      ...(splatState ?? {}),
     });
   },
 
@@ -561,52 +570,35 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
           dimsByImageName.set(img.name, { width: cam.width, height: cam.height });
         }
       }
-      if (registeredInputPaths) {
-        // Only update registration status for photos that actually participated in this run;
-        // photos added mid-run stay 'unposed'.
-        const registeredSet = new Set(commit.registeredPaths);
-        const entries = new Map(nextMediaLayer.entries);
-        let changed = false;
-        for (const path of registeredInputPaths) {
-          const entry = entries.get(path);
-          if (!entry) continue;
-          const isRegistered = registeredSet.has(path);
-          const nextStatus = isRegistered ? 'registered' : 'unregistered';
-          const dims = isRegistered
-            ? (dimsByImageName.get(entry.registeredName) ??
-              (entry.effectiveName ? dimsByImageName.get(entry.effectiveName) : undefined))
-            : undefined;
-          const dimsChanged = dims !== undefined && (entry.width !== dims.width || entry.height !== dims.height);
-          if (entry.registrationStatus !== nextStatus || dimsChanged) {
-            entries.set(path, {
-              ...entry,
-              registrationStatus: nextStatus,
-              ...(dimsChanged ? { width: dims.width, height: dims.height } : {}),
-            });
-            changed = true;
-          }
-        }
-        if (changed) {
-          nextMediaLayer = { ...nextMediaLayer, entries };
-        }
-      } else {
-        const registeredSet = new Set(commit.registeredPaths);
+      const registeredSet = new Set(commit.registeredPaths);
+      if (!registeredInputPaths) {
         nextMediaLayer = markMediaRegistration(nextMediaLayer, registeredSet);
-        const entries = new Map(nextMediaLayer.entries);
-        let dimsChangedAny = false;
-        for (const [path, entry] of entries) {
-          if (!registeredSet.has(path)) continue;
-          const dims =
-            dimsByImageName.get(entry.registeredName) ??
-            (entry.effectiveName ? dimsByImageName.get(entry.effectiveName) : undefined);
-          if (dims && (entry.width !== dims.width || entry.height !== dims.height)) {
-            entries.set(path, { ...entry, width: dims.width, height: dims.height });
-            dimsChangedAny = true;
-          }
+      }
+      const entries = new Map(nextMediaLayer.entries);
+      let changed = false;
+      const targetPaths = registeredInputPaths ?? entries.keys();
+      for (const path of targetPaths) {
+        const entry = entries.get(path);
+        if (!entry) continue;
+        const isRegistered = registeredSet.has(path);
+        if (!registeredInputPaths && !isRegistered) continue;
+        const dims = isRegistered
+          ? (dimsByImageName.get(entry.registeredName) ??
+            (entry.effectiveName ? dimsByImageName.get(entry.effectiveName) : undefined))
+          : undefined;
+        const dimsChanged = dims !== undefined && (entry.width !== dims.width || entry.height !== dims.height);
+        const statusChanged = registeredInputPaths !== undefined && entry.registrationStatus !== (isRegistered ? 'registered' : 'unregistered');
+        if (statusChanged || dimsChanged) {
+          entries.set(path, {
+            ...entry,
+            ...(statusChanged ? { registrationStatus: isRegistered ? 'registered' : 'unregistered' } : {}),
+            ...(dimsChanged ? { width: dims.width, height: dims.height } : {}),
+          });
+          changed = true;
         }
-        if (dimsChangedAny) {
-          nextMediaLayer = { ...nextMediaLayer, entries };
-        }
+      }
+      if (changed) {
+        nextMediaLayer = { ...nextMediaLayer, entries };
       }
     }
 
@@ -647,12 +639,10 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
       prev.loadedFiles,
       prev.requestedSplatSourceId,
     );
-    applyLoadedFilesVisualSideEffects(resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch);
+    const preserveActiveSplat = Boolean(isActiveSplatFileSwitch || (isExtend && hadSplat && hasSplatFile));
+    applyLoadedFilesVisualSideEffects(resolvedLoadedFiles, hasSplatFile, preserveActiveSplat);
     if (isExtend && savedSplatTransform) {
       useTransformStore.getState().setSplatTransform(savedSplatTransform);
-    } else if (!isExtend && hadSplat) {
-      useTransformStore.getState().resetSplatTransform();
-      restorePointDisplayWithoutSplat();
     }
 
     const nextNoneChosen = !hasSplatFile && (prev.requestedSplatSourceId === '' || prev.splatNoneChosen);
@@ -685,13 +675,15 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     const previousLoadedFiles = get().loadedFiles;
     if (previousLoadedFiles?.videoFrames !== loadedFiles.videoFrames) previousLoadedFiles?.videoFrames?.dispose();
     const currentSource = get().wasmReconstruction;
-    if (isReconstructionSnapshot(currentSource) && previousLoadedFiles && (
-      previousLoadedFiles.camerasFile !== loadedFiles.camerasFile
-      || previousLoadedFiles.imagesFile !== loadedFiles.imagesFile
-      || previousLoadedFiles.points3DFile !== loadedFiles.points3DFile
-    )) {
-      currentSource.dispose();
-      set({ wasmReconstruction: null });
+    const clearWasmReconstruction = Boolean(
+      isReconstructionSnapshot(currentSource) && previousLoadedFiles && (
+        previousLoadedFiles.camerasFile !== loadedFiles.camerasFile
+        || previousLoadedFiles.imagesFile !== loadedFiles.imagesFile
+        || previousLoadedFiles.points3DFile !== loadedFiles.points3DFile
+      )
+    );
+    if (clearWasmReconstruction) {
+      (currentSource as ReconstructionSource).dispose();
     }
     const { resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch } = resolveIncomingLoadedFiles(
       loadedFiles,
@@ -701,6 +693,7 @@ export const useReconstructionStore = create<ReconstructionState>((set, get) => 
     applyLoadedFilesVisualSideEffects(resolvedLoadedFiles, hasSplatFile, isActiveSplatFileSwitch);
 
     set({
+      ...(clearWasmReconstruction ? { wasmReconstruction: null } : {}),
       loadedFiles: resolvedLoadedFiles,
       // Every commit consumes the request, None ('') included.
       requestedSplatSourceId: null,

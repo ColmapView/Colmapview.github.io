@@ -1,4 +1,4 @@
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from './shared/HtmlOverlay';
 import { hoverCardStyles } from '../../theme';
 import { calculateFixedHtmlPosition, getFixedCursorHtmlStyle } from './shared/htmlOverlayStylePolicy';
 

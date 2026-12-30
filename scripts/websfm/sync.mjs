@@ -12,7 +12,7 @@ const UPSTREAM_TAG = 'v1.1.1';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '../..');
 const OUT_DIR = path.join(REPO_ROOT, 'vendor', 'websfm-core');
-const PUBLIC_LICENSE_PATH = path.join(REPO_ROOT, 'public', 'licenses', 'websfm-core.txt');
+const PUBLIC_LICENSE_PATH = path.join(REPO_ROOT, 'licenses', 'supplements', 'websfm-core.txt');
 
 const SEED_FILES = [
   // Features

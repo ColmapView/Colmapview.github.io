@@ -275,6 +275,7 @@ describe('createOpfsOverlayMount (OPFS-backed)', () => {
 
     const handle = await overlay.getFileHandle?.(asVfsPath('models/points.bin'));
     expect(handle?.name).toBe('points.bin');
+    expect(await overlay.getFileHandle?.(asVfsPath('.session-created'))).toBeNull();
 
     const range = await overlay.readRange(asVfsPath('models/points.bin'), 2, 3);
     expect(Array.from(range!)).toEqual([2, 3, 4]);

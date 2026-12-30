@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import * as THREE from 'three';
-import { Billboard } from '@react-three/drei';
+import { BillboardGroup as Billboard } from './shared/BillboardGroup';
 import type { ThreeEvent } from '@react-three/fiber';
 import { CANVAS_COLORS, INTERACTION_HOVER_COLOR } from '../../theme';
 import { CanvasTextSprite } from './CanvasTextSprite';

@@ -5,7 +5,6 @@ import {
   parseColmapBigIntToken,
   parseColmapIntegerToken,
   parseColmapNumberToken,
-  parseColmapNumberTokens,
 } from './colmapTextTokens';
 
 /**
@@ -83,21 +82,25 @@ export function parsePoints3DText(text: string): Map<bigint, Point3D> {
     if (line.startsWith('#') || line.trim() === '') continue;
 
     const tokens = line.trim().split(/\s+/);
-    const parts = photometric ? [...tokens.slice(0, 4), ...tokens.slice(8)] : tokens;
-    if (parts.length < 8) continue;
+    const colorOff = photometric ? 8 : 4;
+    if (tokens.length < colorOff + 4) continue;
 
-    const point3DId = parseColmapBigIntToken(parts[0]);
-    const xyzValues = parseColmapNumberTokens(parts.slice(1, 4));
-    const red = parseColmapIntegerToken(parts[4], { min: 0, max: 255 });
-    const green = parseColmapIntegerToken(parts[5], { min: 0, max: 255 });
-    const blue = parseColmapIntegerToken(parts[6], { min: 0, max: 255 });
-    const error = parseColmapNumberToken(parts[7]);
+    const point3DId = parseColmapBigIntToken(tokens[0]);
+    const px = parseColmapNumberToken(tokens[1]);
+    const py = parseColmapNumberToken(tokens[2]);
+    const pz = parseColmapNumberToken(tokens[3]);
+    const red = parseColmapIntegerToken(tokens[colorOff], { min: 0, max: 255 });
+    const green = parseColmapIntegerToken(tokens[colorOff + 1], { min: 0, max: 255 });
+    const blue = parseColmapIntegerToken(tokens[colorOff + 2], { min: 0, max: 255 });
+    const error = parseColmapNumberToken(tokens[colorOff + 3]);
 
     if (
       point3DId === null ||
       point3DId < 0n ||
       point3DId >= MAX_UINT64_EXCLUSIVE ||
-      xyzValues === null ||
+      px === null ||
+      py === null ||
+      pz === null ||
       red === null ||
       green === null ||
       blue === null ||
@@ -106,22 +109,14 @@ export function parsePoints3DText(text: string): Map<bigint, Point3D> {
       continue;
     }
 
-    const xyz: [number, number, number] = [
-      xyzValues[0],
-      xyzValues[1],
-      xyzValues[2],
-    ];
-    const rgb: [number, number, number] = [
-      red,
-      green,
-      blue,
-    ];
+    const xyz: [number, number, number] = [px, py, pz];
+    const rgb: [number, number, number] = [red, green, blue];
 
     // Parse track elements (pairs of IMAGE_ID, POINT2D_IDX)
     const track: TrackElement[] = [];
-    for (let i = 8; i + 1 < parts.length; i += 2) {
-      const imageId = parseColmapIntegerToken(parts[i], { min: 0 });
-      const point2DIdx = parseColmapIntegerToken(parts[i + 1], { min: 0 });
+    for (let i = colorOff + 4; i + 1 < tokens.length; i += 2) {
+      const imageId = parseColmapIntegerToken(tokens[i], { min: 0 });
+      const point2DIdx = parseColmapIntegerToken(tokens[i + 1], { min: 0 });
 
       if (imageId === null || point2DIdx === null) continue;
 

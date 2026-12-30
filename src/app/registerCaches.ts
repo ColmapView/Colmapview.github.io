@@ -270,11 +270,3 @@ export function registerAllCaches(): void {
 
   appLogger.info(`[CacheManager] Registered ${CacheManager.getRegisteredNames().length} caches`);
 }
-
-/**
- * Reset registration state (for testing).
- */
-export function resetCacheRegistration(): void {
-  registered = false;
-  CacheManager.reset();
-}

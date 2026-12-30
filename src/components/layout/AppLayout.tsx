@@ -5,7 +5,6 @@ import { Scene3D } from '../viewer3d';
 import { ImageGallery } from '../gallery/ImageGallery';
 import { GalleryErrorBoundary } from '../gallery/GalleryErrorBoundary';
 import { GalleryCollapseHandle } from './GalleryCollapseHandle';
-import { ImageDetailModal } from '../modals/ImageDetailModal';
 import { useHotkeyScope } from '../../hooks/useHotkeyScope';
 import { LAYOUT_PANELS } from '../../theme';
 import { clearBodyCursor, setBodyCursor } from '../../utils/bodyCursor';
@@ -23,6 +22,7 @@ import {
 import { useAppLayoutStoreFacade } from './useAppLayoutStoreFacade';
 
 const LazyTouchGalleryDrawer = lazy(() => import('./TouchGalleryDrawer').then((m) => ({ default: m.TouchGalleryDrawer })));
+const LazyImageDetailModal = lazy(() => import('../modals/ImageDetailModal').then((m) => ({ default: m.ImageDetailModal })));
 
 function useResizablePanel(defaultWidthPercent: number) {
   const [panelWidth, setPanelWidth] = useState(() => {
@@ -170,7 +170,9 @@ export function AppLayout() {
           </Suspense>
         )}
 
-        <ImageDetailModal />
+        <Suspense fallback={null}>
+          <LazyImageDetailModal />
+        </Suspense>
       </div>
     );
   }
@@ -208,7 +210,9 @@ export function AppLayout() {
       </div>
 
       {!embedMode && <StatusBar />}
-      <ImageDetailModal />
+      <Suspense fallback={null}>
+        <LazyImageDetailModal />
+      </Suspense>
     </div>
   );
 }

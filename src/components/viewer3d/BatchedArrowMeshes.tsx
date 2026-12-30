@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from './shared/HtmlOverlay';
 import { useFrame } from '@react-three/fiber';
 import type { SelectionColorMode } from '../../store/core/types';
 import type { Camera, Image } from '../../types/colmap';
@@ -110,6 +110,7 @@ export function BatchedArrowMeshes({
   const prevSelectedRef = useRef<number | null>(null);
   const prevHoveredRef = useRef<number | null>(null);
   const needsUpdateRef = useRef(true);
+  const animatedIndicesRef = useRef<Set<number>>(new Set());
   const imageIdToIndex = useMemo(() => {
     const map = new Map<number, number>();
     frustums.forEach((frustum, index) => {
@@ -276,7 +277,8 @@ export function BatchedArrowMeshes({
 
     let updatedAny = false;
     if (isMatchesAnimated && !forceFullUpdate) {
-      const animatedIndices = new Set<number>();
+      const animatedIndices = animatedIndicesRef.current;
+      animatedIndices.clear();
       matchedImageIds.forEach((imageId) => {
         const index = imageIdToIndex.get(imageId);
         if (index !== undefined) animatedIndices.add(index);

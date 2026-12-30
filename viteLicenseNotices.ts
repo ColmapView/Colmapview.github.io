@@ -8,7 +8,7 @@ const INVENTORY = 'licenses/dependencies.json';
 
 /** npm tarballs sometimes omit their license file; keep reviewed upstream copies. */
 export function completeLicenseEntries(entries: LicenseEntry[], root: string): LicenseEntry[] {
-  const supplements: Supplement[] = JSON.parse(readFileSync(path.join(root, 'public/licenses/supplements.json'), 'utf8'));
+  const supplements: Supplement[] = JSON.parse(readFileSync(path.join(root, 'licenses/supplements/supplements.json'), 'utf8'));
   const completed = new Map(entries.map(entry => [`${entry.name}@${entry.version}`, { ...entry }]));
   for (const supplement of supplements) {
     const pkg = JSON.parse(readFileSync(path.join(root, supplement.packageRoot ?? `node_modules/${supplement.name}`, 'package.json'), 'utf8'));
@@ -18,7 +18,7 @@ export function completeLicenseEntries(entries: LicenseEntry[], root: string): L
     if (!entry && !supplement.extra) continue;
     completed.set(key, { name: supplement.name, version: supplement.version,
       identifier: entry?.identifier ?? pkg.license, source: supplement.source,
-      text: entry?.text?.trim() || readFileSync(path.join(root, 'public/licenses', supplement.file), 'utf8').trim() });
+      text: entry?.text?.trim() || readFileSync(path.join(root, 'licenses/supplements', supplement.file), 'utf8').trim() });
   }
   const result = [...completed.values()].sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
   for (const entry of result) {

@@ -1,8 +1,8 @@
 import {
-  createGPUOutputModule,
-  createGPUProjectionModule,
-  createGPURasterModule,
-  createGPUSortModule,
+  BillboardRasterModule,
+  CompositeOutputModule,
+  PreprocessProjectionModule,
+  RadixSortModule,
   createRenderTargets,
   destroyRenderTargets,
   type GPUCompositeUniforms,
@@ -106,10 +106,10 @@ export interface SplatRenderSessionOptions {
 }
 
 export interface SplatRenderSessionDeps {
-  createProjectionModule?: typeof createGPUProjectionModule;
-  createSortModule?: typeof createGPUSortModule;
-  createRasterModule?: typeof createGPURasterModule;
-  createOutputModule?: typeof createGPUOutputModule;
+  createProjectionModule?: (algorithm: GPUProjectionAlgorithm, device: GPUDevice) => GPUProjectionModule;
+  createSortModule?: (algorithm: GPUSortAlgorithm, device: GPUDevice) => GPUSortModule;
+  createRasterModule?: (algorithm: GPURasterAlgorithm, device: GPUDevice) => GPURasterModule;
+  createOutputModule?: (algorithm: GPUOutputAlgorithm, device: GPUDevice) => GPUOutputModule;
   createRenderTargets?: typeof createRenderTargets;
   destroyRenderTargets?: typeof destroyRenderTargets;
 }
@@ -129,7 +129,7 @@ class DefaultSplatRenderSession implements SplatRenderSession {
   private readonly directRgba16Float: boolean;
   private readonly destroyRenderTargets: typeof destroyRenderTargets;
   private readonly renderTargetsFactory: typeof createRenderTargets;
-  private readonly createOutputModule: typeof createGPUOutputModule;
+  private readonly createOutputModule: (algorithm: GPUOutputAlgorithm, device: GPUDevice) => GPUOutputModule;
   private readonly outputAlgorithm: GPUOutputAlgorithm;
   private readonly projectionModule: GPUProjectionModule;
   private readonly sortModule: GPUSortModule;
@@ -185,16 +185,16 @@ class DefaultSplatRenderSession implements SplatRenderSession {
     this.directRgba16Float = directRgba16Float;
     this.renderTargetsFactory = deps.createRenderTargets ?? createRenderTargets;
     this.destroyRenderTargets = deps.destroyRenderTargets ?? destroyRenderTargets;
-    this.createOutputModule = deps.createOutputModule ?? createGPUOutputModule;
+    this.createOutputModule = deps.createOutputModule ?? ((_algorithm, dev) => new CompositeOutputModule(dev));
     this.outputAlgorithm = outputAlgorithm;
     this.debugValidation = debugValidation;
     this.readyState = 'initializing';
     this.pipelineBuffers = createSplatRendererPipelineBuffers(device, scene.count);
     this.pipelineCapacity = scene.count;
     this.releasePipelineBufferCounters = trackWebGpuSplatDebugCounter('buffers', 3);
-    this.projectionModule = (deps.createProjectionModule ?? createGPUProjectionModule)(projectionAlgorithm, device);
-    this.sortModule = (deps.createSortModule ?? createGPUSortModule)(sortAlgorithm, device);
-    this.rasterModule = (deps.createRasterModule ?? createGPURasterModule)(rasterAlgorithm, device);
+    this.projectionModule = (deps.createProjectionModule ?? ((_algorithm, dev) => new PreprocessProjectionModule(dev)))(projectionAlgorithm, device);
+    this.sortModule = (deps.createSortModule ?? ((_algorithm, dev) => new RadixSortModule(dev, { passes: 2, startShift: 16 })))(sortAlgorithm, device);
+    this.rasterModule = (deps.createRasterModule ?? ((_algorithm, dev) => new BillboardRasterModule(dev, { blend: 'front-to-back' })))(rasterAlgorithm, device);
 
     this.configurePipeline();
     if (this.directRgba16Float) {

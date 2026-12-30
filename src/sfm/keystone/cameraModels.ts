@@ -8,9 +8,12 @@ import {
   CAMERA_PARAM_STRIDE,
   DEPTH_EPSILON,
   KEYSTONE_CAMERA_MODEL,
+  keystoneModelToColmap,
   type KeystoneCameraModelKind,
   type KeystoneSceneState,
 } from './types';
+
+export { keystoneModelToColmap };
 
 export interface CameraModelSpec {
   readonly kind: KeystoneCameraModelKind;
@@ -49,23 +52,6 @@ export function isSupportedColmapCameraModel(modelId: CameraModelId): boolean {
       return true;
     default:
       return false;
-  }
-}
-
-export function keystoneModelToColmap(kind: KeystoneCameraModelKind): CameraModelId {
-  switch (kind) {
-    case KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE:
-      return CameraModelId.SIMPLE_PINHOLE;
-    case KEYSTONE_CAMERA_MODEL.PINHOLE:
-      return CameraModelId.PINHOLE;
-    case KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL:
-      return CameraModelId.SIMPLE_RADIAL;
-    case KEYSTONE_CAMERA_MODEL.RADIAL:
-      return CameraModelId.RADIAL;
-    case KEYSTONE_CAMERA_MODEL.OPENCV:
-      return CameraModelId.OPENCV;
-    case KEYSTONE_CAMERA_MODEL.FULL_OPENCV:
-      return CameraModelId.FULL_OPENCV;
   }
 }
 

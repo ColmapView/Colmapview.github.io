@@ -514,7 +514,9 @@ async function executeSfmPipeline(
               );
             }
             featureStore.rememberFeatures(photo.uuid, gpuFeatures);
-            pendingFeatureWrites.push(cache.writeFeatures(key, gpuFeatures, signal));
+            const writePromise = cache.writeFeatures(key, gpuFeatures, signal);
+            writePromise.catch(() => {});
+            pendingFeatureWrites.push(writePromise);
             if (!gpuOut.cachedOnGpu && gpuFeatures.descriptorsU8.length >= SIFT_DESC_LEN) {
               activeSession?.preloadDescriptor?.(photo.uuid, gpuFeatures.descriptorsU8);
             }
@@ -585,7 +587,9 @@ async function executeSfmPipeline(
               }
             } else {
               featureStore.rememberFeatures(photo.uuid, out.features);
-              pendingFeatureWrites.push(cache.writeFeatures(key, out.features, signal));
+              const writePromise = cache.writeFeatures(key, out.features, signal);
+              writePromise.catch(() => {});
+              pendingFeatureWrites.push(writePromise);
               if (out.features.descriptorsU8.length >= SIFT_DESC_LEN) {
                 coordinator!.activeMatchSession?.preloadDescriptor?.(
                   photo.uuid,
@@ -901,13 +905,51 @@ async function executeSfmPipeline(
             xy[k * 2] = kp.xyScaleRespAngle[k * 5];
             xy[k * 2 + 1] = kp.xyScaleRespAngle[k * 5 + 1];
           }
-          const meta = photo.metadata as { focalLength35?: number; fx?: number };
-          const focalPriorPx =
-            typeof meta.fx === 'number' && Number.isFinite(meta.fx) && meta.fx > 0
-              ? meta.fx
-              : typeof meta.focalLength35 === 'number' && Number.isFinite(meta.focalLength35) && meta.focalLength35 > 0
-                ? (meta.focalLength35 / 36) * Math.max(photo.width, photo.height)
-                : Math.max(photo.width, photo.height) * 1.2;
+          const meta = photo.metadata as {
+            focalLength35?: number;
+            focalLength?: number;
+            focalPlaneXRes?: number;
+            focalPlaneResUnit?: number;
+            orientation?: number;
+          };
+          const sensor = photo.sensor as {
+            focal?: number;
+            focalUnit?: string;
+            sensorWidthMm?: number;
+            pixelSize?: number;
+          } | null;
+          const turned = (typeof meta.orientation === 'number' ? meta.orientation : 1) >= 5;
+          const alongSensorWidth = turned ? photo.height : photo.width;
+          const sensorFocalMm =
+            sensor && typeof sensor.focal === 'number' && Number.isFinite(sensor.focal) && sensor.focal > 0 && sensor.focalUnit !== 'px'
+              ? sensor.focal
+              : null;
+          let focalPriorPx = Math.max(photo.width, photo.height) * 1.2;
+          if (sensor && typeof sensor.focal === 'number' && Number.isFinite(sensor.focal) && sensor.focal > 0 && sensor.focalUnit === 'px') {
+            focalPriorPx = sensor.focal;
+          } else if (sensorFocalMm !== null && sensor && typeof sensor.sensorWidthMm === 'number' && Number.isFinite(sensor.sensorWidthMm) && sensor.sensorWidthMm > 0) {
+            focalPriorPx = (sensorFocalMm / sensor.sensorWidthMm) * alongSensorWidth;
+          } else if (sensorFocalMm !== null && sensor && typeof sensor.pixelSize === 'number' && Number.isFinite(sensor.pixelSize) && sensor.pixelSize > 0) {
+            focalPriorPx = sensorFocalMm / sensor.pixelSize;
+          } else if (typeof meta.focalLength35 === 'number' && Number.isFinite(meta.focalLength35) && meta.focalLength35 > 0) {
+            focalPriorPx = (meta.focalLength35 / Math.hypot(36, 24)) * Math.hypot(photo.width, photo.height);
+          } else {
+            const focalMm =
+              sensorFocalMm ??
+              (typeof meta.focalLength === 'number' && Number.isFinite(meta.focalLength) && meta.focalLength > 0
+                ? meta.focalLength
+                : null);
+            const fpRes = typeof meta.focalPlaneXRes === 'number' && Number.isFinite(meta.focalPlaneXRes) && meta.focalPlaneXRes > 0
+              ? meta.focalPlaneXRes
+              : null;
+            if (focalMm !== null && fpRes !== null) {
+              const unitMm = meta.focalPlaneResUnit === 3 ? 10 : meta.focalPlaneResUnit === 4 ? 1 : 25.4;
+              const swMm = (alongSensorWidth / fpRes) * unitMm;
+              if (swMm > 1 && swMm < 80) {
+                focalPriorPx = (focalMm / swMm) * alongSensorWidth;
+              }
+            }
+          }
           uuidToIdx.set(photo.uuid, globalImages.length);
           globalImages.push({
             uuid: photo.uuid,

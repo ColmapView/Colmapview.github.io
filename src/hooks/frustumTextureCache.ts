@@ -114,26 +114,6 @@ export function createFrustumTextureFromBitmap(
   return texture;
 }
 
-export function getOrCreateFrustumTexture({
-  url,
-  imageName,
-  bitmapCache,
-  activeTextures,
-  loadBitmap,
-  now = Date.now,
-}: GetOrCreateFrustumTextureOptions): THREE.Texture | null {
-  const existing = getActiveFrustumTexture(activeTextures, imageName, now);
-  if (existing) return existing;
-
-  const cachedBitmap = getCachedFrustumBitmap(bitmapCache, imageName, now);
-  if (cachedBitmap) {
-    return createFrustumTextureFromBitmap(cachedBitmap, imageName, activeTextures, now);
-  }
-
-  void loadBitmap(url, imageName);
-  return null;
-}
-
 export function disposeDetachedFrustumTexture(texture: THREE.Texture): void {
   texture.needsUpdate = false;
   texture.dispose();

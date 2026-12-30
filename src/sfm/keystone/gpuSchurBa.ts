@@ -443,6 +443,18 @@ export async function bundleAdjustGpu(
         pass2.setBindGroup(0, bgBuildCamBlocks);
         pass2.dispatchWorkgroups(numCamChunks);
       }
+      if (numY > 0) {
+        if (state.numImages > 0) {
+          pass2.setPipeline(pipelines.reducePoses.pipeline);
+          pass2.setBindGroup(0, bgReducePoses);
+          pass2.dispatchWorkgroups(state.numImages);
+        }
+        if (numCamChunks > 0) {
+          pass2.setPipeline(pipelines.reduceCamsChunked.pipeline);
+          pass2.setBindGroup(0, bgReduceCams);
+          pass2.dispatchWorkgroups(numCamChunks);
+        }
+      }
       pass2.end();
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage2, 0, numPtsWg * 16);
 
@@ -452,19 +464,6 @@ export async function bundleAdjustGpu(
       ];
 
       if (numY > 0) {
-        const pass3 = enc.beginComputePass();
-        if (state.numImages > 0) {
-          pass3.setPipeline(pipelines.reducePoses.pipeline);
-          pass3.setBindGroup(0, bgReducePoses);
-          pass3.dispatchWorkgroups(state.numImages);
-        }
-        if (numCamChunks > 0) {
-          pass3.setPipeline(pipelines.reduceCamsChunked.pipeline);
-          pass3.setBindGroup(0, bgReduceCams);
-          pass3.dispatchWorkgroups(numCamChunks);
-        }
-        pass3.end();
-
         enc.copyBufferToBuffer(diagYBuf, 0, diagYStage, 0, numY * 4);
         reads.push({ buf: diagYStage, bytes: numY * 4, dst: diagYTmpF32 });
         enc.copyBufferToBuffer(outYBuf, 0, outYStage, 0, numY * 4);
@@ -745,17 +744,8 @@ export async function bundleAdjustGpu(
 
       if (!Number.isFinite(pcgScalarsTmp[7]) || pcgScalarsTmp[7] > 0.5) return -1;
 
-      // Read pcgXRZBuf ONCE after convergence (instead of every batch) and rescale by r0Norm.
-      const xrzEnc = device.createCommandEncoder();
-      xrzEnc.copyBufferToBuffer(pcgXRZBuf, 0, pcgXRZStage, 0, numY * 16);
-      device.queue.submit([xrzEnc.finish()]);
-      await readBuffersF32([{ buf: pcgXRZStage, bytes: numY * 16, dst: pcgXRZUpload }]);
-
-      for (let i = 0; i < numY; i++) {
-        const v = pcgXRZUpload[i * 4] * r0Norm;
-        if (!Number.isFinite(v)) return -1;
-        deltaY[i] = v;
-      }
+      // Defer pcgXRZBuf readback into the backSubstituteX + evalModelChange submit
+      // to eliminate one GPU submit and full CPU-GPU sync stall per LM iteration.
       return r0Norm;
     };
 
@@ -813,6 +803,21 @@ export async function bundleAdjustGpu(
       pass.setPipeline(pipelines.invertPointsAndRhsObs.pipeline);
       pass.setBindGroup(0, bgInvertPoints);
       pass.dispatchWorkgroups(numPtsWg);
+      if (numY > 0) {
+        if (state.numImages > 0) {
+          pass.setPipeline(pipelines.buildPoseSchurBlocks.pipeline);
+          pass.setBindGroup(0, bgBuildPoseSchurBlocks);
+          pass.dispatchWorkgroups(state.numImages);
+          pass.setPipeline(pipelines.reducePoses.pipeline);
+          pass.setBindGroup(0, bgReducePoses);
+          pass.dispatchWorkgroups(state.numImages);
+        }
+        if (numCamChunks > 0) {
+          pass.setPipeline(pipelines.reduceCamsChunked.pipeline);
+          pass.setBindGroup(0, bgReduceCams);
+          pass.dispatchWorkgroups(numCamChunks);
+        }
+      }
       pass.end();
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage, 0, numPtsWg * 16);
 
@@ -820,21 +825,6 @@ export async function bundleAdjustGpu(
         { buf: wgStatsStage, bytes: numPtsWg * 16, dst: wgStatsTmpF32 },
       ];
       if (numY > 0) {
-        const passRhs = enc.beginComputePass();
-        if (state.numImages > 0) {
-          passRhs.setPipeline(pipelines.buildPoseSchurBlocks.pipeline);
-          passRhs.setBindGroup(0, bgBuildPoseSchurBlocks);
-          passRhs.dispatchWorkgroups(state.numImages);
-          passRhs.setPipeline(pipelines.reducePoses.pipeline);
-          passRhs.setBindGroup(0, bgReducePoses);
-          passRhs.dispatchWorkgroups(state.numImages);
-        }
-        if (numCamChunks > 0) {
-          passRhs.setPipeline(pipelines.reduceCamsChunked.pipeline);
-          passRhs.setBindGroup(0, bgReduceCams);
-          passRhs.dispatchWorkgroups(numCamChunks);
-        }
-        passRhs.end();
         if (totalPoseBlockCells > 0) {
           enc.copyBufferToBuffer(poseBlocksBuf, 0, poseBlocksStage, 0, totalPoseBlockCells * 4);
           invReads.push({ buf: poseBlocksStage, bytes: totalPoseBlockCells * 4, dst: poseBlocksTmpF32 });
@@ -895,27 +885,46 @@ export async function bundleAdjustGpu(
       pass.setPipeline(pipelines.backSubstituteX.pipeline);
       pass.setBindGroup(0, bgBackSub);
       pass.dispatchWorkgroups(numPtsWg);
-      pass.end();
-
-      pass = enc.beginComputePass();
       pass.setPipeline(pipelines.evalModelChange.pipeline);
       pass.setBindGroup(0, bgModelChange);
       pass.dispatchWorkgroups(numObsWg);
       pass.end();
       enc.copyBufferToBuffer(wgStatsBuf, 0, wgStatsStage2, 0, numObsWg * 16);
+      const stepReads: Array<{ buf: GPUBuffer; bytes: number; dst: Float32Array }> = [
+        { buf: wgStatsStage2, bytes: numObsWg * 16, dst: wgStatsTmp2F32 },
+      ];
+      const readPcgXrz = numY > 0 && pcgScale > 0;
+      if (readPcgXrz) {
+        enc.copyBufferToBuffer(pcgXRZBuf, 0, pcgXRZStage, 0, numY * 16);
+        stepReads.push({ buf: pcgXRZStage, bytes: numY * 16, dst: pcgXRZUpload });
+      }
       device.queue.submit([enc.finish()]);
-      await readBuffersF32([{ buf: wgStatsStage2, bytes: numObsWg * 16, dst: wgStatsTmp2F32 }]);
+      await readBuffersF32(stepReads);
 
       let dxBad = false;
+      if (readPcgXrz) {
+        for (let i = 0; i < numY; i++) {
+          const v = pcgXRZUpload[i * 4] * pcgScale;
+          if (!Number.isFinite(v)) {
+            dxBad = true;
+            break;
+          }
+          deltaY[i] = v;
+        }
+      } else if (numY > 0) {
+        deltaY.fill(0);
+      }
       let rJd = 0.0;
       let jdSq = 0.0;
-      for (let w = 0; w < numObsWg; w++) {
-        if (wgStatsTmp2F32[w * 4 + 3] > 0.5) {
-          dxBad = true;
-          break;
+      if (!dxBad) {
+        for (let w = 0; w < numObsWg; w++) {
+          if (wgStatsTmp2F32[w * 4 + 3] > 0.5) {
+            dxBad = true;
+            break;
+          }
+          rJd += wgStatsTmp2F32[w * 4];
+          jdSq += wgStatsTmp2F32[w * 4 + 1];
         }
-        rJd += wgStatsTmp2F32[w * 4];
-        jdSq += wgStatsTmp2F32[w * 4 + 1];
       }
       if (dxBad) {
         invalidSteps += 1;

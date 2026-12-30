@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from './shared/HtmlOverlay';
 import * as THREE from 'three';
 import type { Camera, Image } from '../../types/colmap';
 import {

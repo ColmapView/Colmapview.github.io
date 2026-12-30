@@ -619,6 +619,7 @@ export function decomposeEssentialAndCheirality(
   const maxCosStrict = Math.cos((0.5 * Math.PI) / 180.0);
   const maxCosLoose = Math.cos((0.1 * Math.PI) / 180.0);
 
+  let bestTierRank = -1;
   let bestPosCount = -1;
   let bestScore = -1;
   let bestIdx = 0;
@@ -660,6 +661,7 @@ export function decomposeEssentialAndCheirality(
     // Two-tier parallax guard: prefer >= 0.5° points so noisy horizon points
     // crossing infinity do not pollute cheiralityScore.
     const tierCos = strictCount >= 8 ? maxCosStrict : looseCount > 0 ? maxCosLoose : Infinity;
+    const tierRank = tierCos === maxCosStrict ? 2 : tierCos === maxCosLoose ? 1 : 0;
     let posCount = 0;
     let validCount = 0;
     depthsA.length = 0;
@@ -683,10 +685,28 @@ export function decomposeEssentialAndCheirality(
     }
 
     const score = validCount > 0 ? posCount / validCount : 0;
-    const isBetter =
-      posCount > bestPosCount ||
-      (posCount === bestPosCount && score > bestScore);
+    const candReliableTier = score >= 0.70;
+    const bestReliableTier = bestScore >= 0.70;
+    let isBetter = false;
+    if (bestTierRank < 0) {
+      isBetter = true;
+    } else if (candReliableTier && bestReliableTier) {
+      if (tierRank !== bestTierRank) {
+        isBetter = tierRank > bestTierRank;
+      } else if (Math.abs(score - bestScore) <= 0.02) {
+        isBetter = posCount > bestPosCount || (posCount === bestPosCount && score > bestScore);
+      } else {
+        isBetter = score > bestScore;
+      }
+    } else if (candReliableTier !== bestReliableTier) {
+      isBetter = candReliableTier;
+    } else if (Math.abs(score - bestScore) <= 0.02) {
+      isBetter = posCount > bestPosCount || (posCount === bestPosCount && score > bestScore);
+    } else {
+      isBetter = score > bestScore;
+    }
     if (isBetter) {
+      bestTierRank = tierRank;
       bestPosCount = posCount;
       bestScore = score;
       bestIdx = c;
@@ -983,38 +1003,13 @@ export function buildVerifiedPoseGraph(
   const filteredEdges = pruneLoopInconsistentEdges(numImages, rawEdges, (10 * Math.PI) / 180);
   const pruneMs = _now() - tPrune;
 
-  // Extract largest connected component via BFS.
-  const adj: number[][] = Array.from({ length: numImages }, () => []);
-  for (let e = 0; e < filteredEdges.length; e++) {
-    const edge = filteredEdges[e];
-    adj[edge.idxA].push(edge.idxB);
-    adj[edge.idxB].push(edge.idxA);
-  }
-
-  const visited = new Uint8Array(numImages);
-  let bestComp: number[] = [];
-  for (let i = 0; i < numImages; i++) {
-    if (visited[i] || adj[i].length === 0) continue;
-    const queue = [i];
-    visited[i] = 1;
-    const comp: number[] = [];
-    while (queue.length > 0) {
-      const u = queue.pop()!;
-      comp.push(u);
-      for (const v of adj[u]) {
-        if (!visited[v]) {
-          visited[v] = 1;
-          queue.push(v);
-        }
-      }
-    }
-    if (comp.length > bestComp.length) bestComp = comp;
-  }
+  // Extract largest connected component via shared helper.
+  const comps = extractConnectedComponents(numImages, filteredEdges);
+  const bestComp = comps.length > 0 ? comps[0] : [];
 
   const inComp = new Uint8Array(numImages);
   for (const idx of bestComp) inComp[idx] = 1;
   const compEdges = filteredEdges.filter((e) => inComp[e.idxA] && inComp[e.idxB]);
-  bestComp.sort((a, b) => a - b);
   return {
     edges: compEdges,
     componentImages: bestComp,
@@ -1087,11 +1082,26 @@ function shortestCycleErrRad(
       }
       if (nextDepth >= maxDepth || nextDepth >= foundDepth) continue;
       const prevD = dist.get(nxt);
-      if (prevD !== undefined && prevD < nextDepth) continue;
       if (prevD === undefined) {
         dist.set(nxt, nextDepth);
         readDirectedRelR(entry, stepR);
         queue.push({ node: nxt, depth: nextDepth, R: mul3x3(stepR, cur.R) });
+      } else if (prevD === nextDepth) {
+        // Explore equal-depth alternative shortest path without revisiting earlier depths.
+        const nxtNbrs = adj.get(nxt);
+        const goalEntry = nxtNbrs?.get(goal);
+        if (goalEntry && nextDepth + 1 <= foundDepth && nextDepth + 1 <= maxDepth) {
+          readDirectedRelR(entry, stepR);
+          const midR = mul3x3(stepR, cur.R);
+          readDirectedRelR(goalEntry, stepR);
+          const err = rotationAngleDiffRad(mul3x3(stepR, midR), R_ab);
+          if (nextDepth + 1 < foundDepth) {
+            foundDepth = nextDepth + 1;
+            bestErr = err;
+          } else if (err < bestErr) {
+            bestErr = err;
+          }
+        }
       }
     }
   }
@@ -1273,8 +1283,8 @@ export function pruneLoopInconsistentEdges(
   // a common neighbor c with the removed edge (u, v).
   const active = new Set<VerifiedPairRelPose>(edges);
   const adj = buildWeightedRelRotationAdj(edges);
-  const edgeObjMap = new Map<string, VerifiedPairRelPose>();
-  const edgeKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  const edgeObjMap = new Map<number, VerifiedPairRelPose>();
+  const edgeKey = (a: number, b: number): number => (a < b ? a * numImages + b : b * numImages + a);
   const statsByEdge = new Map<VerifiedPairRelPose, WeightedTriangleStats>();
   for (const e of edges) {
     edgeObjMap.set(edgeKey(e.idxA, e.idxB), e);

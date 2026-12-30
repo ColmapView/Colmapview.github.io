@@ -54,6 +54,7 @@ export type {
 export interface WorkerLike {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror?: ((event: MessageEvent<unknown>) => void) | null;
   postMessage(message: unknown, transfer?: Transferable[]): void;
   terminate(): void;
 }
@@ -283,6 +284,16 @@ class ManagedWorker {
     };
     this.worker.onerror = (event: ErrorEvent) => {
       const err = new Error(event?.message || 'Worker crashed unexpectedly.');
+      this.dead = true;
+      this.failAll(err);
+      try {
+        this.worker.terminate();
+      } catch {
+        // Ignore terminate errors on crashed workers.
+      }
+    };
+    this.worker.onmessageerror = () => {
+      const err = new Error('Worker message deserialization failed.');
       this.dead = true;
       this.failAll(err);
       try {

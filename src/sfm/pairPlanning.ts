@@ -409,11 +409,7 @@ export function planBridgeRepairPairs(
   const vladDot = (idxA: number, idxB: number): number => {
     if (hasSimMatrix && similarityMatrix) return similarityMatrix[idxA * n + idxB];
     if (!vladVectors || vladVecLen <= 0) return 0;
-    const oa = idxA * vladVecLen;
-    const ob = idxB * vladVecLen;
-    let s = 0;
-    for (let d = 0; d < vladVecLen; d++) s += vladVectors[oa + d] * vladVectors[ob + d];
-    return s;
+    return vectorDot(vladVectors, vladVecLen, idxA, idxB);
   };
 
   const addedKeys = new Set<string>();
@@ -773,6 +769,7 @@ export async function selectPairs(
     const codebookId = nextCodebookId++;
     const vecLen = trained.words * SIFT_DESC_LEN;
     const vectors = new Float32Array(n * vecLen);
+    const encodedMask = new Uint8Array(n);
     let encodedDone = 0;
     const canGpuVlad = Boolean(
       matchSession?.isGpuActive &&
@@ -800,6 +797,8 @@ export async function selectPairs(
               const vec = residentVecs[k];
               if (vec && vec.length >= vecLen) {
                 vectors.set(vec.subarray(0, vecLen), (start + k) * vecLen);
+                encodedMask[start + k] = 1;
+                encodedDone++;
               } else {
                 missingOffsets.push(k);
               }
@@ -810,21 +809,23 @@ export async function selectPairs(
         } else {
           for (let k = 0; k < batchIds.length; k++) missingOffsets.push(k);
         }
-        if (missingOffsets.length > 0) {
+        // Chunk cache-missing descriptors to bound peak RAM instead of loading all n at once.
+        for (let mStart = 0; mStart < missingOffsets.length; mStart += GPU_VLAD_BATCH_SIZE) {
+          const chunkOffsets = missingOffsets.slice(mStart, mStart + GPU_VLAD_BATCH_SIZE);
           const batchIndices: number[] = [];
           const batchDescs: Uint8Array[] = [];
           const loadedChunk = await Promise.all(
-            missingOffsets.map((k) => loadDescriptors(uuidByIndex[start + k])),
+            chunkOffsets.map((k) => loadDescriptors(uuidByIndex[start + k])),
           );
           let allU8 = true;
-          for (let m = 0; m < missingOffsets.length; m++) {
+          for (let m = 0; m < chunkOffsets.length; m++) {
             const loaded = loadedChunk[m];
             if (!loaded || loaded.desc.length < SIFT_DESC_LEN) continue;
             if (!(loaded.desc instanceof Uint8Array)) {
               allU8 = false;
               break;
             }
-            batchIndices.push(start + missingOffsets[m]);
+            batchIndices.push(start + chunkOffsets[m]);
             batchDescs.push(loaded.desc);
           }
           if (!allU8) {
@@ -843,11 +844,14 @@ export async function selectPairs(
               break;
             }
             for (let b = 0; b < batchIndices.length; b++) {
-              vectors.set(encodedBatch.subarray(b * vecLen, (b + 1) * vecLen), batchIndices[b] * vecLen);
+              const imgIdx = batchIndices[b];
+              vectors.set(encodedBatch.subarray(b * vecLen, (b + 1) * vecLen), imgIdx * vecLen);
+              encodedMask[imgIdx] = 1;
+              encodedDone++;
             }
           }
         }
-        encodedDone = end;
+        if (gpuVladFailed) break;
         onProgress?.({
           stage: 'selecting-pairs',
           label: `Encoding visual signatures (${encodedDone}/${n})`,
@@ -857,13 +861,18 @@ export async function selectPairs(
       }
     }
     if (!canGpuVlad || gpuVladFailed) {
-      let encodeCursor = encodedDone;
-      const encodeConcurrency = Math.max(1, Math.min(pool.concurrency, n - encodedDone));
+      const remaining: number[] = [];
+      for (let i = 0; i < n; i++) {
+        if (!encodedMask[i]) remaining.push(i);
+      }
+      let remCursor = 0;
+      const encodeConcurrency = Math.max(1, Math.min(pool.concurrency, remaining.length));
       await Promise.all(
         Array.from({ length: encodeConcurrency }, async () => {
           for (;;) {
-            const i = encodeCursor++;
-            if (i >= n) return;
+            const pos = remCursor++;
+            if (pos >= remaining.length) return;
+            const i = remaining[pos];
             const loaded = await loadDescriptors(uuidByIndex[i]);
             if (loaded && loaded.desc.length >= SIFT_DESC_LEN) {
               const desc =

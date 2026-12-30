@@ -147,37 +147,6 @@ export function cameraCenterInto(
 }
 
 /**
- * Triangulation angle (in radians) between two rays from centers `c1`, `c2` to point `(px, py, pz)`:
- * `min(angle, pi - angle)` matching COLMAP's `CalculateTriangulationAngle`.
- */
-export function triangulationAngle(
-  c1x: number,
-  c1y: number,
-  c1z: number,
-  c2x: number,
-  c2y: number,
-  c2z: number,
-  px: number,
-  py: number,
-  pz: number,
-): number {
-  const ax = px - c1x;
-  const ay = py - c1y;
-  const az = pz - c1z;
-  const bx = px - c2x;
-  const by = py - c2y;
-  const bz = pz - c2z;
-  const cx = ay * bz - az * by;
-  const cy = az * bx - ax * bz;
-  const cz = ax * by - ay * bx;
-  const crossNorm = Math.hypot(cx, cy, cz);
-  const dot = ax * bx + ay * by + az * bz;
-  const ang = Math.atan2(crossNorm, dot);
-  const comp = Math.PI - ang;
-  return ang < comp ? ang : comp;
-}
-
-/**
  * Fast exact squared-cosine check for `triangulationAngle(c1, c2, p) >= minAngleRad`
  * without `Math.atan2` or `Math.hypot`. Since `triangulationAngle` returns
  * `min(ang, pi - ang)`, this checks `dot^2 <= cos(minAngleRad)^2 * ||a||^2 * ||b||^2`.

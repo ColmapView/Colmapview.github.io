@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from './shared/HtmlOverlay';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
 import type { Camera, Image } from '../../types/colmap';

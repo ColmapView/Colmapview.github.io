@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import * as THREE from 'three';
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from '../shared/HtmlOverlay';
 import { contextMenuStyles } from '../../../theme';
 import { getPointerEnabledHtmlStyle } from '../shared/htmlOverlayStylePolicy';
 import {

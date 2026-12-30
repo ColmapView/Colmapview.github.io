@@ -11,7 +11,6 @@ import {
   buildVerifiedPairsFromTracks,
 } from './correspondenceGraph';
 import type { KeystoneWorkerRequest, KeystoneWorkerResponse } from './keystone.worker';
-import { runKeystoneRounds } from './refiner';
 import {
   CAMERA_PARAM_STRIDE,
   createKeystoneSceneState,
@@ -544,6 +543,7 @@ export async function runKeystoneRefinement(input: RunKeystoneInput): Promise<Ke
 
   // In-process fallback (e.g. Node / Vitest without Web Worker polyfill).
   const state = createKeystoneSceneState(serializedState, options);
+  const { runKeystoneRounds } = await import('./refiner');
   return runKeystoneRounds(state, options, {
     signal: input.signal,
     onProgress: input.onProgress,

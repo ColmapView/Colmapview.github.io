@@ -83,7 +83,6 @@ interface BaProblemIndex {
   readonly poseParamIdx: Int32Array;
   readonly imgPoseStart: Int32Array;
   readonly imgPoseLen: Int32Array;
-  readonly yToImg: Int32Array;
   readonly camFreeCols: number[][];
   readonly camParamIdx: Int32Array;
   readonly obsPtr: Int32Array;
@@ -246,13 +245,6 @@ function buildBaProblemIndex(
     }
   }
 
-  const yToImg = new Int32Array(numY).fill(-1);
-  for (let i = 0; i < state.numImages; i++) {
-    const start = imgPoseStart[i];
-    const len = imgPoseLen[i];
-    for (let k = 0; k < len; k++) yToImg[start + k] = i;
-  }
-
   const obsPtr = new Int32Array(numObs + 1);
   for (let o = 0; o < numObs; o++) {
     obsPtr[o + 1] = obsPtr[o] + imgPoseLen[obsImg[o]] + camFreeCols[obsCam[o]].length;
@@ -273,7 +265,6 @@ function buildBaProblemIndex(
     poseParamIdx,
     imgPoseStart,
     imgPoseLen,
-    yToImg,
     camFreeCols,
     camParamIdx,
     obsPtr,
@@ -307,7 +298,6 @@ export function bundleAdjust(
     poseParamIdx,
     imgPoseStart,
     imgPoseLen,
-    yToImg,
     camFreeCols,
     camParamIdx,
     obsPtr,
@@ -828,11 +818,34 @@ export function bundleAdjust(
         const csrBase = obsPtr[o];
         let jv0 = 0;
         let jv1 = 0;
-        for (let i = 0; i < len; i++) {
-          const slot = csrBase + i;
-          const vi = vec[obsIdx[slot]];
-          jv0 += obsJy0[slot] * vi;
-          jv1 += obsJy1[slot] * vi;
+        if (len === 6) {
+          const v0 = vec[obsIdx[csrBase]];
+          const v1 = vec[obsIdx[csrBase + 1]];
+          const v2 = vec[obsIdx[csrBase + 2]];
+          const v3 = vec[obsIdx[csrBase + 3]];
+          const v4 = vec[obsIdx[csrBase + 4]];
+          const v5 = vec[obsIdx[csrBase + 5]];
+          jv0 =
+            obsJy0[csrBase] * v0 +
+            obsJy0[csrBase + 1] * v1 +
+            obsJy0[csrBase + 2] * v2 +
+            obsJy0[csrBase + 3] * v3 +
+            obsJy0[csrBase + 4] * v4 +
+            obsJy0[csrBase + 5] * v5;
+          jv1 =
+            obsJy1[csrBase] * v0 +
+            obsJy1[csrBase + 1] * v1 +
+            obsJy1[csrBase + 2] * v2 +
+            obsJy1[csrBase + 3] * v3 +
+            obsJy1[csrBase + 4] * v4 +
+            obsJy1[csrBase + 5] * v5;
+        } else {
+          for (let i = 0; i < len; i++) {
+            const slot = csrBase + i;
+            const vi = vec[obsIdx[slot]];
+            jv0 += obsJy0[slot] * vi;
+            jv1 += obsJy1[slot] * vi;
+          }
         }
         applyJv0[k] = jv0;
         applyJv1[k] = jv1;
@@ -853,9 +866,18 @@ export function bundleAdjust(
         const r0 = applyJv0[k] - (obsJx[jxBase] * t0 + obsJx[jxBase + 1] * t1 + obsJx[jxBase + 2] * t2);
         const r1 = applyJv1[k] - (obsJx[jxBase + 3] * t0 + obsJx[jxBase + 4] * t1 + obsJx[jxBase + 5] * t2);
         const csrBase = obsPtr[o];
-        for (let i = 0; i < len; i++) {
-          const slot = csrBase + i;
-          out[obsIdx[slot]] += obsJy0[slot] * r0 + obsJy1[slot] * r1;
+        if (len === 6) {
+          out[obsIdx[csrBase]] += obsJy0[csrBase] * r0 + obsJy1[csrBase] * r1;
+          out[obsIdx[csrBase + 1]] += obsJy0[csrBase + 1] * r0 + obsJy1[csrBase + 1] * r1;
+          out[obsIdx[csrBase + 2]] += obsJy0[csrBase + 2] * r0 + obsJy1[csrBase + 2] * r1;
+          out[obsIdx[csrBase + 3]] += obsJy0[csrBase + 3] * r0 + obsJy1[csrBase + 3] * r1;
+          out[obsIdx[csrBase + 4]] += obsJy0[csrBase + 4] * r0 + obsJy1[csrBase + 4] * r1;
+          out[obsIdx[csrBase + 5]] += obsJy0[csrBase + 5] * r0 + obsJy1[csrBase + 5] * r1;
+        } else {
+          for (let i = 0; i < len; i++) {
+            const slot = csrBase + i;
+            out[obsIdx[slot]] += obsJy0[slot] * r0 + obsJy1[slot] * r1;
+          }
         }
       }
     }
@@ -1454,12 +1476,6 @@ export function bundleAdjust(
           r,
           z,
         );
-      }
-    } else {
-      for (let g = 0; g < numY; g++) {
-        if (yToImg[g] < 0) {
-          z[g] = r[g] * schurDiag[g];
-        }
       }
     }
   };

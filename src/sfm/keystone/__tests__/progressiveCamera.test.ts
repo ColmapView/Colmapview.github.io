@@ -8,6 +8,7 @@ import {
   promoteCameraParamsInPlace,
 } from '../cameraModels';
 import { tryProgressiveCameraPromotion } from '../progressiveCamera';
+import { runKeystoneRoundsAsync } from '../refiner';
 import { bundleAdjust } from '../schurBa';
 import {
   CAMERA_PARAM_STRIDE,
@@ -378,5 +379,74 @@ describe('progressive camera model promotion', () => {
     expect(res.tiersTried).toBe(0);
     expect(res.promotions.length).toBe(0);
     expect(state.cameraModel[0]).toBe(KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL);
+  });
+
+  it('runKeystoneRoundsAsync promotes distorted cam on CPU while keeping 2-image cam constant', async () => {
+    const { state } = buildSyntheticScene({
+      trueModel: CameraModelId.RADIAL,
+      trueParams: [620, 500, 400, -0.25, 0.08],
+      initModel: CameraModelId.SIMPLE_RADIAL,
+      initParams: [620, 500, 400, -0.18],
+      numViews: 14,
+      numPts: 140,
+      noisePx: 0.05,
+      seed: 707,
+    });
+    // Add a second camera shared by 2 images (below constant-camera threshold = 3)
+    const numImages = state.numImages + 2;
+    const cam1Params = new Float64Array([500, 500, 400, -0.05, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const cameraParams = new Float64Array(2 * CAMERA_PARAM_STRIDE);
+    cameraParams.set(state.cameraParams.subarray(0, CAMERA_PARAM_STRIDE), 0);
+    cameraParams.set(cam1Params, CAMERA_PARAM_STRIDE);
+    const rotation = new Float64Array(numImages * 9);
+    rotation.set(state.rotation, 0);
+    rotation.set([1, 0, 0, 0, 1, 0, 0, 0, 1], state.numImages * 9);
+    rotation.set([1, 0, 0, 0, 1, 0, 0, 0, 1], (state.numImages + 1) * 9);
+    const translation = new Float64Array(numImages * 3);
+    translation.set(state.translation, 0);
+    translation.set([0, 0, 4.5, 0.2, 0, 4.5], state.numImages * 3);
+    const imageOffset = new Int32Array(numImages + 1);
+    imageOffset.set(state.imageOffset, 0);
+    imageOffset[state.numImages + 1] = state.numKeypoints;
+    imageOffset[state.numImages + 2] = state.numKeypoints;
+    const multiState: KeystoneSceneState = {
+      ...state,
+      numCameras: 2,
+      cameraIds: new Int32Array([1, 2]),
+      cameraModel: new Uint8Array([KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL, KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL]),
+      cameraColmapModelId: new Int32Array([CameraModelId.SIMPLE_RADIAL, CameraModelId.SIMPLE_RADIAL]),
+      cameraWidth: new Int32Array([1000, 1000]),
+      cameraHeight: new Int32Array([800, 800]),
+      cameraParams,
+      initialParams: cameraParams.slice(),
+      numImages,
+      imageIds: Int32Array.from({ length: numImages }, (_, i) => i + 1),
+      imageNames: Array.from({ length: numImages }, (_, i) => `im${i}.jpg`),
+      imageUuids: Array.from({ length: numImages }, (_, i) => `u${i}`),
+      imageCamera: Int32Array.from({ length: numImages }, (_, i) => (i < state.numImages ? 0 : 1)),
+      registered: new Uint8Array(numImages).fill(1),
+      rotation,
+      translation,
+      component: new Int32Array(numImages),
+      imageOffset,
+    };
+
+    const res = await runKeystoneRoundsAsync(
+      multiState,
+      {
+        numRounds: 1,
+        numInnerIterations: 1,
+        baMaxIterations: 25,
+        refineFocalLength: true,
+        refineExtraParams: true,
+        progressiveCameraModel: true,
+      },
+      { gpuDevice: null },
+    );
+    expect(res.report.rolledBack).toBe(false);
+    expect(multiState.cameraModel[0]).toBe(KEYSTONE_CAMERA_MODEL.RADIAL);
+    expect(multiState.cameraModel[1]).toBe(KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL);
+    expect(multiState.cameraParams[CAMERA_PARAM_STRIDE]).toBe(500);
+    expect(multiState.cameraParams[CAMERA_PARAM_STRIDE + 3]).toBe(-0.05);
   });
 });

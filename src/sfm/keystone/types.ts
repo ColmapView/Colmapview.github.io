@@ -1,8 +1,8 @@
-import type {
-  Camera,
+import {
   CameraModelId,
-  Image,
-  Point3D,
+  type Camera,
+  type Image,
+  type Point3D,
 } from '../../types/colmap';
 import type {
   LiveSnapshotPayload,
@@ -163,6 +163,23 @@ export type KeystoneCameraModelKind =
 export const CAMERA_PARAM_STRIDE = 12;
 
 export const DEPTH_EPSILON = 1e-9;
+
+export function keystoneModelToColmap(kind: KeystoneCameraModelKind): CameraModelId {
+  switch (kind) {
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE:
+      return CameraModelId.SIMPLE_PINHOLE;
+    case KEYSTONE_CAMERA_MODEL.PINHOLE:
+      return CameraModelId.PINHOLE;
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL:
+      return CameraModelId.SIMPLE_RADIAL;
+    case KEYSTONE_CAMERA_MODEL.RADIAL:
+      return CameraModelId.RADIAL;
+    case KEYSTONE_CAMERA_MODEL.OPENCV:
+      return CameraModelId.OPENCV;
+    case KEYSTONE_CAMERA_MODEL.FULL_OPENCV:
+      return CameraModelId.FULL_OPENCV;
+  }
+}
 
 export interface KeystoneVerifiedPair {
   readonly imageA: number;

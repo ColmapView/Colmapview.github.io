@@ -8,17 +8,17 @@
   },
   "scripts": {
     "dev": "vite",
-    "typecheck": "tsc -b",
-    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
-    "build": "tsc -b && vite build",
+    "typecheck": "tsc -p tsconfig.app.json --incremental --noEmit && tsc -p tsconfig.node.json --incremental --noEmit && tsc -p tsconfig.e2e.json --incremental --noEmit && tsc -p tsconfig.test.json --incremental --noEmit && tsc -p tsconfig.tooling.json --incremental --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.test.json --incremental --noEmit",
+    "build": "npm run typecheck && vite build",
     "build:wasm": "node scripts/wasm/build.mjs",
     "check:wasm": "node scripts/wasm/verify.mjs",
     "check:lean": "node scripts/check-lean.mjs",
     "test:wasm": "node --test scripts/wasm/build.test.mjs",
     "build:all": "npm run build:wasm && npm run build",
     "check:code": "npm run lint && npm run typecheck",
-    "check": "npm run check:code && npm run check:lean && npm run check:wasm && npm run test:wasm && npm run test:run && npm run test:perf:budget && npm run build",
-    "lint": "eslint .",
+    "check": "npm run check:code && npm run check:lean && npm run check:wasm && npm run test:wasm && npm run test:run && npm run test:perf:budget && vite build",
+    "lint": "eslint . --cache --cache-location node_modules/.tmp/.eslintcache",
     "preview": "vite preview",
     "test": "vitest",
     "test:run": "vitest run",
@@ -46,7 +46,6 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@huggingface/hub": "2.17.5",
     "@nktkas/webp": "1.0.0",
-    "@react-three/drei": "^10.7.7",
     "@react-three/fiber": "^9.5.0",
     "@sparkjsdev/spark": "^2.3.1",
     "@tanstack/react-virtual": "^3.13.18",
@@ -93,10 +92,5 @@
     "typescript-eslint": "^8.46.4",
     "vite": "^7.2.4",
     "vitest": "^4.0.17"
-  },
-  "overrides": {
-    "stats-gl@2.4.2": {
-      "three": "^0.182.0"
-    }
   }
 }

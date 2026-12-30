@@ -829,28 +829,21 @@ fn lossSubgroups(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_
     let xr = vec4f(xRaw, 1.0);
     for (var row = 0u; row < 3u; row++) {
       let gv = select(vec4f(0.0), expGradOut[row] * xr, valid);
-      slWorkB[lane] = gv.x;
-      slWorkB[128u + lane] = gv.y;
-      slWorkB[256u + lane] = gv.z;
-      slWorkB[384u + lane] = gv.w;
-      workgroupBarrier();
-      for (var s = 64u; s > 0u; s >>= 1u) {
-        if (lane < s) {
-          slWorkB[lane] += slWorkB[lane + s];
-          slWorkB[128u + lane] += slWorkB[128u + lane + s];
-          slWorkB[256u + lane] += slWorkB[256u + lane + s];
-          slWorkB[384u + lane] += slWorkB[384u + lane + s];
-        }
-        workgroupBarrier();
+      let s0 = subgroupAdd(gv.x);
+      let s1 = subgroupAdd(gv.y);
+      let s2 = subgroupAdd(gv.z);
+      let s3 = subgroupAdd(gv.w);
+      if (subgroupElect()) {
+        let f0 = i32(round(clamp(s0 * pxScale, -134217728.0, 134217728.0)));
+        let f1 = i32(round(clamp(s1 * pxScale, -134217728.0, 134217728.0)));
+        let f2 = i32(round(clamp(s2 * pxScale, -134217728.0, 134217728.0)));
+        let f3 = i32(round(clamp(s3 * pxScale, -134217728.0, 134217728.0)));
+        let base = row * 4u;
+        if (f0 != 0) { atomicAdd(&exposureGrad[base], f0); }
+        if (f1 != 0) { atomicAdd(&exposureGrad[base + 1u], f1); }
+        if (f2 != 0) { atomicAdd(&exposureGrad[base + 2u], f2); }
+        if (f3 != 0) { atomicAdd(&exposureGrad[base + 3u], f3); }
       }
-      if (lane < 4u) {
-        let sum = slWorkB[lane * 128u];
-        let fixed = i32(round(clamp(sum * pxScale, -134217728.0, 134217728.0)));
-        if (fixed != 0) {
-          atomicAdd(&exposureGrad[row * 4u + lane], fixed);
-        }
-      }
-      workgroupBarrier();
     }
   }
 }

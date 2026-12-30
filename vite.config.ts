@@ -42,9 +42,6 @@ export default defineConfig(({ mode }) => {
 
     test: {
       globals: true,
-      environment: 'jsdom',
-      setupFiles: ['./src/test/setup.ts'],
-      include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
       coverage: {
         provider: 'v8',
         reporter: ['text', 'json', 'html'],
@@ -56,6 +53,62 @@ export default defineConfig(({ mode }) => {
           'src/components/viewer3d/splatPsnrMetric.ts',
         ],
       },
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: 'node',
+            environment: 'node',
+            include: [
+              'src/sfm/**/*.test.ts',
+              'src/splat/training/**/*.test.ts',
+              'src/splat/loaders/**/*.test.ts',
+              'src/vfs/**/*.test.ts',
+              'src/test/testPractices.test.ts',
+              'src/test/viewerRules.test.ts',
+            ],
+            exclude: [
+              '**/node_modules/**',
+              '**/.git/**',
+              'src/sfm/detectRaster.test.ts',
+              'src/splat/training/inputs.test.ts',
+              'src/vfs/sceneVfs.test.ts',
+            ],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: 'jsdom',
+            environment: 'jsdom',
+            setupFiles: ['./src/test/setup.ts'],
+            include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+            exclude: [
+              '**/node_modules/**',
+              '**/.git/**',
+              'src/sfm/**/*.test.ts',
+              'src/splat/training/**/*.test.ts',
+              'src/splat/loaders/**/*.test.ts',
+              'src/vfs/**/*.test.ts',
+              'src/test/testPractices.test.ts',
+              'src/test/viewerRules.test.ts',
+            ],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: 'jsdom-overrides',
+            environment: 'jsdom',
+            setupFiles: ['./src/test/setup.ts'],
+            include: [
+              'src/sfm/detectRaster.test.ts',
+              'src/splat/training/inputs.test.ts',
+              'src/vfs/sceneVfs.test.ts',
+            ],
+          },
+        },
+      ],
     },
 
     define: {
@@ -109,11 +162,21 @@ export default defineConfig(({ mode }) => {
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         output: {
-          manualChunks: {
-            'react-vendor': ['react', 'react-dom'],
-            'three-vendor': ['three', '@react-three/fiber', '@react-three/drei'],
-            'spark-vendor': ['@sparkjsdev/spark'],
-            'ui-vendor': ['@tanstack/react-virtual'],
+          manualChunks(id) {
+            const norm = id.replace(/\\/g, '/');
+            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(norm)) {
+              return 'react-vendor';
+            }
+            if (/\/node_modules\/(three|@react-three\/fiber)\//.test(norm)) {
+              return 'three-vendor';
+            }
+            if (/\/node_modules\/@sparkjsdev\/spark\//.test(norm)) {
+              return 'spark-vendor';
+            }
+            if (/\/node_modules\/@tanstack\/react-virtual\//.test(norm)) {
+              return 'ui-vendor';
+            }
+            return undefined;
           },
         },
       },

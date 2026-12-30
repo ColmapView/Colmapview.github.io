@@ -1,5 +1,5 @@
 import { memo, useCallback, useRef } from 'react';
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from './shared/HtmlOverlay';
 import { useAxesNodeActions } from '../../nodes';
 import { useClickOutside } from '../../hooks/useClickOutside';
 import { contextMenuStyles } from '../../theme';

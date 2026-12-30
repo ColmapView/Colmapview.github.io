@@ -146,7 +146,11 @@ export type RasterController = {
 export async function createRaster(ctx: KernelContext): Promise<RasterController> {
   const { device } = ctx;
   const label = '3DGS tile raster and gradients';
-  const module = device.createShaderModule({ label, code: RASTER });
+  let fallbackModule: GPUShaderModule | undefined;
+  const getFallbackModule = (): GPUShaderModule => {
+    fallbackModule ??= device.createShaderModule({ label, code: RASTER });
+    return fallbackModule;
+  };
   const pixels = ctx.photoBytes / 4;
   const storage = (name: string, size: number) => ctx.createBuffer({
     label: name, size, usage: GPUBufferUsage.STORAGE,
@@ -199,7 +203,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
   const compile = (
     entryPoint: string,
     bindings: number[],
-    mod = module,
+    mod?: GPUShaderModule,
     readonlyMasksAndRays = false,
     readonlyImage = false,
     constants?: Record<string, number>,
@@ -207,7 +211,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     createDynamicPipeline(
       device,
       entryPoint,
-      mod,
+      mod ?? getFallbackModule(),
       entryPoint,
       makeSpecs(buffers, bindings, readonlyMasksAndRays, readonlyImage),
       constants,
@@ -270,11 +274,11 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
         renderBindings,
         () => {
           renderIsF16 = false;
-          return compile('render', renderBindings, module);
+          return compile('render', renderBindings);
         },
       );
     })()
-    : compile('render', renderBindings, module);
+    : compile('render', renderBindings);
 
   // Share a single subgroups module between backward and lossSubgroups so capture/audit
   // sees one rasterBackwardSubgroups specialization (enable f16 does not alter lossSubgroups).
@@ -335,7 +339,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
     () => {
       backwardReadonly = false;
       backwardIsWarp32 = false;
-      return compile('backward', backwardBindings, module);
+      return compile('backward', backwardBindings);
     },
     true,
     false,
@@ -417,7 +421,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
       )
       : compileBackwardSubgroupsF32(0);
   } else {
-    backwardPromise = compile('backward', backwardBindings, module);
+    backwardPromise = compile('backward', backwardBindings);
   }
   let activeLossBindings = lossBindings;
   let lossReadonlyImage = false;
@@ -432,7 +436,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
       () => {
         activeLossBindings = lossBindings;
         lossReadonlyImage = false;
-        return compile('loss', lossBindings, module);
+        return compile('loss', lossBindings);
       },
       false,
       true,
@@ -448,7 +452,7 @@ export async function createRaster(ctx: KernelContext): Promise<RasterController
       )
       : compileLossSubgroupsF32();
   } else {
-    lossPromise = compile('loss', lossBindings, module);
+    lossPromise = compile('loss', lossBindings);
   }
   const exposureUpdatePromise = exposureEnabled
     ? (() => {
@@ -530,7 +534,7 @@ fn updateExposure(@builtin(local_invocation_index) lane: u32) {
   // Guarantee forward & backward agree identically on MIN_ALPHA acceptance precision.
   if (renderIsF16 !== backwardIsF16) {
     if (renderIsF16) {
-      render = await compile('render', renderBindings, module);
+      render = await compile('render', renderBindings);
       renderIsF16 = false;
     } else if (backwardIsF16) {
       backward = await compileBackwardSubgroupsF32(1);

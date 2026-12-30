@@ -3,8 +3,6 @@ import { HotkeysProvider } from 'react-hotkeys-hook';
 import { DropZone } from './components/dropzone';
 import { AppLayout } from './components/layout/AppLayout';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HotkeyHelpModal } from './components/modals/HotkeyHelpModal';
-import { SplatPickerModal } from './components/modals/SplatPickerModal';
 import { ConfirmationHost } from './components/ui/ConfirmationHost';
 import { DropRoutingHost } from './components/ui/DropRoutingHost';
 import { MouseTooltip } from './components/ui/MouseTooltip';
@@ -18,6 +16,12 @@ import {
 const LazyVideoExtractModal = lazy(() =>
   import('./components/modals/VideoExtractModal').then((m) => ({ default: m.VideoExtractModal })),
 );
+const LazyHotkeyHelpModal = lazy(() =>
+  import('./components/modals/HotkeyHelpModal').then((m) => ({ default: m.HotkeyHelpModal })),
+);
+const LazySplatPickerModal = lazy(() =>
+  import('./components/modals/SplatPickerModal').then((m) => ({ default: m.SplatPickerModal })),
+);
 import {
   initStoreMigration,
   useCameraStore,
@@ -27,7 +31,7 @@ import {
   useUIStore,
 } from './store';
 import { useUrlLoadActions } from './hooks/useUrlLoader';
-import { decodeShareData } from './hooks/useUrlState';
+import { decodeShareData } from './utils/shareDataCodec';
 import { detectTouchDevice } from './hooks/useIsTouchDevice';
 import { TOUCH_BREAKPOINTS } from './theme/sizing';
 import { appLogger } from './utils/logger';
@@ -114,8 +118,10 @@ function App() {
         <DropZone>
           <AppLayout />
         </DropZone>
-        <HotkeyHelpModal />
-        <SplatPickerModal />
+        <Suspense fallback={null}>
+          <LazyHotkeyHelpModal />
+          <LazySplatPickerModal />
+        </Suspense>
         <ConfirmationHost />
         <DropRoutingHost />
         {videoRequest !== null && (

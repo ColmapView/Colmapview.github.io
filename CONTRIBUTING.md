@@ -83,7 +83,7 @@ Update `CHANGELOG.md` and set both package versions with `npm version X.Y.Z --no
 
 Production builds emit `licenses/dependencies.md` using Vite's module inventory.
 `viteLicenseNotices.ts` completes missing notices from reviewed upstream copies in
-`public/licenses/supplements.json` and includes separately copied archive/vendor
+`licenses/supplements/supplements.json` and includes separately copied archive/vendor
 code. A dependency update that changes a supplemented version requires checking
 its upstream license and updating the recorded version and source. Missing text
 fails the build. Keep complete font copyrights and OFL copies in `public/fonts/`;

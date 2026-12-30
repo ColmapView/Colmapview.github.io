@@ -6,10 +6,10 @@ import {
   mapKeystonePoints,
   mapKeystoneProgress,
 } from './commitAdapter';
-import { COLMAP_PIXEL_CENTER_SHIFT } from '../commit';
+import { COLMAP_PIXEL_CENTER_SHIFT } from '../../utils/cameraUndistortion';
 import { clearSfmPreview, convertLiveSnapshotToPreview, setSfmPreview, type SfmCameraDims } from '../previewChannel';
 import { trainingPhotoBytes } from '../../splat/training/photoBudget';
-import { MAX_RASTER_PIXELS } from '../../splat/training/photoPrewarm';
+import { MAX_RASTER_PIXELS } from '../../splat/training/constants';
 import { DEFAULT_TRAINING_SETTINGS } from '../../splat/training/settings';
 import { computeTrainingTargetSize } from '../../splat/training/trainingCamera';
 import type { SfmPrewarmPhotoDims } from '../reconstruct';

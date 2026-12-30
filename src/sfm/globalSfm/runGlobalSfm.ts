@@ -231,7 +231,7 @@ export function buildCameraGroups(
     const key = mode === 'per-image'
       ? `img:${img.uuid}`
       : mode === 'shared'
-        ? `dim:${img.width}x${img.height}`
+        ? (img.cameraGroupKey ?? `dim:${img.width}x${img.height}`)
         : (img.cameraGroupKey
           ?? (img.sensorId !== null && img.sensorId !== undefined
             ? `sensor:${String(img.sensorId)}`
@@ -608,7 +608,7 @@ function buildKeystoneState(
   return { state, imgOffset, trackToPt, camMeta };
 }
 
-function buildGauge(state: KeystoneSceneState, anchorIdx: number): GaugeConstraint {
+export function buildGauge(state: KeystoneSceneState, anchorIdx: number): GaugeConstraint {
   const constantPose = new Uint8Array(state.numImages);
   constantPose[anchorIdx] = 1;
 
@@ -634,9 +634,13 @@ function buildGauge(state: KeystoneSceneState, anchorIdx: number): GaugeConstrai
     if (d2 > farDistSq) {
       farDistSq = d2;
       farIdx = i;
-      const ax = Math.abs(state.translation[t]);
-      const ay = Math.abs(state.translation[t + 1]);
-      const az = Math.abs(state.translation[t + 2]);
+      // Similarity scale mode satisfies d(t_far)/ds = -R_far * (C_far - C_anchor).
+      const bx = state.rotation[r] * dx + state.rotation[r + 1] * dy + state.rotation[r + 2] * dz;
+      const by = state.rotation[r + 3] * dx + state.rotation[r + 4] * dy + state.rotation[r + 5] * dz;
+      const bz = state.rotation[r + 6] * dx + state.rotation[r + 7] * dy + state.rotation[r + 8] * dz;
+      const ax = Math.abs(bx);
+      const ay = Math.abs(by);
+      const az = Math.abs(bz);
       farAxis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
     }
   }
@@ -1102,28 +1106,7 @@ export function demoteWeakCameras(
   }
 
   if (demoted > 0) {
-    const ptObsCount = new Uint32Array(state.pointCount);
-    for (let kp = 0; kp < state.numKeypoints; kp++) {
-      const pt = state.pointOf[kp];
-      if (pt >= 0 && state.alive[pt] && state.registered[state.imageOf[kp]]) {
-        ptObsCount[pt] += 1;
-      }
-    }
-    let killedAny = false;
-    for (let p = 0; p < state.pointCount; p++) {
-      if (state.alive[p] && ptObsCount[p] < 2) {
-        state.alive[p] = 0;
-        killedAny = true;
-      }
-    }
-    if (killedAny) {
-      for (let kp = 0; kp < state.numKeypoints; kp++) {
-        const pt = state.pointOf[kp];
-        if (pt >= 0 && !state.alive[pt]) {
-          state.pointOf[kp] = -1;
-        }
-      }
-    }
+    pruneOrphanPoints(state);
   }
 
   return demoted;
@@ -1185,6 +1168,9 @@ export function pruneLowParallaxPoints(
   }
 
   let killed = 0;
+  let rx = new Float64Array(16);
+  let ry = new Float64Array(16);
+  let rz = new Float64Array(16);
   for (let p = 0; p < state.pointCount; p++) {
     if (!state.alive[p]) continue;
     const imgs = ptImgs[p];
@@ -1197,9 +1183,13 @@ export function pruneLowParallaxPoints(
     const px = state.xyz[p * 3];
     const py = state.xyz[p * 3 + 1];
     const pz = state.xyz[p * 3 + 2];
-    const rx = new Float64Array(k);
-    const ry = new Float64Array(k);
-    const rz = new Float64Array(k);
+    if (k > rx.length) {
+      let cap = rx.length;
+      while (cap < k) cap *= 2;
+      rx = new Float64Array(cap);
+      ry = new Float64Array(cap);
+      rz = new Float64Array(cap);
+    }
     let valid = 0;
     for (let i = 0; i < k; i++) {
       const c = imgs[i] * 3;
@@ -1412,7 +1402,25 @@ export function enforceMultiViewScaleComponent(
     ptImgs[pt].push(img);
   }
 
-  const adj3: number[][] = Array.from({ length: n }, () => []);
+  // Build 3+-view scale-locked components in O(P * k) via Union-Find star edges.
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let cur = x;
+    while (parent[cur] !== r) {
+      const nxt = parent[cur];
+      parent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
   const adj2Counts = new Map<number, number>();
   for (let p = 0; p < state.pointCount; p++) {
     if (!state.alive[p]) continue;
@@ -1420,14 +1428,9 @@ export function enforceMultiViewScaleComponent(
     const k = imgs.length;
     if (k < 2) continue;
     if (k >= 3) {
-      for (let i = 0; i < k; i++) {
-        const a = imgs[i];
-        for (let j = i + 1; j < k; j++) {
-          const b = imgs[j];
-          if (a === b) continue;
-          adj3[a].push(b);
-          adj3[b].push(a);
-        }
+      const head = imgs[0];
+      for (let i = 1; i < k; i++) {
+        union(head, imgs[i]);
       }
     } else {
       const a = imgs[0];
@@ -1440,23 +1443,18 @@ export function enforceMultiViewScaleComponent(
     }
   }
 
-  const visited = new Uint8Array(n);
-  const comps: number[][] = [];
-  for (const start of regList) {
-    if (visited[start]) continue;
-    const q = [start];
-    visited[start] = 1;
-    const comp: number[] = [];
-    while (q.length > 0) {
-      const u = q.pop()!;
-      comp.push(u);
-      for (const v of adj3[u]) {
-        if (!visited[v] && state.registered[v]) {
-          visited[v] = 1;
-          q.push(v);
-        }
-      }
+  const rootToComp = new Map<number, number[]>();
+  for (const img of regList) {
+    const root = find(img);
+    let comp = rootToComp.get(root);
+    if (!comp) {
+      comp = [];
+      rootToComp.set(root, comp);
     }
+    comp.push(img);
+  }
+  const comps: number[][] = [];
+  for (const comp of rootToComp.values()) {
     comp.sort((a, b) => a - b);
     comps.push(comp);
   }
@@ -2948,7 +2946,21 @@ async function runGlobalSfmInternal(
       covisAfterBa2.demoted > 0 || finalDemoted > 0 || mvScaleAfterBa2.demoted > 0
         ? 15
         : 8;
-    await runBaPass(device, state, gauge3, {
+    let preBa3R: Float64Array | null = null;
+    let preBa3T: Float64Array | null = null;
+    let preBa3Params: Float64Array | null = null;
+    let preBa3Xyz: Float64Array | null = null;
+    const preBa3Focals = new Float64Array(state.numCameras);
+    if (effectiveRefineExtra) {
+      preBa3R = new Float64Array(state.rotation);
+      preBa3T = new Float64Array(state.translation);
+      preBa3Params = new Float64Array(state.cameraParams);
+      preBa3Xyz = new Float64Array(state.xyz);
+      for (let c = 0; c < state.numCameras; c++) {
+        preBa3Focals[c] = getCameraFxFyCxCy(state.cameraParams, c, state.cameraModel[c])[0];
+      }
+    }
+    const ba3 = await runBaPass(device, state, gauge3, {
       refineFocalLength: true,
       refinePrincipalPoint: false,
       refineExtraParams: effectiveRefineExtra,
@@ -2956,6 +2968,28 @@ async function runGlobalSfmInternal(
       functionTolerance: 1e-5,
       gradientTolerance: 1e-4,
     });
+    if (
+      effectiveRefineExtra &&
+      (!ba3 || hasExcessiveDistortionOrFocalRunaway(state, preBa3Focals, 0.65))
+    ) {
+      if (preBa3R && preBa3T && preBa3Params && preBa3Xyz) {
+        state.rotation.set(preBa3R);
+        state.translation.set(preBa3T);
+        state.cameraParams.set(preBa3Params);
+        state.xyz.set(preBa3Xyz);
+        state.raysDirty = true;
+      }
+      effectiveRefineExtra = false;
+      log('[FastMap] BA3 distortion/focal runaway detected — retrying without radial distortion refinement', 'warn');
+      await runBaPass(device, state, gauge3, {
+        refineFocalLength: true,
+        refinePrincipalPoint: false,
+        refineExtraParams: false,
+        maxIterations: ba3Iters,
+        functionTolerance: 1e-5,
+        gradientTolerance: 1e-4,
+      });
+    }
     stageMs.g4Ba3 = now() - tBa3;
     finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
     const covisFinal = enforceCovisibilityComponent(state, activeAnchorIdx, minSharedMultiView);
@@ -2977,14 +3011,79 @@ async function runGlobalSfmInternal(
   progress(5, 6, 'FastMap: Quality gate & packing');
   const covisCheck = enforceCovisibilityComponent(state, activeAnchorIdx, minSharedMultiView);
   const mvScaleCheck = enforceMultiViewScaleComponent(state, covisCheck.anchorIdx, minSharedMultiView);
+  if (covisCheck.demoted > 0 || mvScaleCheck.demoted > 0) {
+    finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
+  }
   const agreement = computePoseGraphAgreement(state, edges);
   const packed = packSerializedOutput(state, images);
   const selfCalDistortion = extractSelfCalDistortion(state, camMeta);
 
-  // Reconstruct clean secondary components (>= 6 unregistered images) at depth 1.
+  const usedRegCam = new Uint8Array(state.numCameras);
+  for (let i = 0; i < state.numImages; i++) {
+    if (state.registered[i]) usedRegCam[state.imageCamera[i]] = 1;
+  }
+  let hasBogusIntrinsics = false;
+  for (let c = 0; c < state.numCameras; c++) {
+    if (!usedRegCam[c]) continue;
+    if (
+      hasBogusCameraParams(
+        state.cameraParams,
+        c,
+        state.cameraModel[c],
+        state.cameraWidth[c],
+        state.cameraHeight[c],
+        0.25,
+        5.0,
+        0.75,
+      )
+    ) {
+      hasBogusIntrinsics = true;
+      break;
+    }
+  }
+
+  // Reconstruct clean secondary components (>= 6 unregistered images) at depth 1
+  // only when the primary model can pass the quality gate (avoid wasted GPU runs).
   const secondaryModels: SerializedSecondaryModel[] = [];
   let secondaryRegistered = 0;
   if (allowSecondary) {
+    const primaryPreGate = evaluateGlobalSfmQualityGate({
+      registered: packed.registeredCount,
+      largestComponent,
+      totalImages: images.length,
+      totalRegisteredWithSecondary: images.length,
+      points3D: packed.points.vcount.length,
+      medianReprojPx: finalMetrics.medianPx,
+      meanReprojPx: finalMetrics.meanPx,
+      allFinite: finalMetrics.allFinite,
+      covisComponents: covisCheck.components.length,
+      medianEdgeRotErrDeg: agreement.medianEdgeRotErrDeg,
+      edgeAgreementFrac: agreement.edgeAgreementFrac,
+      checkedEdges: agreement.checkedEdges,
+      reprojScaleFactor: effDetectScaleFactor,
+      multiViewScaleComponents: mvScaleCheck.multiCamComponents,
+      hasBogusIntrinsics,
+      wideBaselineChecked: agreement.wideBaselineChecked,
+      baselineAgreementFrac: agreement.baselineAgreementFrac,
+    });
+    if (!primaryPreGate.accepted) {
+      const stats: GlobalSfmStats = {
+        registered: packed.registeredCount,
+        largestComponent,
+        points3D: packed.points.vcount.length,
+        medianReprojPx: finalMetrics.medianPx,
+        meanReprojPx: finalMetrics.meanPx,
+        focalScale,
+        stageMs,
+      };
+      log(`[FastMap] Rejected: ${primaryPreGate.reason}`, 'warn');
+      return {
+        accepted: false,
+        rejectReason: primaryPreGate.reason,
+        result: emptyResult(primaryPreGate.reason ?? 'Quality gate failed'),
+        stats,
+      };
+    }
     const unregGlobalToSub = new Int32Array(images.length).fill(-1);
     const unregSubToGlobal: number[] = [];
     for (let i = 0; i < images.length; i++) {
@@ -3051,30 +3150,6 @@ async function runGlobalSfmInternal(
     focalScale,
     stageMs,
   };
-
-  const usedRegCam = new Uint8Array(state.numCameras);
-  for (let i = 0; i < state.numImages; i++) {
-    if (state.registered[i]) usedRegCam[state.imageCamera[i]] = 1;
-  }
-  let hasBogusIntrinsics = false;
-  for (let c = 0; c < state.numCameras; c++) {
-    if (!usedRegCam[c]) continue;
-    if (
-      hasBogusCameraParams(
-        state.cameraParams,
-        c,
-        state.cameraModel[c],
-        state.cameraWidth[c],
-        state.cameraHeight[c],
-        0.25,
-        5.0,
-        0.75,
-      )
-    ) {
-      hasBogusIntrinsics = true;
-      break;
-    }
-  }
 
   const gate = evaluateGlobalSfmQualityGate({
     registered: stats.registered,

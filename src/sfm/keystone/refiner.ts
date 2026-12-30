@@ -27,6 +27,7 @@ import {
   DEPTH_EPSILON,
   KEYSTONE_CAMERA_MODEL,
   resolveKeystoneOptions,
+  type BundleAdjustStats,
   type KeystoneCameraDistortion,
   type KeystoneCameraModelKind,
   type KeystoneOptions,
@@ -1346,12 +1347,12 @@ export async function runKeystoneRoundsAsync(
   hooks: RunKeystoneRoundsHooks & { readonly gpuDevice?: GPUDevice | null } = {},
 ): Promise<KeystoneResult> {
   const gpuDevice = hooks.gpuDevice ?? null;
-  if (!gpuDevice || !isGpuBaModelSupported(state)) {
+  const options = resolveKeystoneOptions(rawOptions);
+  if ((!gpuDevice || !isGpuBaModelSupported(state)) && !options.progressiveCameraModel) {
     return runKeystoneRounds(state, rawOptions, hooks);
   }
 
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const options = resolveKeystoneOptions(rawOptions);
   state.maxAngleErrorRad = (options.maxAngleErrorDeg * Math.PI) / 180.0;
   state.minTriangulationAngleRad = (options.minTriangulationAngleDeg * Math.PI) / 180.0;
   state.maxReprojectionErrorPx = options.maxReprojectionErrorPx;
@@ -1381,7 +1382,7 @@ export async function runKeystoneRoundsAsync(
   const solveBa = async (
     gauge: ReturnType<typeof selectGlobalGauge>,
     baOpts: BundleAdjustOptions & { readonly existingCsr?: PointObsCSR },
-  ): Promise<void> => {
+  ): Promise<BundleAdjustStats | null> => {
     let regIncluded = 0;
     const usedCamMask = new Uint8Array(state.numCameras);
     for (let i = 0; i < state.numImages; i++) {
@@ -1415,11 +1416,11 @@ export async function runKeystoneRoundsAsync(
         }
       }
     }
-    if (shouldUseGpuBa(numObs, estY)) {
+    if (gpuDevice && isGpuBaModelSupported(state) && shouldUseGpuBa(numObs, estY)) {
       const gpuStats = await bundleAdjustGpu(gpuDevice, state, gauge, baOpts);
-      if (gpuStats) return;
+      if (gpuStats) return gpuStats;
     }
-    bundleAdjust(state, gauge, baOpts);
+    return bundleAdjust(state, gauge, baOpts);
   };
 
   const runPosePointBa = async (): Promise<void> => {
@@ -1640,12 +1641,22 @@ export async function runKeystoneRoundsAsync(
         if (promoCsr.numLivePoints > 0) {
           const obs = buildObservedMask(state);
           const covis = buildCovisibilityCounts(state, promoCsr);
-          const promoGauge = sharedIntrinsics
-            ? selectSharedIntrinsicsGauge(state.numImages, state.component, obs, state.rotation, state.translation, covis)
-            : selectGlobalGauge(state.numImages, new Int32Array(state.numImages), obs, state.rotation, state.translation, covis);
+          const promoGauge = selectGlobalGauge(
+            state.numImages,
+            new Int32Array(state.numImages),
+            obs,
+            state.rotation,
+            state.translation,
+            covis,
+          );
+          const promoConstantCamera = buildConstantCameraMask(state);
           await tryProgressiveCameraPromotion(
             state,
-            (g, baOpts) => solveBa(g, { ...baOpts, existingCsr: promoCsr }),
+            (g, baOpts) => solveBa(g, {
+              ...baOpts,
+              ...(promoConstantCamera ? { constantCamera: promoConstantCamera } : {}),
+              existingCsr: promoCsr,
+            }),
             promoGauge,
             {
               maxModelKind: KEYSTONE_CAMERA_MODEL.OPENCV,

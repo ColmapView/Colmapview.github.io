@@ -398,7 +398,7 @@ async function optimize(
   let lastReport = 0;
   let lastPreview = -Infinity;
 
-  function submitBatch(start: number, length: number): TrainingBatch {
+  function submitBatch(start: number, length: number, forceFlushLastStep = false): TrainingBatch {
     const end = Math.min(start + length, steps);
     let grew = false;
     const encoder = device.createCommandEncoder({ label: 'Gaussian training batch' });
@@ -477,7 +477,7 @@ async function optimize(
           }
           projection.accumulateWorldGradsInPass(pass, mf.frame, true);
         }
-        if (isFlushStep(step, steps)) {
+        if (isFlushStep(step, steps) || (forceFlushLastStep && step === end)) {
           projection.applyBatchAdamFullInPass(pass, population, stepFrame.frame);
         } else {
           projection.applyBatchAdamInPass(pass, stepFrame.frame);
@@ -507,7 +507,7 @@ async function optimize(
         stepFrame = lastFrame;
         if (growing) projection.clearGrowth(encoder);
         pass = openPass(step === end && !growing);
-        if (isFlushStep(step, steps)) {
+        if (isFlushStep(step, steps) || (forceFlushLastStep && step === end)) {
           projection.applyBatchAdamFullInPass(pass, population, stepFrame.frame);
         } else {
           projection.applyBatchAdamInPass(pass, stepFrame.frame);
@@ -534,7 +534,7 @@ async function optimize(
         projection.finalizeActiveInPass(pass, stepFrame.frame);
         raster.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch }, trackDensify);
         if (observing) observe!.dispatchInPass(pass, population, stepFrame.width, stepFrame.height, stepFrame.frame, stepFrame.photo, { ids: ctx.activeIds, dispatch: ctx.activeDispatch });
-        if (isFlushStep(step, steps)) {
+        if (isFlushStep(step, steps) || (forceFlushLastStep && step === end)) {
           projection.updateInPass(pass, population, step, steps, true, stepFrame.frame);
         } else {
           projection.updateActiveInPass(pass, stepFrame.frame, true);
@@ -580,10 +580,12 @@ async function optimize(
   let lastEarlyCheckStep = 0;
   let lastEarlyCheckLoss = Infinity;
   let earlyStaleChecks = 0;
+  let stoppingEarly = false;
+  let flushedForEarlyStop = false;
+  let pending: TrainingBatch | undefined;
   try {
     // Pack step one before submitting any later changes to the same parameters.
     let batch = submitBatch(0, 1);
-    let pending: TrainingBatch | undefined;
     for (;;) {
       const { end, readback } = batch;
       const failure = await batch.ready;
@@ -594,6 +596,7 @@ async function optimize(
       const now = performance.now();
       const final = end === steps;
       let nextSteps: number;
+      let needsEarlyFlush = false;
       try {
         signal.throwIfAborted();
         const mapped = readback.getMappedRange();
@@ -610,7 +613,7 @@ async function optimize(
           observe = undefined;
         }
         const curLoss = stats[0] / (1024 * stats[1]);
-        if (earlyStop && end >= schedule.densifyTo + 400 && !final && !pending?.grew) {
+        if (earlyStop && !stoppingEarly && end >= schedule.densifyTo + 400 && !final && !pending?.grew) {
           emaLoss = emaLoss === undefined ? curLoss : 0.9 * emaLoss + 0.1 * curLoss;
           if (end - lastEarlyCheckStep >= 400) {
             if (lastEarlyCheckStep > 0 && lastEarlyCheckLoss > 1e-9) {
@@ -621,12 +624,20 @@ async function optimize(
             lastEarlyCheckLoss = emaLoss;
           }
         }
-        const stopEarly = earlyStop && earlyStaleChecks >= 3 && !pending?.grew;
-        if (end === 1 || final || stopEarly || batch.grew || now - lastReport >= REPORT_INTERVAL_MS) {
+        if (earlyStop && earlyStaleChecks >= 3 && !pending?.grew) {
+          stoppingEarly = true;
+        }
+        const earlyDone = stoppingEarly && !pending;
+        if (earlyDone && !flushedForEarlyStop && !isFlushStep(end, steps) && end < steps) {
+          needsEarlyFlush = true;
+          flushedForEarlyStop = true;
+        }
+        const stopEarlyNow = earlyDone && !needsEarlyFlush;
+        if (end === 1 || final || stopEarlyNow || batch.grew || now - lastReport >= REPORT_INTERVAL_MS) {
           const loss = curLoss;
-          report({ stage: 'Training', completed: final || stopEarly ? steps : end, total: steps, loss, splats: count });
+          report({ stage: 'Training', completed: final || stopEarlyNow ? steps : end, total: steps, loss, splats: count });
           signal.throwIfAborted();
-          if (final || stopEarly) {
+          if (final || stopEarlyNow) {
             performance.clearMeasures(OPTIMIZATION_MEASURE);
             performance.measure(OPTIMIZATION_MEASURE, { start: started, end: now });
             return { count, loss };
@@ -637,7 +648,7 @@ async function optimize(
         // Leave the last step to the frozen pack, even when it is already queued.
         const previewStep = pending?.end ?? end;
         const copySh = schedule.shDegree >= 1 && previewStep >= schedule.sh1Start;
-        if (publish && !pending?.grew && previewStep < steps
+        if (publish && !stoppingEarly && !pending?.grew && previewStep < steps
             && !isTrainingPreviewBusy() && now - lastPreview >= PREVIEW_INTERVAL_MS) {
           publish(count, previewStep, copySh);
           signal.throwIfAborted();
@@ -650,12 +661,24 @@ async function optimize(
         if (!final) freeStats.push(readback);
       }
 
-      // Keep one independent submit ahead even when the target shrinks below
-      // the in-flight batch size. Growth only changes the dispatch arguments.
-      batch = pending ?? submitBatch(end, nextSteps);
-      pending = batch.end < steps ? submitBatch(batch.end, nextSteps) : undefined;
+      if (needsEarlyFlush) {
+        batch = submitBatch(end, 1, true);
+        pending = undefined;
+      } else if (stoppingEarly) {
+        // Drain the single in-flight batch before exiting or destroying scratch buffers.
+        batch = pending!;
+        pending = undefined;
+      } else {
+        // Keep one independent submit ahead even when the target shrinks below
+        // the in-flight batch size. Growth only changes the dispatch arguments.
+        batch = pending ?? submitBatch(end, nextSteps);
+        pending = batch.end < steps ? submitBatch(batch.end, nextSteps) : undefined;
+      }
     }
   } finally {
+    if (pending) {
+      await pending.ready.catch(() => undefined);
+    }
     timer?.destroy();
   }
 }

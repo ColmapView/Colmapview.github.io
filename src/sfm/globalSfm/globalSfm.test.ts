@@ -15,6 +15,7 @@ import { bundleAdjust, estimateSchurOuterBlocks } from '../keystone/schurBa';
 import { CAMERA_PARAM_STRIDE, KEYSTONE_CAMERA_MODEL, type KeystoneSceneState } from '../keystone/types';
 import {
   buildCameraGroups,
+  buildGauge,
   computeDetectScaleFactor,
   demoteWeakCameras,
   enforceCovisibilityComponent,
@@ -27,6 +28,7 @@ import {
   rescueUnregisteredImages,
   resolveKeystoneModelKind,
 } from './runGlobalSfm';
+import { extractSolvedDistortion } from '../sfmAssembly';
 import { buildTracks } from './tracks';
 import type { GlobalSfmImageInput, GlobalSfmPairInput, VerifiedPairRelPose } from './types';
 
@@ -2068,5 +2070,96 @@ describe('FastMap Global SfM — Pure Geometry Modules', () => {
       return { ...pair, F };
     });
     expect(searchGlobalFocalScale(transImgs, transPairs)).toBe(1.0);
+  });
+
+  it('preserves solved distortion in shared cameraGrouping mode via cameraGroupKey', () => {
+    const imgs: GlobalSfmImageInput[] = [0, 1, 2].map((i) => ({
+      uuid: `sh-${i}`,
+      width: 4000,
+      height: 3000,
+      focalPriorPx: 3000,
+      cx: 1999.5,
+      cy: 1499.5,
+      sensorId: 1,
+      cameraGroupKey: '4000x3000',
+      xy: new Float32Array(0),
+    }));
+    const grouped = buildCameraGroups(imgs, 'shared');
+    expect(grouped.numCameras).toBe(1);
+    expect(grouped.camMeta[0].groupKey).toBe('4000x3000');
+
+    const cameraParams = new Float64Array(CAMERA_PARAM_STRIDE);
+    cameraParams[0] = 3000;
+    cameraParams[1] = 1999.5;
+    cameraParams[2] = 1499.5;
+    cameraParams[3] = -0.085;
+    const state = {
+      numCameras: 1,
+      cameraModel: new Uint8Array([KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL]),
+      cameraParams,
+    } as KeystoneSceneState;
+    const selfCalDistortion = extractSelfCalDistortion(state, grouped.camMeta);
+    const solved = extractSolvedDistortion(
+      { selfCalDistortion },
+      'sh-0',
+      1,
+      '4000x3000',
+    );
+    expect(solved).toEqual({ k1: -0.085 });
+  });
+
+  it('buildGauge picks fixedTranslation axis from -R_far * (C_far - C_anchor)', () => {
+    // Anchor at C_anchor = (0, 0, -100) so t_anchor = (0, 0, 100);
+    // far camera at C_far = (1, 0, -100) so (C_far - C_anchor) = (1, 0, 0) -> axis 0,
+    // even though |t_far| is dominated by z = 100 (axis 2).
+    const state = {
+      numImages: 2,
+      registered: new Uint8Array([1, 1]),
+      rotation: new Float64Array([
+        1, 0, 0, 0, 1, 0, 0, 0, 1,
+        1, 0, 0, 0, 1, 0, 0, 0, 1,
+      ]),
+      translation: new Float64Array([
+        0, 0, 100,
+        -1, 0, 100,
+      ]),
+    } as KeystoneSceneState;
+    const gauge = buildGauge(state, 0);
+    expect(gauge.fixedTranslation).toEqual([{ image: 1, axis: 0 }]);
+  });
+
+  it('decomposeEssentialAndCheirality prefers clean strict-tier candidate over noisy loose-tier', () => {
+    const f = 800;
+    const cx = 400;
+    const cy = 300;
+    const R = rotY(0.18);
+    const t = new Float64Array([1, 0, 0]);
+    const E = fundamentalToEssential(
+      buildFundamental(R, t, f, cx, cy, f, cx, cy),
+      f,
+      cx,
+      cy,
+      f,
+      cx,
+      cy,
+    );
+    const pts = makeScenePoints(40, 777);
+    const xyA = new Float32Array(pts.length * 2);
+    const xyB = new Float32Array(pts.length * 2);
+    const inliers = new Uint32Array(pts.length * 2);
+    for (let i = 0; i < pts.length; i++) {
+      const [ua, va] = projectPoint(rotY(0), new Float64Array([0, 0, 6]), pts[i], f, cx, cy);
+      const [ub, vb] = projectPoint(R, new Float64Array([1, 0, 6]), pts[i], f, cx, cy);
+      xyA[i * 2] = ua;
+      xyA[i * 2 + 1] = va;
+      xyB[i * 2] = ub;
+      xyB[i * 2 + 1] = vb;
+      inliers[i * 2] = i;
+      inliers[i * 2 + 1] = i;
+    }
+    const res = decomposeEssentialAndCheirality(E, xyA, xyB, inliers, f, cx, cy, f, cx, cy);
+    expect(res).not.toBeNull();
+    expect(rotationAngleDiffRad(res!.R, R)).toBeLessThan(0.05);
+    expect(res!.cheiralityScore).toBeGreaterThan(0.9);
   });
 });

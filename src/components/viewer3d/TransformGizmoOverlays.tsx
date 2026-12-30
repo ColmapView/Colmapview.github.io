@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Html } from '@react-three/drei';
+import { HtmlOverlay as Html } from './shared/HtmlOverlay';
 import { CheckIcon, OffIcon, ReloadIcon, ResetIcon } from '../../icons';
 import { useClickOutside } from '../../hooks/useClickOutside';
 import {

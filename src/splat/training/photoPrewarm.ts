@@ -35,9 +35,10 @@ interface CachedPrewarmPhoto {
   readonly rgba: Uint8Array<ArrayBuffer>;
 }
 
+import { MAX_RASTER_PIXELS } from './constants';
+export { MAX_RASTER_PIXELS };
+
 export const MAX_TRAINING_VIEWS = 512;
-// Stay below the fixed-point gradient carry limit even on square 2048x2048 inputs.
-export const MAX_RASTER_PIXELS = 4_180_000;
 const MAX_CONCURRENCY = 4;
 
 let generation = 0;

@@ -1,8 +1,7 @@
 import { computeMeanReprojectionError } from '../commit';
 import type { SfmCameraDims } from '../previewChannel';
 import type { SfmProgress, SfmSolvedCamera, SfmSolvedPoint, SfmStage } from '../types';
-import { keystoneModelToColmap } from '../keystone/cameraModels';
-import type { KeystonePackedPoints, KeystoneProgress, KeystoneSerializedCamera } from '../keystone/types';
+import { keystoneModelToColmap, type KeystonePackedPoints, type KeystoneProgress, type KeystoneSerializedCamera } from '../keystone/types';
 
 export function mapKeystonePhase(phase: KeystoneProgress['phase']): SfmStage {
   switch (phase) {

@@ -5,7 +5,6 @@ import {
   type GpuResidentVladInput,
   type GpuVladRunner,
 } from '../gpuVlad';
-import { runGlobalSfm } from '../globalSfm/runGlobalSfm';
 import {
   createGpuVerifier,
   type GpuVerifier,
@@ -273,6 +272,7 @@ async function handleMessage(msg: GpuMatchWorkerRequest): Promise<void> {
         workerScope.postMessage({ id: msg.id, ok: true, type: 'runGlobalSfm', result: null });
         return;
       }
+      const { runGlobalSfm } = await import('../globalSfm/runGlobalSfm');
       const res = await runGlobalSfm(device, msg.images, msg.pairs, msg.options);
       const transferSet = new Set<ArrayBuffer>();
       const pts = res.result.points;

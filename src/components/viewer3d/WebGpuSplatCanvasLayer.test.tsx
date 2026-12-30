@@ -1036,6 +1036,7 @@ describe('WebGpuSplatCanvasLayer', () => {
     const onRuntimeFailed = vi.fn();
     const onAdapterUnavailable = vi.fn();
     const warn = vi.spyOn(appLogger, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers();
 
     try {
       render(
@@ -1048,20 +1049,23 @@ describe('WebGpuSplatCanvasLayer', () => {
         />
       );
 
-      await waitFor(() => {
-        expect(onAdapterUnavailable).toHaveBeenCalledTimes(1);
-      });
+      for (let i = 0; i < 10 && onAdapterUnavailable.mock.calls.length === 0; i++) {
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(onAdapterUnavailable).toHaveBeenCalledTimes(1);
       expect(onRuntimeFailed).not.toHaveBeenCalled();
       expect(renderer.loadCloud).not.toHaveBeenCalled();
 
-      await waitFor(() => {
-        expect(renderer.loadCloud).toHaveBeenCalledTimes(1);
-      }, { timeout: 5000 });
+      for (let i = 0; i < 20 && renderer.loadCloud.mock.calls.length === 0; i++) {
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      expect(renderer.loadCloud).toHaveBeenCalledTimes(1);
       expect(createLoadedVisibleWebGpuSplatRendererAdapter).toHaveBeenCalledTimes(2);
       expect(loadGaussianCloudFromFile).toHaveBeenCalledTimes(1);
       expect(onRuntimeFailed).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('retrying in the background'));
     } finally {
+      vi.useRealTimers();
       warn.mockRestore();
     }
   });
