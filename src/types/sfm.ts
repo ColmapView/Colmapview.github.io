@@ -20,6 +20,8 @@ export interface SfmSettings {
   readonly useGpuGlobalSfm?: boolean;
   /** Estimate rolling-shutter readout time during incremental SfM BA (defaults to 'off'). */
   readonly rollingShutter?: 'off' | 'on';
+  /** Progressively promote camera models (SIMPLE_RADIAL -> RADIAL -> OPENCV) when BIC and sensor checks pass (defaults to true). */
+  readonly progressiveCameraModel?: boolean;
 }
 
 export interface SfmSecondaryModelSummary {

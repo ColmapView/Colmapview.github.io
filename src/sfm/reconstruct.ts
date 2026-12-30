@@ -943,15 +943,28 @@ async function executeSfmPipeline(
           const globalOut = await activeForGlobal!.runGlobalSfmGpu!(globalImages, globalPairs, {
             lensModel: settings.lensModel,
             cameraGrouping: settings.cameraGrouping,
+            ...(settings.progressiveCameraModel !== undefined
+              ? { progressiveCameraModel: settings.progressiveCameraModel }
+              : {}),
           });
           if (globalOut?.accepted) {
             rawResult = globalOut.result;
             const st = globalOut.stats;
+            const progMs = st.stageMs?.g4ProgCam;
+            const progSuffix = progMs !== undefined ? `, progCam ${progMs.toFixed(1)}ms` : '';
             options.onLog?.(
-              `FastMap GPU Global SfM accepted: ${st.registered}/${globalImages.length} cameras, ${st.points3D} points, median ${st.medianReprojPx.toFixed(2)}px, mean ${st.meanReprojPx.toFixed(2)}px`,
+              `FastMap GPU Global SfM accepted: ${st.registered}/${globalImages.length} cameras, ${st.points3D} points, median ${st.medianReprojPx.toFixed(2)}px, mean ${st.meanReprojPx.toFixed(2)}px${progSuffix}`,
               'info',
               'Sparse',
             );
+            const progCamLogs = rawResult.summary?.progCamLogs;
+            if (Array.isArray(progCamLogs)) {
+              for (const msg of progCamLogs) {
+                if (typeof msg === 'string') {
+                  options.onLog?.(msg, 'info', 'Sparse');
+                }
+              }
+            }
             coordinator.releaseMatchRetention();
           } else {
             options.onLog?.(

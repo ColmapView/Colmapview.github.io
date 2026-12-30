@@ -6,6 +6,7 @@ import {
   undistortNormalized,
 } from '../keystone/cameraModels';
 import { bundleAdjustGpu } from '../keystone/gpuSchurBa';
+import { tryProgressiveCameraPromotion } from '../keystone/progressiveCamera';
 import { refinePoseCauchy, solvePnpPose, tryInitReconstructionWasm } from '../keystone/pnp';
 import {
   bundleAdjust,
@@ -2465,8 +2466,13 @@ async function runGlobalSfmInternal(
     focalSearch: options?.focalSearch ?? DEFAULT_GLOBAL_SFM_OPTIONS.focalSearch,
     lensModel: options?.lensModel ?? 'radial',
     cameraGrouping: options?.cameraGrouping ?? 'auto',
+    progressiveCameraModel: options?.progressiveCameraModel ?? true,
   };
-  const modelKind = resolveKeystoneModelKind(opts.lensModel);
+  const initLensModel =
+    opts.progressiveCameraModel && (opts.lensModel === 'opencv' || opts.lensModel === 'full_opencv')
+      ? 'radial'
+      : opts.lensModel;
+  const modelKind = resolveKeystoneModelKind(initLensModel);
   const log = options?.onLog ?? (() => {});
   const progress = options?.onProgress ?? (() => {});
 
@@ -2837,6 +2843,35 @@ async function runGlobalSfmInternal(
     });
   }
 
+  const progCamLogs: string[] = [];
+  if (opts.progressiveCameraModel && opts.lensModel !== 'pinhole' && effectiveRefineExtra) {
+    const tProgCam = now();
+    const forcePromoteUpTo =
+      opts.lensModel === 'radial2' || opts.lensModel === 'opencv' || opts.lensModel === 'full_opencv'
+        ? resolveKeystoneModelKind(opts.lensModel)
+        : undefined;
+    const progRes = await tryProgressiveCameraPromotion(
+      state,
+      (g, baOpts) => runBaPass(device, state, g, baOpts),
+      gauge2,
+      {
+        maxModelKind: KEYSTONE_CAMERA_MODEL.OPENCV,
+        allowPromoteFromPinhole: false,
+        forcePromoteUpTo,
+        onLog: (msg, level) => {
+          progCamLogs.push(msg);
+          log(`[FastMap] ${msg}`, level);
+        },
+      },
+    );
+    stageMs.g4ProgCam = now() - tProgCam;
+    if (progRes.promotions.length > 0) {
+      effectiveRefineExtra = true;
+    }
+  } else {
+    stageMs.g4ProgCam = 0;
+  }
+
   let finalMetrics = pruneAndComputeReprojStats(state, tightThresh, true);
   const lowParKilled = pruneLowParallaxPoints(state, minTwoViewDeg, minMultiViewDeg);
   // Post-BA2 wide-baseline re-triangulation with converged intrinsics/distortion:
@@ -3097,6 +3132,7 @@ async function runGlobalSfmInternal(
         rescued,
         retriAdded: totalAdded,
         ...(selfCalDistortion.length > 0 ? { selfCalDistortion } : {}),
+        ...(progCamLogs.length > 0 ? { progCamLogs } : {}),
         stageMs,
       },
       secondaryModels,

@@ -138,6 +138,8 @@ export interface GlobalSfmOptions {
   readonly lensModel?: 'pinhole' | 'radial' | 'radial2' | 'opencv' | 'full_opencv';
   /** Camera sharing strategy during G4 bundle adjustment (default `'auto'`). */
   readonly cameraGrouping?: 'auto' | 'shared' | 'per-image';
+  /** Progressively promote camera models (SIMPLE_RADIAL -> RADIAL -> OPENCV) when BIC and sensor checks pass (default true). */
+  readonly progressiveCameraModel?: boolean;
   /** Optional log sink. */
   readonly onLog?: (message: string, level?: 'info' | 'warn' | 'error') => void;
   /** Optional progress sink. */

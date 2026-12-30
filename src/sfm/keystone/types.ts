@@ -29,6 +29,7 @@ export interface KeystoneOptions {
   readonly refinePrincipalPoint?: boolean;    // default false
   readonly refineExtraParams?: boolean;       // default true
   readonly registerUnposed?: boolean;         // default true
+  readonly progressiveCameraModel?: boolean;  // default false (opt-in until A/B validated)
 }
 
 export const DEFAULT_KEYSTONE_OPTIONS: Required<KeystoneOptions> = {
@@ -44,6 +45,7 @@ export const DEFAULT_KEYSTONE_OPTIONS: Required<KeystoneOptions> = {
   refinePrincipalPoint: false,
   refineExtraParams: true,
   registerUnposed: true,
+  progressiveCameraModel: false,
 };
 
 export interface KeystoneProgress {
@@ -306,6 +308,7 @@ export function resolveKeystoneOptions(options?: KeystoneOptions): Required<Keys
     refinePrincipalPoint: options.refinePrincipalPoint ?? DEFAULT_KEYSTONE_OPTIONS.refinePrincipalPoint,
     refineExtraParams: options.refineExtraParams ?? DEFAULT_KEYSTONE_OPTIONS.refineExtraParams,
     registerUnposed: options.registerUnposed ?? DEFAULT_KEYSTONE_OPTIONS.registerUnposed,
+    progressiveCameraModel: options.progressiveCameraModel ?? DEFAULT_KEYSTONE_OPTIONS.progressiveCameraModel,
   };
 }
 

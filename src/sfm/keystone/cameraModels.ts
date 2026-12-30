@@ -742,6 +742,218 @@ export function hasBogusCameraParams(
 }
 
 /**
+ * Return the next higher perspective/Brown-Conrady model tier up to `maxKind`,
+ * or `null` if no further promotion is permitted. Never auto-promotes to `FULL_OPENCV`.
+ */
+export function nextProgressiveCameraModel(
+  kind: KeystoneCameraModelKind,
+  maxKind: KeystoneCameraModelKind = KEYSTONE_CAMERA_MODEL.OPENCV,
+): KeystoneCameraModelKind | null {
+  const cappedMax =
+    maxKind === KEYSTONE_CAMERA_MODEL.FULL_OPENCV ? KEYSTONE_CAMERA_MODEL.OPENCV : maxKind;
+  if (kind === cappedMax) return null;
+  let next: KeystoneCameraModelKind | null = null;
+  switch (kind) {
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE:
+      next = KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL;
+      break;
+    case KEYSTONE_CAMERA_MODEL.PINHOLE:
+      next = KEYSTONE_CAMERA_MODEL.OPENCV;
+      break;
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL:
+      next = KEYSTONE_CAMERA_MODEL.RADIAL;
+      break;
+    case KEYSTONE_CAMERA_MODEL.RADIAL:
+      next = KEYSTONE_CAMERA_MODEL.OPENCV;
+      break;
+    default:
+      return null;
+  }
+  if (next > cappedMax) return null;
+  return next;
+}
+
+/**
+ * Losslessly repack camera parameters in place from `fromKind` to `toKind`
+ * so `projectCamPoint` is bit-identical immediately after promotion.
+ */
+export function promoteCameraParamsInPlace(
+  params: Float64Array,
+  camIdx: number,
+  fromKind: KeystoneCameraModelKind,
+  toKind: KeystoneCameraModelKind,
+): void {
+  if (fromKind === toKind) return;
+  const o = camIdx * CAMERA_PARAM_STRIDE;
+  const [fx, fy, cx, cy] = getCameraFxFyCxCy(params, camIdx, fromKind);
+  let k1 = 0;
+  let k2 = 0;
+  let p1 = 0;
+  let p2 = 0;
+  if (fromKind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+    k1 = params[o + 3];
+  } else if (fromKind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+    k1 = params[o + 3];
+    k2 = params[o + 4];
+  } else if (fromKind === KEYSTONE_CAMERA_MODEL.OPENCV || fromKind === KEYSTONE_CAMERA_MODEL.FULL_OPENCV) {
+    k1 = params[o + 4];
+    k2 = params[o + 5];
+    p1 = params[o + 6];
+    p2 = params[o + 7];
+  }
+
+  params.fill(0, o, o + CAMERA_PARAM_STRIDE);
+  switch (toKind) {
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE:
+      params[o] = fx;
+      params[o + 1] = cx;
+      params[o + 2] = cy;
+      break;
+    case KEYSTONE_CAMERA_MODEL.PINHOLE:
+      params[o] = fx;
+      params[o + 1] = fy;
+      params[o + 2] = cx;
+      params[o + 3] = cy;
+      break;
+    case KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL:
+      params[o] = fx;
+      params[o + 1] = cx;
+      params[o + 2] = cy;
+      params[o + 3] = k1;
+      break;
+    case KEYSTONE_CAMERA_MODEL.RADIAL:
+      params[o] = fx;
+      params[o + 1] = cx;
+      params[o + 2] = cy;
+      params[o + 3] = k1;
+      params[o + 4] = k2;
+      break;
+    case KEYSTONE_CAMERA_MODEL.OPENCV:
+    case KEYSTONE_CAMERA_MODEL.FULL_OPENCV:
+      params[o] = fx;
+      params[o + 1] = fy;
+      params[o + 2] = cx;
+      params[o + 3] = cy;
+      params[o + 4] = k1;
+      params[o + 5] = k2;
+      params[o + 6] = p1;
+      params[o + 7] = p2;
+      break;
+  }
+}
+
+const _monoUndScratch = new Float64Array(2);
+
+/**
+ * Verify that camera distortion is physically bounded, orientation-preserving
+ * across a 7x7 grid covering the entire sensor `[0, width] x [0, height]`,
+ * and round-trips all 4 sensor corners through undistort -> forward within 0.1 px.
+ */
+export function hasMonotonicSensorDistortion(
+  params: Float64Array,
+  camIdx: number,
+  kind: KeystoneCameraModelKind,
+  width: number,
+  height: number,
+): boolean {
+  const o = camIdx * CAMERA_PARAM_STRIDE;
+  const [fx, fy, cx, cy] = getCameraFxFyCxCy(params, camIdx, kind);
+  if (
+    !Number.isFinite(fx) ||
+    !Number.isFinite(fy) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !(fx > 0) ||
+    !(fy > 0)
+  ) {
+    return false;
+  }
+  if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_PINHOLE || kind === KEYSTONE_CAMERA_MODEL.PINHOLE) {
+    return true;
+  }
+
+  let k1 = 0;
+  let k2 = 0;
+  let p1 = 0;
+  let p2 = 0;
+  let k3 = 0;
+  let k4 = 0;
+  let k5 = 0;
+  let k6 = 0;
+  if (kind === KEYSTONE_CAMERA_MODEL.SIMPLE_RADIAL) {
+    k1 = params[o + 3];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.RADIAL) {
+    k1 = params[o + 3];
+    k2 = params[o + 4];
+  } else if (kind === KEYSTONE_CAMERA_MODEL.OPENCV) {
+    k1 = params[o + 4];
+    k2 = params[o + 5];
+    p1 = params[o + 6];
+    p2 = params[o + 7];
+    if (Math.abs(p1) > 0.03 || Math.abs(p2) > 0.03) return false;
+    if (Math.abs(fx - fy) / Math.max(fx, fy) > 0.03) return false;
+  } else {
+    k1 = params[o + 4];
+    k2 = params[o + 5];
+    p1 = params[o + 6];
+    p2 = params[o + 7];
+    k3 = params[o + 8];
+    k4 = params[o + 9];
+    k5 = params[o + 10];
+    k6 = params[o + 11];
+    if (Math.abs(p1) > 0.03 || Math.abs(p2) > 0.03) return false;
+    if (Math.abs(fx - fy) / Math.max(fx, fy) > 0.03) return false;
+  }
+
+  if (
+    !Number.isFinite(k1) ||
+    !Number.isFinite(k2) ||
+    !Number.isFinite(p1) ||
+    !Number.isFinite(p2) ||
+    !Number.isFinite(k3) ||
+    !Number.isFinite(k4) ||
+    !Number.isFinite(k5) ||
+    !Number.isFinite(k6)
+  ) {
+    return false;
+  }
+  if (Math.abs(k1) > 0.65 || Math.abs(k2) > 0.45) return false;
+  if (!(width > 0) || !(height > 0)) return false;
+
+  const gridN = 6;
+  const invFx = 1.0 / fx;
+  const invFy = 1.0 / fy;
+  for (let gy = 0; gy <= gridN; gy++) {
+    const v = (gy / gridN) * height;
+    const yd = (v - cy) * invFy;
+    for (let gx = 0; gx <= gridN; gx++) {
+      const u = (gx / gridN) * width;
+      const xd = (u - cx) * invFx;
+      if (!undistortNormalized(params, camIdx, kind, xd, yd, _monoUndScratch, 0)) {
+        return false;
+      }
+      const a = _monoUndScratch[0];
+      const b = _monoUndScratch[1];
+      if (!evalBrownConradyForwardAndJacobian(a, b, k1, k2, p1, p2, k3, k4, k5, k6, _bcScratch)) {
+        return false;
+      }
+      if (!_bcScratch.valid || !(_bcScratch.det > 0.1) || !(_bcScratch.j11 > 0.1) || !(_bcScratch.j22 > 0.1)) {
+        return false;
+      }
+      const isCorner = (gx === 0 || gx === gridN) && (gy === 0 || gy === gridN);
+      if (isCorner) {
+        const uBack = fx * _bcScratch.x + cx;
+        const vBack = fy * _bcScratch.y + cy;
+        if (!Number.isFinite(uBack) || !Number.isFinite(vBack) || Math.hypot(uBack - u, vBack - v) > 0.1) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * Squared reprojection error in pixels for a single keypoint observing world point `(wx, wy, wz)`.
  * Returns `Infinity` if the point is behind the camera or projection is non-finite.
  */

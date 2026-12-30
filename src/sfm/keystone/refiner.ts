@@ -8,6 +8,7 @@ import {
   hasBogusCameraParams,
   projectCamPoint,
 } from './cameraModels';
+import { tryProgressiveCameraPromotion } from './progressiveCamera';
 import { selectGlobalGauge, selectSharedIntrinsicsGauge } from './correspondenceGraph';
 import {
   buildPointObsCSR,
@@ -48,6 +49,8 @@ const MIN_REG_INLIERS_DEFAULT = 12;
 // ---------------------------------------------------------------------------
 
 interface SceneSnapshot {
+  readonly cameraModel: Uint8Array;
+  readonly cameraColmapModelId: Int32Array;
   readonly cameraParams: Float64Array;
   readonly registered: Uint8Array;
   readonly rotation: Float64Array;
@@ -62,6 +65,8 @@ interface SceneSnapshot {
 
 function captureSnapshot(state: KeystoneSceneState): SceneSnapshot {
   return {
+    cameraModel: state.cameraModel.slice(),
+    cameraColmapModelId: state.cameraColmapModelId.slice(),
     cameraParams: state.cameraParams.slice(),
     registered: state.registered.slice(),
     rotation: state.rotation.slice(),
@@ -76,6 +81,8 @@ function captureSnapshot(state: KeystoneSceneState): SceneSnapshot {
 }
 
 function restoreSnapshot(state: KeystoneSceneState, snap: SceneSnapshot): void {
+  state.cameraModel.set(snap.cameraModel);
+  state.cameraColmapModelId.set(snap.cameraColmapModelId);
   state.cameraParams = snap.cameraParams.slice();
   state.registered = snap.registered.slice();
   state.rotation = snap.rotation.slice();
@@ -1621,6 +1628,32 @@ export async function runKeystoneRoundsAsync(
                 options.maxReprojectionErrorPx,
               );
     if (!roundInvalidReason) {
+      if (
+        round === 0 &&
+        options.progressiveCameraModel &&
+        options.refineFocalLength &&
+        options.refineExtraParams &&
+        !aborted &&
+        components.length <= 1
+      ) {
+        const promoCsr = buildPointObsCSR(state);
+        if (promoCsr.numLivePoints > 0) {
+          const obs = buildObservedMask(state);
+          const covis = buildCovisibilityCounts(state, promoCsr);
+          const promoGauge = sharedIntrinsics
+            ? selectSharedIntrinsicsGauge(state.numImages, state.component, obs, state.rotation, state.translation, covis)
+            : selectGlobalGauge(state.numImages, new Int32Array(state.numImages), obs, state.rotation, state.translation, covis);
+          await tryProgressiveCameraPromotion(
+            state,
+            (g, baOpts) => solveBa(g, { ...baOpts, existingCsr: promoCsr }),
+            promoGauge,
+            {
+              maxModelKind: KEYSTONE_CAMERA_MODEL.OPENCV,
+              allowPromoteFromPinhole: false,
+            },
+          );
+        }
+      }
       bestSnapshot = captureSnapshot(state);
       bestRoundsCompleted = round + 1;
       roundsCompleted = round + 1;
